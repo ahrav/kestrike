@@ -1503,19 +1503,24 @@ struct Sampled {
 /// that the step's caller makes from the read this step returns. A step that returns a refusal behind a lost apply
 /// returns no read: its caller makes that apply from the next read of the shard record that it fetches and takes
 /// for its own. The log's ends then stand at or below the store's, so no path admits past what the store records:
-/// a stale end costs a fill or a logical removal refused that the store's record would take, a publication's
-/// signal at least one step late, and a later step's write to the store again. A later step works from its own
-/// sample: it writes to the store the ends that sample makes due, which repeat or pass the stale ones, and its
-/// apply raises the log's certified end no further than the log's durable prefix, so behind a lost continuation
-/// that end stays below the cut the store holds until the cut's blocks are written. The step makes no second wait
+/// a stale end costs a fill or a logical removal refused that the store's record would take and a publication's
+/// signal at least one step late. A later step takes the ends that its own read holds for the tenure's suffix into
+/// the log at its sample, behind the sample's tests of the pair, the layout and the bounds and ahead of the
+/// question which end is due, where `possible` holds that read under `own` and the log opened under the set's
+/// tenure. So it asks the store only for an end that its read does not hold: one above the stale end or, over a
+/// read older than that end's commit, the same end again in a write that fails the read's version condition.
+/// That apply raises the log's certified end no further than the log's
+/// durable prefix and its reserved end no further than the log's capacity, so behind a lost continuation the
+/// certified end stays below the cut the store holds until the cut's blocks are written. The step makes no second wait
 /// for its sample or for an apply, and its caller's apply is one try of the mutex a turn of the owner thread, with
 /// no wait, so no time bounds a run of lost tries.
 ///
 /// A continuation's apply that lands raises the log's certified end no further than the log's durable prefix as
-/// well. Where the cut lies above that prefix the landed apply leaves the log's certified end below the cut the
-/// store holds, and the step marks that return and counts nothing in `lost`. This form drops the mark, for a
-/// caller that reads none. [`suffix_step_marked`] hands it to a caller that makes that end stand from the read the
-/// step returns, as behind a lost apply, once the cut's blocks are written.
+/// well, and its reserved end no further than the log's capacity. Where the cut lies above that prefix, or the
+/// reserved end that the continuation recorded above that capacity, the landed apply leaves that end of the log
+/// below the one the store holds, and the step marks that return and counts nothing in `lost`. This form drops the
+/// mark, for a caller that reads none. [`suffix_step_marked`] hands it to a caller that makes that end stand from
+/// the read the step returns, as behind a lost apply, once the cut's blocks are written or the capacity has risen.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
@@ -1539,10 +1544,10 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     suffix_step_marked(client, possible, tenure, storage, bounds, lost, &mut false)
 }
 
-/// [`suffix_step`] for a caller that reads the step's mark of a continuation that landed short of its cut, as the
-/// duties do: the step sets `short` where the continuation's apply landed and left the log's certified end below
-/// the cut the store holds, and every other return leaves `short` as the step found it. In everything else the
-/// two forms are one step.
+/// [`suffix_step`] for a caller that reads the step's mark of a continuation that landed short, as the duties do:
+/// the step sets `short` where the continuation's apply landed and left the log's certified end below the cut, or
+/// its reserved end below the reserved end, that the store holds, and every other return leaves `short` as the
+/// step found it. In everything else the two forms are one step.
 pub(crate) fn suffix_step_marked<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1564,7 +1569,7 @@ pub(crate) fn suffix_step_marked<S: Store, L: WatermarkLog, P: super::Platform>(
 }
 
 /// [`suffix_step`] with the bounds taken as admitted, for a case that reads no mark of a continuation that landed
-/// short of its cut: this call drops the mark.
+/// short: this call drops the mark.
 #[cfg(test)]
 pub(crate) fn suffix_step_under_refused_bounds<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
@@ -1604,6 +1609,8 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         let floor = settled_floor(possible, read.value());
         (inherited(read.value(), tenure.1), floor)
     });
+    // `read` is a committed read of the record, so the ends it holds for the tenure's suffix are the store's.
+    let committed = own_last(read.value(), tenure.1).filter(|_| held);
     // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
     // the step asks of the store by the delta region of the layout it opened over.
     let state = storage.await_suffix_attached(|log, attachment| {
@@ -1640,6 +1647,15 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
             if let Some(floor) = floor {
                 log.covered(floor);
             }
+        }
+        // Ahead of the sample, a log that opened under the set's tenure takes the ends the read holds for its suffix,
+        // so the step asks the store for no end that the record holds already. `extend` clears the log's `asked`,
+        // so an end that stands is not extended again.
+        if let Some(own) = committed.filter(|_| log.tenure() == Some(tenure)) {
+            if log.recorded().end < own.end {
+                log.extend(own.end);
+            }
+            log.certified(own.certified);
         }
         let (head, durable) = (log.head(), log.durable());
         #[cfg(test)]
@@ -1693,10 +1709,12 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
             let applied = storage.await_suffix(|log| {
                 log.extend(end);
                 log.certified(cut);
-                log.recorded().certified < cut
+                let stands = log.recorded();
+                stands.certified < cut || stands.end < end
             });
             count_lost(&mut lost.continuation, &applied);
-            // The log's certified end stops at its durable prefix: a cut above it is not lost and does not stand.
+            // The log's certified end stops at its durable prefix and its reserved end at its capacity: an end that
+            // stops below the one the store holds is not lost and does not stand.
             *short |= applied == Ok(true);
             return Ok(read);
         }

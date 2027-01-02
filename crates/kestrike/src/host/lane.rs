@@ -216,8 +216,9 @@ pub enum Done {
     /// `due` is `None` if the step's sample finds the storage in finalization or ends its one bounded wait for the
     /// capture mutex with the mutex held or poisoned, the storage or opened log belongs to a different pair than the
     /// set, or the set does not hold the read under `own`. `lost` holds the step's tries of the capture mutex that
-    /// found it held. `short` reads `true` where the apply of a continuation landed and left the log's certified end
-    /// below the cut the store holds, at the log's durable prefix.
+    /// found it held. `short` reads `true` where the apply of a continuation landed and left an end of the log below
+    /// the one the store holds: the certified end at the log's durable prefix, below the cut, or the reserved end at
+    /// the log's capacity.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,

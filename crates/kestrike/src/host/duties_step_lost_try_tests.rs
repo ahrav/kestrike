@@ -714,9 +714,12 @@ fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification
     landed(&seen, |store, log| log.0 == store.0 && log.1 < store.1);
 }
 
+/// The log's inheritance flag and its capacity, `None` where the read of the log is refused.
+type Flagged = Option<(bool, u64)>;
+
 /// The log's inheritance flag, read as `SuffixLog::past_entry_cap` of no row in a pool past every cap, which is
 /// the flag of an open log, and the log's capacity.
-fn flag_and_capacity(storage: &Storage<TestPlatform>) -> Option<(bool, u64)> {
+fn flag_and_capacity(storage: &Storage<TestPlatform>) -> Flagged {
     let read = storage.with_suffix(|log| (log.past_entry_cap(0, usize::MAX), log.capacity()));
     read.ok()
 }
@@ -1582,6 +1585,558 @@ fn an_owed_end_leaves_an_unopened_log_as_it_found_it_on_a_storage_attached_under
             (packed, ends, Some((24, 31)), 0),
             "the try left the log's packer as it found it, moved no end of the log and kept the debt, and it \
              lost no try"
+        );
+    });
+}
+
+/// Bounds under which the open reserves to the log's capacity: a reservation of 21 blocks from the start 23 ends
+/// at 44, the floor 22 plus the region's 22 blocks.
+fn reaching() -> SuffixBounds {
+    let mut bounds = wide();
+    bounds.step = 21;
+    bounds
+}
+
+/// How the log's capacity rises behind the continuation of [`continued_at_the_capacity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rise {
+    /// The case raises the capacity over the cut itself, as a step's sample over a settled floor does, and no step
+    /// goes out: the owner thread's owed try is the first to take the log.
+    ByHand,
+    /// The case makes a step due. Its sample raises the capacity over the floor that the continuation's commit
+    /// settled, so the lane is the first to take the log.
+    ByStep,
+}
+
+/// What a case of [`continued_at_the_capacity`] read.
+#[derive(Debug)]
+struct Continued {
+    /// The log's head, its durable prefix and whether it is idle, ahead of the pass.
+    sealed: Option<(u64, u64, bool)>,
+    /// Behind the turn that ran the continuation's step, ahead of its adoption: the record's cut, the reading, and
+    /// the log's inheritance flag and capacity.
+    committed: Option<(u64, Reading, Flagged)>,
+    /// Behind the turn that adopts that step: the reading, the lane's counts of lost tries and the duties' debt.
+    adopted: Option<(Reading, LostTries, Option<Ends>)>,
+    /// Behind the turn on which the capacity rose: the reading, the capacity, whether the turn left a step under
+    /// way, and the duties' debt.
+    risen: Option<(Reading, Flagged, bool, Option<Ends>)>,
+    /// Behind the turn behind that one: the reading and the duties' debt.
+    paid: Option<(Reading, Option<Ends>)>,
+}
+
+/// A continuation whose reserved end alone stops short. The log opens at 23 under [`reaching`], so its reserved end
+/// stands at its capacity, 44. Twenty-one FILLs, one record a block and each block written, move the head and the
+/// durable prefix to 44; one step between them certifies the written blocks, and no step by need goes out. The
+/// tenure's pass starts over that log: its cut is 44, the reserved end, and its Publish drops the tenure's suffix
+/// from the record. The case then leaves a second slot in the duties' set, as an own write of unknown outcome
+/// does, so the set settles no floor, and makes a step due. That step's sample leaves the capacity at 44, and the
+/// step records the continuation from the cut with the reserved end one block above it, 45. Its apply lands: the
+/// log's certified end stands at the cut, its reserved end stops at the capacity, and the lane counts no lost try.
+/// The case reads the turn that ran the step, the turn that adopts it, the turn on which the capacity rises as
+/// `rise` names, and the turn behind that one.
+fn continued_at_the_capacity(rise: Rise) -> Continued {
+    let mut read = Continued {
+        sealed: None,
+        committed: None,
+        adopted: None,
+        risen: None,
+        paid: None,
+    };
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let (store, _, writes) = Planted::over(&stage.store);
+        let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), 1 << 40);
+        duties.bounds = reaching();
+        // Every step of this case is one of the period, which the case makes due itself.
+        duties.period_only = true;
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let first = shard_record(&shared).checkpoint;
+        let mut filling = None;
+        let (mut turn, mut filled, mut certified, mut owed) = (0_u32, 0_u8, false, false);
+        let mut at = None::<u32>;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let session = owner.tenure().get();
+                let published = shard_record(&shared).checkpoint != first;
+                let idle = duties.lane.outstanding() == 0 && duties.set_here();
+                let settled = settled_end(storage);
+                if !owed {
+                    // One record a block: a FILL begins once the log is idle with every block written.
+                    tick_fills(storage, now);
+                    if filled < 21 && settled == Some(23 + u64::from(filled)) {
+                        let key = 11 + filled;
+                        let done = fill(owner, storage, &mut filling, (key, &content(key, key)));
+                        filled += u8::from(done == Some(Ok(())));
+                    }
+                }
+                // The allowance of 16 uncertified blocks ends at 39: one step certifies the ten written blocks.
+                if filled == 10 && !certified && idle && settled == Some(33) {
+                    duties.step_at = 0;
+                    certified = true;
+                }
+                // The pass, the continuation's step and the turns the case reads fit between two views.
+                let clear = duties.viewing.is_none() && duties.view_at >= now + 23 * ROUND_US;
+                if filled == 21 && !owed && idle && clear && settled == Some(44) {
+                    read.sealed = storage
+                        .with_suffix(|log| (log.head(), log.durable(), log.idle()))
+                        .ok();
+                    duties.owe_publication();
+                    owed = true;
+                }
+                let behind = at.map(|at| turn - at);
+                if published && at.is_none() && idle && duties.read.is_some() {
+                    let super::super::Set::Here(set) = &mut duties.possible else {
+                        panic!("the set stands on the owner thread");
+                    };
+                    // A second slot that an own write of unknown outcome may have named.
+                    let _ = set.submit(first.map(|named| named.slot));
+                    duties.step_at = 0;
+                    at = Some(turn);
+                } else if behind == Some(2) {
+                    match rise {
+                        Rise::ByHand => {
+                            let cut = shard_record(&shared).cut;
+                            storage
+                                .with_suffix(|log| log.covered(cut))
+                                .expect("the capture mutex is free");
+                        }
+                        Rise::ByStep => duties.step_at = 0,
+                    }
+                }
+                let exit = duties.turn(owner, now);
+                if let Some(at) = at {
+                    let reading = Reading::of((&shared, &writes), storage, session);
+                    let debt = duties.owed_ends;
+                    match turn - at {
+                        0 => {
+                            let cut = shard_record(&shared).cut;
+                            read.committed = Some((cut, reading, flag_and_capacity(storage)));
+                        }
+                        1 => read.adopted = Some((reading, owner.report().lane_lost, debt)),
+                        2 => {
+                            let capacity = flag_and_capacity(storage);
+                            read.risen = Some((reading, capacity, duties.stepping, debt));
+                        }
+                        _ => read.paid = Some((reading, debt)),
+                    }
+                }
+                let ended = read.paid.is_some() || turn > 6_000;
+                exit.or(ended.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+    });
+    read
+}
+
+/// Holds what a case of [`continued_at_the_capacity`] read to the property of a reserved end that stopped short:
+/// the end stays owed behind the turn that adopts the continuation, and it stands in the log behind the turn on
+/// which the capacity rises. `ends` and `written` are that turn's: the ends the store and the log then hold, and
+/// the writes of the shard record that went out behind the continuation's, each a commit.
+fn stays_owed_and_lands(read: &Continued, rise: Rise, (ends, written): (Ends, usize)) {
+    assert_eq!(
+        read.sealed,
+        Some((44, 44, true)),
+        "premise: twenty-one blocks are written and the head stands at the reserved end 44 with no open record"
+    );
+    let (cut, committed, capacity) = read.committed.expect("the turn that ran the step");
+    assert_eq!(
+        (
+            cut,
+            committed.store,
+            committed.log,
+            capacity.map(|(_, capacity)| capacity)
+        ),
+        (44, (44, 45), (44, 44), Some(44)),
+        "premise: behind the continuation's commit, ahead of its adoption, the store holds the cut 44 and the \
+         reserved end 45, and the log holds its certified end at the cut and its reserved end at the capacity 44"
+    );
+    let (adopted, lost, debt) = read.adopted.expect("the turn that adopts the step");
+    assert_eq!(
+        (lost, adopted.log, adopted.store),
+        (LostTries::default(), (44, 44), (44, 45)),
+        "premise: the step lost no try, and on the turn that adopts it the log's reserved end stands at the \
+         capacity, below the store's"
+    );
+    assert_eq!(
+        (debt, adopted.commits, adopted.writes),
+        (Some((44, 45)), committed.commits, committed.writes),
+        "the reserved end that stopped at the capacity stays owed behind the turn that adopts the step, and that \
+         turn sends no write of the shard record"
+    );
+    let (risen, capacity, stepping, _) = read.risen.expect("the turn on which the capacity rose");
+    assert_eq!(
+        (capacity.map(|(_, capacity)| capacity), stepping),
+        (Some(66), rise == Rise::ByStep),
+        "premise: the capacity stands at 66 behind that turn, the settled floor 44 plus the region's 22 blocks, \
+         and a step is under way where the case sent one"
+    );
+    assert_eq!(
+        (
+            risen.log,
+            risen.store,
+            risen.commits - committed.commits,
+            risen.writes - committed.writes
+        ),
+        (ends, ends, written, written),
+        "on the first turn that can take it the log's reserved end stands at the store's, and no write of the \
+         shard record repeats the continuation's reserved end"
+    );
+    let (paid, debt) = read.paid.expect("the turn behind that one");
+    assert_eq!(
+        (debt, paid.log, paid.store, paid.commits, paid.writes),
+        (None, ends, ends, risen.commits, risen.writes),
+        "the debt is paid on the turn behind the rise at the latest, the ends stand, and that turn sends no \
+         write of the shard record"
+    );
+}
+
+/// The owner thread's owed try takes a reserved end that stopped at the capacity. The case raises the capacity
+/// itself with no step under way, and the try of that turn raises the log's reserved end to the store's 45, with
+/// no write of the shard record behind the continuation's. In the product a step's sample alone raises the
+/// capacity, and that sample takes the end as well, as the case below this one reads; this row holds the debt
+/// apart from that sample. A step that marks its continuation's apply short only where the certified end stops
+/// below the cut reports this apply as whole: the duties owe nothing, and the check of the debt fails.
+#[test]
+fn a_continuation_s_reserved_end_that_stopped_at_the_capacity_stays_owed_and_lands_once_the_capacity_rises()
+ {
+    let read = continued_at_the_capacity(Rise::ByHand);
+    stays_owed_and_lands(&read, Rise::ByHand, ((44, 45), 0));
+}
+
+/// The sample of the next step takes a reserved end that stopped at the capacity. That sample raises the capacity
+/// over the floor the continuation's commit settled, to 66, and the log takes the reserved end 45 that the step's
+/// base read holds there, ahead of the question whether an extension is due. Under the raised capacity one is:
+/// the step records the head plus 21, 65, by one write, which commits, and the log takes it. The owed try of the
+/// turn behind finds both owed ends standing and ends the debt.
+#[test]
+fn a_continuation_s_reserved_end_that_stopped_at_the_capacity_lands_at_the_sample_of_the_step_that_raises_it()
+ {
+    let read = continued_at_the_capacity(Rise::ByStep);
+    stays_owed_and_lands(&read, Rise::ByStep, ((44, 65), 1));
+}
+
+/// Which try takes the log first on the turn that adopts the view behind a write that committed with a lost reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// The owner thread's owed try: the capture mutex is free across the turn.
+    Owner,
+    /// The sample of the step that the turn sends: the turn's first try at the suffix entry, the owed one, finds
+    /// the mutex held, and every try behind it finds the mutex free.
+    Lane,
+}
+
+/// What a case of [`stepped_behind_the_view_of_a_committed_write`] read.
+#[derive(Debug)]
+struct Viewed {
+    /// The reading behind the step whose write committed and answered unknown.
+    lost: Reading,
+    /// The log's durable prefix ahead of the turn that adopts the view.
+    durable: Option<u64>,
+    /// Across the turn that adopts the view: the rise of the pool's count of lost tries, and behind it whether the
+    /// turn left a step under way, the duties' debt and the volume's certain end.
+    turned: (usize, bool, Option<Ends>, u64),
+    /// The reading behind the turn that adopts the view, on which the step behind it ran.
+    viewed: Reading,
+    /// The reading behind the next turn, which adopts that step, and the duties' debt there.
+    adopted: (Reading, Option<Ends>),
+}
+
+/// The step behind the view of a write that committed with a lost reply. One FILL's record is durable at 24 and the
+/// log's certified end stands at 23, with the head outside the margin of the reserved end 31, so a step certifies
+/// the durable prefix alone. The store commits that write and the lane reads its outcome as unknown, so the step
+/// ends in a store error ahead of its apply and the log holds 23 under the store's 24. The duties view the record,
+/// and the case makes the step of the period due on the turn that adopts that view, whose read holds 24: that
+/// turn takes the view for the duties' read and sends a step over it. Under [`First::Lane`] the turn's owed try
+/// finds the capture mutex held and the step's sample finds it free. With `second` set the case holds the view's
+/// completion back until a second FILL's record is durable at 25, so the step behind the view has an end to
+/// write that its read does not hold.
+fn stepped_behind_the_view_of_a_committed_write(first: First, second: bool) -> Viewed {
+    let mut read = None;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let (store, armed, writes) = Planted::over(&stage.store);
+        let mut duties = step_duties_on(&stage, store, None, 1 << 40);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let mut filling = None;
+        let (mut turn, mut filled, mut rested) = (0_u32, 0_u8, false);
+        let (mut stepped, mut sent, mut released) = (None, false, false);
+        let (mut turned, mut viewed) = (None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                let session = owner.tenure().get();
+                let idle = duties.lane.outstanding() == 0 && settled_end(storage).is_some();
+                let due = filled == 1 && stepped.is_none() && idle && rested;
+                rested = filled == 1 && idle;
+                if due {
+                    armed.set(Some((session, Plant::Unanswered)));
+                    duties.step_at = 0;
+                }
+                if duties.open == Open::Opened && (stepped.is_none() || (second && !released)) {
+                    tick_fills(storage, now);
+                    let wanted = if stepped.is_some() { 2 } else { 1 };
+                    if filled < wanted {
+                        let key = 11 + filled;
+                        let done = fill(owner, storage, &mut filling, (key, &content(key, key)));
+                        filled += u8::from(done == Some(Ok(())));
+                    }
+                }
+                // The view's completion lands once the second record is durable, where the case asks for one.
+                let ready = !second || settled_end(storage) == Some(25);
+                if sent && !released && ready {
+                    duties.inline_lane().release_all();
+                    released = true;
+                    // The turn that adopts the view: the step's period has passed.
+                    duties.step_at = 0;
+                    let durable = storage.with_suffix(|log| log.durable()).ok();
+                    let lost = storage.capture_lost();
+                    if first == First::Lane {
+                        SUFFIX_BUSY.set(1);
+                    }
+                    let exit = duties.turn(owner, now);
+                    SUFFIX_BUSY.set(0);
+                    let lost = storage.capture_lost() - lost;
+                    let certain = owner.certified_to();
+                    turned = Some((durable, (lost, duties.stepping, duties.owed_ends, certain)));
+                    viewed = Some(Reading::of((&shared, &writes), storage, session));
+                    return exit;
+                }
+                let views = duties.views;
+                if stepped.is_some() && !sent {
+                    duties.inline_lane().hold();
+                }
+                let exit = duties.turn(owner, now);
+                if due && armed.get().is_none() {
+                    stepped = Some(Reading::of((&shared, &writes), storage, session));
+                } else if stepped.is_some() && !sent {
+                    sent = duties.views != views;
+                } else if let Some(viewed) = viewed.filter(|_| released) {
+                    let (durable, turned) = turned.expect("the turn that adopts the view");
+                    read = Some(Viewed {
+                        lost: stepped.expect("the step behind the FILL"),
+                        durable,
+                        turned,
+                        viewed,
+                        adopted: (
+                            Reading::of((&shared, &writes), storage, session),
+                            duties.owed_ends,
+                        ),
+                    });
+                }
+                exit.or((read.is_some() || turn > 4_000).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+    });
+    let read = read.expect("the turn that adopts the step behind the view");
+    assert_eq!(
+        (read.lost.store, read.lost.log, read.lost.room),
+        ((24, 31), (23, 31), 1),
+        "premise: the store committed the certified end 24 and the log holds 23, with room for a record"
+    );
+    let (lost, stepping, _, certain) = read.turned;
+    assert_eq!(
+        (lost, stepping, certain),
+        (usize::from(first == First::Lane), true, 24),
+        "premise: the turn that adopts the view loses its owed try where the case holds the mutex at it and no \
+         other try, sends a step over the view's read, and raises the volume's certain end to the 24 that read \
+         holds"
+    );
+    read
+}
+
+/// Behind a view whose read holds the end, no write of the shard record repeats it, whichever try takes the log
+/// first. The history is the one of the write that committed and answered unknown, with the step's period passed
+/// on the turn that adopts the view. In the first row the owner thread's owed try raises the log to 24 ahead of
+/// the step. In the second that try finds the capture mutex held, and the step's sample, with the mutex free,
+/// finds the log at 23 under a base read that holds 24: the log takes the end there and the step writes nothing.
+/// In both rows the log's certified end stands at the store's behind that turn, and the store's count of commits
+/// and the lane's count of write attempts stand as the lost reply left them. A step that asks whether a
+/// certification is due of the log's own end alone writes the record again in the second row, with the end its
+/// base read already holds.
+#[test]
+fn a_step_behind_a_view_whose_read_holds_the_certified_end_writes_nothing_whichever_try_takes_the_log_first()
+ {
+    for first in [First::Owner, First::Lane] {
+        let read = stepped_behind_the_view_of_a_committed_write(first, false);
+        let (_, _, debt, _) = read.turned;
+        assert_eq!(
+            (read.durable, debt.is_some()),
+            (Some(24), first == First::Lane),
+            "{first:?}: premise: the durable prefix stands at 24, and the certified end is still owed behind the \
+             turn only where its try lost"
+        );
+        assert_eq!(
+            (read.viewed.log, read.viewed.store),
+            ((24, 31), (24, 31)),
+            "{first:?}: behind the turn that adopts the view and sends the step, the log's certified end stands \
+             at the store's"
+        );
+        let (adopted, debt) = read.adopted;
+        assert_eq!(
+            [
+                (read.viewed.commits, read.viewed.writes),
+                (adopted.commits, adopted.writes)
+            ],
+            [(read.lost.commits, read.lost.writes); 2],
+            "{first:?}: no write of the shard record went out behind the one whose reply was lost: the store's \
+             count of commits and the lane's count of write attempts stand as that step left them"
+        );
+        assert_eq!(
+            (debt, adopted.log, adopted.store),
+            (None, (24, 31), (24, 31)),
+            "{first:?}: the debt is paid on the turn that adopts the step, and the ends stand"
+        );
+    }
+}
+
+/// A write that is due for an end its base read does not hold goes out as before. The history is the one above with
+/// a second record durable at 25 ahead of the turn that adopts the view, whose owed try finds the capture mutex
+/// held: the step's sample takes 24 from its base read and then finds the durable prefix 25 above it, so the step
+/// certifies 25 by one write, which commits, and the log takes it.
+#[test]
+fn a_step_behind_a_view_writes_once_for_a_certified_end_that_the_view_s_read_does_not_hold() {
+    let read = stepped_behind_the_view_of_a_committed_write(First::Lane, true);
+    assert_eq!(
+        read.durable,
+        Some(25),
+        "premise: a second record is durable ahead of the turn that adopts the view"
+    );
+    assert_eq!(
+        (
+            read.viewed.log,
+            read.viewed.store,
+            read.viewed.commits - read.lost.commits,
+            read.viewed.writes - read.lost.writes
+        ),
+        ((25, 31), (25, 31), 1, 1),
+        "the step behind the view certifies the durable prefix 25 by one write of the shard record, which \
+         commits, and the log's certified end stands at it"
+    );
+    let (adopted, debt) = read.adopted;
+    assert_eq!(
+        (debt, adopted.log, adopted.store, adopted.writes),
+        (None, (25, 31), (25, 31), read.viewed.writes),
+        "the turn that adopts that step pays the debt and sends no further write"
+    );
+}
+
+/// A step by need behind lost applies, where the owed tries lose as well. FILLs move the head into the margin of
+/// the reserved end while the case holds every step by need, and the case lets the step go once the log is idle
+/// with every block written, so no block becomes durable behind that step's sample. Its one write raises the
+/// certified and the reserved end, and the plant takes the capture mutex at the commit: the store holds the raised
+/// ends and the log the ends the step's sample read, with the head within the margin, so the log shows a need. On
+/// the turn that adopts that
+/// step, which sends no step by need, and on the turn behind it, the owed try, each turn's first at the suffix
+/// entry, finds the capture mutex held, and every try behind it finds the mutex free. The second of those turns
+/// sends a step by need, whose base read is the lost step's committed read. Its sample takes both ends from that
+/// read and finds nothing due, so the step writes nothing: the log's ends stand at the store's behind that turn,
+/// with the store's count of commits and the lane's count of write attempts as the lost step left them. A step
+/// that asks what is due of the log's own ends alone finds the certification and the extension due again and
+/// writes the record a second time with the ends its base read holds.
+#[test]
+fn a_step_by_need_behind_lost_applies_writes_no_end_again_where_the_owed_tries_lose_as_well() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let (store, armed, writes) = Planted::over(&stage.store);
+        let mut duties = step_duties_on(&stage, store, None, 1 << 40);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let mut churn = Churn::new();
+        let (mut turn, mut at) = (0_u32, None::<u32>);
+        let (mut behind, mut adopted, mut sent, mut next) = (None, None, None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                let session = owner.tenure().get();
+                let opened = duties.open == Open::Opened;
+                let filled = churn.published >= 3;
+                let arm = opened && at.is_none() && filled && settled_end(storage).is_some();
+                if opened && at.is_none() {
+                    duties.need_at = if arm { 0 } else { u64::MAX };
+                }
+                if arm {
+                    armed.set(Some((session, Plant::Busy)));
+                }
+                let since = at.map(|at| turn - at);
+                let (lost, due) = (storage.capture_lost(), duties.step_at);
+                if matches!(since, Some(1 | 2)) {
+                    SUFFIX_BUSY.set(1);
+                }
+                let exit = duties.turn(owner, now);
+                SUFFIX_BUSY.set(0);
+                let lost = storage.capture_lost() - lost;
+                let stepped = duties.stepping && duties.step_at != due;
+                if arm && armed.get().is_none() {
+                    at = Some(turn);
+                    behind = Some(Reading::of((&shared, &writes), storage, session));
+                }
+                match since {
+                    Some(1) => adopted = Some((lost, stepped, owner.report().lane_lost)),
+                    Some(2) => {
+                        let reading = Reading::of((&shared, &writes), storage, session);
+                        sent = Some((reading, lost, stepped));
+                    }
+                    Some(3) => {
+                        let reading = Reading::of((&shared, &writes), storage, session);
+                        next = Some((reading, duties.owed_ends));
+                    }
+                    _ => {}
+                }
+                if at.is_none() && opened {
+                    match filled {
+                        false => churn.step(owner, storage, now),
+                        true => tick_fills(storage, now),
+                    }
+                }
+                exit.or((next.is_some() || turn > 4_000).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let behind = behind.expect("premise: a step wrote");
+        let both = LostTries {
+            certification: 1,
+            extension: 1,
+            ..LostTries::default()
+        };
+        assert!(
+            behind.log.0 < behind.store.0 && behind.log.1 < behind.store.1,
+            "premise: behind the lost applies both of the log's ends stand below the store's: {behind:?}"
+        );
+        assert_eq!(
+            adopted,
+            Some((1, false, both)),
+            "premise: the step lost both applies of its one write, and the turn that adopts it loses its owed \
+             try and no other and sends no step"
+        );
+        let (sent, lost, stepped) = sent.expect("the turn behind the adopting one");
+        assert_eq!(
+            (lost, stepped),
+            (1, true),
+            "premise: the turn behind the adopting one loses its owed try and no other, and sends a step"
+        );
+        assert_eq!(
+            (sent.log, sent.store, sent.commits, sent.writes),
+            (behind.store, behind.store, behind.commits, behind.writes),
+            "behind the turn that sent the step by need the log's ends stand at the store's, and no write of the \
+             shard record went out behind the lost step's"
+        );
+        let (next, debt) = next.expect("the turn that adopts the step by need");
+        assert_eq!(
+            (debt, next.log, next.store, next.commits, next.writes),
+            (
+                None,
+                behind.store,
+                behind.store,
+                behind.commits,
+                behind.writes
+            ),
+            "the turn that adopts the step by need pays the debt, and the ends and the counts stand"
         );
     });
 }

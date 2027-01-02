@@ -133,10 +133,11 @@
 //!
 //! A step applies each end the store committed to the log under one bounded wait for the capture mutex on the lane
 //! thread, and a wait that ends with it held leaves the log's end below the store's. So does a continuation's apply
-//! that lands while a block below its cut is unwritten: the log raises its certified end no further than its durable
-//! prefix. The duties keep such ends owed (`owed_ends`): the certified and the reserved end that a committed read of
+//! that lands while a block below its cut is unwritten, or that records a reserved end above the log's capacity:
+//! the log raises its certified end no further than its durable prefix and its reserved end no further than its
+//! capacity. The duties keep such ends owed (`owed_ends`): the certified and the reserved end that a committed read of
 //! the shard record holds for the tenure's suffix, each a maximum over what is owed already. Three adoptions set
-//! them: a step that lost an apply, or whose continuation's apply landed with the log's certified end below the cut,
+//! them: a step that lost an apply, or whose continuation's apply landed with an end of the log below the store's,
 //! and returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
 //! step that lost an apply and returned a refusal, or that ended in a store error, which can follow a write that
 //! committed with no apply made, the next view's read that the duties take for their read. The turn that adopts
@@ -144,8 +145,10 @@
 //! committed read does. While an end is owed, each turn of the owner thread that goes on past its adoption, the
 //! adopting one included, tries the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed
 //! ones, with no lane job and no store write; a turn that returns an exit at or ahead of its adoption tries
-//! nothing. The ends stay owed until one try finds both standing in the log, or finds a log that opened and is not
-//! of the tenure's pair, or finds the mutex poisoned; a submit, a lost try and a step's store error clear nothing.
+//! nothing. A step that goes out meanwhile takes the ends that its base read holds into the log at its sample
+//! (`storage::checkpoint::suffix_step`), so it writes none of them to the store again. The ends stay owed until
+//! one try finds both standing in the log, or finds a log that opened and is not of the tenure's pair, or finds
+//! the mutex poisoned; a submit, a lost try and a step's store error clear nothing.
 //! A try that finds the mutex held raises the pool's count of lost tries by one, as the owner thread's other calls
 //! of the suffix entry do, and nothing in the lane's counts. A step whose sample lost its try made none of the
 //! sample's writes, so the step behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands.
@@ -1308,7 +1311,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// `step_done` returns whether the step's store error withdrew the store client. `short` is the step's mark that
-    /// its continuation's apply landed and left the log's certified end below the cut.
+    /// its continuation's apply landed and left an end of the log below the one the store holds.
     fn step_done<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1324,9 +1327,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let ended = write_withdrew(owner, &stepped, now);
         let adopted = stepped.as_ref().ok().map(|read| *read.value());
         // An apply that lost its try behind the commit left the log below the store, and so did a continuation's
-        // apply that landed above the log's durable prefix: the committed read holds the ends. A step that returned
-        // a refusal behind such an apply leaves them to the next view's read, and so does a step that ended in a
-        // store error, whose write can have committed with no apply made behind it.
+        // apply that landed above the log's durable prefix or its capacity: the committed read holds the ends. A
+        // step that returned a refusal behind such an apply leaves them to the next view's read, and so does a step
+        // that ended in a store error, whose write can have committed with no apply made behind it.
         let unlanded =
             short || lost.continuation > 0 || lost.certification > 0 || lost.extension > 0;
         match &stepped {
