@@ -41,7 +41,7 @@ use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
 use crate::storage::device::connect::ConnectError;
-use crate::storage::device::sim::{SimControl, SimDisk, sim_attached};
+use crate::storage::device::sim::{Captured, SimControl, SimDisk, sim_attached};
 use crate::storage::device::{CommandToken, CompletionSink, DeviceRange, Disk, DmaRange, IO_UNIT};
 use crate::storage::gate_fixture::{OwnerClock, Reserving, limits, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -49,7 +49,7 @@ use crate::storage::store::{
     Alarm, Client, Key, RecordClass, Regression, Store, StoreError, Tallied, WatermarkLog,
 };
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts};
-use crate::storage::{EngineBudget, ServingClock};
+use crate::storage::{EngineBudget, Operation, ServingClock};
 
 use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
@@ -179,11 +179,11 @@ pub(super) fn commands_since(
 /// The device double of the host issuing as `pair` on `cell`'s media and reservation table. A pair the table holds
 /// keeps its controller ID; another takes the next. While the volume is stalled or lost, the table delivers no
 /// reservation completion, so a sequence's first command times out. Under [`Cell::stray_read`](super::Cell) the double
-/// accepts and ends that one read ahead of every command of the process.
+/// accepts and ends that one read ahead of every command of the process, where the cell asks no write ahead of it.
 fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
     let world = &cell.world;
     let (mut disk, control) = sim_attached(config_for(7), Rc::clone(&world.a.media), facts(BUFFER));
-    if let Some(unit) = cell.stray_read {
+    if let Some((unit, false)) = cell.stray_read {
         read_unit(&mut disk, &control, unit);
     }
     let mut table = world.reservation.borrow_mut();
@@ -222,6 +222,20 @@ fn read_unit(disk: &mut SimDisk, control: &SimControl, unit: u32) {
     disk.pick_completions(&mut CompletionSink::new(&mut picked, 1));
     let ended = matches!(picked.as_slice(), [completion] if completion.token == token);
     assert!(ended, "the read ended");
+}
+
+/// The captured submits of one write of device unit `unit` and, behind it, of one read of the unit's first `read`
+/// bytes.
+pub(super) fn written_and_read(unit: u32, read: u32) -> [Captured; 2] {
+    const LEN: u32 = IO_UNIT as u32;
+    let start = u64::from(unit) * u64::from(LEN);
+    [(Operation::Write, LEN), (Operation::Read, read)].map(|(operation, len)| Captured::Submitted {
+        token: CommandToken::from_raw(u64::MAX),
+        operation,
+        device: DeviceRange::new(start, len).expect("whole blocks of the unit"),
+        host: 0,
+        ordinal: 0,
+    })
 }
 
 /// What an incarnation is started with: the fleet's round, the run its supervisor's core gave it, the exit

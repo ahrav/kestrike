@@ -56,7 +56,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::fixture::{Fixture, INITIAL_USERNS, SRCVERSION};
+use super::fixture::{Fixture, INITIAL_USERNS, SRCVERSION, not_run};
 use super::host::Host;
 use super::identity_tests::{BURST, burst};
 use super::joined_threads::joined;
@@ -513,7 +513,7 @@ fn each_round_of_the_walk_finds_its_walkers_exited() {
     // fixture's table names this process's own namespace, and a walk
     // started in any other has no answer.
     if fs::metadata(INITIAL_USERNS).unwrap().ino() != 0xEFFF_FFFD {
-        eprintln!("not run: this test started outside the initial user namespace");
+        not_run("this test started outside the initial user namespace");
         return;
     }
     let fixture = Fixture::new(4096);

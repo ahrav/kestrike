@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 118 |
+| Revision | 120 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1930,16 +1930,32 @@
     takes the name `watermark`, on the escalation's word alone.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
-    the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
+    the directory ends that. Leave the directory and its files unedited. This branch sends no signal and gives
+    no start. Find the holder:
+    `sudo lsof {state_dir}`
     lists the processes with the directory open, and `ps -o pid,lstart,unit,uunit,args -p <pid>` shows each one's
-    start, unit and command. A reconciler process of this host that no service owns, by the reading of the two
-    unit columns that the takeover paragraph of [Deployment](../../agents/reconciler.md#deployment) states: stop it
-    (`sudo kill -TERM <pid>`; it reads only, as this step's effect states), wait until `sudo lsof {state_dir}`
-    lists no process, then start the
-    unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
-    nothing and return to step 1. A reconciler process that the `unit` column gives to this unit and that is not the unit's main process, as the process of an earlier run that outlived the unit's stop: the unit's restart policy reads its main process alone, so stop it the same way, and where `sudo lsof {state_dir}` still lists it 300 s behind the signal, the unit's `TimeoutStopSec`, keep the unit stopped and escalate to `{escalation_owner}` with the listing. A holder you cannot name, one that a service other than the unit owns, since a
-    signal to its PID leaves that service's restart policy in force and the service starts it again, or one on
-    another host: keep the unit stopped and escalate to `{escalation_owner}` with the listing.
+    start, unit and command. The listing shows each process that has the directory open at its moment, also one
+    that has it as its working directory alone (`cwd`), and that alone shows no process as the holder of the
+    lock: a second run opens the directory ahead of its own try of the lock, so it can stand in the listing too,
+    the refused start read no holder, and
+    the holder can have ended ahead of the listing. For each row that shows the directory on a descriptor,
+    `sudo grep FLOCK /proc/<pid>/fdinfo/<fd>`, with `<fd>` the number that opens the row's `FD` column, prints
+    a `lock:` line for the lock held through that descriptor at that read, and the line names the locked file
+    as `<major>:<minor>:<inode>`. That number can have been closed and taken again since the listing, so hold
+    the line to the directory: `sudo stat -c '%D %i' {state_dir}` prints its device and its inode. The line is
+    of this directory where its `<inode>` is the second of the two, its `<minor>` has two digits and its
+    `<major><minor>`, written with no colon and no zero at the front, is the first, as `103:01:612563745`
+    beside `10301 612563745`. A line of
+    this directory with `FLOCK`, `ADVISORY` and `WRITE` shows that the process holds its exclusive lock, and
+    one with `READ` in the place of `WRITE` a shared lock, which refuses the service as well: record which.
+    No line, a line of another file or a read that fails shows no holder. A signal ends a run with the marks
+    of volume records that it keeps in memory alone. Neither an empty listing nor the end of a process behind
+    a signal shows that the former holder ended its last tick, so neither gives a start.
+    Where that read shows that the unit's own main process (`systemctl show -p MainPID kestrike-reconciler`) holds
+    the lock, the service runs: start nothing and return to step 1. Where it stands in the listing without such a
+    line, it is no such case. Every other case, an empty listing, a holder that the read shows, one that you
+    cannot name and one on another host among them: keep the unit as found, start nothing, signal nothing and
+    escalate to `{escalation_owner}` with the listing and each reply.
   - 4 with ``the entry `<name>` could not be compared with the input files: <error>``: the check that holds the
     input files to `{state_dir}` looked up a name the service writes there, and the lookup failed for another
     cause than a missing entry or a link's missing target, as a loop of links at `status.json` gives. The line
