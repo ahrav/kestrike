@@ -8,58 +8,77 @@
 //! model, so the supervisor runs one action at a time: it requires the
 //! child's next step to be the trace's next action of that binder, on the
 //! action's device, lets the step run or refuses it as the action's input
-//! says, and reads the result. A bind and a release take a device lock at
-//! one step of the child, so the supervisor holds the action's name to the
-//! call that the child runs. `crash` sends `SIGKILL` to a child stopped
-//! after a step, or before a step that the supervisor read ahead, and
-//! confirms the signal; a later action of that binder
-//! starts a fresh process. A bind whose binder's record on disk is of an
-//! earlier boot runs [`Binder::bind_earlier`], which reads that record at a
-//! step of its own inside the model's first checks; every other bind runs
-//! [`Binder::bind`]. The clear of an earlier record judges its devices behind
-//! its consultation with no step between them, so behind that step the
+//! says, and reads the result. Each action holds the operands that the
+//! model's action of its name takes and no other, and the first state holds
+//! the model's `init`. A bind and a release take a device lock at one step
+//! of the child, and a bind over an earlier record reads it at the step at
+//! which a release reads its own, so the supervisor holds a device lock's
+//! name and `readRecord` to the call that the child runs. `crash` sends
+//! `SIGKILL` to a child stopped after a step and confirms the signal; a
+//! later action of that binder starts a fresh process. A bind whose
+//! binder's record on disk is of an earlier boot runs
+//! [`Binder::bind_earlier`], which reads that record at a step of its own
+//! inside the model's first checks; every other bind runs [`Binder::bind`].
+//! The clear of an earlier record judges its devices behind its
+//! consultation with no step between them, so behind that step the
 //! supervisor lets the child go on to the end of its call or to its next
 //! step, the record's removal, and refuses every other report.
 //!
 //! A binder's process takes each action but `reboot`, `depart` and `crash`,
-//! which the supervisor does.
-//! `reboot` and `depart` are the supervisor's own acts on the fixture tree.
-//! A reboot kills every child, names the next boot and lays a new function
-//! at each address on its kernel driver, with the ENI's network as a boot
-//! brings it up. A departure lays a new function at its one address. The
-//! device that a new function carries is the one that stood at the address,
-//! or the other of the address's two where the action exchanges it: the
-//! controller of another volume, or the interface of another ENI.
+//! which the supervisor does. `reboot` and `depart` are the supervisor's own
+//! acts on the fixture tree. A reboot kills every child, names the next boot
+//! and lays a new function at each address on its kernel driver, with the
+//! ENI's network as a boot brings it up. A departure lays a new function at
+//! its one address, and only where the model's `depart` leaves it: no lock
+//! is held on the device, no call's request names it and no record of this
+//! boot has lost it. The device that a new function carries is the one that
+//! stood at the address, or the other of the address's two where the action
+//! exchanges it: the controller of another volume, or the interface of
+//! another ENI.
+//!
+//! A trace that takes a `reboot` or a `depart` is the trace of a host that
+//! changes, and three things stand for such a trace alone. Its releases run
+//! [`Binder::release_kept`], whose typed result tells a cleared record and a
+//! passed device. Its `crash` also takes a child that waits before a step
+//! that the supervisor read ahead. And where it lays a new ENI, the
+//! supervisor writes the ENI's neighbour entries. Every other trace runs the
+//! public [`Binder::release`], kills a child stopped after a step and no
+//! other, and reads the neighbour entries as the fixture made them.
 //!
 //! Compared after every action, `init` included: both owners' lock holders
 //! and each device lock's holder, read from the lock lines of each child's
 //! `/proc/<pid>/fdinfo`; each open group guard, by the descriptor the child
 //! reports, checked in `/proc/<pid>/fd`; each owner's record, as its file's
-//! presence, the devices its raw lines name and the devices
-//! [`Mappings::read`] gives, whether its boot is another than the tree's,
-//! and the device it names at each address; every device's driver and
-//! override in the fixture's sysfs; the device that stands at each address,
-//! by the controller's serial and the MAC of the interface on the ENI's
-//! function; the ENI's network
-//! state; until a call ends, whether its bind passed its first checks over
-//! the binder's record, the devices its bind wrote an override for and the
-//! devices its release wrote, from the child's journal of kernel writes,
-//! against the devices the release's record named, and the count, modulo
-//! four, of network commands its restore has run; and the outcome the action
-//! reported, empty for an action that reports none.
+//! presence and the devices it names in one look, through
+//! [`Mappings::read`] and in the raw line of each address, whether its boot
+//! is another than the tree's, and the device it names at each address;
+//! every device's driver and override in the fixture's sysfs; the device
+//! that stands at each address, by the serial of the controller on the
+//! function at the controller's address and the MAC of the interface on the
+//! ENI's function; the ENI's network state; until a call ends, whether its
+//! bind passed its first checks over the binder's record, the devices its
+//! bind wrote an override for and the devices its release wrote, from the
+//! child's journal of kernel writes, against the devices the release's
+//! record named, and the count, modulo four, of network commands its
+//! restore has run; and the outcome the action reported, empty for an
+//! action that reports none. A driver link, an override, a lock file and a
+//! journal that give no answer fail the run: none of them reads as "none".
 //! The model's step counter and request sets are its own bookkeeping; the
-//! order of the children's steps stands for them. Any other field of the
-//! model's state that the replay does not observe fails the run.
+//! order of the children's steps stands for them. Each other field that the
+//! supplied state holds is observed, or the run fails.
 //!
-//! A release's result and a refused clear's are read whole, against the
-//! typed result that the record and the tree give: the devices a release
-//! passed, the boot that a cleared record held, and the device and the
-//! driver that a refused clear names. The refusals of a lock, of a
-//! consultation, of a group guard and of the first checks, and a rollback's
-//! result, are read by their first words.
+//! In the trace of a host that changes a release's result and a refused
+//! clear's are read whole, against the typed result that the record and the
+//! tree give: the devices a release passed, the boot that a cleared record
+//! held, and the device and the driver that a refused clear names. Of a
+//! bind the replay sees that it ended well, and nothing of what it gives
+//! back. The refusals of a lock, of a consultation, of a group guard and of
+//! the first checks, and a rollback's result, are read by their first
+//! words.
 //!
-//! After every action the census also holds: each device on `vfio-pci` is
-//! named by exactly one owner's readable record.
+//! After every action the census also holds, counted as the model counts
+//! it: each device on `vfio-pci` is named by exactly one owner's readable
+//! record of its address and of the device that stands there.
 //!
 //! The committed traces replay under plain `cargo test`. Each records its
 //! recipe and the digest of `quint/binder.qnt` under `#meta.binder`, written
@@ -108,6 +127,7 @@ const REQUEST: &str = "KESTRIKE_BIND_REPLAY_REQUEST";
 const STANDING: &str = "KESTRIKE_BIND_REPLAY_STANDING";
 const SOCKET: &str = "KESTRIKE_BIND_REPLAY_SOCKET";
 const JOURNAL: &str = "KESTRIKE_BIND_REPLAY_JOURNAL";
+const RESULT: &str = "KESTRIKE_BIND_REPLAY_RESULT";
 
 /// The wait for one report of a child. A child reaches its next step in
 /// under one second in an unoptimized build on a development host.
@@ -248,6 +268,7 @@ fn the_supervised_binder_child_runs_its_call() {
     // bind.
     let mode = match call.as_str() {
         "bindEarlier" => "bind",
+        "releaseKept" => "release",
         call => call,
     };
     let numbers = |key: &str| -> Vec<usize> {
@@ -305,7 +326,8 @@ fn the_supervised_binder_child_runs_its_call() {
                 _ => binder.bind_earlier(&request).0.map(|_| None),
             }
         }
-        "release" => binder.release_kept(&others).0.map(Some),
+        "release" => binder.release(&others).map(|()| None),
+        "releaseKept" => binder.release_kept(&others).0.map(Some),
         _ => panic!("unknown mode {call}"),
     };
     // A call that returns after its last step stops once more, so the
@@ -320,7 +342,10 @@ fn the_supervised_binder_child_runs_its_call() {
         replay_control::before(phase, "");
         replay_control::after(phase, "", true);
     }
-    replay_control::returned(&format!("{result:?}"));
+    // A case can hand a child a text to print in the place of its call's
+    // result.
+    let result = format!("{result:?}");
+    replay_control::returned(&std::env::var(RESULT).unwrap_or(result));
 }
 
 /// One supervised child: its connection, whether it waits for `advance`,
@@ -377,9 +402,12 @@ struct Tally {
 }
 
 /// The supervisor of one trace: the fixture tree, each binder's live
-/// child, what the children's steps and journals have shown, the result
-/// each release is due by the record it read, and the count of its reboots
-/// and of the functions it laid.
+/// child, what the children's steps and journals have shown, the request of
+/// each live call (a bind's devices, and behind a release's read the
+/// devices it restores or clears), the result each release is due by the
+/// record it read, a text that a case hands the next child to print in the
+/// place of its call's result, whether the trace takes a reboot or a
+/// departure, and the count of its reboots and of the functions it laid.
 struct Replay {
     processes: [Option<Process>; 2],
     fixture: Fixture,
@@ -390,6 +418,8 @@ struct Replay {
     network_part: [usize; 2],
     over: [bool; 2],
     due: [Option<Released>; 2],
+    planted: Option<String>,
+    changes: bool,
     outcome: String,
     spawned: usize,
     boots: usize,
@@ -400,7 +430,10 @@ struct Replay {
 /// One action of a trace, as its state's `last` records it. A reboot and a
 /// departure name no binder. The model numbers its binders and its devices
 /// 0 and 1 and writes -1 where an action names none; any other number is no
-/// action of the model.
+/// action of the model. An action holds the operands that the model's
+/// action of its name takes ([`operands`]) and no other: where it takes no
+/// device the model writes -1, where it takes no set the empty set, and
+/// where it takes no accept word `true`.
 struct Action {
     act: String,
     binder: Option<usize>,
@@ -409,16 +442,46 @@ struct Action {
     accept: bool,
 }
 
+/// The operands that the model's action `act` takes beside its name, as
+/// `quint/binder.qnt` declares it: a binder, a device, a set of devices and
+/// an accept word, in that order. `init` is the first state's own action and
+/// takes none. `None` for a name that is no action of the model.
+fn operands(act: &str) -> Option<[bool; 4]> {
+    Some(match act {
+        "init" => [false, false, false, false],
+        "reboot" => [false, false, true, false],
+        "depart" => [false, true, false, false],
+        "bindOwner" => [true, false, true, false],
+        "bindPreflight" => [true, false, false, true],
+        "secondCapture" | "setOverride" | "unbind" | "vfioBind" | "groupGuard" => {
+            [true, true, false, true]
+        }
+        "bindDeviceLock"
+        | "releaseDeviceLock"
+        | "restoreUnbind"
+        | "restoreOverride"
+        | "restoreBind"
+        | "restoreOriginalOverride"
+        | "rollbackUnbind"
+        | "rollbackOverride"
+        | "rollbackBind"
+        | "rollbackOriginalOverride" => [true, true, false, false],
+        act if ACTIONS.contains(&act) => [true, false, false, false],
+        _ => return None,
+    })
+}
+
 impl Action {
     fn of(last: &Value) -> Result<Self, String> {
+        let act = last["act"].as_str().ok_or("last.act")?.to_owned();
         let member = |key: &str| match last[key].as_i64() {
             Some(-1) => Ok(None),
             Some(number @ 0..=1) => Ok(Some(number as usize)),
             _ => Err(format!("last.{key}")),
         };
         let requested = last["requested"].as_array().ok_or("last.requested")?;
-        Ok(Self {
-            act: last["act"].as_str().ok_or("last.act")?.to_owned(),
+        let action = Self {
+            act,
             binder: member("binder")?,
             device: member("device")?,
             requested: requested
@@ -427,7 +490,24 @@ impl Action {
                 .collect::<Option<_>>()
                 .ok_or("last.requested")?,
             accept: last["accept"].as_bool().ok_or("last.accept")?,
-        })
+        };
+        let [binder, device, set, word] = operands(&action.act).ok_or("last.act")?;
+        // A bind requests one device or both, as the model's `step` draws
+        // its set.
+        let unrequested = action.act == "bindOwner" && action.requested.is_empty();
+        if action.binder.is_some() != binder {
+            return Err("last.binder".into());
+        }
+        if action.device.is_some() != device {
+            return Err("last.device".into());
+        }
+        if unrequested || !(set || action.requested.is_empty()) {
+            return Err("last.requested".into());
+        }
+        if !(word || action.accept) {
+            return Err("last.accept".into());
+        }
+        Ok(action)
     }
 
     /// The action as its recipe writes it.
@@ -455,13 +535,19 @@ impl Action {
     }
 }
 
+/// Writes the ENI's assigned address and its route, which a new interface of
+/// [`Fixture::netdev`] lacks.
+fn addressed(fixture: &Fixture) {
+    let net = fixture.host.sys.join("class/net").join(ENI_NETDEV);
+    fs::write(net.join("addresses"), ADDRESSES).unwrap();
+    fs::write(net.join("routes"), ROUTES).unwrap();
+}
+
 /// Writes the ENI's assigned address, its route and its two resolved next
 /// hops. With the MTU and the link flags that [`Fixture::netdev`] gives a new
 /// interface they are the network state a boot brings up.
 fn network_up(fixture: &Fixture) {
-    let net = fixture.host.sys.join("class/net").join(ENI_NETDEV);
-    fs::write(net.join("addresses"), ADDRESSES).unwrap();
-    fs::write(net.join("routes"), ROUTES).unwrap();
+    addressed(fixture);
     let hops = HOPS.map(|(hop, mac)| neighbor_entry(hop, Some(mac), "REACHABLE"));
     fixture.file(&format!("neigh/{ENI_NETDEV}"), &hops.concat());
 }
@@ -473,11 +559,16 @@ impl Replay {
 
     /// [`new`](Self::new) with the fixture tree under `base`.
     fn under(base: &Path) -> Self {
-        let fixture = Fixture::under(base, 4096).unlisted();
+        Self::over(Fixture::under(base, 4096).unlisted())
+    }
+
+    /// The supervisor of a trace over `fixture`, whose neighbour entries it
+    /// reads as the fixture made them.
+    fn over(fixture: Fixture) -> Self {
         for owner in 0..2 {
             owner_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
         }
-        network_up(&fixture);
+        addressed(&fixture);
         Self {
             processes: [None, None],
             fixture,
@@ -488,6 +579,8 @@ impl Replay {
             network_part: [0, 0],
             over: [false, false],
             due: [None, None],
+            planted: None,
+            changes: false,
             outcome: String::new(),
             spawned: 0,
             boots: 0,
@@ -518,19 +611,29 @@ impl Replay {
         listener.set_nonblocking(true).map_err(io)?;
         let request: Vec<String> = self.requests[owner].iter().map(usize::to_string).collect();
         let standing = format!("{},{}", self.standing(0)?, self.standing(1)?);
-        let child = ExactChild::spawn(
-            CHILD,
-            &[
-                (ROOT, self.fixture.root.as_os_str()),
-                (OWNER, OsStr::new(&owner.to_string())),
-                (MODE, OsStr::new(mode)),
-                (REQUEST, OsStr::new(&request.join(","))),
-                (STANDING, OsStr::new(&standing)),
-                (SOCKET, socket.as_os_str()),
-                (JOURNAL, journal.as_os_str()),
-            ],
-        )
-        .map_err(io)?;
+        // A release of a trace of a host that changes runs
+        // `Binder::release_kept`, whose typed result tells a cleared record
+        // and a passed device. Every other release runs the public
+        // `Binder::release`.
+        let call = match (mode, self.changes) {
+            ("release", true) => "releaseKept",
+            _ => mode,
+        };
+        let planted = self.planted.take();
+        let (owned, joined) = (owner.to_string(), request.join(","));
+        let mut handed = vec![
+            (ROOT, self.fixture.root.as_os_str()),
+            (OWNER, OsStr::new(&owned)),
+            (MODE, OsStr::new(call)),
+            (REQUEST, OsStr::new(&joined)),
+            (STANDING, OsStr::new(&standing)),
+            (SOCKET, socket.as_os_str()),
+            (JOURNAL, journal.as_os_str()),
+        ];
+        if let Some(planted) = &planted {
+            handed.push((RESULT, OsStr::new(planted)));
+        }
+        let child = ExactChild::spawn(CHILD, &handed).map_err(io)?;
         let until = Instant::now() + DEADLINE;
         let stream = loop {
             match listener.accept() {
@@ -646,12 +749,13 @@ impl Replay {
         }
     }
 
-    /// Forgets what `owner`'s ended call showed: whether its bind passed its
-    /// first checks over the binder's record, the devices its bind moved,
-    /// the names and writes of its release, the result its release was due
-    /// and its count, modulo four, of network commands. The model keeps each
-    /// for the length of one call.
+    /// Forgets what `owner`'s ended call showed: its request, whether its
+    /// bind passed its first checks over the binder's record, the devices
+    /// its bind moved, the names and writes of its release, the result its
+    /// release was due and its count, modulo four, of network commands. The
+    /// model keeps each for the length of one call.
     fn ended(&mut self, owner: usize) {
+        self.requests[owner].clear();
         self.over[owner] = false;
         self.due[owner] = None;
         self.moved[owner].clear();
@@ -667,7 +771,8 @@ impl Replay {
         let Some(process) = self.processes[owner].as_ref() else {
             return Ok(());
         };
-        let log = fs::read_to_string(&process.journal).unwrap_or_default();
+        let log = fs::read_to_string(&process.journal);
+        let log = log.map_err(|error| format!("binder {owner}'s journal: {error}"))?;
         for write in log.lines().filter_map(|line| line.strip_prefix("write ")) {
             let (write, _record) = write.rsplit_once(' ').ok_or("a journaled write")?;
             let (path, value) = write.split_once('=').ok_or("a journaled write")?;
@@ -699,14 +804,24 @@ impl Replay {
         Ok(())
     }
 
+    /// Whether `link` leads to the function at the address `bdf`, by the
+    /// function's identity and not by the last name of the link's text. A
+    /// link that leads nowhere gives no answer and fails.
+    fn leads(&self, link: &Path, bdf: &str) -> Result<bool, String> {
+        let identity = |path: &Path| match fs::metadata(path) {
+            Ok(meta) => Ok((meta.dev(), meta.ino())),
+            Err(error) => Err(format!("{path:?}: {error}")),
+        };
+        Ok(identity(link)? == identity(&self.fixture.host.pci(bdf))?)
+    }
+
     /// The class name of the controller at the controller's address.
     fn controller(&self) -> Result<String, String> {
         let io = |error: io::Error| error.to_string();
         let mut names = Vec::new();
         for entry in fs::read_dir(self.fixture.host.sys.join("class/nvme")).map_err(io)? {
             let entry = entry.map_err(io)?;
-            let function = fs::read_link(entry.path().join("device"));
-            if function.is_ok_and(|function| function.ends_with(BDF)) {
+            if self.leads(&entry.path().join("device"), BDF)? {
                 names.push(entry.file_name().to_string_lossy().into_owned());
             }
         }
@@ -793,9 +908,29 @@ impl Replay {
     }
 
     /// The function at the address of `device` leaves inside the boot, and
-    /// the other device of the address stands there.
+    /// the other device of the address stands there. The model's departure
+    /// leaves an address only while no lock is held on its device, no
+    /// call's request names it and no record of this boot has lost it
+    /// already.
     fn depart(&mut self, device: usize) -> Result<(), String> {
+        let lock = format!("{}.lock", DEVICES[device]);
+        if self.lock_holder(&self.fixture.device_locks().join(lock))? != -1 {
+            return Err(format!("device {device}'s lock is held"));
+        }
         let stood = self.standing(device)?;
+        for owner in 0..2 {
+            if self.processes[owner].is_some() && self.requests[owner].contains(&device) {
+                return Err(format!("binder {owner}'s call names device {device}"));
+            }
+            let lost = self.names(owner)?.contains(&device)
+                && self.recorded(owner)?[device] != stood
+                && !self.earlier(owner)?;
+            if lost {
+                return Err(format!(
+                    "owner {owner}'s record of this boot has lost device {device}"
+                ));
+            }
+        }
         self.lay(device, 1 - stood)
     }
 
@@ -856,12 +991,15 @@ impl Replay {
             }
             "crash" => {
                 let process = self.processes[a].as_ref().ok_or("a call to kill")?;
-                if !process.stopped && process.ahead.is_none() {
+                // A stop that was read ahead counts in the trace of a host
+                // that changes alone: no other trace reads ahead.
+                let ahead = self.changes && process.ahead.is_some();
+                if !process.stopped && !ahead {
                     return Err(format!("binder {a} is not stopped after a step"));
                 }
                 self.kill(a)?;
                 self.tally.deaths += 1;
-                let published = self.state_dir(a).join("mappings").exists() && !self.earlier(a)?;
+                let published = self.record(a)?.is_some() && !self.earlier(a)?;
                 self.outcome = if published {
                     "crash-after-publish"
                 } else {
@@ -885,7 +1023,17 @@ impl Replay {
                             Released::Skipped { .. } => "left-passed",
                             Released::Cleared { .. } => "earlier-cleared",
                         };
-                        whole(act, &result, &Ok(Some(due)))?;
+                        // The public `release` returns no typed word, and a
+                        // release with no reboot and no departure behind it
+                        // restores.
+                        let typed = match (self.changes, outcome) {
+                            (true, _) => Some(due),
+                            (false, "fresh-release-restores") => None,
+                            (false, _) => {
+                                return Err(format!("binder {a}'s release is due {due:?}"));
+                            }
+                        };
+                        whole(act, &result, &Ok(typed))?;
                         outcome
                     }
                     ("releaseReturn", None) => {
@@ -899,10 +1047,8 @@ impl Replay {
                 .into();
             }
             _ if ACTIONS.contains(&act) => {
-                let over = self.processes[a]
-                    .as_ref()
-                    .is_some_and(|process| process.mode == "bindEarlier");
-                if act == "bindPreflight" && over {
+                let mode = self.processes[a].as_ref().map(|process| process.mode);
+                if act == "bindPreflight" && mode == Some("bindEarlier") {
                     // The model's first checks hold the read of the earlier
                     // record, which the binder makes at a step of its own
                     // and may end its call behind.
@@ -918,19 +1064,23 @@ impl Replay {
                         return Ok(());
                     }
                 }
+                // A bind and a release take a device lock at one step, and
+                // a bind over an earlier record reads it at the step at
+                // which a release reads its own. The call that the child
+                // runs tells the actions apart: the read inside a bind is a
+                // part of its first checks and no `readRecord`.
+                let release = match act {
+                    "bindDeviceLock" => Some(false),
+                    "releaseDeviceLock" | "readRecord" => Some(true),
+                    _ => None,
+                };
+                if let (Some(release), Some(mode)) = (release, mode)
+                    && release != (mode == "release")
+                {
+                    return Err(format!("binder {a}'s call is {mode}"));
+                }
                 let phase = match act {
-                    "bindDeviceLock" | "releaseDeviceLock" => {
-                        // A bind and a release take a device lock at one
-                        // step, so the call that the child runs tells the
-                        // two actions apart.
-                        let mode = self.processes[a]
-                            .as_ref()
-                            .map_or("", |process| process.mode);
-                        if (mode == "release") != (act == "releaseDeviceLock") {
-                            return Err(format!("binder {a}'s call is {mode}"));
-                        }
-                        "deviceLock"
-                    }
+                    "bindDeviceLock" | "releaseDeviceLock" => "deviceLock",
                     _ => act,
                 };
                 let (ok, result) = self.operate(a, phase, device, accept)?;
@@ -941,13 +1091,27 @@ impl Replay {
                 match (act, ok) {
                     ("publish", true) => self.outcome = "published".into(),
                     ("bindPreflight", true) => {
-                        self.over[a] = self.state_dir(a).join("mappings").exists();
+                        self.over[a] = self.record(a)?.is_some();
                     }
                     ("readRecord", true) => {
-                        // The clear of an earlier record restores no device.
-                        self.released_names[a] = match self.earlier(a)? {
+                        // What the read took: the devices that one look at
+                        // the record gives, in its raw lines and through
+                        // its parser. The clear of an earlier record
+                        // restores none of them and asks about each; a
+                        // release of a record of this boot passes each one
+                        // whose function left its address.
+                        let (earlier, names) = (self.earlier(a)?, self.names(a)?);
+                        let recorded = self.recorded(a)?;
+                        let mut stood = Vec::new();
+                        for device in &names {
+                            if earlier || recorded[*device] == self.standing(*device)? {
+                                stood.push(*device);
+                            }
+                        }
+                        self.requests[a] = stood;
+                        self.released_names[a] = match earlier {
                             true => BTreeSet::new(),
-                            false => self.raw_names(a)?,
+                            false => names,
                         };
                         self.due[a] = Some(self.release_due(a)?);
                     }
@@ -999,11 +1163,13 @@ impl Replay {
     }
 
     /// `owner`'s record as [`Mappings::read`] gives it, or `None` without a
-    /// file.
+    /// file. A file whose presence cannot be read fails.
     fn record(&self, owner: usize) -> Result<Option<Mappings>, String> {
         let path = mappings_path(&self.state_dir(owner));
-        if !path.exists() {
-            return Ok(None);
+        match path.try_exists() {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(error) => return Err(format!("owner {owner}'s record: {error}")),
         }
         let read = Mappings::read(&path).map(Some);
         read.map_err(|error| format!("owner {owner}'s record: {error:?}"))
@@ -1051,20 +1217,37 @@ impl Replay {
     fn clear_refusal(&self, owner: usize) -> Result<BindError, String> {
         for device in self.names(owner)? {
             let (bdf, kernel) = (DEVICES[device], KERNEL_DRIVERS[device]);
-            let driver = self.fixture.host.driver_link(bdf);
-            if driver != Some(Some(kernel.to_owned())) {
+            let driver = self.driver(bdf)?;
+            if driver.as_deref() != Some(kernel) {
                 return Ok(BindError::EarlierBoot(EarlierBoot::Device {
                     bdf: bdf.to_owned(),
                     kernel,
                     recorded: kernel.to_owned(),
                     pci: Some(PCI[device]),
-                    driver,
+                    driver: Some(driver),
                 }));
             }
         }
         Err(format!(
             "each device of owner {owner}'s record is on its kernel driver"
         ))
+    }
+
+    /// The driver that the `driver` link of `bdf` names, or `None` for a
+    /// device with no driver, whose link is absent. A link that gives no
+    /// answer fails: one that cannot be read, an entry that is no link and
+    /// a name outside UTF-8 are no "none".
+    fn driver(&self, bdf: &str) -> Result<Option<String>, String> {
+        let link = self.fixture.host.driver_link(bdf);
+        link.ok_or(format!("the driver link of {bdf} gives no answer"))
+    }
+
+    /// The override of `bdf`, or `None` for the `(null)` that the kernel
+    /// writes for none. An override that gives no answer fails: a file that
+    /// cannot be read and a text with white space at an end are no "none".
+    fn driver_override(&self, bdf: &str) -> Result<Option<String>, String> {
+        let shown = self.fixture.host.driver_override(bdf);
+        shown.ok_or(format!("the override of {bdf} gives no answer"))
     }
 
     /// Whether `owner`'s record is of an earlier boot: it names another boot
@@ -1099,52 +1282,54 @@ impl Replay {
         Ok(recorded)
     }
 
-    /// The devices the lines of `owner`'s record file name, read without
-    /// the record's parser; empty without a file.
-    fn raw_names(&self, owner: usize) -> Result<BTreeSet<usize>, String> {
-        let raw = match fs::read_to_string(mappings_path(&self.state_dir(owner))) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-            Err(error) => return Err(format!("owner {owner}'s record: {error}")),
-        };
-        let names = |line: String| raw.lines().any(|found| found == line);
-        Ok([format!("nvme.bdf={BDF}"), format!("eni.bdf={ENI_BDF}")]
-            .into_iter()
-            .enumerate()
-            .filter_map(|(device, line)| names(line).then_some(device))
-            .collect())
-    }
-
-    /// The devices `owner`'s record names as [`Mappings::read`] gives it;
-    /// empty without a file.
+    /// The devices that `owner`'s record names, in one look at its file:
+    /// the address that the record's parser gives its controller and its
+    /// ENI, each in the one raw line of its own key and each the address of
+    /// its own device. An address under the other device's key, an address
+    /// outside the two and an address line that the parser did not take are
+    /// no record of the model. Empty without a file.
     fn names(&self, owner: usize) -> Result<BTreeSet<usize>, String> {
-        let Some(mappings) = self.record(owner)? else {
+        let Some(record) = self.record(owner)? else {
             return Ok(BTreeSet::new());
         };
-        let bdfs = mappings
-            .nvme
-            .iter()
-            .map(|nvme| &nvme.bdf)
-            .chain(mappings.eni.iter().map(|eni| &eni.eni.bdf));
-        bdfs.map(|bdf| {
-            DEVICES
-                .iter()
-                .position(|device| device == bdf)
-                .ok_or(format!("owner {owner}'s record names {bdf}"))
-        })
-        .collect()
+        let raw = fs::read_to_string(mappings_path(&self.state_dir(owner)));
+        let raw = raw.map_err(|error| format!("owner {owner}'s record: {error}"))?;
+        let parsed = [
+            record.nvme.as_ref().map(|nvme| nvme.bdf.as_str()),
+            record.eni.as_ref().map(|eni| eni.eni.bdf.as_str()),
+        ];
+        let mut names = BTreeSet::new();
+        for (device, key) in ["nvme.bdf=", "eni.bdf="].into_iter().enumerate() {
+            let lines = raw.lines().filter_map(|line| line.strip_prefix(key));
+            let lines: Vec<&str> = lines.collect();
+            let taken: Vec<&str> = parsed[device].into_iter().collect();
+            if lines != taken || taken.iter().any(|bdf| *bdf != DEVICES[device]) {
+                return Err(format!("owner {owner}'s record holds {key}{lines:?}"));
+            }
+            if !taken.is_empty() {
+                names.insert(device);
+            }
+        }
+        Ok(names)
     }
 
     /// Each device on `vfio-pci` is named by exactly one owner's readable
-    /// record.
+    /// record, counted as the model counts it: the record names the
+    /// device's address and the device that stands there.
     fn census(&self) -> Result<(), String> {
-        let owners = [self.names(0)?, self.names(1)?];
         for (device, bdf) in DEVICES.iter().enumerate() {
-            let records = owners
-                .iter()
-                .filter(|names| names.contains(&device))
-                .count();
-            if self.fixture.host.driver(bdf).as_deref() == Some(VFIO) && records != 1 {
+            if self.driver(bdf)?.as_deref() != Some(VFIO) {
+                continue;
+            }
+            let stands = self.standing(device)?;
+            let mut records = 0;
+            for owner in 0..2 {
+                let named = self.names(owner)?.contains(&device);
+                if named && self.recorded(owner)?[device] == stands {
+                    records += 1;
+                }
+            }
+            if records != 1 {
                 return Err(format!(
                     "census: {bdf} is on vfio-pci under {records} records"
                 ));
@@ -1159,8 +1344,10 @@ impl Replay {
     /// children holds it, or the file's device number differs from the one
     /// the kernel's lock lines print.
     fn lock_holder(&self, path: &Path) -> Result<i64, String> {
-        let Ok(meta) = fs::metadata(path) else {
-            return Ok(-1);
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(-1),
+            Err(error) => return Err(format!("{path:?}: {error}")),
         };
         let (major, minor) = (libc::major(meta.dev()), libc::minor(meta.dev()));
         let key = format!("{major:02x}:{minor:02x}:{}", meta.ino());
@@ -1247,9 +1434,9 @@ impl Replay {
         let mut present = Vec::new();
         let mut raw_records = Vec::new();
         for owner in 0..2 {
-            let raw = self.raw_names(owner)?;
-            present.push(mappings_path(&self.state_dir(owner)).exists());
-            raw_records.push(i64::from(raw.contains(&0)) + 2 * i64::from(raw.contains(&1)));
+            let names = self.names(owner)?;
+            present.push(self.record(owner)?.is_some());
+            raw_records.push(i64::from(names.contains(&0)) + 2 * i64::from(names.contains(&1)));
         }
         let mut owners = Vec::new();
         for owner in 0..2 {
@@ -1265,20 +1452,18 @@ impl Replay {
             locks.push(self.lock_holder(&lock)?);
             guards.push(self.guard_holder(bdf)?);
             let kernel = KERNEL_DRIVERS[device];
-            driver.push(match self.fixture.host.driver(bdf).as_deref() {
+            driver.push(match self.driver(bdf)?.as_deref() {
                 Some(name) if name == kernel => 0,
                 None => 1,
                 Some(VFIO) => 2,
                 other => return Err(format!("{bdf} is on {other:?}")),
             });
-            overrides.push(
-                match self.fixture.host.driver_override(bdf).flatten().as_deref() {
-                    None => 0,
-                    Some(VFIO) => 2,
-                    Some(name) if name == kernel => 3,
-                    other => return Err(format!("{bdf} has the override {other:?}")),
-                },
-            );
+            overrides.push(match self.driver_override(bdf)?.as_deref() {
+                None => 0,
+                Some(VFIO) => 2,
+                Some(name) if name == kernel => 3,
+                other => return Err(format!("{bdf} has the override {other:?}")),
+            });
         }
         Ok(json!({
             "owner": owners,
@@ -1319,19 +1504,20 @@ fn whole(act: &str, result: &str, due: &Result<Option<Released>, BindError>) -> 
 fn plain(value: &mut Value) {
     match value {
         Value::Object(map) if map.contains_key("#bigint") => {
-            *value = map["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap()
-                .into();
+            // A number that no `i64` holds stays as the trace writes it, and
+            // the read of its field refuses it.
+            let number = map["#bigint"].as_str();
+            if let Some(number) = number.and_then(|number| number.parse::<i64>().ok()) {
+                *value = number.into();
+            }
         }
         Value::Object(map) if map.contains_key("#set") || map.contains_key("#tup") => {
             let ordered = map.contains_key("#tup");
             let mut members = map.values_mut().next().unwrap().take();
             plain(&mut members);
-            if !ordered {
-                let members = members.as_array_mut().unwrap();
+            // A set that holds no list stays as the trace writes it, and
+            // the read of its field refuses it.
+            if let (false, Some(members)) = (ordered, members.as_array_mut()) {
                 members.sort_by_key(|member| member.to_string());
             }
             *value = members;
@@ -1348,6 +1534,12 @@ impl Replay {
     /// the initial state, and in each state the recipe's action. The error
     /// names the first action whose step or state differs.
     fn run(&mut self, trace: &str) -> Result<usize, String> {
+        self.resume(trace, 0)
+    }
+
+    /// [`run`](Self::run) from action `from` of `trace` on, behind a replay
+    /// of the actions ahead of it.
+    fn resume(&mut self, trace: &str, from: usize) -> Result<usize, String> {
         let mut trace: Value = serde_json::from_str(trace).map_err(|error| error.to_string())?;
         plain(&mut trace);
         let meta = &trace["#meta"]["binder"];
@@ -1363,15 +1555,26 @@ impl Replay {
         if states.len() != recipe.len() + 1 {
             return Err("fixture recipe length".into());
         }
-        for (at, state) in states.iter().enumerate() {
+        // A trace that takes a reboot or a departure is the trace of a host
+        // that changes.
+        let act = |state: &Value| {
+            state["binderCase::binder::last"]["act"] == "reboot"
+                || state["binderCase::binder::last"]["act"] == "depart"
+        };
+        self.changes = states.iter().any(act);
+        for (at, state) in states.iter().enumerate().skip(from) {
+            let action = Action::of(&state["binderCase::binder::last"])
+                .map_err(|field| format!("action {at}: {field}"))?;
+            // The first state's action is the model's `init`, which no
+            // recipe holds, and each other state's is its recipe's entry.
+            let declared = match at {
+                0 => action.act == "init",
+                at => action.act != "init" && recipe[at - 1] == action.recipe().as_str(),
+            };
+            if state["mbt::actionTaken"] != action.act.as_str() || !declared {
+                return Err(format!("action {at}: recipe"));
+            }
             if at > 0 {
-                let action = Action::of(&state["binderCase::binder::last"])
-                    .map_err(|field| format!("action {at}: {field}"))?;
-                if state["mbt::actionTaken"] != action.act.as_str()
-                    || recipe[at - 1] != action.recipe().as_str()
-                {
-                    return Err(format!("action {at}: recipe"));
-                }
                 self.execute(&action)
                     .map_err(|error| format!("action {at} {}: {error}", action.act))?;
             }
@@ -1420,7 +1623,10 @@ fn replayed(name: &str, trace: &str, count: usize) -> Result<Tally, String> {
 /// Replays each fixture of `traces`, each on a fixture tree of its own,
 /// requires the campaign's coverage, the coverage of the trace of a boot's
 /// change and that each action and each outcome of the tables stands in one
-/// of the traces, and prints the count the `quint` lane's judge reads.
+/// of the traces, and prints the count the `quint` lane's judge reads. The
+/// clause of the record `binder-trace-correspondence` on one campaign that
+/// runs every action: NOT KEPT on the input that
+/// `bind::replay_tests::committed_traces_replay` plays.
 fn replay_all(traces: [(&str, &str, usize); 3]) {
     let names = |names: &[&str]| -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
@@ -1454,7 +1660,9 @@ fn replay_all(traces: [(&str, &str, usize); 3]) {
 /// The tables name the model's actions, in its order, and its outcomes but
 /// a refused guard: each `action` the model declares but `init`, the shared
 /// `commit` and the scheduler's `step`, and each text the model writes but
-/// `init` and an action's name.
+/// `init` and an action's name. The operands that [`operands`] gives an
+/// action are the parameters of its declaration: a binder `a`, a device `d`,
+/// a set of devices and an accept word.
 #[test]
 fn the_tables_name_every_action_and_outcome_of_the_model() {
     let model = std::str::from_utf8(MODEL).unwrap();
@@ -1465,6 +1673,24 @@ fn the_tables_name_every_action_and_outcome_of_the_model() {
         .filter(|name| !["init", "commit", "step"].contains(name))
         .collect();
     assert_eq!(declared, ACTIONS);
+    let taken: Vec<Option<[bool; 4]>> = model
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("action "))
+        .filter(|rest| {
+            let named = |name: &&str| {
+                rest.strip_prefix(*name)
+                    .is_some_and(|rest| rest.starts_with('('))
+            };
+            declared.iter().any(named)
+        })
+        .map(|rest| {
+            let parameters = rest.split(['(', ')']).nth(1).unwrap();
+            let takes = |parameter: &str| parameters.split(", ").any(|found| found == parameter);
+            let set = takes("requested: Set[int]") || takes("exchanged: Set[int]");
+            Some([takes("a: int"), takes("d: int"), set, takes("accept: bool")])
+        })
+        .collect();
+    assert_eq!(taken, ACTIONS.map(operands));
     let written: BTreeSet<&str> = model
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
@@ -1787,7 +2013,10 @@ fn a_kill_at_a_stop_read_ahead_frees_the_locks_and_leaves_the_earlier_record() {
 
 /// A call's result is read whole. Each of these carries the name of the due
 /// result over another device, another boot or another driver and is
-/// refused, and the due result passes.
+/// refused, and the due result passes. This case calls the comparing
+/// function by itself and no arm of the supervisor:
+/// `a_wrong_result_that_a_child_prints_fails_at_the_supervisor_s_arm` hands
+/// such results to the arms.
 #[test]
 fn a_result_of_the_due_name_over_another_device_boot_or_driver_is_refused() {
     let passed = Left {
@@ -1900,5 +2129,531 @@ fn two_readable_records_of_a_device_on_vfio_fail_the_census() {
     assert_eq!(
         replay.observed().unwrap_err(),
         format!("census: {BDF} is on vfio-pci under 2 records")
+    );
+}
+
+/// `trace` cut behind its first `count` actions.
+fn cut(trace: &str, count: usize) -> String {
+    edited_of(trace, |trace| {
+        trace["states"].as_array_mut().unwrap().truncate(count + 1);
+        let recipe = &mut trace["#meta"]["binder"]["recipe"];
+        recipe.as_array_mut().unwrap().truncate(count);
+    })
+}
+
+/// Action `at` of `trace`, as the replay reads it.
+fn action(trace: &str, at: usize) -> Action {
+    let mut trace: Value = serde_json::from_str(trace).unwrap();
+    plain(&mut trace);
+    Action::of(&trace["states"][at][LAST]).unwrap()
+}
+
+/// A driver link and an override that give no answer fail the run at their
+/// action, and neither reads as no driver or as no override. Behind action
+/// 51 of the trace of a boot's change the controller is driverless. A
+/// regular file in the place of its `driver` link is no link: it fails the
+/// refused clear of action 52. A link to a name outside UTF-8 fails the
+/// result that the clear is due, ahead of any observation. The regular file
+/// laid behind the refused clear fails the observation alone. Action 53
+/// lays the other ENI, and a blank is no override that the kernel writes.
+#[test]
+fn a_driver_or_an_override_that_gives_no_answer_fails_at_its_action() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let driverless = |replay: &Replay| {
+        let driver = replay.fixture.host.pci(BDF).join("driver");
+        let found = fs::symlink_metadata(&driver).map_err(|error| error.kind());
+        assert_eq!(found.err(), Some(io::ErrorKind::NotFound));
+        driver
+    };
+    let unread: Result<(), String> = Err(format!("the driver link of {BDF} gives no answer"));
+    let at = |error: &Result<(), String>| {
+        let indexed = |error| format!("action 52 releaseConsult: {error}");
+        error.clone().map_err(indexed)
+    };
+
+    let mut replay = Replay::new();
+    assert_eq!(replay.run(&cut(BOOT_CHANGE, 51)), Ok(51));
+    fs::write(driverless(&replay), "").unwrap();
+    let both = replay.resume(&cut(BOOT_CHANGE, 52), 52).map(drop);
+    drop(replay);
+
+    let mut replay = Replay::new();
+    assert_eq!(replay.run(&cut(BOOT_CHANGE, 51)), Ok(51));
+    let named = Path::new(OsStr::from_bytes(b"../../../bus/pci/drivers/\xff"));
+    symlink(named, driverless(&replay)).unwrap();
+    let due = replay.execute(&action(BOOT_CHANGE, 52));
+    drop(replay);
+
+    let mut replay = Replay::new();
+    assert_eq!(replay.run(&cut(BOOT_CHANGE, 52)), Ok(52));
+    fs::write(driverless(&replay), "").unwrap();
+    let observed = replay.observed().map(drop);
+    fs::remove_file(replay.fixture.host.pci(BDF).join("driver")).unwrap();
+    let left = action(BOOT_CHANGE, 53);
+    assert_eq!(left.act, "depart");
+    replay.execute(&left).unwrap();
+    let shown = replay.fixture.host.pci(ENI_BDF).join("driver_override");
+    assert_eq!(fs::read_to_string(&shown).unwrap(), "(null)\n");
+    fs::write(&shown, " \n").unwrap();
+    let blank = replay.observed().map(drop);
+
+    assert_eq!(
+        [both, due, observed, blank],
+        [
+            at(&unread),
+            unread.clone(),
+            unread,
+            Err(format!("the override of {ENI_BDF} gives no answer"))
+        ]
+    );
+}
+
+/// A bind over an earlier record reads that record at the step at which a
+/// release reads its own, and that read is no `readRecord` of a trace. Here
+/// action 49 of the trace of a boot's change is a bind of binder 0 over its
+/// earlier record where the trace has a release, with the release's states
+/// behind it, and action 50 is the release's read. The trace ends there, or
+/// a kill of binder 0 follows: no later action shows which call ran.
+#[test]
+fn the_read_of_an_earlier_record_inside_a_bind_is_no_readrecord_of_a_trace() {
+    let relabeled = |killed: bool| {
+        edited_of(BOOT_CHANGE, |trace| {
+            let recipe = trace["#meta"]["binder"]["recipe"].as_array_mut().unwrap();
+            assert_eq!(
+                (&recipe[48], &recipe[49]),
+                (&json!("releaseOwner(0)"), &json!("readRecord(0)"))
+            );
+            recipe[48] = json!("bindOwner(0, Set(0))");
+            recipe.truncate(50);
+            if killed {
+                recipe.push(json!("crash(0)"));
+            }
+            let states = trace["states"].as_array_mut().unwrap();
+            states.truncate(51);
+            states[49]["mbt::actionTaken"] = json!("bindOwner");
+            states[49][LAST]["act"] = json!("bindOwner");
+            states[49][LAST]["requested"] = json!({"#set": [{"#bigint": "0"}]});
+            if killed {
+                // The model's `crash` of a call that holds its owner lock
+                // alone, beside the binder's earlier record.
+                let mut ended = states[50].clone();
+                ended["mbt::actionTaken"] = json!("crash");
+                ended[LAST]["act"] = json!("crash");
+                ended[STATE]["pc"][0] = json!({"#bigint": "0"});
+                ended[STATE]["owner"][0] = json!(false);
+                ended[STATE]["requests"][0] = json!({"#set": []});
+                ended[STATE]["outcome"] = json!("crash-before-publish");
+                states.push(ended);
+            }
+        })
+    };
+    let ran = [false, true].map(|killed| Replay::new().run(&relabeled(killed)));
+    let refused = Err("action 50 readRecord: binder 0's call is bindEarlier".to_owned());
+    assert_eq!(ran, [refused.clone(), refused]);
+}
+
+/// An action is held to the operands that the model's action of its name
+/// takes. Each of these states of the trace of a boot's change carries one
+/// that its action does not take, or lacks one that it takes: an accept word
+/// of `false` beside the reboot of action 12, a device beside the
+/// `bindOwner` of action 1, a set beside the `depart` of action 53, and no
+/// device beside the release's device lock of action 56, whose recipe entry
+/// is then written without one. The first state's own action is read as
+/// well: a first state with no `last`, and one with no action word.
+#[test]
+fn an_action_with_an_operand_that_its_name_does_not_take_fails_at_that_action() {
+    let recipe = |at: usize| {
+        let trace: Value = serde_json::from_str(BOOT_CHANGE).unwrap();
+        trace["#meta"]["binder"]["recipe"][at - 1].clone()
+    };
+    assert_eq!(
+        [recipe(1), recipe(12), recipe(53), recipe(56)],
+        [
+            json!("bindOwner(1, Set(1))"),
+            json!("reboot(Set(1))"),
+            json!("depart(1)"),
+            json!("releaseDeviceLock(1, 0)")
+        ]
+    );
+    type Edit = (fn(&mut Value), &'static str);
+    let cases: [Edit; 6] = [
+        (
+            |trace| trace["states"][12][LAST]["accept"] = json!(false),
+            "action 12: last.accept",
+        ),
+        (
+            |trace| trace["states"][1][LAST]["device"] = json!({"#bigint": "0"}),
+            "action 1: last.device",
+        ),
+        (
+            |trace| trace["states"][53][LAST]["requested"] = json!({"#set": [{"#bigint": "0"}]}),
+            "action 53: last.requested",
+        ),
+        (
+            |trace| {
+                trace["#meta"]["binder"]["recipe"][55] = json!("releaseDeviceLock(1)");
+                trace["states"][56][LAST]["device"] = json!({"#bigint": "-1"});
+            },
+            "action 56: last.device",
+        ),
+        (
+            |trace| drop(trace["states"][0].as_object_mut().unwrap().remove(LAST)),
+            "action 0: last.act",
+        ),
+        (
+            |trace| {
+                let first = trace["states"][0].as_object_mut().unwrap();
+                drop(first.remove("mbt::actionTaken"));
+            },
+            "action 0: recipe",
+        ),
+    ];
+    let ran = cases.map(|(edit, _)| Replay::new().run(&edited_of(BOOT_CHANGE, edit)));
+    assert_eq!(ran, cases.map(|(_, error)| Err(error.to_owned())));
+}
+
+/// A number that its type does not hold, and a set that holds no list, end
+/// in the refusal of their field at their action, and in no panic: the
+/// binder of action 12 as a number of 23 digits, and its exchanged set as a
+/// number.
+#[test]
+fn a_number_too_long_for_its_type_is_refused_at_its_action() {
+    let long = edited_of(BOOT_CHANGE, |trace| {
+        let binder = &mut trace["states"][12][LAST]["binder"];
+        assert_eq!(*binder, json!({"#bigint": "-1"}));
+        *binder = json!({"#bigint": "99999999999999999999999"});
+    });
+    assert_eq!(
+        Replay::new().run(&long),
+        Err("action 12: last.binder".to_owned())
+    );
+    let listless = edited_of(BOOT_CHANGE, |trace| {
+        trace["states"][12][LAST]["requested"] = json!({"#set": 1});
+    });
+    assert_eq!(
+        Replay::new().run(&listless),
+        Err("action 12: last.requested".to_owned())
+    );
+}
+
+/// A wrong result that a child prints reaches the supervisor's own arm and
+/// fails its action there. The child that runs each of these calls of the
+/// trace of a boot's change prints, in the place of its call's result, one
+/// of the due name over another boot, another driver or another device: the
+/// clear that ends at action 36, the clear refused at action 52 and the
+/// release that passes the ENI at action 62. The states are the trace's own.
+/// The head's arms compare these results already, so each input is refused
+/// with no change of the replay: the case holds each arm's comparison.
+#[test]
+fn a_wrong_result_that_a_child_prints_fails_at_the_supervisor_s_arm() {
+    let cleared = |boot: &str| Released::Cleared {
+        boot: boot.to_owned(),
+    };
+    let unmet = |driver: Option<&str>| {
+        BindError::EarlierBoot(EarlierBoot::Device {
+            bdf: BDF.to_owned(),
+            kernel: "nvme",
+            recorded: "nvme".to_owned(),
+            pci: Some(PCI[0]),
+            driver: Some(driver.map(str::to_owned)),
+        })
+    };
+    let passed = |bdf: &str, eni: bool| Released::Skipped {
+        left: vec![Left {
+            bdf: bdf.to_owned(),
+            eni,
+            taken: true,
+        }],
+    };
+    type Due = Result<Option<Released>, BindError>;
+    let cases: [(usize, usize, &str, Due, Due); 3] = [
+        (
+            31,
+            36,
+            "releaseReturn",
+            Ok(Some(cleared("6f2a9a1c-0000-4000-8000-000000000001"))),
+            Ok(Some(cleared("6f2a9a1c-0000-4000-8000-000000000002"))),
+        ),
+        (
+            49,
+            52,
+            "releaseConsult",
+            Err(unmet(None)),
+            Err(unmet(Some(VFIO))),
+        ),
+        (
+            54,
+            62,
+            "releaseReturn",
+            Ok(Some(passed(ENI_BDF, true))),
+            Ok(Some(passed(BDF, false))),
+        ),
+    ];
+    let ran = cases.each_ref().map(|(start, end, _, _, wrong)| {
+        let mut replay = Replay::new();
+        assert_eq!(replay.run(&cut(BOOT_CHANGE, start - 1)), Ok(start - 1));
+        replay.planted = Some(format!("{wrong:?}"));
+        replay.resume(&cut(BOOT_CHANGE, *end), *start)
+    });
+    let refused = cases.each_ref().map(|(_, end, act, due, wrong)| {
+        Err(format!(
+            "action {end} {act}: {act} returned {wrong:?}, not {due:?}"
+        ))
+    });
+    assert_eq!(ran, refused);
+}
+
+/// The supervisor reads the ENI's neighbour entries as the fixture made
+/// them: a fixture that lost both, and one that lost one of the two, fail
+/// at the first state.
+#[test]
+fn a_fixture_that_lost_a_neighbour_entry_fails_at_the_first_state() {
+    let (hop, mac) = HOPS[0];
+    let one = neighbor_entry(hop, Some(mac), "REACHABLE");
+    let ran = ["", one.as_str()].map(|entries| {
+        let fixture = Fixture::under(&temp_base(), 4096).unlisted();
+        fixture.file(&format!("neigh/{ENI_NETDEV}"), entries);
+        Replay::over(fixture).run(LOCK_GAP_PREFIX)
+    });
+    assert_eq!(
+        ran[0],
+        Err("action 0: network is 15, the model has 31".to_owned())
+    );
+    let held = match &ran[1] {
+        Err(error) => error.clone(),
+        Ok(ran) => format!("Ok({ran})"),
+    };
+    assert!(
+        held.starts_with("action 0: ") && held.ends_with(&format!(" holds {one:?}")),
+        "{held}"
+    );
+}
+
+/// A release of a trace that takes no reboot and no departure runs the
+/// public [`Binder::release`], whose result holds no typed word: the
+/// campaign's first release that returns, behind its last step.
+#[test]
+fn a_release_of_a_trace_with_no_host_change_runs_the_public_release() {
+    let returns = action(CAMPAIGN, 36);
+    assert_eq!(
+        (returns.act.as_str(), returns.binder),
+        ("releaseReturn", Some(0))
+    );
+    let mut replay = Replay::new();
+    assert_eq!(replay.run(&cut(CAMPAIGN, 35)), Ok(35));
+    replay.operate(0, "releaseReturn", None, true).unwrap();
+    assert_eq!(replay.returned(0).as_deref(), Ok("Ok(None)"));
+}
+
+/// In a trace that takes no reboot and no departure a `crash` takes a child
+/// that is stopped after a step and no other. A release's child whose stop
+/// before the read of its record was read ahead is not stopped after a step.
+#[test]
+fn a_kill_at_a_stop_read_ahead_is_refused_in_a_trace_with_no_host_change() {
+    let mut replay = Replay::new();
+    replay.start(0, "release").unwrap();
+    replay.operate(0, "owner", None, true).unwrap();
+    assert_eq!(replay.ahead(0, Some("readRecord")), Ok(None));
+    let crash = json!({"act": "crash", "binder": 0, "device": -1, "requested": [], "accept": true});
+    assert_eq!(
+        replay.execute(&Action::of(&crash).unwrap()),
+        Err("binder 0 is not stopped after a step".to_owned())
+    );
+    assert_eq!(replay.tally.deaths, 0);
+}
+
+/// The trace of a boot's change with its departure of the ENI, action 53,
+/// moved to stand as action `to`, and each state between with the ENI that
+/// then stands at its address.
+fn departed_at(to: usize) -> String {
+    edited_of(BOOT_CHANGE, |trace| {
+        let recipe = trace["#meta"]["binder"]["recipe"].as_array_mut().unwrap();
+        let entry = recipe.remove(52);
+        assert_eq!(entry, json!("depart(1)"));
+        recipe.insert(to - 1, entry);
+        let states = trace["states"].as_array_mut().unwrap();
+        let mut left = states.remove(53);
+        let before = states[to - 1][STATE].clone();
+        let stood = before["serial"][1]["#bigint"].as_str().unwrap();
+        let stands = json!({"#bigint": if stood == "1" { "0" } else { "1" }});
+        left[STATE] = before;
+        left[STATE]["serial"][1] = stands.clone();
+        left[STATE]["outcome"] = json!("");
+        states.insert(to, left);
+        for state in &mut states[to + 1..=53] {
+            state[STATE]["serial"][1] = stands.clone();
+        }
+    })
+}
+
+/// The model's `depart` leaves an address only while no lock is held on its
+/// device, no call's request names it and no record of this boot has lost
+/// it already. The ENI's departure of the trace of a boot's change, moved
+/// behind action 47, finds binder 1's bind under the ENI's lock; a kill
+/// follows, and the rest of the trace replays as it stands. Moved behind
+/// action 32, it finds the ENI's lock free and binder 1's clear with its
+/// record read, and the trace ends there. A second departure behind action
+/// 53 finds binder 1's record of this boot with its ENI gone.
+#[test]
+fn a_departure_under_a_lock_a_request_or_a_lost_device_fails_at_that_action() {
+    let locked = departed_at(48);
+    let requested = cut(&departed_at(33), 33);
+    let lost = edited_of(&cut(BOOT_CHANGE, 53), |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        let mut again = states[53].clone();
+        assert_eq!(
+            again[STATE]["serial"],
+            json!([{"#bigint": "1"}, {"#bigint": "0"}])
+        );
+        again[STATE]["serial"][1] = json!({"#bigint": "1"});
+        states.push(again);
+        let recipe = trace["#meta"]["binder"]["recipe"].as_array_mut().unwrap();
+        recipe.push(json!("depart(1)"));
+    });
+    let ran = [locked, requested, lost].map(|trace| Replay::new().run(&trace));
+    assert_eq!(
+        ran,
+        [
+            Err("action 48 depart: device 1's lock is held".to_owned()),
+            Err("action 33 depart: binder 1's call names device 1".to_owned()),
+            Err("action 54 depart: owner 1's record of this boot has lost device 1".to_owned()),
+        ]
+    );
+}
+
+/// The device at an address is read through the function at that address,
+/// by the function's identity and not by the last name of a link. A class
+/// entry of the controller whose `device` link ends in the controller's
+/// address and leads to another directory, and one whose link leads
+/// nowhere, show no controller at the address. Neither does the ENI's
+/// interface on a directory of the ENI's address elsewhere, which the
+/// host's own read of the interface's function turns away.
+#[test]
+fn a_class_entry_on_another_directory_of_the_address_s_name_is_no_device_there() {
+    let elsewhere = |replay: &Replay, bdf: &str| {
+        let other = replay.fixture.root.join("elsewhere").join(bdf);
+        fs::create_dir_all(&other).unwrap();
+        other
+    };
+    let relinked = |link: &Path, target: &Path| {
+        fs::remove_file(link).unwrap();
+        symlink(target, link).unwrap();
+    };
+    let replay = Replay::new();
+    assert_eq!((replay.standing(0), replay.standing(1)), (Ok(0), Ok(0)));
+    let class = replay.fixture.host.sys.join("class/nvme");
+    let link = class.join(replay.controller().unwrap()).join("device");
+    relinked(&link, &elsewhere(&replay, BDF));
+    let other = replay.standing(0);
+    relinked(&link, &replay.fixture.root.join("nowhere").join(BDF));
+    let nowhere = replay.standing(0);
+    drop(replay);
+
+    let replay = Replay::new();
+    let link = replay.fixture.host.sys.join("class/net").join(ENI_NETDEV);
+    relinked(&link.join("device"), &elsewhere(&replay, ENI_BDF));
+    let interface = replay.standing(1);
+    let stands = [other, nowhere, interface].map(|stands| stands.is_ok());
+    assert_eq!(
+        stands,
+        [false, false, false],
+        "whether a device stands at the address behind each of the three links"
+    );
+}
+
+/// A record is read in one look: each address that its parser gives stands
+/// under the key of its own device, with the one raw line that holds it.
+/// Binder 0's record of the controller, rewritten to name the ENI's address
+/// under `nvme.bdf`, is no record of the ENI, and one that names an address
+/// outside the two is refused as it was before.
+#[test]
+fn a_record_that_names_an_address_under_another_device_s_key_is_refused() {
+    let ran = [ENI_BDF, "0000:00:1f.1"].map(|address| {
+        let mut replay = Replay::new();
+        assert_eq!(replay.run(&cut(BOOT_CHANGE, 11)), Ok(11));
+        let record = mappings_path(&replay.state_dir(0));
+        let text = fs::read_to_string(&record).unwrap();
+        let named = format!("nvme.bdf={BDF}\n");
+        assert_eq!(text.matches(&named).count(), 1);
+        fs::write(
+            &record,
+            text.replace(&named, &format!("nvme.bdf={address}\n")),
+        )
+        .unwrap();
+        replay.observed().map(drop)
+    });
+    assert_eq!(
+        ran.map(|seen| seen.is_err_and(|error| error.starts_with("owner 0's record"))),
+        [true, true]
+    );
+}
+
+/// The census counts a record for a device on `vfio-pci` as the model does:
+/// the record is present, names the device's address and names the device
+/// that stands there. Behind action 47 of the trace of a boot's change
+/// binder 0's earlier record names the controller that stood at the address
+/// before the reboot, and binder 1's record of this boot the one that stands
+/// there. Binder 1's `vfioBind` of the controller, which the model takes
+/// there, moves it under one record. With binder 1's record taken away, the
+/// controller stands on `vfio-pci` under no record.
+#[test]
+fn the_census_counts_a_record_by_the_device_that_stands_at_its_address() {
+    let bound = edited_of(&cut(BOOT_CHANGE, 47), |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        let mut moved = states[47].clone();
+        assert_eq!(moved[LAST]["act"], json!("unbind"));
+        moved["mbt::actionTaken"] = json!("vfioBind");
+        moved[LAST]["act"] = json!("vfioBind");
+        moved[STATE]["pc"][1] = json!({"#bigint": "10"});
+        moved[STATE]["driver"][0] = json!({"#bigint": "2"});
+        states.push(moved);
+        let recipe = trace["#meta"]["binder"]["recipe"].as_array_mut().unwrap();
+        recipe.push(json!("vfioBind(1, 0, true)"));
+    });
+    let taken = Replay::new().run(&bound);
+
+    let mut replay = Replay::new();
+    assert_eq!(replay.run(&cut(BOOT_CHANGE, 47)), Ok(47));
+    replay.execute(&action(&bound, 48)).unwrap();
+    fs::remove_file(mappings_path(&replay.state_dir(1))).unwrap();
+    assert_eq!(
+        (taken, replay.census()),
+        (
+            Ok(48),
+            Err(format!("census: {BDF} is on vfio-pci under 0 records"))
+        )
+    );
+}
+
+/// A lock file and a journal that give no answer fail the run: neither
+/// reads as a lock that nobody holds or as a call that wrote nothing. A
+/// link to itself stands in the place of owner 0's lock file, and a
+/// directory in the place of the journal of a release behind its owner
+/// lock.
+#[test]
+fn a_lock_file_or_a_journal_that_gives_no_answer_fails_the_run() {
+    let replay = Replay::new();
+    let lock = replay.state_dir(0).join(LOCK_NAME);
+    let _ = fs::remove_file(&lock);
+    symlink(LOCK_NAME, &lock).unwrap();
+    let held = replay.observed().map(drop);
+    drop(replay);
+
+    let mut replay = Replay::new();
+    replay.start(0, "release").unwrap();
+    replay.operate(0, "owner", None, true).unwrap();
+    let journal = replay.processes[0].as_ref().unwrap().journal.clone();
+    fs::remove_file(&journal).unwrap();
+    fs::create_dir(&journal).unwrap();
+    let wrote = replay.read_journal(0);
+    let unread = [
+        held.is_err_and(|error| error.contains(LOCK_NAME)),
+        wrote.is_err_and(|error| error.starts_with("binder 0's journal: ")),
+    ];
+    assert_eq!(
+        unread,
+        [true, true],
+        "whether the lock file and the journal that give no answer fail the run"
     );
 }
