@@ -29,9 +29,9 @@ its case declares:
   that holds no text is no outcome, and the lane's word stands beside no
   digest that the entry records behind the case.
 
-This replaces four statements of the entry of 2027-01-01 that opens "The
+This replaces five statements of the entry of 2027-01-01 that opens "The
 hardware lane's judge credits a release only to the run whose word its
-directory holds". That entry keeps its words, and behind each of the four
+directory holds". That entry keeps its words, and behind each of the five
 statements it now holds one sentence that opens NOT KEPT and names this
 file.
 
@@ -53,6 +53,16 @@ file.
   the three is reported last, after the role's end." The three checks
   of a release are reported after the role's end, and the defects of
   the entry's events that the order judge reads stand behind them.
+- "A run that ends ahead of its first case leaves the files and the
+  events it left before." A role whose lane is made and that ends
+  ahead of its first case leaves one file more, the file `invocation`
+  of its run's word, in its run directory; its `end` event holds no
+  word, and a role that ends ahead of the making of its lane leaves the
+  files it left before. The case
+  `an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run`
+  of `crates/kestrike-tools/tests/hardware_run/mod.rs` holds that file's
+  bytes at the first listing of such a run, whose first case names a
+  mappings file past the format's limit.
 
 Reason: the pass orders a receipt's own copies of its events by their
 ordinals, and matches an acknowledgement with a readiness, from the

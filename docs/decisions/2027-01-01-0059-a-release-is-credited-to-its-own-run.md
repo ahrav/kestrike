@@ -115,7 +115,12 @@ What a user of the lane reads differently:
 - Every event that a run appends behind the draw and the write of its
   word, ahead of its first case, holds one member more, and the directory
   of a run that reached a case holds one file more. A run that ends ahead
-  of its first case leaves the files and the events it left before. No
+  of its first case leaves the files and the events it left before.
+  NOT KEPT: a role whose lane is made and that ends ahead of its first
+  case, as one whose first case names a mappings file past the format's
+  limit, leaves the file `invocation` in its run directory, as
+  [the decision of 2027-01-02](2027-01-02-0640-the-judge-holds-every-recorded-event-to-the-log.md)
+  states. No
   reader of an event that the survey of this change read holds a closed
   list of its members.
 - A refusal by an earlier check of a receipt's files keeps its
