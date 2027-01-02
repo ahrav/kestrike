@@ -3,9 +3,10 @@
 use std::fmt::Write as _;
 
 use super::{
-    Arranged, CANDIDATE, MAIN, OsString, Value, as_object_mut, at, at_mut, document_text, file,
-    input, integer, items, json, judge_sha256, members, object_of, python, ran_at_tool_entry, row,
-    scratch, text, utf8,
+    Arranged, CANDIDATE, DirBuilder, DirBuilderExt, Logged, MAIN, OsString, ROADS, Road, Scratch,
+    Value, as_object_mut, at, at_mut, document_text, file, input, integer, items, json,
+    judge_sha256, masked, members, object_of, observer_log, python, row, run_files, scratch, text,
+    utf8,
 };
 use crate::hit_gate::run_support::at as node;
 use crate::hit_gate::test_support::replay_support::used;
@@ -25,6 +26,10 @@ fn manifest() -> Value {
     manifest
 }
 
+/// `receipt` is the lane receipt template of `role` under the episode `id`, `revision` and the
+/// manifest digest `manifest`, with the client's observation of its samples, as the recording
+/// held it: its cases hold no `end` member, as a role that ran with no observer directory
+/// leaves them.
 fn receipt(
     role: &str,
     id: &str,
@@ -72,6 +77,91 @@ fn receipt(
         case.insert("observed", Value::Array(vec![event]));
     }
     json::text(&receipt)
+}
+
+/// `whole` returns `source`, a receipt as the recording held it, with an exit event as the last
+/// member of each case it records: the event of the receipt's profile, role and episode, of
+/// the case and of its `exit`, stamped with a host and a clock reading as a lane's observer
+/// stamps it, so that the run can be laid whole. A text that is no receipt with recorded cases
+/// stands as it is. `whole` holds the difference to that one member: the receipt it returns,
+/// read through [`as_recorded`], is `source` byte for byte.
+fn whole(source: String) -> String {
+    let Ok(mut receipt @ Value::Object(_)) = json::parse_unique(&source) else {
+        return source;
+    };
+    let Some(Value::Object(section)) = as_object_mut(&mut receipt).get_mut("hardware") else {
+        return source;
+    };
+    let named = |key: &str| section.get(key).cloned().unwrap_or(Value::Null);
+    let (profile, role, episode) = (named("profile"), named("role"), named("episode"));
+    let Value::String(name) = &role else {
+        return source;
+    };
+    let ordinal = if *name == "client" { 7 } else { 9 };
+    let host = text(&format!("{name}.recorded"));
+    let Some(Value::Array(cases)) = section.get_mut("cases") else {
+        return source;
+    };
+    let mut ended = false;
+    for case in cases {
+        let Value::Object(case) = case else {
+            continue;
+        };
+        assert!(case.get("end").is_none(), "a recorded case holds no end");
+        let exit = object_of(vec![
+            ("kind", text("exit")),
+            ("profile", profile.clone()),
+            ("role", role.clone()),
+            ("episode", episode.clone()),
+            ("ordinal", integer(ordinal)),
+            ("case", at(case, "id").clone()),
+            ("status", at(case, "exit").clone()),
+            ("host", host.clone()),
+            ("monotonic_ns", integer(ordinal * 1_000_000_000)),
+        ]);
+        case.insert("end", exit);
+        ended = true;
+    }
+    if !ended {
+        return source;
+    }
+    let written = json::text(&receipt);
+    assert_eq!(
+        as_recorded(written.as_bytes()),
+        source.as_bytes(),
+        "a receipt laid whole differs from the recorded one by its exit events alone"
+    );
+    written
+}
+
+/// `as_recorded` returns `bytes`, a receipt that [`whole`] wrote, as the recording held it:
+/// written again without the `end` member of each case that records an exit event, which the
+/// template does not hold. Any other text stands as it is.
+fn as_recorded(bytes: &[u8]) -> Vec<u8> {
+    let parsed = std::str::from_utf8(bytes).ok().map(json::parse_unique);
+    let Some(Ok(mut receipt @ Value::Object(_))) = parsed else {
+        return bytes.to_vec();
+    };
+    let Some(Value::Object(hardware)) = as_object_mut(&mut receipt).get_mut("hardware") else {
+        return bytes.to_vec();
+    };
+    let Some(Value::Array(cases)) = hardware.get_mut("cases") else {
+        return bytes.to_vec();
+    };
+    let mut ended = false;
+    for case in cases {
+        if let Value::Object(case) = case
+            && matches!(case.get("end"), Some(Value::Object(_)))
+        {
+            case.remove("end");
+            ended = true;
+        }
+    }
+    if ended {
+        json::text(&receipt).into_bytes()
+    } else {
+        bytes.to_vec()
+    }
 }
 
 fn samples(
@@ -174,17 +264,44 @@ fn samples(
     }
     (samples, misses)
 }
-fn arranged(manifest: &Value, digest: &str, schedule: &str, variant: &str) -> Arranged {
-    arranged_cells(manifest, digest, &[("request-weighted", schedule)], variant)
+fn arranged(manifest: &Value, digest: &str, schedule: &str, variant: &str, road: Road) -> Arranged {
+    arranged_cells(
+        manifest,
+        digest,
+        &[("request-weighted", schedule)],
+        variant,
+        road,
+    )
 }
 
+/// `arranged_cells` writes a campaign of the cells' schedules into a scratch directory. For
+/// [`Road::Library`] the inputs are the recording's, byte for byte: each receipt stands alone,
+/// and its cases hold no `end` member. For [`Road::Entry`] each run is laid whole, and the
+/// receipts differ from the recorded ones by the exit event [`whole`] gives each case alone:
+/// the scratch directory stands in a directory of its own beside the directory `observer`,
+/// beside a run's receipts stand the transcripts of their cases, and the observer's log of the
+/// run's episode holds the events its receipts record, as [`run_files`] and [`observer_log`]
+/// lay them from the receipts as they are written, so a receipt that is no JSON or holds no
+/// case adds nothing.
 fn arranged_cells(
     manifest: &Value,
     digest: &str,
     cells: &[(&str, &str)],
     variant: &str,
+    road: Road,
 ) -> Arranged {
-    let scratch = scratch("hit-gate-credit");
+    let (holder, scratch) = match road {
+        Road::Library => (None, scratch("hit-gate-credit")),
+        Road::Entry => {
+            let holder = scratch("hit-gate-credit");
+            let scratch = masked(0o022, || Scratch::under(&holder.0, "run"));
+            DirBuilder::new()
+                .mode(0o700)
+                .create(holder.0.join("observer"))
+                .expect("the observer directory is made");
+            (Some(holder), scratch)
+        }
+    };
     let mut written = Vec::new();
     let mut put = |name: String, bytes: String| {
         file(&scratch.0.join(&name), bytes.as_bytes());
@@ -232,6 +349,7 @@ fn arranged_cells(
             if variant != "samples-missing" || index != 0 {
                 put(artifact.clone(), samples);
             }
+            let mut logged = Logged::new();
             let receipts = ["owner", "client"].map(|role| {
                 let name = format!("{index}.{role}.json");
                 if !(variant == "receipt-missing" && index == 0 && role == "owner") {
@@ -241,10 +359,21 @@ fn arranged_cells(
                     {
                         source = rules::receipt_change(variant, role, source);
                     }
+                    if holder.is_some() {
+                        source = whole(source);
+                        if let Ok(written) = json::parse_unique(&source) {
+                            run_files(&scratch.0, &written, &mut logged);
+                        }
+                    }
                     put(name.clone(), source);
                 }
                 text(&name)
             });
+            if let Some(holder) = &holder
+                && !logged.is_empty()
+            {
+                observer_log(&holder.0.join("observer"), &episode, logged);
+            }
             runs.push(object_of(vec![
                 ("workload", text(workload)),
                 ("phase", text("idle")),
@@ -307,15 +436,31 @@ fn arranged_cells(
     .into_iter()
     .map(OsString::from)
     .collect();
+    let laid = super::names_in(&scratch.0)
+        .into_iter()
+        .filter(|name| written.iter().all(|(input, _)| input != name))
+        .map(|name| {
+            let bytes = super::fs::read(scratch.0.join(&name)).expect("a laid file reads");
+            (name, bytes)
+        })
+        .collect();
     Arranged {
         scratch,
         written,
+        laid,
         args,
         mask: 0o022,
         cwd: true,
+        _holder: holder,
     }
 }
 
+/// Each recorded row of a credited cell is held twice. On [`Road::Library`] the recording's own
+/// inputs, whose receipts stand alone, go to the library's judgment of the decoded receipts,
+/// where the recording's rule still stands. On [`Road::Entry`] the same campaign, each run laid
+/// whole, goes to the tool's entry, whose receipts differ from the recorded ones by the exit
+/// event of each case alone. Both roads give the recorded exit, streams, cell and standard
+/// output, and leave the scratch tree as it was.
 #[test]
 fn each_credited_cell_row_reaches_the_tool_entry() {
     let fixture = json::parse_unique(include_str!("command_credit_recorded.json"))
@@ -328,7 +473,7 @@ fn each_credited_cell_row_reaches_the_tool_entry() {
     );
     let schedule = utf8(node(&fixture, "schedule"));
     let rows = members(node(&fixture, "rows"));
-    for name in [
+    for (name, road) in [
         "clean",
         "digest",
         "predecessor",
@@ -346,11 +491,14 @@ fn each_credited_cell_row_reaches_the_tool_entry() {
         "standing",
         "reused-body",
         "plan",
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|name| ROADS.map(|road| (name, road)))
+    {
         let expected = members(at(rows, name));
-        let arrange = arranged(&manifest, &digest, &schedule, name);
+        let arrange = arranged(&manifest, &digest, &schedule, name, road);
         let before = arrange.after();
-        let found = ran_at_tool_entry(&arrange);
+        let found = road.ran(&arrange);
         assert_eq!(
             integer(u64::from(found.exit)),
             *at(expected, "exit"),
@@ -383,4 +531,49 @@ fn each_credited_cell_row_reaches_the_tool_entry() {
         );
         used("credit through command", name);
     }
+}
+
+/// The recorded inputs of the row `clean`, whose receipts stand alone and whose cases hold no
+/// exit event, pass the cell through the library's judgment of the decoded receipts, as the
+/// row records. Given to the tool's entry, the same inputs leave the cell inconclusive by the
+/// files of its first run: the owner's standard output transcript is not there. So each
+/// recorded row is held on two roads, and the entry's road lays each run whole.
+#[test]
+fn the_recorded_receipts_alone_are_uncredited_at_the_tool_entry_by_their_run_s_files() {
+    let fixture = json::parse_unique(include_str!("command_credit_recorded.json"))
+        .expect("credit rows are JSON");
+    let manifest = manifest();
+    let digest = python::hexdigest(json::text(&manifest).as_bytes());
+    let schedule = utf8(node(&fixture, "schedule"));
+    let arrange = arranged(&manifest, &digest, &schedule, "clean", Road::Library);
+    let cell = |road: Road| {
+        let found = road.ran(&arrange);
+        let receipt = json::parse_unique(&found.out).expect("judge prints a receipt");
+        node(node(&receipt, "cells"), "request-weighted/idle/0").clone()
+    };
+    assert_eq!(node(&cell(Road::Library), "verdict"), &text("pass"));
+    let mut lines = schedule.lines();
+    let named = |line: &str| json::parse_unique(line).expect("a schedule line is JSON");
+    let id = utf8(node(
+        &named(lines.next().expect("the campaign line")),
+        "campaign",
+    ));
+    let first = named(lines.next().expect("the schedule's first position"));
+    let [block, slot, repeat] =
+        ["block", "slot", "repeat"].map(|field| json::text(node(&first, field)));
+    let transcript = super::fs::canonicalize(&arrange.scratch.0)
+        .expect("the scratch path resolves")
+        .join("net-host_pair_tests-the_owner_serves_the_volume.stdout");
+    let transcript = super::Text::from(transcript.to_str().expect("the scratch path is UTF-8"));
+    let reason = format!(
+        "Refusal: run {id}-request-weighted-idle-x0-b{block}-s{slot}-r{repeat} is uncredited: \
+         role owner uncredited by its run's files: \
+         net::host_pair_tests::the_owner_serves_the_volume has no standard output transcript \
+         at {}: No such file or directory (os error 2)",
+        transcript.repr()
+    )
+    .replace(arrange.dir(), "{dir}");
+    let entry = cell(Road::Entry);
+    assert_eq!(node(&entry, "verdict"), &text("inconclusive"));
+    assert_eq!(node(&entry, "reasons"), &Value::Array(vec![text(&reason)]));
 }

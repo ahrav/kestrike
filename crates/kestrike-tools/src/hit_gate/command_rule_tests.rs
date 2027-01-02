@@ -1,9 +1,13 @@
-//! These cases test admission, sample binding, and cell statistics at the command entry.
+//! These cases test admission, sample binding, and cell statistics at the command entry. Each
+//! recorded row is held on the two roads of [`Road`]: the recording's own inputs through the
+//! library's judgment of the decoded receipts, under the recorded digest of every input, and the
+//! same campaign at the tool's entry, where each run is laid whole and the receipts differ from
+//! the recorded ones by the exit event of each case alone, so that road asserts no input digest.
 
 use super::{REQUESTS, arranged_cells};
 use crate::hit_gate::command::tests::{
-    Ran, Value, as_object_mut, at_mut, integer, json, judge_sha256, members, nested_arrays, python,
-    ran_at_tool_entry, text, utf8, with_earlier_output,
+    ROADS, Ran, Road, Value, as_object_mut, at_mut, integer, json, judge_sha256, members,
+    nested_arrays, python, text, utf8, with_earlier_output,
 };
 use crate::hit_gate::run_support::at as node;
 use crate::hit_gate::test_support::replay_support::used;
@@ -202,19 +206,20 @@ fn arrangements(
     digest: &str,
     idle: &str,
     alternate: &str,
+    road: Road,
 ) -> super::Arranged {
     let mut cells = vec![("request-weighted", idle)];
     if matches!(variant, "same-cell-identity" | "cross-cell-host") {
         cells.push(("large-object", alternate));
     }
-    arranged_cells(manifest, digest, &cells, variant)
+    arranged_cells(manifest, digest, &cells, variant, road)
 }
 
-fn judge_to_file(case: super::Arranged) -> (Ran, String) {
+fn judge_to_file(case: super::Arranged, road: Road) -> (Ran, String) {
     let before = case.after();
     let case = with_earlier_output(case);
     let output = case.scratch.0.join("receipt.json");
-    let found = ran_at_tool_entry(&case);
+    let found = road.ran(&case);
     let receipt = std::fs::read_to_string(&output).expect("the output reads");
     std::fs::remove_file(output).expect("the output was removed");
     assert_eq!(case.after(), before, "only the output was changed");
@@ -228,29 +233,32 @@ fn syntax_errors_before_deep_run_evidence_publish_an_inconclusive_cell() {
     let idle = utf8(node(&fixture, "schedule"));
     let manifest = super::manifest();
     let digest = python::hexdigest(json::text(&manifest).as_bytes());
-    for (name, reason) in [
-        (
-            "receipt-depth-syntax",
-            "Refusal: receipt 0.owner.json is not JSON: expected a value at byte 0",
-        ),
-        (
-            "sample-depth-syntax",
-            "Refusal: a sample is not JSON: text after the value at byte 2",
-        ),
-    ] {
-        let (found, receipt) = judge_to_file(super::arranged(&manifest, &digest, &idle, name));
-        assert_eq!(
-            (found.exit, found.out.as_str(), found.err.as_str()),
-            (1, "", "")
-        );
-        let receipt = json::parse_unique(&receipt).expect("the earlier output was replaced");
-        let cell = node(node(&receipt, "cells"), "request-weighted/idle/0");
-        assert_eq!(node(cell, "verdict"), &text("inconclusive"), "{name}");
-        assert_eq!(
-            node(cell, "reasons"),
-            &Value::Array(vec![text(reason)]),
-            "{name}"
-        );
+    for road in ROADS {
+        for (name, reason) in [
+            (
+                "receipt-depth-syntax",
+                "Refusal: receipt 0.owner.json is not JSON: expected a value at byte 0",
+            ),
+            (
+                "sample-depth-syntax",
+                "Refusal: a sample is not JSON: text after the value at byte 2",
+            ),
+        ] {
+            let case = super::arranged(&manifest, &digest, &idle, name, road);
+            let (found, receipt) = judge_to_file(case, road);
+            assert_eq!(
+                (found.exit, found.out.as_str(), found.err.as_str()),
+                (1, "", "")
+            );
+            let receipt = json::parse_unique(&receipt).expect("the earlier output was replaced");
+            let cell = node(node(&receipt, "cells"), "request-weighted/idle/0");
+            assert_eq!(node(cell, "verdict"), &text("inconclusive"), "{name}");
+            assert_eq!(
+                node(cell, "reasons"),
+                &Value::Array(vec![text(reason)]),
+                "{name}"
+            );
+        }
     }
 }
 
@@ -258,7 +266,7 @@ const SITES: [&str; 3] = ["receipt", "header", "sample"];
 
 type EvidenceCase = (String, &'static str, super::Arranged);
 
-fn evidence_cases(variants: Vec<String>) -> impl Iterator<Item = EvidenceCase> {
+fn evidence_cases(variants: Vec<String>, road: Road) -> impl Iterator<Item = EvidenceCase> {
     let credit =
         json::parse_unique(include_str!("command_credit_recorded.json")).expect("credit corpus");
     let rules =
@@ -278,20 +286,20 @@ fn evidence_cases(variants: Vec<String>) -> impl Iterator<Item = EvidenceCase> {
             ("request-weighted", idle.as_str()),
             ("large-object", alternate.as_str()),
         ];
-        let case = arranged_cells(&manifest, &digest, &cells, &name);
+        let case = arranged_cells(&manifest, &digest, &cells, &name, road);
         (name, what, case)
     })
 }
 
-fn depth_cases() -> impl Iterator<Item = EvidenceCase> {
+fn depth_cases(road: Road) -> impl Iterator<Item = EvidenceCase> {
     let variants = SITES
         .iter()
         .flat_map(|site| [901, 1001].map(|depth| format!("{site}-depth-{depth}")));
-    evidence_cases(variants.collect())
+    evidence_cases(variants.collect(), road)
 }
 
-fn number_cases() -> impl Iterator<Item = EvidenceCase> {
-    evidence_cases(SITES.map(|site| format!("{site}-number")).to_vec())
+fn number_cases(road: Road) -> impl Iterator<Item = EvidenceCase> {
+    evidence_cases(SITES.map(|site| format!("{site}-number")).to_vec(), road)
 }
 
 fn inputs_digest(case: &super::Arranged) -> String {
@@ -304,10 +312,14 @@ fn inputs_digest(case: &super::Arranged) -> String {
     python::hexdigest(inputs.as_bytes())
 }
 
+/// `refused_evidence_stays_in_its_cell` holds each row of `fixture` on `road`, over the cases
+/// `cases` arranged for that road: on [`Road::Library`] under the recorded digest of every
+/// input, and on [`Road::Entry`], whose receipts differ from the recorded ones by the exit
+/// event of each case alone, under no input digest.
 fn refused_evidence_stays_in_its_cell(
     corpus: &str,
     fixture: &str,
-    cases: impl Iterator<Item = EvidenceCase>,
+    (road, cases): (Road, impl Iterator<Item = EvidenceCase>),
     bound: &str,
 ) {
     let fixture = json::parse_unique(fixture).expect("evidence corpus");
@@ -315,12 +327,14 @@ fn refused_evidence_stays_in_its_cell(
     let mut replayed = 0;
     for (name, what, case) in cases {
         let reference = rows.get(name.as_str()).expect("the reference row exists");
-        assert_eq!(
-            inputs_digest(&case),
-            utf8(node(reference, "inputs_sha256")),
-            "{name}"
-        );
-        let (found, written) = judge_to_file(case);
+        if road == Road::Library {
+            assert_eq!(
+                inputs_digest(&case),
+                utf8(node(reference, "inputs_sha256")),
+                "{name}"
+            );
+        }
+        let (found, written) = judge_to_file(case, road);
         assert_eq!(found.exit, 1, "{name}");
         assert_eq!(
             integer(u64::from(found.exit)),
@@ -369,22 +383,26 @@ fn refused_evidence_stays_in_its_cell(
 
 #[test]
 fn an_over_nested_run_refuses_only_its_cell() {
-    refused_evidence_stays_in_its_cell(
-        "evidence depth through command",
-        include_str!("command_evidence_depth_recorded.json"),
-        depth_cases(),
-        "nesting deeper than 900 levels",
-    );
+    for road in ROADS {
+        refused_evidence_stays_in_its_cell(
+            "evidence depth through command",
+            include_str!("command_evidence_depth_recorded.json"),
+            (road, depth_cases(road)),
+            "nesting deeper than 900 levels",
+        );
+    }
 }
 
 #[test]
 fn an_oversized_number_in_a_run_refuses_only_its_cell() {
-    refused_evidence_stays_in_its_cell(
-        "evidence number through command",
-        include_str!("command_evidence_number_recorded.json"),
-        number_cases(),
-        "a number token longer than 64 bytes",
-    );
+    for road in ROADS {
+        refused_evidence_stays_in_its_cell(
+            "evidence number through command",
+            include_str!("command_evidence_number_recorded.json"),
+            (road, number_cases(road)),
+            "a number token longer than 64 bytes",
+        );
+    }
 }
 
 #[test]
@@ -402,15 +420,17 @@ fn each_recorded_rule_reaches_the_tool_entry() {
         utf8(node(node(&fixture, "recorded"), "manifest_sha256"))
     );
     let rows = members(node(&fixture, "rows"));
-    for name in CASES {
+    for (name, road) in CASES.iter().flat_map(|name| ROADS.map(|road| (name, road))) {
         let expected = super::super::at(rows, name);
-        let case = arrangements(name, &manifest, &digest, &idle, &alternate);
-        assert_eq!(
-            inputs_digest(&case),
-            utf8(node(expected, "inputs_sha256")),
-            "{name}: input files"
-        );
-        let found = ran_at_tool_entry(&case);
+        let case = arrangements(name, &manifest, &digest, &idle, &alternate, road);
+        if road == Road::Library {
+            assert_eq!(
+                inputs_digest(&case),
+                utf8(node(expected, "inputs_sha256")),
+                "{name}: input files"
+            );
+        }
+        let found = road.ran(&case);
         assert_eq!(
             integer(u64::from(found.exit)),
             *node(expected, "exit"),

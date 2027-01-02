@@ -4047,13 +4047,21 @@ after a reboot.
 The manifest's `qualification` object is the predeclared hit-latency and
 recovery protocol of the `hit-gate` profile, so each lane receipt's manifest
 digest binds it. `bash scripts/tool.sh hit-gate judge --campaign CAMPAIGN` reads
-the campaign file, the lane receipts it names and each run's samples file (the
+the campaign file, the lane receipts it names, the files of each run beside
+its receipts (each case's two transcripts and the observer's log of the run's
+episode, by the rules `judge` of the hardware lane holds a receipt to) and each
+run's samples file (the
 run's `samples`, or else the client receipt's `KESTRIKE_HIT_SAMPLES`), and
 writes a gate receipt, to `--output OUTPUT` where given and otherwise to
 standard output, whose verdict is `pass`, `fail`, `inconclusive` or `handoff`; the module
 documentation of `crates/kestrike-tools/src/hit_gate/mod.rs` states the
 campaign file's fields and the schedule, statistics, pacing, recovery and
-campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
+campaign safety rules. A run whose receipts stand without those files, or
+beside the files of another run, is left uncredited by the command. The gate's
+library entry, through which `measurement-frame report` and `acceptance judge`
+judge a campaign's hit-gate file, takes a run's receipts by the lane's
+judgment of the decoded receipts and reads no transcript and no observer's
+log. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation.
 

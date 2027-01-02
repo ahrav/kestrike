@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use super::{Cell, Placed, Revisions, judge, judge_runs, judged, parse, render, shaped};
 use crate::heap::limited;
+use crate::hit_gate::admission::Reads;
 use crate::hit_gate::campaign::tests::numbers;
 use crate::hit_gate::run_support::{
     Arranged, IDS, JUDGE, Replace, address, as_object, as_object_mut, as_text, assert_refusal, at,
@@ -1675,7 +1676,7 @@ fn granted_in_idle(arranged: &Arranged, campaign: &Value, grants: usize) -> (Val
                 cell,
                 runs,
                 pair,
-                parse,
+                Reads::decoded(parse),
             )
         };
         if (cell.0.to_str(), cell.1.to_str(), cell.2) != (Some(CELL.0), Some(CELL.1), CELL.2) {
@@ -2943,7 +2944,7 @@ fn unchecked(arranged: &Arranged, campaign: &Value, open: Vec<Text>) -> Value {
             cell,
             runs,
             pair,
-            parse,
+            Reads::decoded(parse),
         )
     };
     let campaign_shape =

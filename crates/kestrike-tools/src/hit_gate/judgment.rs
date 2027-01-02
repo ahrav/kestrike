@@ -2,10 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::admission::{Admitted, admit_using};
+use super::admission::{Admitted, Reads, admit_using};
 use super::binding::{got, object};
 use super::cell::{member, section};
-use super::parse::Decode;
 use super::statistics::{fault, gathered, grow, room, shown};
 use super::{
     Arm, Counts, ENVELOPE, Kind, Lane, ObligationIds, Position, RUN_FIELDS, Refusal, Run,
@@ -312,7 +311,7 @@ pub fn judge(
         digest,
         ids,
         campaign,
-        (lane, parse),
+        (lane, Reads::decoded(parse)),
         campaign_sha256,
         judge_sha256,
     )
@@ -323,7 +322,7 @@ pub(super) fn judge_using(
     digest: &Text,
     ids: &ObligationIds,
     campaign: &Value,
-    (lane, decode): (&Lane<'_>, Decode),
+    (lane, reads): (&Lane<'_>, Reads),
     campaign_sha256: Option<&Text>,
     judge_sha256: &Text,
 ) -> Result<Value, Refusal> {
@@ -331,7 +330,7 @@ pub(super) fn judge_using(
     manifest_qualification(document)?;
     let open_items = check(document, ids)?;
     let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
-        judge_runs(lane, document, digest, cell, runs, pair, decode)
+        judge_runs(lane, document, digest, cell, runs, pair, reads)
     };
     judged(
         document,
@@ -769,7 +768,7 @@ fn judge_runs(
     cell: &Cell,
     runs: &[Placed<'_>],
     pair: &Revisions<'_>,
-    decode: Decode,
+    reads: Reads,
 ) -> Result<Value, Refusal> {
     let (q_value, q) = qualification(document)?;
     let protocol = section(q, "protocol", "qualification")?;
@@ -817,7 +816,7 @@ fn judge_runs(
         q_value,
         q,
         pair,
-        decode,
+        reads,
     };
     let mut bound = BTreeSet::new();
     let outcome = admitted(&judging, cell, &order, &mut bound);
@@ -929,7 +928,7 @@ struct Judging<'j> {
     q_value: &'j Value,
     q: &'j Object,
     pair: &'j Revisions<'j>,
-    decode: Decode,
+    reads: Reads,
 }
 
 fn admitted(
@@ -944,7 +943,7 @@ fn admitted(
         digest,
         q,
         pair,
-        decode,
+        reads,
         ..
     } = *judging;
     let mut taken: Vec<Taken<'_>> = Vec::new();
@@ -964,7 +963,7 @@ fn admitted(
             run.run,
             &run.id,
             (revision, pair.seed),
-            decode,
+            reads,
         )?;
         let roles = match &interface_roles {
             Some(roles) => roles,

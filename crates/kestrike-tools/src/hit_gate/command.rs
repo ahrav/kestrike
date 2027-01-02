@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use super::admission::Reads;
 use super::binding::object;
 use super::cell::{member, section};
 use super::documents::{obligation_ids_using, read_document_using};
@@ -22,7 +23,7 @@ use super::{
 use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any, integer, integer_check,
 };
-use crate::hardware_lane::judge_profile;
+use crate::hardware_lane::{judge_profile, judge_run_files};
 use crate::json::{self, Integer, Object, Value};
 use crate::judges;
 use crate::python;
@@ -380,7 +381,8 @@ fn count(key: &str, value: &Value) -> Result<u32, Refusal> {
     })
 }
 
-/// `judged` reads and parses the campaign, judges it with [`lane`] and the hit gate's build-time digest,
+/// `judged` reads and parses the campaign, judges it with [`lane`], [`READS`] and the hit gate's
+/// build-time digest,
 /// and returns `(text, exit)`, where [`verdict_exit`] supplies `exit`. `text` is empty after the
 /// receipt's write to the path `--output` names, and is the receipt's text where `--output` is absent,
 /// empty or exactly `--`.
@@ -405,7 +407,7 @@ fn judged(
         digest,
         ids,
         &campaign,
-        (&lane, parse_command),
+        (&lane, READS),
         Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;
@@ -423,6 +425,14 @@ fn judged(
         None => Ok((text, exit)),
     }
 }
+
+/// The command's reads of a run: its own decoder of a receipt and of a sample line, and the
+/// hardware lane's rule of a run's files, so that `judge` credits the receipts its lane credits
+/// only beside the files of their run, as the lane's own command `judge` does.
+const READS: Reads = Reads {
+    decode: parse_command,
+    held: Some(judge_run_files),
+};
 
 /// `lane` judges a profile's receipts with [`judge_profile`] under the revision the gate names.
 fn lane(

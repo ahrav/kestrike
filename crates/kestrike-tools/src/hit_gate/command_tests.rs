@@ -12,8 +12,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, judge_using, lane,
-    parse_command, parse_command_unique, read_document_using, render, usage, verdict_exit,
+    CHECK_HELP, HELP, JUDGE_HELP, READS, Reads, SCHEDULE_HELP, Unbuffered, command, judge_using,
+    lane, obligation_ids_using, parse_command, parse_command_unique, read_document_using,
+    read_file, render, usage, verdict_exit, write_receipt,
 };
 use crate::hardware_lane::ENVELOPE;
 use crate::heap::{asked, limited};
@@ -215,13 +216,19 @@ fn mask_of(row: &Object) -> u32 {
 /// recorder's own, the
 /// name and bytes of each file that a `document`, `catalog`, `repeated` or `utf-16` step wrote, the
 /// row's arguments with `{dir}` naming the scratch directory, the row's umask and whether the row runs
-/// with the scratch directory as its working directory.
+/// with the scratch directory as its working directory. `laid` holds the name and bytes of each
+/// file a builder laid in the scratch directory beside the receipts of a run it lays whole, and
+/// `_holder` is the directory that holds the scratch directory of such an arrangement, with the
+/// observer's logs in `observer` beside it, and is none where the scratch directory stands by
+/// itself.
 struct Arranged {
     scratch: Scratch,
     written: Vec<(String, Vec<u8>)>,
+    laid: Vec<(String, Vec<u8>)>,
     args: Vec<OsString>,
     mask: u32,
     cwd: bool,
+    _holder: Option<Scratch>,
 }
 
 impl Arranged {
@@ -244,6 +251,7 @@ impl Arranged {
         Self {
             scratch,
             written,
+            laid: Vec::new(),
             args,
             mask,
             cwd: match row.get("cwd") {
@@ -251,6 +259,7 @@ impl Arranged {
                 Some(Value::Bool(cwd)) => *cwd,
                 Some(other) => panic!("a row's cwd is a boolean, not {other:?}"),
             },
+            _holder: None,
         }
     }
 
@@ -351,6 +360,8 @@ impl Arranged {
     /// `after` lists the scratch tree in the recorder's form: each entry's path, kind and detail, and for
     /// a file outside `written` its text in place of the detail's null, then its mode. A file of
     /// `written` stands as `[name, "file", null]` once it holds the bytes and the mode 0600 its step gave.
+    /// A file of `laid`, which no recording held, is left out of the list once it holds the bytes
+    /// and the mode 0600 it was laid with.
     fn after(&self) -> Value {
         let mut found = Vec::new();
         let mut pending = vec![PathBuf::new()];
@@ -375,6 +386,10 @@ impl Arranged {
                     entry.extend([text("dir"), Value::Null]);
                 } else if kind.is_fifo() {
                     entry.extend([text("fifo"), Value::Null]);
+                } else if let Some((_, bytes)) = self.laid.iter().find(|(name, _)| *name == shown) {
+                    assert_eq!(fs::read(&path).expect("the file reads"), *bytes, "{shown}");
+                    assert_eq!(mode, 0o600, "{shown}");
+                    continue;
                 } else if let Some((_, bytes)) =
                     self.written.iter().find(|(name, _)| *name == shown)
                 {
@@ -542,6 +557,78 @@ fn apart(name: &str) -> (Ran, Ran) {
     let (arranged, found) = arranged_ran(row);
     assert_eq!(arranged.after(), recorded_after(row), "{name}");
     (found, recorded_ran(row))
+}
+
+/// The road by which a recorded row of a campaign is judged. On `Library` the recording's own
+/// inputs, whose receipts stand alone, go to the library's judgment of the decoded receipts
+/// with the command's decoder, where the recording's rule still stands. On `Entry` the
+/// arrangement goes to the tool's entry, which holds each run to its files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Road {
+    Library,
+    Entry,
+}
+
+const ROADS: [Road; 2] = [Road::Library, Road::Entry];
+
+impl Road {
+    fn ran(self, arranged: &Arranged) -> Ran {
+        match self {
+            Self::Library => library_ran(arranged),
+            Self::Entry => ran_at_tool_entry(arranged),
+        }
+    }
+}
+
+/// `library_ran` judges the campaign of `arranged`, whose arguments are those of the command
+/// `judge`, as that command does but for the files of a run: it reads the manifest, the catalog
+/// and the campaign with the command's decoder and judges through [`judge_using`] with the
+/// command's lane and [`Reads::decoded`], the library's judgment of the decoded receipts. It
+/// gives the command's exit for the receipt's verdict and the receipt's text on standard output,
+/// or, where the arguments name an `--output`, writes the text there; a refusal is the command's
+/// line and the exit 2.
+fn library_ran(arranged: &Arranged) -> Ran {
+    let named = |args: &[OsString], option: &str| {
+        let at = args.iter().position(|arg| arg == option);
+        at.map(|at| PathBuf::from(&args[at + 1]))
+    };
+    let judged = |args: &[OsString]| -> Result<(String, u8), Refusal> {
+        let file = |option: &str| named(args, option).expect("the arrangement names the file");
+        let (document, digest) =
+            read_document_using(&file("--manifest"), Form::Text, parse_command)?;
+        let ids = obligation_ids_using(&file("--obligations"), Form::Text, parse_command)?;
+        let path = file("--campaign");
+        let data = read_file(&path, Form::Text, &Text::from("campaign"), None)?;
+        let what = crate::text::text!("campaign ", path.as_path());
+        let campaign = parse_command_unique(&data, &what)?;
+        let receipt = judge_using(
+            &document,
+            &Text::from(digest),
+            &ids,
+            &campaign,
+            (&lane, Reads::decoded(parse_command)),
+            Some(&Text::from(python::hexdigest(&data))),
+            &Text::from(judge_sha256()),
+        )?;
+        let (text, exit) = (render(&receipt)?, verdict_exit(&receipt));
+        match named(args, "--output") {
+            Some(output) => {
+                write_receipt(&output, &text)?;
+                Ok((String::new(), exit))
+            }
+            None => Ok((text, exit)),
+        }
+    };
+    let (exit, out, err) = match arranged.under(judged) {
+        Ok((out, exit)) => (exit, out, String::new()),
+        Err(refusal) => (2, String::new(), format!("hit-gate: refused: {refusal}\n")),
+    };
+    let shown = |text: String| text.replace(arranged.dir(), "{dir}");
+    Ran {
+        exit,
+        out: shown(out),
+        err: shown(err),
+    }
 }
 
 const ENTRY_DIR: &str = "KESTRIKE_HIT_GATE_ENTRY_DIR";
@@ -1573,6 +1660,359 @@ fn the_real_lane_admits_two_receipts_the_hardware_lane_wrote_once_its_roles_name
     }
 }
 
+/// `value` with each member `key` of each object in it replaced by what `tell` gives for it.
+fn retold(value: &Value, key: &str, tell: &dyn Fn(&Value) -> Value) -> Value {
+    match value {
+        Value::Object(found) => {
+            let mut told = Object::new();
+            for (name, member) in found.iter() {
+                let member = if name.to_str() == Some(key) {
+                    tell(member)
+                } else {
+                    retold(member, key, tell)
+                };
+                told.insert(name.clone(), member);
+            }
+            Value::Object(told)
+        }
+        Value::Array(found) => {
+            Value::Array(found.iter().map(|item| retold(item, key, tell)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// The place in the log of an event that holds an `ordinal`.
+fn ordinal(event: &Value) -> u64 {
+    match at(members(event), "ordinal") {
+        Value::Integer(ordinal) => ordinal.to_string().parse().expect("an ordinal"),
+        other => panic!("an ordinal, not {other:?}"),
+    }
+}
+
+/// The lines of a run's log, each with its place: an event's ordinal, and behind an exit event
+/// of that ordinal the `end` event of its role.
+type Logged = Vec<((u64, u8), String)>;
+
+/// `run_files` lays in `directory` what a lane's run leaves beside `receipt` for each case the
+/// receipt records: the case's two transcripts, unless they stand there, which print the
+/// case's summary on standard output and each witness on standard error as often as the
+/// receipt counts it. A witness that ends with a space opens a longer line of the case, and a
+/// hyphen stands for the rest of that line, since the judge reads a transcript without the
+/// white space at its ends. It adds to `logged` the line of each event a case records, its start,
+/// its readiness, its observations and its exit event, and, behind the last exit event, the
+/// role's `end` event of the status 0, which names that exit event. A receipt that is no
+/// object of a `hardware` with `cases` gets no file and no line.
+fn run_files(directory: &Path, receipt: &Value, logged: &mut Logged) {
+    let section = match receipt {
+        Value::Object(receipt) => receipt.get("hardware"),
+        _ => None,
+    };
+    let Some(Value::Object(section)) = section else {
+        return;
+    };
+    let Some(Value::Array(cases)) = section.get("cases") else {
+        return;
+    };
+    let mut last = None;
+    for case in cases {
+        let Value::Object(case) = case else {
+            continue;
+        };
+        let Some(Value::String(id)) = case.get("id") else {
+            continue;
+        };
+        let stem = crate::hardware_lane::artifact_name(id);
+        let stem = stem.to_str().expect("a case's stem is UTF-8");
+        let summary: String = match case.get("summary") {
+            Some(Value::Array(lines)) => lines.iter().map(|line| utf8(line) + "\n").collect(),
+            _ => String::new(),
+        };
+        let witnesses: String = match case.get("witness_counts") {
+            Some(Value::Object(counts)) => counts
+                .iter()
+                .map(|(witness, count)| {
+                    let count: usize = json::text(count).parse().expect("a witness's count");
+                    let rest = if witness.to_string().ends_with(' ') {
+                        "-"
+                    } else {
+                        ""
+                    };
+                    format!("{witness}{rest}\n").repeat(count)
+                })
+                .collect(),
+            _ => String::new(),
+        };
+        for (extension, printed) in [("stdout", summary), ("stderr", witnesses)] {
+            let transcript = directory.join(format!("{stem}.{extension}"));
+            if !transcript.exists() {
+                file(&transcript, printed.as_bytes());
+            }
+        }
+        let mut recorded: Vec<&Value> = ["start", "ready", "end"]
+            .iter()
+            .filter_map(|key| case.get(key))
+            .collect();
+        if let Some(Value::Array(observed)) = case.get("observed") {
+            recorded.extend(observed);
+        }
+        for event in recorded {
+            if matches!(event, Value::Object(_)) {
+                logged.push(((ordinal(event), 0), json::line_sorted(event)));
+            }
+        }
+        if let Some(end @ Value::Object(_)) = case.get("end") {
+            last = Some(ordinal(end));
+        }
+    }
+    if let Some(last) = last {
+        let named = |key: &str| section.get(key).cloned().unwrap_or(Value::Null);
+        let end = object_of(vec![
+            ("kind", text("end")),
+            ("episode", named("episode")),
+            ("profile", named("profile")),
+            ("role", named("role")),
+            ("status", integer(0)),
+            ("last_exit", integer(last)),
+        ]);
+        logged.push(((last, 1), json::line_sorted(&end)));
+    }
+}
+
+/// `observer_log` writes `logged`, in the order of its places, as the log of `episode` in the
+/// directory `observer`, where a judge of a receipt in a directory beside it reads it.
+fn observer_log(observer: &Path, episode: &str, mut logged: Logged) {
+    logged.sort();
+    let log: String = logged.iter().map(|(_, line)| format!("{line}\n")).collect();
+    file(&observer.join(format!("{episode}.jsonl")), log.as_bytes());
+}
+
+/// `whole_run` lays the recorded run under `dir/<label>` as a lane leaves a run of the episode
+/// `episode`, `by` nanoseconds later than the recording, which every `episode` and every
+/// `monotonic_ns` of the receipts then says: the samples file `run.samples`; each role's receipt
+/// as `receipt.json` of a directory of the role's name, with its run's files as [`run_files`]
+/// lays them; and in `observer/<episode>.jsonl` beside those directories the lines of both
+/// receipts as [`observer_log`] writes them. Each exit event holds, as `mappings_unchanged`,
+/// the digest its case records ahead of the case, the member today's lane writes where both of
+/// its reads gave one digest and the recording's lane did not write. `change` then edits a
+/// role's case before the files are laid. It returns the paths of the owner's and the client's
+/// receipt.
+fn whole_run(
+    dir: &Path,
+    label: &str,
+    (episode, by): (&str, u64),
+    change: &dyn Fn(&str, &mut Object),
+) -> [Value; 2] {
+    let run = dir.join(label);
+    let made = |path: &Path| {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .expect("a directory of the run is made");
+    };
+    made(&run);
+    made(&run.join("observer"));
+    file(
+        &run.join("run.samples"),
+        utf8(at(&LANE_RUN, "samples")).as_bytes(),
+    );
+    let quoted = json::line(&text(run.to_str().expect("the scratch path is UTF-8")));
+    let place = &quoted[1..quoted.len() - 1];
+    let [owner, client] = items(at(&LANE_RUN, "receipts")) else {
+        panic!("the recorded run holds the owner's and the client's receipts");
+    };
+    let mut logged = Logged::new();
+    let mut paths = Vec::new();
+    for (role, receipt) in [("owner", owner), ("client", client)] {
+        let placed = json::line(receipt).replace("@scratch@", place);
+        let receipt = json::parse_unique(&placed).expect("the receipt is JSON");
+        let receipt = retold(&receipt, "monotonic_ns", &|reading| {
+            let reading: u64 = json::text(reading).parse().expect("a clock reading");
+            integer(reading + by)
+        });
+        let mut receipt = retold(&receipt, "episode", &|_| text(episode));
+        let hardware = at_mut(&mut receipt, "hardware");
+        as_object_mut(at_mut(hardware, "host")).insert("instance", text(&format!("i-{role}")));
+        let Value::Array(cases) = at_mut(hardware, "cases") else {
+            panic!("the role's cases are a list");
+        };
+        let [case] = &mut cases[..] else {
+            panic!("the recorded role ran one case");
+        };
+        let case = as_object_mut(case);
+        let digest = at(members(at(case, "mappings")), "sha256").clone();
+        as_object_mut(
+            case.get_mut("end")
+                .expect("the case records its exit event"),
+        )
+        .insert("mappings_unchanged", digest);
+        change(role, case);
+        let directory = run.join(role);
+        made(&directory);
+        run_files(&directory, &receipt, &mut logged);
+        let path = directory.join("receipt.json");
+        file(&path, json::line(&receipt).as_bytes());
+        paths.push(text(path.to_str().expect("the scratch path is UTF-8")));
+    }
+    observer_log(&run.join("observer"), episode, logged);
+    let [owner, client] = &paths[..] else {
+        panic!("two receipts are laid");
+    };
+    [owner.clone(), client.clone()]
+}
+
+/// The recorded run's manifest, its digest and its revision, and the answer for the run `id` of
+/// `receipts` under them: the importer's as the command `judge` asks it, with [`READS`], or,
+/// where `library` holds, that of [`admit`], the library's entry, which reads no file of a run.
+fn imported_by(
+    library: bool,
+    id: &str,
+    receipts: [Value; 2],
+) -> Result<crate::hit_gate::Admitted, Refusal> {
+    let manifest = utf8(at(&LANE_RUN, "manifest"));
+    let digest = Text::from(python::hexdigest(manifest.as_bytes()));
+    let document = json::parse_unique(&manifest).expect("the recorded manifest is JSON");
+    let run = object_of(vec![
+        ("receipts", Value::Array(receipts.to_vec())),
+        ("workload", text("request-weighted")),
+    ]);
+    let (run, id) = (members(&run), Text::from(id));
+    let revision = string(at(&LANE_RUN, "revision"));
+    if library {
+        return admit(&lane, &document, &digest, run, &id, revision, 7);
+    }
+    crate::hit_gate::admission::admit_using(
+        &lane,
+        &document,
+        &digest,
+        run,
+        &id,
+        (revision, 7),
+        READS,
+    )
+}
+
+/// The importer's answer for the run `id` of `receipts`, as the command `judge` asks it.
+fn imported(id: &str, receipts: [Value; 2]) -> Result<crate::hit_gate::Admitted, Refusal> {
+    imported_by(false, id, receipts)
+}
+
+const OWNER_CASE: &str = "net::host_pair_tests::the_owner_serves_the_volume";
+
+/// Two whole runs of the recorded profile under one episode, the second a second later: the
+/// roles' hosts, volumes, addresses and peers are the same in both, and the client's
+/// acknowledgement names the ordinal of the owner's readiness in both, so nothing in the
+/// receipts tells the runs apart but the clock readings of their events. Each run's own pair is
+/// admitted with its samples. The client's receipt and samples of one run beside the owner's
+/// receipt of the other are refused, the first's client beside the second's owner and the
+/// second's client beside the first's owner alike, by the client's log, which does not hold
+/// the exit event the owner's receipt records. An importer that takes each receipt by its own
+/// members admits both mixed pairs, and so does the library's [`admit`], through which the
+/// measurement frame and the acceptance judge reach the gate: it reads no file of a run, and
+/// the case holds that limit as it stands.
+#[test]
+fn a_client_s_receipt_and_samples_of_one_run_beside_an_owner_s_of_another_are_refused() {
+    let scratch = scratch("hit-gate-two-runs");
+    let dir = fs::canonicalize(&scratch.0).expect("the scratch path resolves");
+    let unchanged = |_: &str, _: &mut Object| {};
+    let first = whole_run(&dir, "first", ("gate-1", 0), &unchanged);
+    let second = whole_run(&dir, "second", ("gate-1", 1_000_000_000), &unchanged);
+    let samples = utf8(at(&LANE_RUN, "samples"));
+    for pair in [&first, &second] {
+        let run = imported("gate-1", pair.clone()).expect("a whole run's own pair is admitted");
+        assert_eq!(
+            run.file(),
+            &Text::from(python::hexdigest(samples.as_bytes()))
+        );
+        assert_eq!(run.samples().len(), 5);
+    }
+    for (owner, client, run) in [(&second, &first, "first"), (&first, &second, "second")] {
+        let refusal = imported("gate-1", [owner[0].clone(), client[1].clone()])
+            .expect_err("two roles of two runs credit no run");
+        assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+        let log = dir.join(format!("{run}/client/../observer/gate-1.jsonl"));
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!(
+                "run gate-1 is uncredited: role client uncredited by its run's files: the \
+                 observer's log {} does not hold the exit event the receipt of role owner \
+                 records for {OWNER_CASE}",
+                Text::from(log.to_str().expect("the scratch path is UTF-8")).repr()
+            ),
+            "the client of the {run} run"
+        );
+        imported_by(true, "gate-1", [owner[0].clone(), client[1].clone()])
+            .expect("the library's entry takes the lane's word for the decoded receipts");
+    }
+}
+
+/// Two whole runs of the recorded profile, one of the episode `gate-1` and one of the episode
+/// `gate-2`, each with its own files beside its receipts: each is admitted as the run of its
+/// own id. Given as the run of the other id, each is refused by the episode rule, whose
+/// sentence is the whole refusal: the lane credits the receipts and their run's files leave no
+/// reason, so the rule of the files stands beside the episode rule and not in its place. An
+/// importer that admits a whole run under any id admits both.
+#[test]
+fn a_whole_run_of_another_episode_is_refused_by_the_episode_rule() {
+    let scratch = scratch("hit-gate-two-episodes");
+    let dir = fs::canonicalize(&scratch.0).expect("the scratch path resolves");
+    let unchanged = |_: &str, _: &mut Object| {};
+    let runs =
+        ["gate-1", "gate-2"].map(|episode| whole_run(&dir, episode, (episode, 0), &unchanged));
+    for (id, receipts) in ["gate-1", "gate-2"].into_iter().zip(&runs) {
+        imported(id, receipts.clone()).expect("a whole run under its own id is admitted");
+    }
+    for (id, receipts) in ["gate-2", "gate-1"].into_iter().zip(&runs) {
+        let refusal = imported(id, receipts.clone())
+            .expect_err("a whole run of another episode credits no run");
+        assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("run {id} ran in another episode")
+        );
+    }
+}
+
+/// The owner's exit event of the recorded run holds `mappings_changed`, the digest the lane
+/// read behind the case where it is another than the one ahead of it, and the owner's receipt
+/// records as its ending digest the starting one: the ending digest was set back in the
+/// receipt. The importer refuses the run by the exit event. The same run whose exit event holds
+/// the one digest of both reads is admitted. An importer that compares the receipt's two
+/// digests with each other admits the run that was set back, and so does the library's
+/// [`admit`], which reads no file of a run: the case holds that limit as it stands.
+#[test]
+fn an_ending_mappings_digest_set_back_to_the_starting_one_is_refused_by_the_exit_event() {
+    let scratch = scratch("hit-gate-set-back");
+    let dir = fs::canonicalize(&scratch.0).expect("the scratch path resolves");
+    let other = "0".repeat(64);
+    let set_back = |role: &str, case: &mut Object| {
+        if role == "owner" {
+            assert_eq!(
+                at(case, "mappings_after"),
+                at(members(at(case, "mappings")), "sha256")
+            );
+            let end = as_object_mut(case.get_mut("end").expect("the case's exit event"));
+            end.remove("mappings_unchanged").expect("the laid member");
+            end.insert("mappings_changed", text(&other));
+        }
+    };
+    imported("gate-1", whole_run(&dir, "kept", ("gate-1", 0), &|_, _| {}))
+        .expect("the run that kept its digest");
+    let changed = whole_run(&dir, "changed", ("gate-1", 0), &set_back);
+    let refusal = imported("gate-1", changed.clone())
+        .expect_err("a run that ended on another digest credits nothing");
+    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!(
+            "run gate-1 is uncredited: role owner uncredited by its run's files: {OWNER_CASE} \
+             ended on another mappings digest than it started on: its exit event holds '{other}'"
+        )
+    );
+    imported_by(true, "gate-1", changed)
+        .expect("the library's entry takes the lane's word for the decoded receipts");
+}
+
 /// The declared publish cell of the same manifest is the control.
 #[test]
 fn an_undeclared_cell_is_refused_beside_a_declared_one() {
@@ -2444,20 +2884,32 @@ fn a_scheduled_campaign_reaches_the_real_lane_through_the_entry() {
 
 /// The schedule's first run targets main. Receipts naming the candidate satisfy every real-lane rule
 /// except the revision check, which leaves the run uncredited. The control's receipts name main and
-/// pass the lane; the episode check rejects them because they belong to another episode.
+/// pass the lane's judgment of the decoded receipts, with no reason of a revision. They stand in
+/// the row's scratch directory with no file of their run, so the entry leaves the run uncredited
+/// by the owner's transcript that is not there; the script, which read no file of a run, passed
+/// them on to the episode check, which refused them as the row records.
 #[test]
 fn receipts_of_another_revision_are_uncredited_through_the_entry() {
     let named = held("a scheduled campaign whose first run's receipts name the candidate");
     let reason = format!("is uncredited: the receipts name revision ['{CANDIDATE}'], not {MAIN}");
     assert_eq!(named.exit, 1);
     assert!(named.out.contains(&reason), "{}", named.out);
-    let control = held("a scheduled campaign whose first run's receipts name main");
-    assert_eq!(control.exit, 1);
+    let (control, script) = apart("a scheduled campaign whose first run's receipts name main");
+    assert_eq!((control.exit, script.exit), (1, 1));
     assert!(
-        control.out.contains("-r0 ran in another episode") && !control.out.contains("uncredited"),
+        script.out.contains("-r0 ran in another episode") && !script.out.contains("uncredited"),
+        "{}",
+        script.out
+    );
+    let unheld = "-r0 is uncredited: role owner uncredited by its run's files: \
+                  net::host_pair_tests::the_owner_serves_the_volume has no standard output \
+                  transcript at ";
+    assert!(
+        control.out.contains(unheld) && !control.out.contains("the receipts name revision"),
         "{}",
         control.out
     );
+    assert_eq!(control.err, script.err);
 }
 
 /// The script's refusal holds the missing key's name alone; the entry's sentence names the member.
@@ -2876,7 +3328,7 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
             &digest,
             &ids,
             &campaign,
-            (&lane, parse_command),
+            (&lane, READS),
             Some(&read),
             &judge,
         )

@@ -6,7 +6,9 @@
 //! commands `check`, `schedule` and `judge`. The predeclared qualification is the `qualification`
 //! object of the manifest at [`MANIFEST`], so every lane receipt's `manifest_sha256` binds the
 //! protocol it ran under, and `judge` credits a run only through
-//! [`crate::hardware_lane::judge_profile`] under the current manifest digest. For a help request,
+//! [`crate::hardware_lane::judge_profile`] under the current manifest digest, and only beside the
+//! files of that run, which [`crate::hardware_lane::judge_run_files`] reads from the directory
+//! of each receipt. For a help request,
 //! [`run`] returns 0 once it has written the help text, the manifest unread and each file as it
 //! was. For
 //! any other arguments that parse, [`run`] first reads the manifest with [`read_document`], which

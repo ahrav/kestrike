@@ -8,7 +8,8 @@
 //! receipt and parses its contents in
 //! turn, so a failure of an earlier receipt comes ahead of a later path that is no text. After
 //! `admit` reads and parses all receipts, it looks up the platforms and the qualification's profile
-//! before it calls the lane. The lane's error or its first reason comes next, then the keying of
+//! before it calls the lane. The lane's error or its first reason comes next, then, for a caller
+//! whose [`Reads`] hold a run to its files, the first reason of those files, then the keying of
 //! each receipt's hardware by its role, a role's name that `unreserved` refuses, a section of
 //! another episode, the client's role, the binding
 //! of the samples by [`bound_samples`], the build environment, each role's host instance, volumes,
@@ -22,12 +23,14 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use super::binding::{bound_samples_using, got, item, listed, object, read_named, under, within};
 use super::cell::{member, section};
 use super::parse::Decode;
 use super::statistics::{fault, grow, shown};
 use super::{DIGEST, Refusal, Sample, parse, unreserved};
+use crate::hardware_lane::receipt_place;
 use crate::json::{Object, Value};
 use crate::python;
 use crate::text::{Text, text};
@@ -37,6 +40,28 @@ use crate::text::{Text, text};
 /// go uncredited, empty where it credits them, or its error for a receipt it cannot judge.
 pub type Lane<'l> =
     dyn Fn(&Value, &Text, &Value, &[Value], &Text, &Text) -> Result<Vec<Text>, Text> + 'l;
+
+/// `Held` returns the reasons the files of a run leave its receipts uncredited, empty where they
+/// credit them, from the profile, the place of each receipt and the decoded receipts, in the
+/// run's order: the arguments of [`crate::hardware_lane::judge_run_files`] in their order.
+pub(super) type Held = fn(&Value, &[PathBuf], &[Value]) -> Vec<Text>;
+
+/// `Reads` is how a caller of the gate reads a run: `decode` parses each receipt and each line
+/// of the samples, and `held`, where the caller gives one, holds the receipts the lane credits
+/// to the files of their run. The command `judge` gives both; [`admit`] and
+/// [`super::judge`], which read no file of a run beside a receipt, give [`parse`] alone.
+#[derive(Clone, Copy)]
+pub(super) struct Reads {
+    pub(super) decode: Decode,
+    pub(super) held: Option<Held>,
+}
+
+impl Reads {
+    /// The reads of a caller that takes the lane's word for the decoded receipts.
+    pub(super) const fn decoded(decode: Decode) -> Self {
+        Self { decode, held: None }
+    }
+}
 
 /// `Admitted` holds the run's samples, the header's `source` and `previous`,
 /// the digest the cell printed as `file`, the digest of the sample lines as `lines`, the plan
@@ -354,7 +379,13 @@ fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, 
 /// Each role's section must name `id`, the run's id that the caller supplies beside `run`, as its
 /// `episode`, and `admit` refuses a section of another episode as `run <id> ran in another episode`.
 /// `admit` holds each receipt's role to `unreserved`. The caller holds the manifest's roles to it
-/// by passing a manifest that [`super::check`] took.
+/// by passing a manifest that [`super::check`] took. `admit` reads no file of a run beside a
+/// receipt: it takes the word of `lane` for the decoded receipts. The command `judge` holds the
+/// receipts that its lane credits to the files of their run as well, by
+/// [`crate::hardware_lane::judge_run_files`] over the place of each receipt, which it takes
+/// ahead of the read of the receipt's bytes; it prefixes the first reason of those files as it
+/// does the lane's, so a client's receipt and samples of one run beside an owner's receipt of
+/// another are refused there, and so is a receipt whose run's log says otherwise than it.
 ///
 /// # Errors
 ///
@@ -377,7 +408,25 @@ pub fn admit(
     revision: &Text,
     seed: u64,
 ) -> Result<Admitted, Refusal> {
-    admit_using(lane, document, digest, run, id, (revision, seed), parse)
+    admit_using(
+        lane,
+        document,
+        digest,
+        run,
+        id,
+        (revision, seed),
+        Reads::decoded(parse),
+    )
+}
+
+/// The place of the receipt at `path`, which [`read_named`] reads next: a path that is no text
+/// or holds a lone surrogate has none, and `read_named` refuses it.
+fn place(path: &Value) -> PathBuf {
+    match path {
+        Value::String(name) => name.to_os().map(|name| receipt_place(&name)),
+        _ => None,
+    }
+    .unwrap_or_default()
 }
 
 pub(super) fn admit_using(
@@ -387,12 +436,17 @@ pub(super) fn admit_using(
     run: &Object,
     id: &Text,
     (revision, seed): (&Text, u64),
-    decode: Decode,
+    reads: Reads,
 ) -> Result<Admitted, Refusal> {
+    let decode = reads.decode;
     let document = object(document, "the manifest")?;
     let q = member(document, "qualification", "the manifest")?;
     let mut receipts = Vec::new();
+    let mut places = Vec::new();
     for path in receipt_paths(member(run, "receipts", "run")?)? {
+        if reads.held.is_some() {
+            places.push(place(&path));
+        }
         let data = read_named(&path, "receipt")?;
         receipts.push(decode(&data, &text!("receipt ", python::str_of(&path)))?);
     }
@@ -414,7 +468,11 @@ pub(super) fn admit_using(
     };
     let reasons =
         lane(platforms, name, profile, &receipts, digest, revision).map_err(Refusal::fault)?;
-    if let Some(first) = reasons.first() {
+    let first = match (reasons.into_iter().next(), reads.held) {
+        (None, Some(held)) => held(profile, &places, &receipts).into_iter().next(),
+        (first, _) => first,
+    };
+    if let Some(first) = first {
         return Err(Refusal::refused(text!(
             "run ",
             id,
