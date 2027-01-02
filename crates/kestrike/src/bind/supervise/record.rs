@@ -80,7 +80,10 @@
 //!   their forms; where the read holds no line feed and its bytes are a beginning of such a line, one or
 //!   two letters that begin a kind among them; where its first line is such a beginning, also none, and
 //!   then carriage returns, as a text whose lines end in a carriage return and a line feed is where it
-//!   opens with a blank line; and where its first byte is zero.
+//!   opens with a blank line; and where its first byte is zero. A file of another maker is taken as the
+//!   open file, and replaced at the child's next open line, where it has the open file's form, as
+//!   `open notes` and a line feed, one line that an operator wrote with the open line's tag: the rule
+//!   tells a file by its form and not by who wrote it.
 //! - ONE-SUPERVISOR: [`Record::open`] takes an exclusive lock on a descriptor of the state directory it
 //!   holds, ahead of the record's create, and keeps it for the record's life, so a second supervisor of the
 //!   same state directory is refused there, ahead of its first child and of any record of its own, and the

@@ -1970,13 +1970,15 @@ fn a_start_over_a_file_under_the_record_s_name_that_is_no_record_turns_back_and_
     );
 }
 
-/// The supervisor replaces no file under the open file's name that it did not make (RECORD-TOLD). Over a
-/// file there that does not begin with the open line's tag, over one that holds a second line behind an
-/// open line, and over a link, a start turns back ahead of its first child with a line that names the
-/// entry: the entry stands as it stood, no record is made, and the file a link names keeps its bytes. A
-/// start that judged the record's name alone would start a child, whose open line replaces the entry by a
-/// rename; one that judged the open file behind the record's create would leave a record; and a rule that
-/// read the tag alone would take the file of two lines.
+/// The supervisor replaces no file under the open file's name that has not the open file's form
+/// (RECORD-TOLD): the rule tells a file by its form and not by who wrote it, so one line that an operator
+/// wrote with the open line's tag, as `open notes` and a line feed, is taken as the open file and replaced
+/// at the child's next open line. Over a file there that does not begin with the open line's tag, over one
+/// that holds a second line behind an open line, and over a link, a start turns back ahead of its first
+/// child with a line that names the entry: the entry stands as it stood, no record is made, and the file a
+/// link names keeps its bytes. A start that judged the record's name alone would start a child, whose open
+/// line replaces the entry by a rename; one that judged the open file behind the record's create would
+/// leave a record; and a rule that read the tag alone would take the file of two lines.
 #[test]
 fn a_start_over_a_file_under_the_open_file_s_name_that_is_none_turns_back_ahead_of_its_first_child()
 {
@@ -2157,6 +2159,26 @@ fn a_tagged_line_longer_than_the_shell_takes_is_no_open_file_and_turns_a_start_a
     );
 }
 
+/// The open file's rule reads one byte beyond the longest open file and tells a longer file by that byte
+/// (OPEN-WHOLE, RECORD-TOLD): over the longest line the shell takes, its line feed and one byte behind
+/// it that is no line feed, a start and a reset turn back. A rule whose read ended at the longest open
+/// file's length would find one line feed as the last byte of that read and take the file.
+#[test]
+fn the_longest_open_file_and_one_byte_behind_it_is_no_open_file_and_turns_a_start_and_a_reset_back()
+{
+    exact_child::run(
+        "bind::supervise::tests::the_longest_open_file_and_one_byte_behind_it_is_no_open_file_and_turns_a_start_and_a_reset_back",
+        CHILD_DEADLINE,
+        || {
+            let mut other = format!("open {}", "x".repeat(4091));
+            other.push('\n');
+            assert_eq!(other.len(), 4097, "the longest open file");
+            other.push('x');
+            a_start_and_a_reset_turn_back(OPEN_NAME, other.as_bytes());
+        },
+    );
+}
+
 /// A record does not open with a blank line (RECORD-TOLD): over a file under the record's name whose
 /// first byte is a line feed, with text behind it, a start and a reset turn back. A supervisor writes a
 /// line feed behind a whole line or behind a close's carriage return alone, so a rule that took the
@@ -2311,6 +2333,39 @@ fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stan
             }
         },
     );
+}
+
+/// A reset empties a record that ends in a part of its first line (RECORD-TOLD): over a record of the
+/// two letters `st` and no more, and over one of a close's carriage return and no more, each beside a
+/// supervisor's open file, the reset's look takes both files and the emptying leaves each with no byte
+/// under the inode it had. No supervisor opens the record ahead of the reset, so no line stands behind
+/// the part and the record's last byte is no line feed. A reset that turned back a record whose last
+/// byte is no line feed would refuse both records, and a record that a cut write left would stand
+/// against each reset until a supervisor's next line closed its part.
+#[test]
+fn a_reset_empties_a_record_whose_first_line_was_cut_with_no_line_behind_the_part() {
+    let open = "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n";
+    for stood in ["st", "\r"] {
+        let stage = Stage::new("supervise-reset-part");
+        let files = [RECORD_NAME, OPEN_NAME].map(|file| stage.state.join(file));
+        fs::write(&files[0], stood).unwrap();
+        fs::write(&files[1], open).unwrap();
+        let inodes = files
+            .each_ref()
+            .map(|file| fs::metadata(file).unwrap().ino());
+        let state = HeldDirectory::open(&stage.state).unwrap();
+        let emptied = reset_files(&state, &[]).and_then(emptied_in_place);
+        assert_eq!(emptied, Ok(()), "a record of {stood:?}");
+        let held = files.each_ref().map(|file| {
+            let file = fs::metadata(file).unwrap();
+            (file.len(), file.ino())
+        });
+        assert_eq!(
+            held,
+            inodes.map(|inode| (0, inode)),
+            "a record of {stood:?}: no byte, under the inode each file had"
+        );
+    }
 }
 
 /// The status flags the kernel reports, in `fdinfo`, for this process's one descriptor of the file at `path`.
