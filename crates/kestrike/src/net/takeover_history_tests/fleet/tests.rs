@@ -2816,24 +2816,39 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         Some(reads),
         "one shard-record read more behind one new version of the volume record"
     );
+    let joint = "an untouched shard's record views held a joint call that found a new version of the volume record";
+    let at = "shard 1 joint calls 1 beside reads volume 3 shard 3 over 9 rounds".to_owned();
     let kept_pair = read_with(oracles::Views {
         moved: 1,
         ..watch.views
     });
     assert_eq!(
-        kept_pair.rule(),
-        Some(reads),
+        kept_pair,
+        Verdict::Fail(joint, at),
         "a view that kept its pair's shard read behind a new version of the volume record"
     );
-    let fewer = read_with(oracles::Views {
-        shard: 2,
+    let twice_behind = read_with(oracles::Views {
+        shard: 5,
+        moved: 1,
         ..watch.views
     });
     assert_eq!(
-        fewer.rule(),
+        twice_behind.rule(),
         Some(reads),
-        "a volume-record read with no shard-record read"
+        "two shard-record reads more behind one new version"
     );
+    for moved in [0, 1] {
+        let fewer = read_with(oracles::Views {
+            shard: 2,
+            moved,
+            ..watch.views
+        });
+        assert_eq!(
+            fewer.rule(),
+            Some(reads),
+            "a volume-record read with no shard-record read"
+        );
+    }
     let another = read_with(oracles::Views {
         other: 1,
         ..watch.views

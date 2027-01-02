@@ -73,6 +73,7 @@ pub(crate) const STORE_REQUEST: &str =
     "an untouched shard's records took a store request other than its own record views";
 pub(crate) const VIEW_WRITE: &str = "an untouched shard's serving duties wrote its records";
 pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+pub(crate) const VIEW_JOINT: &str = "an untouched shard's record views held a joint call that found a new version of the volume record";
 pub(crate) const DEPOSED_VIEWS: &str = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
 pub(crate) const TENURE_MOVED: &str = "an untouched shard changed its tenure";
 pub(crate) const STANDBY_READS: &str = "an untouched shard's standby made more than two record reads or a write in a view period of its wait";
@@ -667,8 +668,9 @@ impl Waits {
 /// `faulted` counts the rounds of the interval in which a store outage or latency reaching the duties' actor, or in
 /// a run with hosts a store outage of the duties' holder host, or that window's first recovery window, was in
 /// force, and `splits` the windows that reached them: such a window holds the views back. `moved` counts the joint
-/// calls (`Store::read_all`) whose volume-record read returned a version above every version the tenure's host read
-/// or committed through its duties.
+/// calls (`Store::read_all`) of the tenure's host whose answers left a version of the volume record standing above
+/// every version that the host read or committed through its duties: one at most for each call, and none where the
+/// run served that call's shard record from an earlier version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -727,15 +729,11 @@ impl Views {
     }
 
     /// Whether the duties made the interval's record views and no read beside them: one read of the volume record and
-    /// one of the shard record a view, whatever version either returned, and no joint call that found a new version of
-    /// the volume record. Such a call can take its shard record first. The totals of the interval are judged, and no
+    /// one of the shard record a view, whatever version either returned. The totals of the interval are judged, and no
     /// read is attributed to a view.
     pub(crate) fn exact(&self) -> bool {
         let views = self.due()..=self.bound();
-        self.other == 0
-            && self.moved == 0
-            && views.contains(&self.volume)
-            && self.shard == self.volume
+        self.other == 0 && views.contains(&self.volume) && self.shard == self.volume
     }
 }
 
@@ -769,6 +767,15 @@ pub(crate) fn untouched(
                 "shard {shard} reads volume {volume} shard {record} other {other} over {rounds} rounds"
             );
             return fail(VIEW_READS, at);
+        }
+        // Such a call can take its shard record first, and the totals do not show it.
+        if views.moved > 0 {
+            let (shard, rounds, moved) = (watch.shard.get(), views.rounds, views.moved);
+            let (volume, record) = (views.volume, views.shard);
+            let at = format!(
+                "shard {shard} joint calls {moved} beside reads volume {volume} shard {record} over {rounds} rounds"
+            );
+            return fail(VIEW_JOINT, at);
         }
         let deposed = views.deposed;
         if !deposed.exact() {

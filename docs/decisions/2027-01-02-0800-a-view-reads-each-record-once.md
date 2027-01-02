@@ -6,10 +6,10 @@ request of its own (`Job::View` in `crates/kestrike/src/host/lane.rs`). A
 volume answer that withdraws the store client, such as a version below one
 that the client has read, ends the view there with no shard read. A client
 that was withdrawn before sends neither read. The fleet's check of the
-untouched shards holds an owner to that count again (`Views::exact` in
+untouched shards holds an owner to that count again (`untouched` in
 `crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs`): as many
 shard-record reads as volume-record reads, whatever version either returned,
-and no `read_all` call that finds a new version of the volume record.
+and no joint call (`read_all`) that the count below holds.
 
 This takes the place of two entries of 2026-12-27 in `docs/DECISIONS.md`. The
 one that opens "A view of the shard sends its two reads in one store call"
@@ -56,6 +56,8 @@ show the older count to be wrong.
 
 **What stays.** The count of a deposed tenure's reads (`DeposedViews`) is a
 question of its own and is not turned here. Its check admits one shard read
-more for each `read_all` call in which the volume record has a version new to
-the tenure's host. It does not look at the call's other keys. No owner makes
-such a call.
+more for each counted joint call. A `read_all` of a host counts one where its
+answers leave a version of a volume record standing that is new to that host.
+So a call that finds two such versions counts one, and a call whose shard
+record the fleet serves from an earlier version counts none. The count looks
+at no other key of the call. No owner makes such a call.

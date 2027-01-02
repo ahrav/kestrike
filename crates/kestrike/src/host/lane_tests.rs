@@ -18,8 +18,8 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::store::plant::stamp;
 use crate::storage::store::sim::{Arm, Shared, SimStore};
 use crate::storage::store::{
-    Client, Item, Key, Outcome, Read, Store, StoreError, Tallied, Unavailable, Watermark,
-    WatermarkLog, Write, volume_decodes,
+    Client, Item, Key, Outcome, Read, ReadFailure, Store, StoreError, Tallied, Unavailable,
+    Watermark, WatermarkLog, Write, volume_decodes,
 };
 use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
@@ -89,6 +89,8 @@ pub(crate) struct Request {
 pub(crate) struct Locked {
     store: Arc<Mutex<SimStore>>,
     requests: Arc<Mutex<Vec<Request>>>,
+    /// The keys of each call of several keys.
+    batches: Arc<Mutex<Vec<Vec<Key>>>>,
     panic: Arc<AtomicBool>,
     bomb: Arc<AtomicBool>,
     dropped: Dropped,
@@ -99,6 +101,7 @@ impl Locked {
         Self {
             store: Arc::new(Mutex::new(shared.0.borrow().clone())),
             requests: Arc::default(),
+            batches: Arc::default(),
             panic: Arc::default(),
             bomb: Arc::default(),
             dropped: Arc::default(),
@@ -134,6 +137,11 @@ impl Store for Locked {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.issue(false, key);
         self.store.lock().unwrap().read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.batches.lock().unwrap().push(keys.to_vec());
+        keys.iter().map(|key| self.read(key)).collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -1926,6 +1934,12 @@ fn a_paced_store_holds_the_lane_s_thread_and_no_submit_of_the_owner_s() {
         took >= LEAST && took < 16 * LEAST,
         "one wait a call and none a key: {took:?}"
     );
+    let asked = std::mem::take(&mut *store.batches.lock().unwrap());
+    assert_eq!(
+        asked,
+        [vec![Key::Shard(shard()); 16]],
+        "one call of the store's"
+    );
     let opened = Client::open(paced, SharedLog::default()).unwrap();
     let ahead = store.requests().len();
     std::thread::scope(|scope| {
@@ -1944,6 +1958,8 @@ fn a_paced_store_holds_the_lane_s_thread_and_no_submit_of_the_owner_s() {
     });
     let threads = store.threads();
     assert_eq!(threads.len() - ahead, 2, "two reads a view");
+    let batches = store.batches.lock().unwrap();
+    assert!(batches.is_empty(), "the view makes two calls: {batches:?}");
     let lanes = |thread: &Option<String>| thread.as_deref() == Some("store-lane");
     assert!(threads[ahead..].iter().all(lanes), "{threads:?}");
 }
@@ -1957,12 +1973,21 @@ enum Commits {
     ShardThenVolume,
 }
 
+/// One call that [`Moving`] took.
+#[derive(Clone, Debug, PartialEq)]
+enum Call {
+    One(Key),
+    Several(Vec<Key>),
+}
+
 /// What [`Moving`] answers one key with.
 #[derive(Clone, Copy, Debug)]
 enum Answer {
     Current,
     /// No value, as at an outage.
     Unavailable,
+    /// No value, since the answer was lost on its way: the one failure that the client may send again.
+    Lost,
     /// The record's version before the current one.
     Earlier,
 }
@@ -1973,8 +1998,7 @@ struct World {
     script: VecDeque<(Commits, Answer)>,
     /// `shard_at[v]` is the shard record's version when the store committed version `v` of the volume record.
     shard_at: Vec<u64>,
-    /// The keys of each call, one entry a call.
-    calls: Vec<Vec<Key>>,
+    calls: Vec<Call>,
 }
 
 /// A store whose two records take commits between its answers. It records each call with every key of it.
@@ -2014,13 +2038,14 @@ impl Moving {
         }
     }
 
-    fn answer(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+    fn answer(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
         let next = self.world.borrow_mut().script.pop_front();
         let (commits, answer) = next.unwrap_or((Commits::None, Answer::Current));
         self.commit(commits);
         match answer {
-            Answer::Current => self.inner.read(key),
-            Answer::Unavailable => Err(Unavailable),
+            Answer::Current => self.inner.read_cause(key),
+            Answer::Unavailable => Err(ReadFailure::Other),
+            Answer::Lost => Err(ReadFailure::Lost),
             Answer::Earlier => {
                 let store = self.inner.0.borrow();
                 let [.., earlier, _] = store.versions(key) else {
@@ -2034,12 +2059,24 @@ impl Moving {
 
 impl Store for Moving {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.world.borrow_mut().calls.push(vec![*key]);
+        self.read_cause(key).map_err(|_| Unavailable)
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.world.borrow_mut().calls.push(Call::One(*key));
         self.answer(key)
     }
 
     fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
-        self.world.borrow_mut().calls.push(keys.to_vec());
+        let reads = self.read_all_cause(keys).into_iter();
+        reads.map(|read| read.map_err(|_| Unavailable)).collect()
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        self.world
+            .borrow_mut()
+            .calls
+            .push(Call::Several(keys.to_vec()));
         keys.iter().map(|key| self.answer(key)).collect()
     }
 
@@ -2099,7 +2136,7 @@ impl<'a> Isolated<'a> {
     }
 
     /// Runs one view over `script` and returns its results with the calls it made.
-    fn view(&mut self, script: &[(Commits, Answer)]) -> (Viewed, Vec<Vec<Key>>) {
+    fn view(&mut self, script: &[(Commits, Answer)]) -> (Viewed, Vec<Call>) {
         self.world.borrow_mut().script = script.iter().copied().collect();
         self.sent_at += 1;
         let job = Job::View {
@@ -2127,7 +2164,7 @@ impl<'a> Isolated<'a> {
     fn versions(&mut self, script: &[(Commits, Answer)]) -> (Option<u64>, Option<u64>) {
         let ((volume, shard_read), calls) = self.view(script);
         let keys = [Key::Volume(volume_id()), Key::Shard(shard())];
-        assert_eq!(calls, keys.map(|key| vec![key]), "{script:?}");
+        assert_eq!(calls, keys.map(Call::One), "{script:?}");
         let store = self.inner.0.borrow();
         let committed = |key: &Key, version: u64| &store.versions(key)[version as usize - 1].value;
         let volume = answered(volume).map(|read| {
@@ -2156,10 +2193,11 @@ fn answered<R>(read: Result<Read<R>, StoreError>) -> Option<Read<R>> {
 
 /// A view makes two calls of one key each and returns what each answered: the first view, one over records that
 /// stand still, one behind a new version of the volume record, one that finds neither record, and the view behind
-/// it. Where one of the two has no answer, the other one's answer still comes back.
+/// it. Where one of the two has no answer, the other one's answer still comes back. No answer is asked for again, a
+/// lost one included.
 #[test]
 fn a_view_makes_one_call_for_each_record_and_returns_what_each_answered() {
-    use Answer::{Current, Unavailable};
+    use Answer::{Current, Lost, Unavailable};
     use Commits::{None as Quiet, Volume};
     let storage: Storage<TestPlatform> = storage(1);
     let mut isolated = Isolated::new(&storage);
@@ -2185,6 +2223,11 @@ fn a_view_makes_one_call_for_each_record_and_returns_what_each_answered() {
         (
             "one with no shard record",
             [(Volume, Current), (Quiet, Unavailable)],
+            (Some(4), None),
+        ),
+        (
+            "one whose shard answer is lost",
+            [(Quiet, Current), (Quiet, Lost)],
             (Some(4), None),
         ),
         ("the last", [(Quiet, Current); 2], (Some(4), Some(1))),
@@ -2233,9 +2276,9 @@ fn no_view_returns_a_shard_version_below_the_one_at_its_volume_version_s_commit(
         for _ in 0..20_000 {
             let script = [(); 2].map(|()| {
                 let commits = match draws.below(10) {
-                    0 => Commits::Volume,
-                    1 => Commits::Shard,
-                    2 => Commits::ShardThenVolume,
+                    0 | 1 => Commits::Volume,
+                    2 => Commits::Shard,
+                    3 => Commits::ShardThenVolume,
                     _ => Commits::None,
                 };
                 let answer = match draws.below(20) {
@@ -2256,6 +2299,17 @@ fn no_view_returns_a_shard_version_below_the_one_at_its_volume_version_s_commit(
             between += u64::from(matches!(script[1].0, Commits::ShardThenVolume));
         }
         // Of 20,000 views 361 in 400 get both answers, and one in ten of those has both commits between its calls.
+        // Three in ten of the 40,000 calls stand behind a commit of the volume record.
+        let committed = (isolated
+            .inner
+            .0
+            .borrow()
+            .versions(&Key::Volume(volume_id())))
+        .len();
+        assert!(
+            committed > 10_000,
+            "seed {seed}: {committed} versions of the volume record"
+        );
         assert!(judged > 17_000, "seed {seed}: {judged} views judged");
         assert!(
             between > 1_500,
@@ -2284,12 +2338,12 @@ fn a_view_whose_volume_answer_regresses_sends_no_shard_read() {
         matches!(shard_read, Err(StoreError::Withdrawn)),
         "{shard_read:?}"
     );
-    assert_eq!(calls, [[Key::Volume(volume_id())]]);
+    assert_eq!(calls, [Call::One(Key::Volume(volume_id()))]);
     let ((volume, shard_read), calls) = isolated.view(&[]);
     assert!(matches!(volume, Err(StoreError::Withdrawn)), "{volume:?}");
     assert!(
         matches!(shard_read, Err(StoreError::Withdrawn)),
         "{shard_read:?}"
     );
-    assert_eq!(calls, Vec::<Vec<Key>>::new());
+    assert_eq!(calls, []);
 }

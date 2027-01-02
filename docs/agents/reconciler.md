@@ -2614,8 +2614,8 @@ things:
   takes a write of its key's whole page, shared with the purges that the
   owner then holds for that page: 400 write units on a page of 400 KB.
 - **The views.** An owner and a waiting host each take two read units a
-  view period, and an owner one more for each view that meets a commit of
-  its volume record.
+  view period. A view that an owner makes ahead of its period, behind failed
+  step writes or failed views, takes two more.
 
 A start writes every page beside them where a person or a build restarts an
 owner, where a standby takes over, where a process ends, and once behind a

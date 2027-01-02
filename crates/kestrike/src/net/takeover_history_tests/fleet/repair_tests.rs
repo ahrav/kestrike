@@ -1677,7 +1677,8 @@ fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
     }
 }
 
-/// `Views::exact` refuses such a count and `DeposedViews::exact` admits one shard read more for each. The serving duties
+/// The fleet's check refuses such a count of a serving tenure, and `DeposedViews::exact` admits one shard read more for
+/// each. The serving duties
 /// make no such call.
 #[test]
 fn the_duties_counting_store_counts_one_move_for_each_call_of_both_records_that_finds_a_new_volume_version()
@@ -1722,24 +1723,29 @@ fn the_duties_counting_store_counts_one_move_for_each_call_of_both_records_that_
             duties.read(key).unwrap();
         }
     };
-    let one_call = |duties: &mut super::DutyCounted| {
-        assert!(duties.read_all(&keys).iter().all(Result::is_ok));
+    // The one call hands back both records, in the order of its keys, at the versions that were written.
+    let one_call = |duties: &mut super::DutyCounted, volume: usize| {
+        let answers = duties.read_all(&keys);
+        let store = shared.0.borrow();
+        let written = [(keys[0], volume), (keys[1], 1)]
+            .map(|(key, version)| Ok(Some(store.versions(&key)[version - 1].clone())));
+        assert_eq!(answers, written);
     };
     two_calls(&mut duties);
     assert_eq!(seen(), 0, "two calls");
-    one_call(&mut duties);
+    one_call(&mut duties, 1);
     assert_eq!(seen(), 0, "one call over the version read before");
     rewritten(&mut other);
-    one_call(&mut duties);
+    one_call(&mut duties, 2);
     assert_eq!(seen(), 1, "one call behind another writer's commit");
-    one_call(&mut duties);
+    one_call(&mut duties, 2);
     assert_eq!(seen(), 1, "the next call, over the version it read");
     rewritten(&mut duties);
-    one_call(&mut duties);
+    one_call(&mut duties, 3);
     assert_eq!(seen(), 1, "one call behind the duties' own commit");
     rewritten(&mut other);
     two_calls(&mut duties);
-    one_call(&mut duties);
+    one_call(&mut duties, 4);
     assert_eq!(seen(), 1, "one call behind two calls that read the commit");
 }
 

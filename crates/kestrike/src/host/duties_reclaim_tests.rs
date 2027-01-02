@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
@@ -946,6 +947,9 @@ fn c_takes_over_after_its_end(store: &Shared, earlier: Item) {
 /// A step that runs once, inside another writer's store call.
 type Hook = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
 
+/// Steps that each run once, ahead of the store read of its number.
+type Steps = Rc<RefCell<VecDeque<(usize, Box<dyn FnOnce()>)>>>;
+
 /// A store that runs `hook` once, right after the `at`-th shard-record read it forwards, and counts the
 /// volume-record writes it forwards.
 #[derive(Clone)]
@@ -997,18 +1001,17 @@ struct AheadOfARead {
     inner: Shared,
     /// The reads of the volume record and of the shard record so far, two a view.
     reads: Rc<Cell<usize>>,
-    /// `step` runs ahead of read number `at`, counted from one: view `v` sends the reads `2 * v - 1` and `2 * v`.
-    at: usize,
-    step: Hook,
+    /// Each step runs ahead of the read of its number, counted from one: view `v` sends the reads `2 * v - 1` and
+    /// `2 * v`.
+    steps: Steps,
 }
 
 impl Store for AheadOfARead {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         if matches!(key, Key::Volume(_) | Key::Shard(_)) {
             self.reads.set(self.reads.get() + 1);
-            if self.reads.get() == self.at
-                && let Some(step) = self.step.borrow_mut().take()
-            {
+            let due = (self.steps.borrow().front()).is_some_and(|step| step.0 == self.reads.get());
+            if due && let Some((_, step)) = self.steps.borrow_mut().pop_front() {
                 step();
             }
         }
@@ -1028,17 +1031,18 @@ impl Store for AheadOfARead {
     }
 }
 
-/// What another writer commits inside the view of the given number, counted from one.
-#[derive(Clone, Copy, Debug)]
+/// What other writers commit inside one view.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Raced {
     /// The volume record's own bytes at a new version, ahead of the view's first read.
-    Rewrite(usize),
+    Rewrite,
     /// The designation of C, between the view's two reads.
-    Designation(usize),
+    Designation,
 }
 
-/// Whether the duties drop C's ended pair, and the number of the view behind which they do, beside `raced`.
-fn dropped_beside_a_commit_in_a_view(raced: Option<Raced>) -> (bool, Option<usize>) {
+/// Whether the duties drop C's ended pair, and the number of the view behind which they do, where the commits `raced`
+/// land in the view `view`, counted from one. With none, `view` is 0.
+fn dropped_beside_commits_in_a_view(view: usize, raced: &[Raced]) -> (bool, Option<usize>) {
     staged_keyed(|mut stage| {
         end_c(&stage.store);
         stage
@@ -1046,25 +1050,29 @@ fn dropped_beside_a_commit_in_a_view(raced: Option<Raced>) -> (bool, Option<usiz
             .borrow_mut()
             .entries
             .retain(|entry| entry.pair != keyed_c());
-        let (view, at) = match raced {
-            None => (None, 0),
-            Some(Raced::Rewrite(view)) => (Some(view), 2 * view - 1),
-            Some(Raced::Designation(view)) => (Some(view), 2 * view),
-        };
-        let designated = matches!(raced, Some(Raced::Designation(_)));
+        let designated = raced.contains(&Raced::Designation);
         let store = AheadOfARead {
             inner: stage.store.clone(),
             reads: Rc::default(),
-            at,
-            step: Rc::default(),
+            steps: Rc::default(),
         };
         let reads = Rc::clone(&store.reads);
         let (shared, watched) = (stage.store.clone(), stage.store.clone());
-        *store.step.borrow_mut() = Some(Box::new(move || match designated {
-            true => designate(&shared, Some(c_host())),
-            false => rewrite_volume(&shared, |_| {}),
-        }));
-        let left = Rc::clone(&store.step);
+        for &commit in raced {
+            let shared = shared.clone();
+            let (read, step): (usize, Box<dyn FnOnce()>) = match commit {
+                Raced::Rewrite => (
+                    2 * view - 1,
+                    Box::new(move || rewrite_volume(&shared, |_| {})),
+                ),
+                Raced::Designation => (
+                    2 * view,
+                    Box::new(move || designate(&shared, Some(c_host()))),
+                ),
+            };
+            store.steps.borrow_mut().push_back((read, step));
+        }
+        let left = Rc::clone(&store.steps);
         let mut duties = duties_on(&stage, Client::open(store, MemLog::default()).unwrap());
         let mut dropped_at = None::<usize>;
         let (served, _) = stage.serve_until(
@@ -1075,12 +1083,13 @@ fn dropped_beside_a_commit_in_a_view(raced: Option<Raced>) -> (bool, Option<usiz
                 if dropped_at.is_none() && dropped(&watched) {
                     dropped_at = Some(views);
                 }
-                let settled = view.or(dropped_at).is_some_and(|from| views >= from + 8);
+                let from = (view > 0).then_some(view).or(dropped_at);
+                let settled = from.is_some_and(|from| views >= from + 8);
                 exit.or(settled.then_some(Exit::Stopped))
             },
         );
         assert_eq!(served.exit, Exit::Stopped, "{raced:?}");
-        assert_eq!(left.borrow().is_none(), raced.is_some(), "{raced:?}");
+        assert!(left.borrow().is_empty(), "{raced:?}");
         let standby = designated.then(c_host);
         assert_eq!(shard_now(&stage.store).standby, standby);
         (dropped(&stage.store), dropped_at)
@@ -1090,20 +1099,24 @@ fn dropped_beside_a_commit_in_a_view(raced: Option<Raced>) -> (bool, Option<usiz
 /// NAMED-PAIR-KEPT over READ-ORDER: a designation that lands behind a view's volume read is in the shard record the
 /// view reads next, so that view keeps the pair. A view that read the shard record first would drop it. Where the
 /// volume record alone takes a new version ahead of that view and nobody is designated, the view drops the pair: a
-/// moved record puts no drop off.
+/// moved record puts no drop off. Where both land in it, the view keeps the pair: a moved record hides no designation.
 #[test]
 fn a_designation_behind_a_view_s_first_answer_keeps_the_ended_pair_of_the_host_it_names() {
-    let (dropped, at) = dropped_beside_a_commit_in_a_view(None);
+    let (dropped, at) = dropped_beside_commits_in_a_view(0, &[]);
     let at = at.expect("the duties drop the ended pair");
     assert!(dropped && at >= 1, "the drop behind view {at}");
     assert_eq!(
-        dropped_beside_a_commit_in_a_view(Some(Raced::Rewrite(at))),
+        dropped_beside_commits_in_a_view(at, &[Raced::Rewrite]),
         (true, Some(at)),
         "with no designation, the view that reads the new version drops the ended pair"
     );
     assert!(
-        !dropped_beside_a_commit_in_a_view(Some(Raced::Designation(at))).0,
+        !dropped_beside_commits_in_a_view(at, &[Raced::Designation]).0,
         "the duties dropped the pair of the host that the shard record names standby"
+    );
+    assert!(
+        !dropped_beside_commits_in_a_view(at, &[Raced::Rewrite, Raced::Designation]).0,
+        "the duties dropped that pair behind a moved volume record"
     );
 }
 

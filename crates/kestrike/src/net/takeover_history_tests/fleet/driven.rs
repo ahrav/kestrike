@@ -592,7 +592,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
 #[test]
 fn an_untouched_tenure_whose_volume_record_moves_under_load_reads_each_record_once_a_view() {
     const PERIODS: u64 = 4;
-    let (views, versions, untouched) = driven(
+    let (views, versions, gets, untouched) = driven(
         &six(),
         (&ALL, &[]),
         |_| {},
@@ -626,10 +626,17 @@ fn an_untouched_tenure_whose_volume_record_moves_under_load_reads_each_record_on
                 .map(|(watch, _)| (watch.views.volume, watch.views.shard))
                 .collect();
             let versions = held(&fleet.fleet).version.get() - first;
-            (views, versions, fleet.judged().verdicts.untouched)
+            let gets = fleet.fleet.neighbours.iter();
+            let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+            (views, versions, gets, fleet.judged().verdicts.untouched)
         },
     );
     assert_eq!(versions, PERIODS, "one new version a view period");
+    assert_eq!(
+        gets,
+        [(2, true); PERIODS as usize],
+        "one served GET a view period"
+    );
     assert_eq!(views, [(PERIODS, PERIODS); 5]);
     assert_eq!(untouched, Verdict::Pass);
 }

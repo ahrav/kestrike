@@ -386,6 +386,8 @@ fn a_takeover_ends_a_running_open_at_its_next_write_and_the_next_view_deposes() 
         let taken = Rc::new(Cell::new(None::<usize>));
         let at_takeover = Rc::clone(&taken);
         let viewed = Rc::clone(&reads);
+        let (behind, sent) = (Rc::new(Cell::new(0)), Rc::clone(&logged.sent));
+        let sent_before = Rc::clone(&behind);
         // The Confirm is the tenure's first shard-record write and the Open's certification its second.
         let takeover = move || {
             enroll_b(&store);
@@ -399,6 +401,7 @@ fn a_takeover_ends_a_running_open_at_its_next_write_and_the_next_view_deposes() 
                 registrant(b_pair(), 3, false),
             ];
             at_takeover.set(Some(viewed.borrow().len()));
+            sent_before.set(sent.borrow().len());
         };
         *logged.before_shard_write.borrow_mut() = Some((2, Box::new(takeover)));
         duties.lane.inline_mut().hold();
@@ -436,6 +439,11 @@ fn a_takeover_ends_a_running_open_at_its_next_write_and_the_next_view_deposes() 
             reads.borrow().len(),
             views_before + 1,
             "the first view after the takeover ended the tenure"
+        );
+        assert_eq!(
+            logged.sent.borrow()[behind.get()..],
+            [Key::Volume(volume_id()), Key::Shard(shard())],
+            "that view read both records, each once"
         );
     });
 }
@@ -520,6 +528,8 @@ fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
         let taken = Rc::new(Cell::new(None::<(usize, usize)>));
         let at_takeover = Rc::clone(&taken);
         let (viewed, written) = (Rc::clone(&reads), Rc::clone(&writes));
+        let (behind, sent) = (Rc::new(Cell::new(0)), Rc::clone(&logged.sent));
+        let sent_before = Rc::clone(&behind);
         let takeover = move || {
             enroll_b(&store);
             let mut b = store_client(&store);
@@ -532,6 +542,7 @@ fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
                 registrant(b_pair(), 3, false),
             ];
             at_takeover.set(Some((viewed.borrow().len(), written.get())));
+            sent_before.set(sent.borrow().len());
         };
         let mut takeover = Some(Box::new(takeover) as Box<dyn FnOnce()>);
         duties.lane.inline_mut().hold();
@@ -582,6 +593,11 @@ fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
             reads.borrow().len(),
             views_before + 1,
             "the first view after the takeover ended the tenure"
+        );
+        assert_eq!(
+            logged.sent.borrow()[behind.get()..],
+            [Key::Volume(volume_id()), Key::Shard(shard())],
+            "that view read both records, each once"
         );
     });
 }
