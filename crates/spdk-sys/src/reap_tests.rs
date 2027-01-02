@@ -6,7 +6,8 @@
 //! makes one I/O queue pair that defers its submission doorbell (`delay_cmd_submit`), submits
 //! commands and acts as that queue pair's controller between the driver's polls. It reads the queue
 //! pair's submission tail doorbell, a register of the probe's own BAR, and prints a poll's return at
-//! the steps each history names: not every submit and not every poll is read.
+//! the steps each history names: not every submit and not every poll is read. The probe stops where the
+//! library's default queue size is other than 256 entries, ahead of the size a history asks for.
 
 use std::process::Command;
 use std::string::String;
@@ -344,6 +345,9 @@ int main(int argc, char **argv)
 		stop("the attach");
 	}
 	spdk_nvme_ctrlr_get_default_io_qpair_opts(attached, &queue, sizeof(queue));
+	if (queue.io_queue_size != 256) {
+		stop("the default queue size");
+	}
 	queue.delay_cmd_submit = true;
 	queue.io_queue_size = HISTORIES[history].entries;
 	qpair = spdk_nvme_ctrlr_alloc_io_qpair(attached, &queue, sizeof(queue));
@@ -383,7 +387,8 @@ pub(crate) fn controller() -> &'static str {
 /// The statements of the probe's `main` from the environment's start to the made queue pair, for a probe
 /// that runs no history of this file. Its queue pair takes the library's default size, and the probe stops
 /// unless that size is 256 entries: the line that asks for a history's queue size is left out, and the test
-/// of the made queue against the size asked gives way to that stop.
+/// of the made queue against the size asked gives way to that stop. The probe's own stop on another default
+/// stands in these statements as well, ahead of the queue pair's allocation.
 pub(crate) fn attached() -> String {
     let (_, from) = PROBE
         .split_once("\t\tstop(\"its argument\");\n\t}\n")
