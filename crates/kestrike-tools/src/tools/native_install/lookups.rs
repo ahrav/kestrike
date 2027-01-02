@@ -41,12 +41,26 @@
 //! word names its probe; and a PACKAGE whose first byte is `-`, which `pkg-config` reads as an
 //! option.
 //!
+//! Ahead of its first probe the word asks this host once whether it lets the word end a
+//! probe's process group. [`stop_group`] holds a probe's program by a process descriptor and
+//! asks the kernel through it, so on a host that refuses `pidfd_open`, or whose `waitid` takes
+//! no `P_PIDFD`, as a kernel older than Linux 5.4, the stop refuses ahead of any signal and a
+//! probe's compiler runs on. The word opens a process descriptor on itself and asks `waitid`
+//! through it once: the word is no child of itself, so a kernel that takes the question answers
+//! `ECHILD`. Where either call is refused the word starts no probe and exits 1 with one line
+//! on standard error that names the call, its error and Linux 5.4, the least kernel of the
+//! stop. The question starts no process and sends no signal. A child of the word that ends by
+//! itself would show the two calls on a child as well, and would be a process started on a
+//! host whose stop is not yet known to work, so the word asks of itself.
+//!
 //! No probe holds the word. The word writes a probe's text in one write, and a text of at most
 //! [`TEXT`] bytes fits the smallest buffer Linux gives a pipe, so the write returns whether or
 //! not the probe reads. Each probe's program leads a session and a process group of its own
 //! and runs under [`LIMIT`], which counts from a reading of the clock ahead of its start: its
 //! standard output goes nowhere, and a thread of the word reads its standard error to its end
-//! and keeps the first [`KEPT_BYTES`] bytes of it. The word waits for the program's exit, for
+//! and keeps the first [`KEPT_BYTES`] bytes of it. The limit does not bound the start itself:
+//! the call that starts a program returns only once the program is loaded, and the word reads
+//! the clock and a recorded signal behind that return. The word waits for the program's exit, for
 //! the limit or for a SIGINT, SIGTERM or SIGHUP, which it records, and then ends the probe's
 //! process group through the crate's group stop, [`stop_group`], whichever of the three came:
 //! SIGTERM and then SIGKILL to the group in immediate succession, and a reap of the program
@@ -70,15 +84,17 @@
 //! whose wait a recorded signal ends has answered nothing: the word stops at it with exit 1,
 //! nothing on standard output and one line on standard error that names the program and the
 //! cause, which `build` reads as probes that did not run. So has a probe that exits otherwise
-//! than 0 and whose standard error a process outside its group holds open to the limit.
+//! than 0 and whose standard error a process outside its group holds open to the limit; a
+//! signal that the word records in that wait for the stream's end ends the wait as well.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Child, ChildStderr, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,8 +102,9 @@ use super::cleared::KEPT;
 use super::command::USAGE;
 use crate::environ::{Environ, get};
 use crate::process::{
-    GroupStop, GroupStopped, INTERRUPT, Interrupt, Leader, Overlong, POLL, install_handlers,
-    leader_left_by, refuse_ignored_sigchld, session, spawned_hooked, stop_group,
+    GroupStop, GroupStopped, Held, INTERRUPT, Interrupt, Leader, Overlong, POLL, answered,
+    install_handlers, leader_left_by, pidfd, refuse_ignored_sigchld, session, spawned_hooked,
+    stop_group,
 };
 use crate::tools::json_field::document::Stop;
 
@@ -107,6 +124,57 @@ const REAP: Duration = Duration::from_secs(10);
 const TEXT: usize = 4096;
 /// The most bytes the word keeps of what a failed probe printed on standard error.
 const KEPT_BYTES: usize = 512;
+/// The least kernel on which the crate's group stop holds a probe's program: `pidfd_open` came
+/// with Linux 5.3 and `waitid` with `P_PIDFD` with Linux 5.4.
+const KERNEL: &str = "Linux 5.4";
+
+/// Whether this host lets the word end a probe's process group, asked of the word's own
+/// process with the two calls that [`stop_group`] makes ahead of its first signal: the open of
+/// a process descriptor and one `waitid` through it. The word is no child of itself, so
+/// `ECHILD`, which reads as [`Held::Gone`], is the answer of a kernel that takes the question.
+/// The question starts no process and sends no signal.
+///
+/// # Errors
+///
+/// `stoppable` returns the sentence of a host that refuses either call: it names the call, its
+/// error and [`KERNEL`], and says that no probe was started.
+fn stoppable() -> Result<(), String> {
+    let refused = |call: &str, why: &dyn Display| {
+        format!(
+            "this host does not let the word end a probe's process group, so no probe was \
+             started: {call}: {why}; the group's stop needs {KERNEL} or later and a process \
+             that may open a process descriptor"
+        )
+    };
+    let own = pidfd(std::process::id()).map_err(|error| refused("pidfd_open", &error))?;
+    let id = libc::id_t::try_from(own.as_raw_fd()).expect("an open descriptor");
+    let through = "waitid on a process descriptor";
+    loop {
+        match answered(libc::P_PIDFD, id, libc::WNOHANG) {
+            Ok(Held::Gone) => return Ok(()),
+            Ok(held) => {
+                let why = format_args!("it answered {held:?} for a process that is no child");
+                return Err(refused(through, &why));
+            }
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+            Err(error) => return Err(refused(through, &error)),
+        }
+    }
+}
+
+/// What `probes` gives behind the question `stoppable`, which is asked once and ahead of
+/// them: where it refuses, no probe starts.
+///
+/// # Errors
+///
+/// `behind` returns the refusal of `stoppable`, or the error of `probes`.
+fn behind<T>(
+    stoppable: impl FnOnce() -> Result<(), String>,
+    probes: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    stoppable()?;
+    probes()
+}
 
 /// The text of the probe of `header`, as Meson's `cc.has_header` writes it for a header of no
 /// prefix: a presence test where the compiler defines `__has_include`, and the header's
@@ -232,6 +300,8 @@ fn judged(
 /// or at a signal that `interrupt` records, and every end then goes through [`ended`], with
 /// the program held unreaped until that stop so that its id names its group: no process that
 /// the program started and left in its group runs behind the probe, whichever way it ended.
+/// Where the program exits otherwise than 0, the wait for the rest of its standard error ends
+/// at the stream's end, at the limit or at a signal that `interrupt` records.
 ///
 /// # Errors
 ///
@@ -294,17 +364,33 @@ fn probed(
     let unread = |why: &dyn Display| {
         format!("what the probe {named} printed on standard error cannot be read: {why}")
     };
-    let reader = reader.map_err(|error| unread(&error))?;
-    // Behind the group's stop the stream ends unless a process outside the group holds it.
-    let left = cutoff.saturating_duration_since(Instant::now());
-    let first = reader
-        .recv_timeout(left)
-        .map_err(|_| {
-            unread(&format_args!(
-                "it did not end within the limit of {limit:?}"
-            ))
-        })?
-        .map_err(|error| unread(&error))?;
+    // A probe that exits 0 has answered above, with a reader of its standard error or without.
+    let reader = reader.map_err(|error| {
+        unread(&format_args!(
+            "the thread that reads it did not start, and a probe that exits 0 keeps its answer \
+             without it: {error}"
+        ))
+    })?;
+    // Behind the group's stop the stream ends unless a process outside the group holds it. The
+    // wait for its end reads the recorded signal at each pause, as the wait for the program does.
+    let first = loop {
+        let left = cutoff.saturating_duration_since(Instant::now());
+        match reader.recv_timeout(left.min(POLL)) {
+            Ok(first) => break first.map_err(|error| unread(&error))?,
+            Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
+            Err(_) => {
+                return Err(unread(&format_args!(
+                    "it did not end within the limit of {limit:?}"
+                )));
+            }
+        }
+        if let Some(signal) = interrupt.recorded() {
+            return Err(signalled(signal));
+        }
+    };
+    if let Some(signal) = interrupt.recorded() {
+        return Err(signalled(signal));
+    }
     Ok(Some(format!("{named} exited {code}{}", printed(&first))))
 }
 
@@ -395,7 +481,8 @@ fn carried(headers: &[OsString], libraries: &[OsString], packages: &[OsString]) 
 /// `lookups` answers the word for FILE and the operands behind it. Ahead of its first probe it
 /// installs the crate's handlers of SIGINT, SIGTERM and SIGHUP, which record a signal: a probe
 /// leads a session of its own, which a signal to the word's process group does not reach, and
-/// the word ends the probe's group at the record.
+/// the word ends the probe's group at the record. Behind the handlers and ahead of the first
+/// probe it asks [`stoppable`] once.
 ///
 /// # Errors
 ///
@@ -403,7 +490,7 @@ fn carried(headers: &[OsString], libraries: &[OsString], packages: &[OsString]) 
 /// `--packages` behind it and for an operand that no probe or no line of result can carry, a
 /// refusal where SIGCHLD
 /// is ignored, since the status of no probe could be read, or where the handlers are not
-/// installed, a refusal with the sentence of a
+/// installed, the refusal of [`stoppable`] with no probe started, a refusal with the sentence of a
 /// probe that answered nothing, and exit 1 with the failed probes on standard output where one
 /// fails.
 pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
@@ -422,10 +509,12 @@ pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
     })?;
     let kept = |name: &&str| env::var_os(name).map(|value| (OsString::from(name), value));
     let environ: Environ = KEPT.iter().filter_map(kept).collect();
-    let failed = failed(
-        &environ, file, headers, libraries, packages, LIMIT, &INTERRUPT,
-    )
-    .map_err(Stop::refused)?;
+    let probes = || {
+        failed(
+            &environ, file, headers, libraries, packages, LIMIT, &INTERRUPT,
+        )
+    };
+    let failed = behind(stoppable, probes).map_err(Stop::refused)?;
     if failed.is_empty() {
         return Ok(String::new());
     }

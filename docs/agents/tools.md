@@ -7526,12 +7526,22 @@ line of result cannot, is the usage at exit 2: a
 header that holds `>`, `"`, a line feed or a carriage return, which the preprocessor reads as
 the end of a line as well, a header whose probe's text is longer than 4,096 bytes, a library
 or a package that holds a line feed or a carriage return, and a
-package whose first byte is `-`. No probe holds the word: it writes a probe's text in one
+package whose first byte is `-`. Ahead of its first probe the word asks this host once
+whether it lets the word end a probe's process group: it opens a process descriptor on
+itself with `pidfd_open` and asks `waitid` through it, and a kernel that takes the question
+answers `ECHILD`, since the word is no child of itself. On a host that refuses either call,
+as a kernel older than Linux 5.4 or one that denies `pidfd_open` to the word, the group stop
+would refuse ahead of any signal and a probe's compiler would run on. The word starts no
+probe there and exits 1 with one line on standard error that names the call, its error and
+Linux 5.4, the least kernel of the stop. The question starts no process and sends no signal.
+No probe holds the word: it writes a probe's text in one
 write, which returns whether or not the probe reads, since a text of at most 4,096 bytes fits
 the smallest buffer Linux gives a pipe. Each probe's program leads a session and a process
 group of its own and runs under a limit of 60 seconds, which counts from a reading of the
 clock ahead of its start; a thread of the word reads the probe's standard error to its end
-and keeps its first 512 bytes. The word waits for the program's exit, for the limit or for a
+and keeps its first 512 bytes. The limit does not bound the start itself: the call that
+starts a program returns only once the program is loaded, and the word reads the clock and
+a recorded signal behind that return. The word waits for the program's exit, for the limit or for a
 SIGINT, SIGTERM or SIGHUP, which it records, and then ends the probe's process group through
 the crate's group stop (`stop_group` of `crates/kestrike-tools/src/process.rs`), whichever of
 the three came: SIGTERM and then SIGKILL to the group in immediate succession, and a reap of
@@ -7550,7 +7560,7 @@ cannot write its output, as where FILE's directory is gone or full, exits as a l
 finds no library does, and the program's words tell the two apart. A probe that does not
 start, whose end cannot be read, that a signal ends, that the word does not see exit within
 the limit of its start, whose group the stop does not see end, or whose wait a recorded
-signal ends has answered
+signal ends, the wait for the rest of a failed probe's standard error among them, has answered
 nothing: the word exits 1 with nothing on standard
 output and one line on standard error that names the program, and `build` stops with
 `install.sh: the probes of what the build host holds of DPDK's lookups did not run (exit 1)`,
@@ -8108,8 +8118,9 @@ another record. Its second route is the regeneration, with the variable naming t
 metadata, and names `install.sh record` under its condition. `record` compares the install's
 build record with the pins of the checkout it runs in and measures the install against that
 record, whose lines hold the digests of the patch set and of the build's inputs: it asks for
-those inputs, in whichever checkout holds them, and refuses an install that does not meet
-them, as an install of a checkout that held one patch fewer or one made by hand. For an x86-64
+those inputs, in whichever checkout holds them, and refuses an install whose evidence is
+missing or differs, as an install of a checkout that held one patch fewer or one that holds
+no build record, whoever made the install. For an x86-64
 install whose flags name `-march=native`, each of the two lines ends
 `. On x86-64 the headers of a -march=native install hold what its build host's compiler and DPDK's configuration gave, so such an install of another CPU or toolchain than the record's can digest otherwise as well: crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2, where PREFIX is another absolute path, absent or an empty directory, builds the portable install, which selects a shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig`.
 For a sanitized install, each line that names the portable build names it with
@@ -8138,9 +8149,10 @@ reads; without the variable the script reads the install
 at `/usr/local`, and it writes a record of the GNU target that `uname -m` names and of no
 other. `crates/spdk-sys/native/install.sh record PREFIX`
 then writes the lineage of an install whose build record names the pins of that checkout and
-that measures as the record says, under the checkout's patch set and build inputs; it
-refuses an install made by hand and one of another patch set, and the build takes their
-regenerated record with a warning that it holds no lineage. The regeneration writes tracked
+that measures as the record says, under the checkout's patch set and build inputs. It
+compares files and measures: it refuses an install whose evidence is missing or differs, as
+one that holds no build record or one of another patch set, whoever made the install, and
+the build takes such an install's regenerated record with a warning that it holds no lineage. The regeneration writes tracked
 files, the install's record and its output, beside the shipped records or in the place of the
 one whose name the install's flags give, so run it in a private checkout, a clone of the
 builder's own that is built from on that host, at a path that stays as it is while the script

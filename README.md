@@ -164,8 +164,10 @@ Where the digests differ, both routes go on:
   `crates/spdk-sys/native/install.sh record PREFIX` then writes the lineage of
   an install whose build record names the commits that checkout pins and
   that measures as that record says, under the patch set and the build inputs
-  that checkout holds; it refuses an install of another patch set and an
-  install made by hand, whose record the build takes with a warning that it
+  that checkout holds. `record` compares files and measures: it refuses an
+  install whose evidence is missing or differs, as one that holds no build
+  record or one of another patch set, whoever made the install, and the
+  build takes such an install's regenerated record with a warning that it
   holds no lineage. The crate's tests pass with a record under a name of its
   own beside the seven; a record that takes the place of a shipped one at
   another prefix fails, in that checkout, the test that holds each shipped

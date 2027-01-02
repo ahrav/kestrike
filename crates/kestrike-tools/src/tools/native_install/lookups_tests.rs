@@ -8,7 +8,7 @@ use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{LIMIT, REAP, failed, judged, lookups};
+use super::{LIMIT, REAP, behind, failed, judged, lookups, stoppable};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -719,6 +719,121 @@ fn a_recorded_signal_ends_the_wait_and_the_probe_s_group() {
     assert_eq!(answer, stopped);
     assert!(behind < Duration::from_secs(15), "{behind:?}");
     none_runs(&log);
+}
+
+/// The word asks once, ahead of its first probe, whether this host lets it end a probe's
+/// process group, and starts no probe where the question refuses. With a question that
+/// refuses, the answer is the refusal and the stand-in compiler has written no log; with one
+/// that passes, each probe of the records' host runs and writes it. Each question is asked
+/// once. The word's own question passes on this host, which ends the groups of the probes of
+/// this file's other cases. A word that asked behind its probes, or that did not ask, leaves
+/// the log of five starts behind the refusal.
+#[test]
+fn the_word_asks_once_ahead_of_its_first_probe_and_starts_none_where_the_stop_is_refused() {
+    let scratch = Scratch::new("lookups-stoppable");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    program(&bin, "cc", COMPILER);
+    program(&bin, "pkg-config", PKG_CONFIG);
+    let environ = environ(&bin, &log, &[]);
+    let file = scratch.0.join("probe");
+    let asked = std::cell::Cell::new(0);
+    let refusal = "the host refuses the stop";
+    let refusing = || {
+        asked.set(asked.get() + 1);
+        Err(refusal.to_owned())
+    };
+    assert_eq!(
+        behind(refusing, || answered(&environ, &file)),
+        Err(refusal.to_owned())
+    );
+    assert_eq!(asked.get(), 1, "the refusing question");
+    assert!(!log.exists(), "a probe started behind a refused question");
+    let passing = || {
+        asked.set(asked.get() + 1);
+        Ok(())
+    };
+    assert_eq!(
+        behind(passing, || answered(&environ, &file)),
+        Ok(Vec::new())
+    );
+    assert_eq!(asked.get(), 2, "the passing question");
+    let starts = fs::read_to_string(&log).unwrap();
+    assert_eq!(starts.matches("cc [").count(), 4, "{starts}");
+    assert_eq!(starts.matches("pkg-config [").count(), 1, "{starts}");
+    assert_eq!(stoppable(), Ok(()), "this host's own answer");
+}
+
+/// A compiler that starts a helper in a session of its own, writes its own process id and the
+/// helper's to `$LOG` and exits 1. The helper sleeps for thirty seconds with the probe's
+/// standard error open, outside the probe's process group, so the group's stop does not reach
+/// it and the stream does not end with the probe.
+const HELD_OUTSIDE: &str = "setsid sleep 30 &\necho \"$$ $!\" > \"$LOG\"\nexit 1\n";
+
+/// A signal that the word records while it waits for the rest of a failed probe's standard
+/// error ends that wait. The stand-in is [`HELD_OUTSIDE`], under a limit of one minute: its
+/// program exits 1 behind its line, the word ends its group, and a helper outside the group
+/// holds the stream open, so the word waits for the stream's end. The case records SIGTERM
+/// two seconds behind the line, in that wait, and the word stops with the signal's sentence
+/// within fifteen seconds of the record. A word that read no signal in that wait answers with
+/// a failed probe once the helper's sleep ends the stream, half a minute on, or waits out its
+/// limit. The case ends the helper itself.
+#[test]
+fn a_signal_recorded_in_the_wait_for_the_rest_of_standard_error_ends_that_wait() {
+    let scratch = Scratch::new("lookups-stream-signal");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    program(&bin, "cc", HELD_OUTSIDE);
+    let file = scratch.0.join("probe");
+    let environ = environ(&bin, &log, &[]);
+    let headers = names(&["numaif.h"]);
+    let during = Interrupt::new();
+    let answered = AtomicBool::new(false);
+    let began = Instant::now();
+    let (answer, line) = std::thread::scope(|scope| {
+        let record = scope.spawn(|| {
+            loop {
+                if written(&log).is_some() {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if answered.load(Ordering::Acquire) {
+                        return Line::Answered;
+                    }
+                    during.record(libc::SIGTERM);
+                    return Line::Stands(Instant::now());
+                }
+                if answered.load(Ordering::Acquire) {
+                    return Line::Answered;
+                }
+                if began.elapsed() >= READY {
+                    return Line::RanOut;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let file = file.as_os_str();
+        let answer = failed(&environ, file, &headers, &[], &[], WAIT, &during);
+        answered.store(true, Ordering::Release);
+        (answer, record.join().expect("the recording thread ends"))
+    });
+    let helper = written(&log).map(|(_, helper)| helper);
+    if let Some(helper) = &helper {
+        let ended = std::process::Command::new("kill")
+            .args(["-KILL", helper])
+            .status();
+        assert!(ended.is_ok(), "{ended:?}");
+    }
+    let Line::Stands(recorded) = line else {
+        panic!(
+            "no signal was recorded in the wait for the stream ({line:?}); the word answered \
+             {answer:?}"
+        );
+    };
+    let behind = recorded.elapsed();
+    assert_eq!(
+        answer,
+        Err("signal 15 ended the wait for the probe cc".to_owned())
+    );
+    assert!(behind < Duration::from_secs(15), "{behind:?}");
 }
 
 /// The operands part at `--libraries` and at `--packages` behind it; a call without either is

@@ -218,8 +218,8 @@ pub(crate) fn routes(record: &str, options: &str) -> String {
 /// that holds what the build host's library discovery found, and both routes on. The second
 /// route is the regeneration with the variable naming this install's metadata, and names
 /// `install.sh record` under its condition, the pins, the patch set and the build inputs the
-/// install's build recorded: a text that sent every builder on to `record`
-/// sends the one of an install made by hand to a step that refuses it, and one that asked for
+/// install's build recorded: a text that sent every builder on to `record` sends the one of an
+/// install that holds no build record to a step that refuses it, and one that asked for
 /// the checkout that built the install turns away an identical checkout that `record` serves.
 /// For a record of AArch64 both routes stand under the condition of the CPU guard: a text that
 /// gave them outright sends the builder of a generic install, which selected a record that a

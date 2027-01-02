@@ -51,7 +51,7 @@ const REGENERATION: &str = "in a private checkout on a host that \
 /// `record` compares the install's build record with the pins of the checkout it runs in and
 /// measures the install against that record, whose lines hold the digests of the patch set and
 /// of the build's inputs: it asks for those inputs, in whichever checkout holds them, and
-/// refuses an install that does not meet them, as one made by hand.
+/// refuses an install whose evidence is missing or differs, whoever made the install.
 const LINEAGE: &str = "where that checkout holds the pins, the patch set and the build inputs \
                        that this install's build recorded in PREFIX/share/spdk-sys/build.txt, \
                        and the install measures as that file records, \

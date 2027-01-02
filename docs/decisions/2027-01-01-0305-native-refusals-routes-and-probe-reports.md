@@ -81,7 +81,21 @@ own, and the word ends that group through the crate's group stop,
 program's exit, at the limit and at a signal it records, with a reap
 bounded by 10 seconds: a compiler that the program started and waits
 on ends with it. A probe that the word does not see exit within the
-limit leaves the probes as not run, whatever its exit status. The
+limit leaves the probes as not run, whatever its exit status. Ahead of
+its first probe the word asks the host once whether that stop can hold
+a program: it opens a process descriptor on itself and asks `waitid`
+through it. Where either call is refused, as on a kernel older than
+Linux 5.4, the stop would refuse ahead of any signal and a probe's
+compiler would run on, so the word starts no probe and exits 1. The
+word asks of itself and starts no child for the question: a child that
+ends by itself would be a process started on a host whose stop is not
+yet known to work, and the kernel's answer that the word is no child of
+itself shows that it takes both calls. The limit does not bound the
+start itself, since the call that starts a program returns only once
+the program is loaded, and the word holds no supervisor for that call.
+A signal that the word records while it waits for the rest of a failed
+probe's standard error ends that wait as it ends the wait for the
+program. The
 build's other reads of the host ahead of the clone stand under no
 limit: the versions of the compiler and of the programs the build
 starts, and the package queries for the Python module, each started

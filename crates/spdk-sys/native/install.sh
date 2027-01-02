@@ -523,8 +523,8 @@ record() (
   # checkout it runs in, so each line names the variable with this install's metadata directory and a private
   # checkout. `record` then writes the lineage of an install whose build record names the pins of the checkout
   # it runs in and that measures as that record says, under the checkout's patch set and build inputs: it asks
-  # for those inputs, in whichever checkout holds them, and refuses an install that does not meet them, as one
-  # made by hand. A line names `record` with that condition.
+  # for those inputs, in whichever checkout holds them, and refuses an install whose evidence is missing or
+  # differs, whoever made the install. A line names `record` with that condition.
   regeneration="in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=$pc crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset)"
   lineage="where that checkout holds the pins, the patch set and the build inputs that this install's build recorded in $build, and the install measures as that file records, install.sh record $prefix then writes its lineage"
   # On x86-64 a second route stands beside the regeneration: the portable install, which selects a shipped
@@ -723,21 +723,6 @@ module_absent() {
   [ -n "$told" ]
 }
 
-# Rows H1 to H3. `host_lacks DIRECTORY` exits 0 where each probe of a lookup the records' hosts answer with
-# "found" passes on the build host, and where one fails it prints each failed probe with what its program
-# printed, parted by `; `, and exits 1. The word `lookups` of
-# the tool runs the probes, each under the fixed list of variables, as `configure` starts, with the words of CC
-# as that list hands them on. The subshell stands in DIRECTORY, a directory of the build's scratch tree, while
-# the probes run: a compiler writes there what its words name by a relative path, as a coverage or a dependency
-# file, and the link probe writes its program to DIRECTORY/probe. An output that a word of CC names by an
-# absolute path, or by a path that leaves DIRECTORY, lands where that path names. Where the change of directory
-# fails, the subshell exits 1 with no answer, which `build` reads as probes that did not run.
-host_lacks() (
-  cd -P -- "$1" || exit 1
-  "${TOOL[@]}" lookups "$1/probe" "${HOST_HEADERS[@]}" --libraries "${HOST_LIBRARIES[@]}" \
-    --packages "${HOST_PACKAGES[@]}"
-)
-
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
   local applied entry new compiler shared held machine program programs version status=0 physical map lacking
@@ -800,14 +785,25 @@ build() {
   [ "$physical" = "$tree" ] \
     || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
   # Rows H1 to H3, ahead of the clone: the headers of a host that lacks one of the lookups are other headers than
-  # a shipped record holds.
-  # The word exits 1 with the failed probes, and any other status means that the probes did not
-  # run, as where the launcher does not start or a probe runs past the word's limit. The probes run in a
-  # directory of their own in the scratch tree. A failed probe is what the host lacks or a probe that could not
-  # do its work, so the line hands on what each program printed, says what the lookups decide, and names the
-  # development package for a probe that failed on an absent file alone.
+  # a shipped record holds. The word `lookups` of the tool runs the probes, each under the fixed list of
+  # variables, as `configure` starts, with the words of CC as that list hands them on. It exits 0 where each
+  # probe of a lookup the records' hosts answer with "found" passes on the build host, and where one fails it
+  # prints each failed probe with what its program printed, parted by `; `, and exits 1. Any other status, and
+  # exit 1 with nothing printed, means that the probes did not run, as where the launcher does not start, the
+  # host does not let the word end a probe's process group or a probe runs past the word's limit. The subshell
+  # stands in a directory of the probes' own in the scratch tree while they run: a compiler writes there what
+  # its words name by a relative path, as a coverage or a dependency file, and the link probe writes its program
+  # to the file `probe` there. An output that a word of CC names by an absolute path, or by a path that leaves
+  # that directory, lands where that path names. Where the change of directory fails, the subshell exits 1 with
+  # no answer, which reads as probes that did not run. A failed probe is what the host lacks or a probe that
+  # could not do its work, so the line hands on what each program printed, says what the lookups decide, and
+  # names the development package for a probe that failed on an absent file alone.
   mkdir -- "$tree/probes"
-  lacking=$(host_lacks "$tree/probes") || status=$?
+  lacking=$(
+    cd -P -- "$tree/probes" || exit 1
+    "${TOOL[@]}" lookups "$tree/probes/probe" "${HOST_HEADERS[@]}" --libraries "${HOST_LIBRARIES[@]}" \
+      --packages "${HOST_PACKAGES[@]}"
+  ) || status=$?
   [ "$status" -eq 0 ] || [[ $status -eq 1 && -n $lacking ]] \
     || die "the probes of what the build host holds of DPDK's lookups did not run (exit $status)"
   [ "$status" -eq 0 ] \
