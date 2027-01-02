@@ -5,6 +5,7 @@ use super::scan::{boundary, loose, next_char, search, skip_space, space, word_be
 use super::sites::{Caller, Site};
 use super::words::entry_repr;
 use super::{End, Span, Store};
+use crate::chaos_contract::values;
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::{Object, Value};
 use crate::production_text::closing;
@@ -332,6 +333,8 @@ struct Foreign {
     func: Value,
     word: Value,
     receiver: Value,
+    /// Whether each entry of the census for this write gives a reason.
+    reasoned: bool,
 }
 
 impl Foreign {
@@ -360,6 +363,7 @@ fn foreign_entries(site: &Object) -> Result<Vec<Foreign>, End> {
             func: member("fn"),
             word: member("word"),
             receiver: member("receiver"),
+            reasoned: entry.get("reason").is_some_and(values::text),
         };
         if found
             .members()
@@ -368,13 +372,15 @@ fn foreign_entries(site: &Object) -> Result<Vec<Foreign>, End> {
         {
             return Err(End::Foreign);
         }
-        if !entries.iter().any(|e| {
+        let same_write = |e: &&mut Foreign| {
             e.members()
                 .iter()
                 .zip(found.members())
                 .all(|(a, b)| same(a, b))
-        }) {
-            entries.push(found);
+        };
+        match entries.iter_mut().find(same_write) {
+            Some(standing) => standing.reasoned &= found.reasoned,
+            None => entries.push(found),
         }
     }
     Ok(entries)
@@ -662,6 +668,23 @@ impl Store {
                     active.push((Value::String(found.file.clone()), Text::from(n)));
                 }
             }
+        }
+        let mut bare: Vec<String> = foreign
+            .iter()
+            .zip(&used)
+            .filter(|(f, u)| **u && !f.reasoned)
+            .map(|(f, _)| f.tuple())
+            .collect();
+        bare.sort();
+        for tuple in bare {
+            out.push((
+                "missing-reason",
+                text!(
+                    "foreign entry ",
+                    tuple,
+                    " exempts a write and gives no reason"
+                ),
+            ));
         }
         let mut stale: Vec<String> = foreign
             .iter()

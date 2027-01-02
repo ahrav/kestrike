@@ -685,6 +685,72 @@ fn a_serialized_census_that_misreads_its_lock_or_its_writers_refuses() {
     );
 }
 
+fn first_foreign(site: &mut crate::json::Object) -> &mut crate::json::Object {
+    let Some(Value::Array(foreign)) = site.get_mut("foreign") else {
+        panic!("foreign entries")
+    };
+    let Some(Value::Object(entry)) = foreign.first_mut() else {
+        panic!("a foreign entry")
+    };
+    entry
+}
+
+/// A foreign entry takes a write out of the census's count of writers, so a reader needs the ground on
+/// which that write is none of the surface's. The entry still names its write, so no other refusal tells
+/// of it.
+#[test]
+fn a_foreign_entry_without_a_reason_is_refused() {
+    let census = planted(EVICT, |s| drop(first_foreign(s).remove("reason")));
+    assert_eq!(
+        codes(&judged(&census, &[])),
+        set(&[("missing-reason", EVICT)])
+    );
+}
+
+fn obligation(site: &mut crate::json::Object) -> &mut crate::json::Object {
+    let Some(Value::Object(obligation)) = site.get_mut("obligation") else {
+        panic!("an obligation")
+    };
+    obligation
+}
+
+/// A ground is a text that holds more than white space. Each planted census breaks no other rule, so a
+/// place that takes any of these values for a ground leaves its census without a refusal.
+#[test]
+fn a_ground_that_is_blank_or_no_text_is_refused_at_each_place_that_asks_for_one() {
+    type Holder = fn(&mut crate::json::Object) -> &mut crate::json::Object;
+    let counter = "native/registration issuance counter";
+    let places: [(&str, Holder, &str, &str); 6] = [
+        (EVICT, first_foreign, "reason", "missing-reason"),
+        (CLOSING, |site| site, "argument", "missing-argument"),
+        (CLOSING, first_writer, "actor", "missing-writer"),
+        (counter, obligation, "observation", "missing-obligation"),
+        (counter, obligation, "actor", "missing-obligation"),
+        (counter, obligation, "fault", "missing-obligation"),
+    ];
+    for (surface, holder, key, code) in places {
+        for ground in [r#""""#, r#"" \n""#, "null", "1", r#"["x"]"#] {
+            let census = planted(surface, |s| holder(s).insert(key, parsed(ground)));
+            let found = codes(&judged(&census, &[]));
+            assert_eq!(found, set(&[(code, surface)]), "{key}: {ground}");
+        }
+    }
+}
+
+/// The census takes two entries for one write as one. The reason of the first is none for the second.
+#[test]
+fn a_repeated_foreign_entry_needs_a_reason_of_its_own() {
+    let census = planted(EVICT, |s| {
+        let mut bare = first_foreign(s).clone();
+        bare.remove("reason");
+        push(s, "foreign", Value::Object(bare));
+    });
+    assert_eq!(
+        codes(&judged(&census, &[])),
+        set(&[("missing-reason", EVICT)])
+    );
+}
+
 fn retain_writers(site: &mut crate::json::Object, omitted: &str) {
     let Some(Value::Array(writers)) = site.get_mut("writers") else {
         panic!("writers")

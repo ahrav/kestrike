@@ -43,7 +43,8 @@ const WITHIN: Duration = Duration::from_secs(120);
 /// `REAPED` bounds the wait for a child killed past `WITHIN`.
 const REAPED: Duration = Duration::from_secs(10);
 
-/// The refusal codes of the census check, in byte order. A corpus stands where each has a row.
+/// The refusal codes that the census check had at the recording, in byte order. A corpus stands where each has
+/// a row.
 const CODES: [&str; 28] = [
     "cut-element",
     "dangling-check",

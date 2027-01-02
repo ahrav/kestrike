@@ -7,6 +7,7 @@ use super::scan::boundary;
 use super::serialized::Refusals;
 use super::words::entry_repr;
 use super::{End, Store, View, flat};
+use crate::chaos_contract::values;
 use crate::classes::{SPACE, WORD, bounded_iter, compiled};
 use crate::json::{Object, Value};
 use crate::python::{iterated, same, str_of, truthy};
@@ -402,9 +403,8 @@ impl Census {
         }
         for writer in &writers {
             let place = writer.get("path").unwrap_or(&path).clone();
-            let named = ["fn", "actor"]
-                .iter()
-                .all(|k| matches!(writer.get(k), Some(Value::String(s)) if !s.is_empty()));
+            let named = matches!(writer.get("fn"), Some(Value::String(s)) if !s.is_empty())
+                && writer.get("actor").is_some_and(values::text);
             if !named {
                 out.push((
                     "missing-writer",
@@ -474,7 +474,7 @@ impl Census {
                     Text::from("a serialized surface admits one writer at a time"),
                 ));
             }
-            if !site.get("argument").is_some_and(truthy) {
+            if !site.get("argument").is_some_and(values::text) {
                 out.push((
                     "missing-argument",
                     Text::from("a serialized surface needs its writer and ownership argument"),
@@ -487,10 +487,9 @@ impl Census {
                 _ => None,
             };
             let whole = obligation.filter(|o| {
-                ["observation", "actor", "fault"].iter().all(|k| {
-                    matches!(o.get(k), Some(Value::String(s))
-                        if s.to_str().is_none_or(|s| !crate::text::strip_str(s).is_empty()))
-                })
+                ["observation", "actor", "fault"]
+                    .iter()
+                    .all(|k| o.get(k).is_some_and(values::text))
             });
             match whole {
                 Some(o) => return Ok(Some(o.clone())),
