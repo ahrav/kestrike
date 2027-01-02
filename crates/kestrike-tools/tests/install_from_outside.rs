@@ -780,10 +780,11 @@ impl<'a> Tree<'a> {
     }
 
     /// Starts `record` over the install at `prefix` and holds that the script takes it: it ends at 0
-    /// and leaves the record as `stood`, the three lines the case wrote, with the install's lineage
-    /// behind them and no line more. The lineage is the one the install's build record held ahead of
-    /// the call, and behind the call that file holds the bytes it held. Returns the record's text as
-    /// the call left it.
+    /// and leaves the record as `stood`, the three lines the case wrote, with the install's `Source`
+    /// line and its `Patches` line behind them, each once in the record. The two lines are the ones
+    /// the install's build record held ahead of the call, and behind the call that file holds the
+    /// bytes it held. Returns the record's text as the call left it; that no line stands behind the
+    /// two is the hold of a case of its own.
     #[track_caller]
     fn record_takes(&self, prefix: &Path, stood: &str) -> String {
         let held = build_record(prefix);
@@ -796,15 +797,22 @@ impl<'a> Tree<'a> {
             prefix.display(),
             said(&ran)
         );
-        same(
-            &self.record(),
-            expected.as_bytes(),
-            &format!(
-                "record leaves the record's three lines and the lineage that the install at {} held \
-                 ahead of the call",
-                prefix.display()
-            ),
+        let left = self.record();
+        assert!(
+            left.starts_with(expected.as_bytes()),
+            "record leaves the record's three lines and, behind them, the lineage that the install \
+             at {} held ahead of the call\n found: {:?}\n asked to open with: {expected:?}",
+            prefix.display(),
+            String::from_utf8_lossy(&left)
         );
+        let left = String::from_utf8(left).expect("the record is UTF-8");
+        for name in ["Source: ", "Patches: "] {
+            assert_eq!(
+                left.lines().filter(|line| line.starts_with(name)).count(),
+                1,
+                "record leaves one line of {name:?} in the record: {left}"
+            );
+        }
         same(
             &build_record(prefix),
             &held,
@@ -813,7 +821,7 @@ impl<'a> Tree<'a> {
                 prefix.display()
             ),
         );
-        expected
+        left
     }
 
     /// Starts `record` over the install at `prefix` and holds that the script turns it down: it exits
@@ -894,9 +902,53 @@ fn lineage(build: &str) -> String {
     format!("{}{}", line("Source: "), line("Patches: "))
 }
 
+/// A record's lineage is the two lines that pin the build's inputs, and no line more. Behind a taken
+/// install the record holds its three lines and, behind them, the `Source` line and the `Patches`
+/// line of the install's build record, as that record held them ahead of the call; no other line
+/// of the build record comes into the install record. The case holds it at each layout that the
+/// cases take an install at: the install the record was taken at, one at another prefix, one whose
+/// include root is named through a link, and a record whose include root does not end in
+/// `/include`.
+#[test]
+fn record_lays_the_two_lines_of_the_lineage_behind_the_record_and_no_line_more() {
+    let scratch = case_scratch();
+    let tree = Tree::new(&scratch);
+    let first = tree.install("first", 128);
+    let second = tree.install("second", 128);
+    let odd = tree.install("odd", 128);
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&odd, &link).expect("the link to the install is made");
+    let linked = link.join("include");
+    metadata(&odd, &linked);
+    let root = first.join("include");
+    let elsewhere = scratch.0.join("elsewhere/headers");
+    let plain = digest(&scratch, &root, None);
+    let raw = digest(&scratch, &linked, None);
+
+    for (install, stored, recorded) in [
+        (&first, &root, &plain),
+        (&second, &root, &plain),
+        (&odd, &root, &raw),
+        (&first, &elsewhere, &plain),
+    ] {
+        let stood = tree.write_record(stored, recorded);
+        let held = build_record(install);
+        let lines = std::str::from_utf8(&held).expect("the install's build record is UTF-8");
+        let left = tree.record_takes(install, &stood);
+        assert_eq!(
+            left,
+            format!("{stood}{}", lineage(lines)),
+            "behind the install at {} the record at {} holds its three lines, the two lines of \
+             the lineage and no line more",
+            install.display(),
+            stored.display()
+        );
+    }
+}
+
 /// `record` takes the install its record was taken at, and it takes an install at another prefix
 /// where the headers of the two differ in their prefix alone. Behind each call the record holds its
-/// three lines as they stood and, behind them, the install's lineage and no line more. Where the
+/// three lines as they stood and, behind them, the install's lineage. Where the
 /// digest is taken of the raw bytes, `record` refuses the second install and names both digests.
 ///
 /// The digest `record` takes is the one with the prefix replaced, and the digest of the raw bytes is
