@@ -1477,21 +1477,29 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
     }
 }
 
-struct BehindFirstVolumeRead {
+/// A store over [`Shared`] that runs `then` once, behind its read of a volume record that `ahead` such reads went
+/// ahead of.
+struct BehindVolumeRead {
     inner: Shared,
+    ahead: usize,
     then: Option<Box<dyn FnOnce()>>,
 }
 
-impl Store for BehindFirstVolumeRead {
+impl Store for BehindVolumeRead {
     fn read(
         &mut self,
         key: &Key,
     ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
         let read = self.inner.read(key);
-        if matches!(key, Key::Volume(_))
-            && let Some(then) = self.then.take()
-        {
-            then();
+        if matches!(key, Key::Volume(_)) {
+            match self.ahead.checked_sub(1) {
+                Some(ahead) => self.ahead = ahead,
+                None => {
+                    if let Some(then) = self.then.take() {
+                        then();
+                    }
+                }
+            }
         }
         read
     }
@@ -1513,8 +1521,9 @@ impl Store for BehindFirstVolumeRead {
 fn a_restart_that_reads_the_shard_behind_the_fences_end_refuses_at_the_volume_reread() {
     let store = restart_tests::store(shard_record(), with_c());
     let st = store.clone();
-    let racing = BehindFirstVolumeRead {
+    let racing = BehindVolumeRead {
         inner: store.clone(),
+        ahead: 0,
         then: Some(Box::new(move || fence_owner(&st))),
     };
     let mut restarting = restart_tests::Card::new();
@@ -4735,18 +4744,9 @@ fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_orde
 fn taken_over_with(
     replace: Option<fn(ShardRecord) -> ShardRecord>,
 ) -> (Result<Restarted, Refused>, Card, Shared) {
-    taken_over_on(with_c(), &a_holds_c_registered(), replace)
-}
-
-/// [`taken_over_with`] over the volume record `volume` and the reservation table `reservation`.
-fn taken_over_on(
-    volume: VolumeRecord,
-    reservation: &Rc<RefCell<Reservation>>,
-    replace: Option<fn(ShardRecord) -> ShardRecord>,
-) -> (Result<Restarted, Refused>, Card, Shared) {
-    let store = restart_tests::store(shard_record(), volume);
+    let store = restart_tests::store(shard_record(), with_c());
     fence_owner(&store);
-    let mut card = card_after_cas(&store, c_pair(), c_host(), reservation);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
     if let Some(replace) = replace {
         let stored = store.clone();
         card.on_second = Some(Box::new(move || rewrite(&stored, replace)));
@@ -4890,12 +4890,13 @@ fn a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap
 /// fences no page. The turn-down holds at that tenure and names no restart: a same-host restart has the record
 /// of its first read alone and compares no suffix with an earlier record, so one that started here would find
 /// its own pair holding, bump and complete over the record the takeover turned down, with a warm source that
-/// replays no suffix. The store's last request is the takeover's last read of the shard record: the hold reads
-/// no warm source and writes nothing.
+/// replays no suffix. Behind Report #2 the takeover's requests are its read of the volume record and one read of
+/// the shard record: the hold reads no warm source, reads the shard record no second time and writes nothing.
 ///
 /// A last read that judges the layout and the cap alone completes on the record, with a warm source that replays
 /// no suffix, and fails the `expect_err`. A turn-down that names the same-host restart as its next step fails the
-/// assertion of the hold.
+/// assertion of the hold. One that reads the shard record once more behind the record it turned down fails the
+/// assertion of the requests behind Report #2, which a look at the last request alone passes.
 #[test]
 fn a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_compare_and_swap() {
     use crate::failover::records::{Ancestry, SuccessorRule};
@@ -4922,6 +4923,7 @@ fn a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_c
     }));
     let path = takeover_of(&store, c_host());
     let recorder = Recorder::new(&store);
+    card.trace = Some(recorder.clone());
     let mut taking =
         crate::storage::store::Client::open(recorder.clone(), MemLog::default()).unwrap();
     let refused = path
@@ -4939,10 +4941,19 @@ fn a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_c
         "the turn-down holds at C's own tenure and names no restart"
     );
     let sent = recorder.take();
-    assert!(
-        matches!(sent.last(), Some(Request::Read(Key::Shard(_)))),
-        "the takeover's last request is its last read of the shard record: {:?}",
-        sent.last()
+    let reports = sent.iter().enumerate();
+    let reports: Vec<usize> = reports
+        .filter(|(_, request)| **request == Request::Device("report"))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(reports.len(), 2, "the takeover sent its two reports");
+    assert_eq!(
+        sent[reports[1] + 1..],
+        [
+            Request::Read(Key::Volume(volume_id())),
+            Request::Read(Key::Shard(shard()))
+        ],
+        "behind Report #2 the takeover reads the volume record and the shard record once each"
     );
     assert_eq!(card.log, FULL, "no command after Report #2");
     assert_eq!(
@@ -5132,23 +5143,64 @@ fn the_restart_behind_a_takeover_over_a_record_of_single_reach_form_refuses_the_
     );
 }
 
+/// C's takeover of [`shard_record`] beside the reconciler's designation of a fresh host. Behind the takeover's
+/// last read of the volume record, which follows Report #2, and ahead of its last read of the shard record, the
+/// reconciler reserves D's census slot at the tenure the takeover's compare-and-swap made, records D's attach,
+/// enrolls D's pair and designates D ([`designate_fresh_host`], which also shows the designation turned down
+/// ahead of the attach and ahead of the enrollment). Page 0 holds a fence of the predecessor's generation, the
+/// evidence the designation asks of a serving tenure. No volume read of the takeover shows D's attach.
+fn taken_over_beside_a_designation() -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_page_zero(&store);
+    fence_owner(&store);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let reported = Rc::new(std::cell::Cell::new(false));
+    let second = reported.clone();
+    card.on_second = Some(Box::new(move || second.set(true)));
+    let stored = store.clone();
+    let designating = BehindVolumeRead {
+        inner: store.clone(),
+        ahead: 2,
+        then: Some(Box::new(move || {
+            assert!(
+                reported.get(),
+                "the takeover's third volume read is its last, behind Report #2"
+            );
+            assert_eq!(
+                shard_now(&stored),
+                taken(&shard_record(), c_host()),
+                "the record stands as the compare-and-swap wrote it"
+            );
+            designate_fresh_host(&stored);
+            assert_eq!(shard_now(&stored).standby, Some(d_host()));
+        })),
+    };
+    let mut taking =
+        Client::open(designating, crate::storage::store::sim::MemLog::default()).unwrap();
+    let result = takeover_of(&store, c_host()).run(&mut taking, &stored_c(), &mut card);
+    (result, card, store)
+}
+
 /// Control of the comparison against the committed record: each record that a writer of the product may put in
-/// place at the takeover's own tenure behind its compare-and-swap completes the takeover on that record. Row 0 names
-/// a standby that the volume record enrolls, as the reconciler's designation writes it (`flip::designated`), which
-/// the successor rule alone would refuse as a change of the tenure. Row 1 drops the spare, as the reconciler's
-/// retirement of a spare writes it.
+/// place at the takeover's own tenure behind its compare-and-swap completes the takeover on that record. Row 0 is
+/// the reconciler's designation itself, of a host that it attaches and enrolls behind the takeover's last volume
+/// read ([`taken_over_beside_a_designation`]): it names the standby and keeps every other member
+/// (`flip::designated`), which the successor rule alone would refuse as a change of the tenure. Rows 1 to 3 are
+/// raw writes at Report #2. Row 1 drops the spare, as the reconciler's retirement of a spare writes it.
 /// Row 2 writes the record back at its own value, as a write-back does, so the version moves and the value
 /// stands. Row 3 names a later checkpoint in the layout's last slot. Each completes at the own tenure behind the
 /// same commands, with every page fenced under its session and the last read's record as the returned read.
 ///
 /// A last read that turns every changed record down fails rows 0, 1 and 3. One that compares versions fails
 /// row 2. One that holds the read to the bare successor rule fails row 0. One that compares against the record
-/// step 1 read fails every row, since that record holds the tenure ahead of the sequence's own write.
+/// step 1 read fails every row, since that record holds the tenure ahead of the sequence's own write. One that
+/// sets a named standby aside only where the volume record of its own last volume read records a pair of that
+/// host fails row 0: the designation is of a host whose attach no volume read of the takeover shows.
 #[test]
 fn control_a_takeover_completes_on_each_rightful_successor_of_the_record_its_compare_and_swap_committed()
  {
     let designated: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
-        standby: Some(b_host()),
+        standby: Some(d_host()),
         ..record
     };
     let unspared: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
@@ -5164,15 +5216,9 @@ fn control_a_takeover_completes_on_each_rightful_successor_of_the_record_its_com
         "row 1 drops a spare the record names"
     );
     for (at, replace) in [designated, unspared, same, later].into_iter().enumerate() {
-        // The reconciler designates a host that is attached and enrolled, so row 0 runs over a volume record
-        // that enrolls B beside C, with B's pair registered.
+        // Row 0's record is the reconciler's own write, behind the takeover's last volume read.
         let (result, card, store) = match at {
-            0 => {
-                let reservation = a_holds_c_registered();
-                let beside = registrant(b_pair(), 3, false);
-                reservation.borrow_mut().entries.push(beside);
-                taken_over_on(with_c_and_b(), &reservation, Some(replace))
-            }
+            0 => taken_over_beside_a_designation(),
             _ => taken_over_with(Some(replace)),
         };
         let taken = result.unwrap_or_else(|refused| {
