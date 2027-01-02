@@ -569,9 +569,9 @@ name, every observed count when the bundle holds no stop event naming a
 mixed or cluster world, a recovery run's, a cluster run's whose setup
 draw was refused and one the record cap or a panic cut short included,
 operations and witnesses for a scripted history, whose steps record no
-action, and always `incarnations` and `retained_depth`. One live
-profile, `warm-covered-entry`, also runs a script that records no action,
-and beside a stop event naming a mixed or cluster world it prints 0 for
+action, and always `incarnations` and `retained_depth`. One live profile
+of the mixed world, `warm-covered-entry`, declares no action and runs a
+script that records none, so beside its stop event it prints 0 for
 operations and witnesses. Those zeros do not tell whether the run passed;
 `counts` does, and is true only when every step of the script ran and no
 check failed. A cluster
@@ -2992,10 +2992,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// cluster world: a bundle without one may hold only a prefix of its
     /// events. A scripted history's steps record no action, so its
     /// operations and witnesses print `unavailable`. The profile
-    /// `warm-covered-entry` also runs a script that records no action, but
-    /// is of the class `Live`, so beside such a stop event both print 0.
-    /// Those zeros do not tell whether the run passed; the summary's
-    /// `counts` line does. The profile prints only
+    /// `warm-covered-entry` declares no action and also runs a script that
+    /// records none, but is of the class `Live`, so beside such a stop event
+    /// both print 0. Those zeros do not tell whether the run passed; the
+    /// summary's `counts` line does. The summary's `profile` line prints only
     /// as a listed name, so recorded text never forges a summary line. A
     /// listed cluster profile's summary prints `topology` and `coverage`
     /// from its coverage event beside its stop event, and `unavailable` for
