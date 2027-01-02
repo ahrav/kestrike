@@ -45,6 +45,7 @@ mod partial;
 mod policy;
 
 use monitor::{Publication, Read};
+use window::Sample;
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
@@ -77,6 +78,7 @@ pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
 mod unserving_tests;
+mod window;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
@@ -1924,14 +1926,28 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             let first = begun.map(|(first, _)| first);
             if owed.is_empty() && !blocked {
+                // A withdrawal that this sample is the first to see records no failure here: the close reports it.
+                if self.sample() == Sample::Closed {
+                    self.fail(SoakFailure::Unrenewed {
+                        reads: self.closed_reads,
+                        store: self.closed_store,
+                    });
+                }
                 return first;
             }
-            if blocked && self.paused() {
-                self.fail(SoakFailure::Unrenewed {
-                    reads: self.closed_reads,
-                    store: self.closed_store,
-                });
-                return first;
+            if blocked {
+                match self.sample() {
+                    Sample::Closed => {
+                        self.fail(SoakFailure::Unrenewed {
+                            reads: self.closed_reads,
+                            store: self.closed_store,
+                        });
+                        return first;
+                    }
+                    // The loop's head reports the withdrawal, ahead of any verdict of this pass.
+                    Sample::Withdrawn => continue,
+                    Sample::Open => {}
+                }
             }
             if blocked && owed.is_empty() && expired {
                 if !swept && !self.reads.is_empty() {
@@ -1981,7 +1997,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.closing = true;
         if self.witnesses.served
             && self.failure.as_ref().is_none_or(SoakFailure::reruns)
-            && self.paused()
+            && self.sample() == Sample::Closed
         {
             self.fail(SoakFailure::Unrenewed {
                 reads: self.closed_reads,

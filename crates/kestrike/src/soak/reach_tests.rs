@@ -127,12 +127,17 @@ thread_local! {
     static STEP_AT: Cell<Option<(u32, u64)>> = const { Cell::new(None) };
     /// The serving clock runs the hook just before its next sample.
     static AT_READING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// The serving clock's samples fail and it reports a suspend, until the authority acknowledges the suspend.
+    static SUSPEND: Cell<bool> = const { Cell::new(false) };
+    /// The readings of the serving clock, counted at the clock.
+    static READINGS: Cell<u32> = const { Cell::new(0) };
 }
 
 struct Stepped(OwnerClock);
 
 impl crate::storage::ServingClock for Stepped {
     fn now_us(&self) -> Option<u64> {
+        READINGS.set(READINGS.get() + 1);
         if let Some(step) = AT_READING.take() {
             step();
         }
@@ -144,8 +149,27 @@ impl crate::storage::ServingClock for Stepped {
                 STEP_AT.set(Some((n - 1, at)));
             }
         }
+        if SUSPEND.get() {
+            return None;
+        }
         self.0.now_us()
     }
+
+    fn clear_suspend(&mut self) {
+        SUSPEND.set(false);
+    }
+
+    fn suspended(&self) -> bool {
+        SUSPEND.get()
+    }
+}
+
+/// Arms the serving clock to report a suspend at its `n`th reading from here.
+fn suspend_at_reading(n: u32) {
+    AT_READING.set(Some(Box::new(move || match n {
+        0 | 1 => SUSPEND.set(true),
+        _ => suspend_at_reading(n - 1),
+    })));
 }
 
 fn run_over(
@@ -4701,7 +4725,7 @@ fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_
 #[test]
 fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_written_and_fails_the_run_only_ahead_of_the_read_back_s_end()
  {
-    for (reading, failure, closures) in [(7, UNRENEWED, true), (18, None, false)] {
+    for (reading, failure, closures) in [(7, UNRENEWED, true), (19, None, false)] {
         let name = format!("reach-close-behind-write-{reading}");
         let (run, key, (failed, done)) = closed_at_the_close_s_reading(&name, reading);
         assert_eq!(run.failure, failure, "reading {reading}: {run:?}");
@@ -4753,6 +4777,286 @@ fn closed_at_the_close_s_reading(name: &str, reading: u32) -> (Run, u8, (u64, u6
     assert_eq!(stepped, None, "premise: the clock stepped");
     let (key, ends) = open.expect("premise: the fill's key");
     (run, key, ends)
+}
+
+/// The failure of a run whose authority withdrew for a suspend.
+const SUSPENDED: Option<SoakFailure> = Some(SoakFailure::Withdrawn {
+    cause: Cause::Suspend,
+});
+
+/// Runs the workload until the volume served on the record basis and holds a record, with no read in flight, no
+/// fill open, no failure, no withdrawal and the record window open.
+fn a_served_volume_with_a_record(scene: &mut Scene<'_, '_, '_, '_>) {
+    let settled = scene.until(4000, |soak| {
+        soak.witnesses.served
+            && soak.reads.is_empty()
+            && soak.filling.is_none()
+            && soak.published.iter().any(Option::is_some)
+    });
+    assert!(
+        settled,
+        "premise: a volume that served and holds a record, with no read in flight and no fill open"
+    );
+    assert_eq!(
+        (
+            scene.soak.volume.window_basis(),
+            scene.soak.failure(),
+            scene.soak.volume.authority_withdrawal(),
+            scene.soak.volume.record_window_open(),
+        ),
+        (Some(crate::storage::Basis::Record), None, None, true),
+        "premise: (the basis, the failure, the withdrawal, whether the record window reads open)"
+    );
+}
+
+/// [`a_served_volume_with_a_record`], with each record invalidated: a read-back of it owes nothing.
+fn a_served_volume_with_no_record(scene: &mut Scene<'_, '_, '_, '_>) {
+    a_served_volume_with_a_record(scene);
+    for n in 0..CONFIG.keys.get() {
+        let _ = scene.soak.invalidate(n);
+    }
+    assert_eq!(
+        (
+            scene.soak.published.iter().flatten().count(),
+            scene.soak.failure(),
+        ),
+        (0, None),
+        "premise: (the records held, the failure)"
+    );
+}
+
+/// The pass of the read-back that owes nothing and is not blocked ends the read-back, and it samples the record
+/// window ahead of its return: a window that reads closed there, with no withdrawal, fails the run `Unrenewed`.
+/// The soak holds no record, so the one pass of each leg owes nothing, and no read can end ahead of the sample
+/// and give the verdict in its place.
+///
+/// The first leg calls the read-back on a window that has run out and reads the failure at its return; the
+/// serving clock's readings are counted at the clock, and the pass takes one. The close behind it keeps the
+/// failure. The second leg runs the close alone: the window reads open at the close's entry and runs out at the
+/// one patience check of its read-back, ahead of that pass's sample. A read-back that returns with no look at
+/// the window takes no reading in the first leg and leaves both legs with no failure.
+#[test]
+fn a_debt_free_last_pass_of_the_read_back_whose_window_has_closed_fails_the_run_unrenewed() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-last-pass-closed");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        a_served_volume_with_no_record(scene);
+        scene.now.set(WINDOW);
+        let before = READINGS.get();
+        let _ = scene.soak.read_back();
+        assert_eq!(
+            READINGS.get() - before,
+            1,
+            "the readings of the serving clock in the read-back: its one pass sampled the window once"
+        );
+        assert_eq!(
+            (
+                scene.soak.failure(),
+                scene.soak.volume.authority_withdrawal()
+            ),
+            (UNRENEWED, None),
+            "(the failure, the withdrawal) at the read-back's return"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, UNRENEWED, "{run:?}");
+    assert!(names_failure(&run.line, UNRENEWED), "{run:?}");
+    drop(lock);
+    remove(&state);
+    let (state, mut lock) = scratch("reach-last-pass-closed-in-the-close");
+    let device = media(MEDIA);
+    let checks = Rc::new(Cell::new(0));
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        a_served_volume_with_no_record(scene);
+        let (checked, now) = (Rc::clone(&checks), Rc::clone(&scene.now));
+        super::AT_EXPIRY.set(Some(Box::new(move |_| {
+            checked.set(checked.get() + 1);
+            now.set(WINDOW);
+        })));
+    })
+    .unwrap();
+    super::AT_EXPIRY.take();
+    assert_eq!(
+        checks.get(),
+        1,
+        "the patience checks of the close's read-back: its one pass made one, behind the close's entry, and the \
+         window ran out there"
+    );
+    assert_eq!(run.failure, UNRENEWED, "{run:?}");
+    assert!(names_failure(&run.line, UNRENEWED), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// A suspend that the last pass of the read-back is the first to see records no failure there: `Unrenewed` is
+/// the verdict of a window that read closed with no withdrawal behind the sample, and the close reports a
+/// withdrawal. The soak holds no record, so the read-back's one pass owes nothing and samples the window, and
+/// the first reading of that sample detects a suspend: the authority closes the window and withdraws. The case
+/// calls the read-back and reads at its return that the sample took the armed reading and the one behind the
+/// acknowledged suspend, that the withdrawal stands and that no failure does. The close that follows fails the
+/// run `Withdrawn`. A last pass that fails the run for each sample that does not read open records `Unrenewed`
+/// there, which the close's `Withdrawn` does not replace.
+#[test]
+fn a_suspend_that_the_last_pass_of_the_read_back_is_first_to_see_is_left_to_the_close_which_fails_the_run_withdrawn()
+ {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-suspend-at-last-pass");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        a_served_volume_with_no_record(scene);
+        suspend_at_reading(1);
+        let before = READINGS.get();
+        let _ = scene.soak.read_back();
+        assert_eq!(
+            (
+                READINGS.get() - before,
+                AT_READING.take().is_none(),
+                SUSPEND.get()
+            ),
+            (2, true, false),
+            "(the readings of the serving clock in the read-back, whether the armed one was taken, whether \
+             the suspend stands unacknowledged): the pass's one sample saw the suspend"
+        );
+        assert_eq!(
+            (
+                scene.soak.failure(),
+                scene.soak.volume.authority_withdrawal()
+            ),
+            (None, Some(Cause::Suspend)),
+            "(the failure, the withdrawal) at the read-back's return"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, SUSPENDED, "{run:?}");
+    assert!(names_failure(&run.line, SUSPENDED), "{run:?}");
+    assert!(!run.line.contains("\"replaced\""), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// A suspend that the close's entry is the first to see fails the run `Withdrawn`, not `Unrenewed`. The volume
+/// served on the record basis and the run holds a record, no failure and no fill, so the close's first reading
+/// of the serving clock is its entry's sample of the record window. That reading detects a suspend: the
+/// authority closes the window and withdraws. The entry records nothing for it, and the read-back finds the
+/// withdrawal standing at the head of its first pass and records `Withdrawn` there, ahead of that pass's
+/// patience check.
+///
+/// The close consumes the soak, so the case reads the place at the clock and at the read-back's patience check:
+/// the suspend is armed for the close's first reading, and that reading is taken outside the entry's pause
+/// step and with no patience check made; the read-back then makes none at all. An entry that takes the closed
+/// window of that reading for an unrenewed one records `Unrenewed`, which the `Withdrawn` behind it does not
+/// replace. A close that takes no sample at its entry leaves the suspend to a reading behind the read-back's
+/// first patience check, and the run ends `Withdrawn` all the same.
+#[test]
+fn a_suspend_that_the_close_s_entry_is_first_to_see_fails_the_run_withdrawn() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-suspend-at-close-entry");
+    let device = media(MEDIA);
+    let checks = Rc::new(Cell::new(0));
+    let seen = Rc::new(Cell::new(None));
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        a_served_volume_with_a_record(scene);
+        let checked = Rc::clone(&checks);
+        super::AT_EXPIRY.set(Some(Box::new(move |_| checked.set(checked.get() + 1))));
+        let (checked, saw) = (Rc::clone(&checks), Rc::clone(&seen));
+        AT_READING.set(Some(Box::new(move || {
+            saw.set(Some((super::AT_ENTRY.get(), checked.get())));
+            SUSPEND.set(true);
+        })));
+    })
+    .unwrap();
+    super::AT_EXPIRY.take();
+    assert_eq!(
+        (seen.get(), SUSPEND.get()),
+        (Some((false, 0)), false),
+        "((whether the close's first reading of the serving clock fell in its entry's pause step, the \
+         read-back's patience checks ahead of it), whether the suspend stands unacknowledged): the entry's \
+         sample saw the suspend"
+    );
+    assert_eq!(
+        checks.get(),
+        0,
+        "the patience checks of the read-back: its first pass found the withdrawal standing at its head"
+    );
+    assert_eq!(run.failure, SUSPENDED, "{run:?}");
+    assert!(names_failure(&run.line, SUSPENDED), "{run:?}");
+    assert!(!run.line.contains("\"replaced\""), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// A suspend that a blocked pass of the read-back is the first to see fails the run `Withdrawn`, not
+/// `Unrenewed`. The record window has run out, so the volume refuses the read of the read-back's first pass,
+/// which is the pause's and leaves the pass blocked with nothing owed. The first reading of that pass's sample
+/// detects a suspend: the authority withdraws. The pass records nothing and goes to the loop's head, which
+/// records `Withdrawn`.
+///
+/// The case counts the serving clock's readings at the clock. The first refused read of the record is the first
+/// to read the window closed; the case then takes the readings of one more such read, twice, and arms the
+/// suspend for the reading behind as many in the read-back. It then calls the read-back and reads the failure
+/// at its return, and that the read-back took those readings, the armed one and the one behind the acknowledged
+/// suspend, and no reading more: the pass made no collection behind the withdrawal. The close that follows
+/// keeps `Withdrawn`. A blocked pass that takes the closed window of that reading for an unrenewed one records
+/// `Unrenewed`, which the close's `Withdrawn` does not replace.
+#[test]
+fn a_suspend_that_a_blocked_pass_of_the_read_back_is_first_to_see_fails_the_run_withdrawn() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-suspend-at-blocked-pass");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        a_served_volume_with_a_record(scene);
+        let held = scene.soak.published.iter().position(Option::is_some);
+        let key = u8::try_from(held.expect("premise: a record")).unwrap();
+        scene.now.set(WINDOW);
+        let mut refused = || {
+            let (issued, before) = (scene.soak.next_id, READINGS.get());
+            let _ = scene.soak.read(key);
+            assert_eq!(
+                (
+                    scene.soak.next_id,
+                    scene.soak.failure(),
+                    scene.soak.volume.authority_withdrawal()
+                ),
+                (issued, None, None),
+                "premise: (the last read's id, the failure, the withdrawal): the closed window refuses the \
+                 read, which is the pause's"
+            );
+            READINGS.get() - before
+        };
+        let _ = refused();
+        let readings = (refused(), refused());
+        assert!(
+            readings.0 > 0 && readings.0 == readings.1,
+            "premise: behind the first, each refused read takes the same readings of the serving clock: \
+             {readings:?}"
+        );
+        suspend_at_reading(readings.0 + 1);
+        let before = READINGS.get();
+        let _ = scene.soak.read_back();
+        assert_eq!(
+            (
+                READINGS.get() - before,
+                AT_READING.take().is_none(),
+                SUSPEND.get()
+            ),
+            (readings.0 + 2, true, false),
+            "(the readings of the serving clock in the read-back, whether the armed one was taken, whether \
+             the suspend stands unacknowledged): the blocked pass's sample saw the suspend, and no reading \
+             followed it"
+        );
+        assert_eq!(
+            scene.soak.failure(),
+            SUSPENDED,
+            "the failure at the read-back's return"
+        );
+    })
+    .unwrap();
+    assert_eq!(run.failure, SUSPENDED, "{run:?}");
+    assert!(names_failure(&run.line, SUSPENDED), "{run:?}");
+    assert!(!run.line.contains("\"replaced\""), "{run:?}");
+    drop(lock);
+    remove(&state);
 }
 
 /// `open_write` searches at most `CONFIG.keys.get()` staged fills for one with exactly one outstanding command. It
