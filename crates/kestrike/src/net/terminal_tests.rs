@@ -69,7 +69,7 @@ pub(crate) fn workspace_tests(obligations: &Value) -> BTreeSet<&str> {
 }
 
 /// The one catalog record whose `id` is `id`.
-fn record<'o>(obligations: &'o Value, id: &str) -> &'o Value {
+pub(crate) fn record<'o>(obligations: &'o Value, id: &str) -> &'o Value {
     let mut matching = records(obligations)
         .iter()
         .filter(|record| record["id"] == id);

@@ -26,6 +26,11 @@ ExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ "$$(echo "$$c" | grep 
 ExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50
 Restart=always
 RestartSec=1
+# This check runs ahead of the daemon too, behind the checks above: systemd runs the ExecStartPre lines in the order of this file, wherever
+# they stand in the section, and none behind one that fails. maxslewrate limits how fast chronyd corrects the clock, which the owners' clock
+# contract counts in its bound on the rate of CLOCK_MONOTONIC; `chronyd -p` prints no default, so a missing line is refused. A later change
+# of chronyd's configuration takes this read by hand as well (README.md, "Laying the build on a host", step 5).
+ExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ "$$(echo "$$c" | grep -i "^maxslewrate " | tail -n 1)" = "maxslewrate 100" ] || { echo "chronyd runs without maxslewrate 100" >&2; exit 1; }'
 
 [Install]
 WantedBy=multi-user.target
