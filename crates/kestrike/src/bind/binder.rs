@@ -1529,7 +1529,11 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// path and held against the kernel's resolution of that path, as the nearest existing ancestor is, and
 /// the next level is made in that directory. A level spelled with a `.` behind
 /// its name is taken by its path as well and made by nobody ([`made_name`]). At its close the whole path
-/// passes [`private_state_dir`], the kernel resolves it, and it ends at a directory for both ([`stands`]).
+/// passes [`private_state_dir`], and the walk's end, the entry the kernel resolves the path to, and the last
+/// level the call made or took are one directory ([`stands`]).
+///
+/// The call claims the directory no further than its close: a caller that hands the path on, as the bind
+/// command does to the binder, has it looked up anew there.
 ///
 /// # Errors
 ///
@@ -1586,7 +1590,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     }
     // An entry that is no directory fails as its creation does: one that stood under the name, and one that
     // took the name behind the levels.
-    match stands(trusted, state_dir)? {
+    match stands(trusted, state_dir, Some(&above))? {
         true => Ok(()),
         false => Err(unmade(
             state_dir,
@@ -1595,17 +1599,20 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     }
 }
 
-/// Whether a directory stands at `state_dir` for the walk and for the kernel alike. The walk judges every
-/// entry of the spelling and ends at an entry that is no link, the kernel resolves the spelling once
-/// ([`followed`]), and each of the two ends is a directory. The walk admits a private regular file by its
-/// owner and mode, so its success alone does not say that a directory stands. An entry of another kind at
-/// either end answers `false`, which the caller refuses in its own words.
+/// Whether a directory stands at `state_dir` for the walk and for the kernel alike, and is the directory the
+/// caller prepared. The walk judges every entry of the spelling and ends at an entry that is no link, and the
+/// kernel resolves the spelling once to a pin ([`followed`]). The walk admits a private regular file by its
+/// owner and mode, so its success alone does not say that a directory stands: an entry of another kind at
+/// either end answers `false`, which the caller refuses in its own words. Two directories are then held to
+/// be one place ([`met`]): the walk's end and the kernel's pin, and the walk's end and `level`, the
+/// directory the caller made or took for `state_dir` and holds.
 ///
 /// # Errors
 ///
-/// The walk's refusal, and a lookup that fails as a [`StateDirRefusal`] of `state_dir` that holds the
-/// lookup's error.
-fn stands(trusted: Trusted, state_dir: &Path) -> io::Result<bool> {
+/// The walk's refusal; and, as a [`StateDirRefusal`] of `state_dir`, a lookup's or a read's error, and
+/// `ESTALE` where two of the directories are two places: the path leads elsewhere by then than to the
+/// directory the walk judged or the caller prepared.
+fn stands(trusted: Trusted, state_dir: &Path, level: Option<&File>) -> io::Result<bool> {
     let (_, end) = trusted.judged(state_dir).map_err(level_refused)?;
     let unread = |error| level_refused(Untrusted::unexamined(state_dir, PathFault::Unread, error));
     let pin = followed(state_dir, Last::Followed).map_err(unread)?;
@@ -1614,14 +1621,19 @@ fn stands(trusted: Trusted, state_dir: &Path) -> io::Result<bool> {
             return Ok(false);
         }
     }
+    met(&pin, &end).map_err(unread)?;
+    if let Some(level) = level {
+        met(level, &end).map_err(unread)?;
+    }
     Ok(true)
 }
 
 /// Admits `state_dir` where a directory stands there, and makes nothing. The call reads the kind of the
-/// entry its walk judged and ended at, and the kind of the entry the kernel resolves the spelling to
-/// ([`stands`]): an entry of another kind at either is refused as its creation would be.
+/// entry its walk judged and ended at, and the kind of the entry the kernel resolves the spelling to: an
+/// entry of another kind at either is refused as its creation would be, and two directories that are not
+/// one place are refused ([`stands`]).
 pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    match stands(Trusted::read(owner)?, state_dir)? {
+    match stands(Trusted::read(owner)?, state_dir, None)? {
         true => Ok(()),
         false => {
             let fault = StateDirFault::Create(io::ErrorKind::AlreadyExists.into());
@@ -1634,8 +1646,8 @@ pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 /// [`private_state_dir`], the kernel resolves the parent's spelling to the directory that walk ended at
 /// ([`Trusted::taken`]), and the call makes the component as an entry of that directory, which it holds
 /// ([`Trusted::made`]), whatever the parent's path names by then. A relative `state_dir` is therefore made
-/// below the kernel's working directory or refused. The call closes as [`prepare_state_dir`] does
-/// ([`stands`]).
+/// below the kernel's working directory or refused. The call closes as [`prepare_state_dir`] does, at the
+/// level it made or took ([`stands`]).
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     let trusted = Trusted::read(owner)?;
     let above = match state_dir.parent() {
@@ -1653,10 +1665,11 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             error,
         )));
     }
-    if let Some(name) = made_name(state_dir) {
-        trusted.made(&above, name, state_dir)?;
-    }
-    match stands(trusted, state_dir)? {
+    let level = match made_name(state_dir) {
+        Some(name) => Some(trusted.made(&above, name, state_dir)?),
+        None => None,
+    };
+    match stands(trusted, state_dir, level.as_ref())? {
         true => Ok(()),
         false => {
             let fault = StateDirFault::Create(io::Error::from_raw_os_error(libc::EEXIST));
