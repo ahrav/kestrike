@@ -292,8 +292,9 @@ fn a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fa
     assert_eq!(spaced.details, [None, None]);
 }
 
+/// The fact beside a `Busy` refusal is a handoff's alone: the move that is refused `Busy` here carries none.
 #[test]
-fn a_busy_handoff_and_a_receipt_each_carry_their_detail() {
+fn a_move_an_admission_and_a_handoff_refused_for_another_reason_than_busy_carry_no_detail() {
     let id = MoveId::new([0x4D; 16]);
     let moving = Command::HostMove { host: host(4), id };
     let mut world = ownerless();
@@ -498,6 +499,7 @@ fn a_refused_tick_marks_the_receipt_it_answers_a_handoff_from() {
     let command = handoff(&world, 1, 7);
     let first = tick(&mut gate, &mut world, vec![command.clone()]);
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let action = first.admitted[0];
     world.omitted = extra;
     world.later(20);
     let commands = vec![command, handoff(&world, 2, 7), handoff(&world, 2, 8)];
@@ -506,14 +508,15 @@ fn a_refused_tick_marks_the_receipt_it_answers_a_handoff_from() {
         (over.state, over.reason),
         (State::Held, Some(Reason::Inventory))
     );
-    assert!(matches!(
-        over.decisions[..],
+    assert_eq!(
+        over.decisions,
         [
-            Decision::Admitted(_),
+            Decision::Admitted(action),
             Decision::Refused(Reason::Unknown),
             Decision::Refused(Reason::Inventory)
         ]
-    ));
+    );
+    assert_eq!(over.admitted, []);
     assert_eq!(over.details, [Some(Detail::Receipt), None, None]);
     assert_eq!(over.now_us, 1_020);
     world.later(5);

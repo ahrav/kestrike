@@ -22,13 +22,16 @@ agent seals report schema 16.
 - An agent of such a tree refuses every status of this build's owner at the
   version check of the link's decoder, and a zone loop of such a tree refuses
   every report of this build's agent at the schema check of the report's.
-- This build's deploy gate refuses the `Start` and the `Rollback` whose target
-  and a build that a fresh host report names are two such builds: its format
-  rule, `compatible`, refuses the pair by the link and asks the report both
-  ways.
-- For the zone loop, `own_build` reads the build that runs the gate, and
-  refuses a target whose reports that build does not read. A rollback takes
-  the same rule.
+- At this build's deploy gate no new installation passes on a comparison that
+  failed. A `Start` or a `Rollback` that would install a release has its
+  target compared with each build that a fresh host report names, and the
+  format rule, `compatible`, fails this build beside a build of such a tree by
+  the link and asks the report both ways. A check that the gate asks earlier
+  can refuse the command first. The copy of an accepted command can be
+  answered `Accepted` with no comparison, and that answer installs nothing.
+- For the zone loop, `own_build` compares the target with the build that runs
+  the gate, and no new installation passes whose target seals reports that
+  build does not read. A rollback takes the same rule.
 
 What that rests on:
 

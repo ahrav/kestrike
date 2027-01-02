@@ -3650,11 +3650,28 @@ fn receipts(count: usize) -> (World, Gate, Action) {
 /// A gate holds at most `MAX_HOSTS` handoff receipts. The lookup runs ahead of the bound: once the gate holds that
 /// many, a copy of the first handoff is still answered from its row, marked a receipt, and admits nothing. The bound
 /// refuses a handoff under a new id before the gate reads the shard's record, so one at the record's tenure and one
-/// at a tenure the record does not hold both read `Receipts`, and neither carries a detail.
+/// at a tenure the record does not hold both read `Receipts`, and neither carries a detail. Two last ticks each start
+/// from the filled gate. In the first the copy stands directly behind the refused handoff of its own tenure, and in
+/// the second a refused handoff of another tenure stands between the two.
 #[test]
 fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
     use crate::failover::zone_loop::directory::MAX_HOSTS;
     let (mut world, mut gate, first) = receipts(MAX_HOSTS);
+    let filled = (world.clone(), gate.clone());
+    let commands = vec![
+        receipt_command(&world, MAX_HOSTS),
+        receipt_command(&world, 0),
+    ];
+    let full = tick(&mut gate, &mut world, commands);
+    assert_eq!(
+        full.decisions,
+        [
+            Decision::Refused(Reason::Receipts),
+            Decision::Admitted(first)
+        ]
+    );
+    assert_eq!(full.admitted, []);
+    let (mut world, mut gate) = filled;
     let record = &world.records[&shard(1)];
     let moved = Command::Handoff {
         id: receipt_id(MAX_HOSTS + 1),

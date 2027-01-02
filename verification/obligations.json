@@ -11241,7 +11241,7 @@
         "failover::rollout::tests::detail::a_handoff_whose_owner_and_target_each_hold_an_unreleased_action_carries_the_owner_host_s",
         "failover::rollout::tests::detail::a_handoff_whose_owner_host_holds_two_unreleased_actions_carries_the_older",
         "failover::rollout::tests::detail::a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fact",
-        "failover::rollout::tests::detail::a_busy_handoff_and_a_receipt_each_carry_their_detail",
+        "failover::rollout::tests::detail::a_move_an_admission_and_a_handoff_refused_for_another_reason_than_busy_carry_no_detail",
         "failover::rollout::tests::detail::three_copies_of_one_handoff_in_a_tick_read_one_admission_and_two_receipts",
         "failover::rollout::tests::rules::a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay",
         "failover::rollout::tests::detail::a_handoff_under_the_id_of_a_retry_the_gate_admitted_itself_reads_that_row_as_a_receipt",
