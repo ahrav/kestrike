@@ -229,8 +229,8 @@ impl SimStore {
     /// `delay_parked` appends parked writes to `held` in queue order.
     #[cfg(test)]
     pub(crate) fn delay_parked(&mut self) {
-        self.held.extend(self.parked.drain(..));
-        self.held_serials.extend(self.parked_serials.drain(..));
+        self.held.append(&mut self.parked);
+        self.held_serials.append(&mut self.parked_serials);
     }
 
     #[cfg(test)]

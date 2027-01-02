@@ -1201,8 +1201,8 @@ fn what_the_fills_wait_for_reads_as_one_line_for_each_cause() {
     );
     assert_eq!(
         line(Some(HeldCause::Unit), None, None, false),
-        "fills: 4096 units held until the first Publish, behind a checkpoint unit that failed its check, since \
-         the load"
+        "fills: 4096 units held until the first Publish, as the load left something its restored units do not \
+         cover, since the load"
     );
     assert_eq!(
         line(

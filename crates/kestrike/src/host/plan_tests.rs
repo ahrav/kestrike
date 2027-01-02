@@ -8466,7 +8466,7 @@ struct Changed {
 /// objects in a row take pages in a row. The count stops at 2^20, so a page function that never gives the page
 /// fails the case and does not hold it.
 fn object_key_on(n: u8, pages: NonZeroU16) -> [u8; 32] {
-    let page = u16::from(n) % pages.get();
+    let page = u16::from(n) % pages;
     let mut key = object_key(n);
     let found = (0_u32..1 << 20).any(|salt| {
         key[8..12].copy_from_slice(&salt.to_le_bytes());

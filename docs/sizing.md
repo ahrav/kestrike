@@ -2888,6 +2888,13 @@ every reach:
   checkpoint. A power cut replays at
   most a quarter of the region, one ceiling's blocks and the blocks that
   come while the pass runs and publishes.
+
+  Do not size replay as 60 seconds of changes. On this revision a 60-second
+  capture timer can defer a pass while the tenure's own checkpoint is within a
+  quarter of the delta region. Size the restart for the blocks after the last
+  published checkpoint, including blocks accumulated before the next timer and
+  while the pass runs and publishes. This is not a wall-clock guarantee.
+
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
