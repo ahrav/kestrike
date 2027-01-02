@@ -39,9 +39,11 @@ static CODE: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"``[^`].*?``|`[^`]*`|\]\([^)\s]*\)|<!--.*?-->|https?://\S+"));
 
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(
-        r"\b\d{4}-\d{2}-\d{2}\b|\b(?:\d{1,2} )?(?:January|February|March|April|May|June|July|August|September|October|November|December)(?: \d{1,2}(?:st|nd|rd|th)?(?:,? \d{4})?\b| \d{4})?\b",
-    )
+    const MONTH: &str =
+        "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
+    compiled(&format!(
+        r"\b\d{{4}}-\d{{2}}-\d{{2}}\b|\b\d{{1,2}} {MONTH}(?: \d{{4}})?\b|\b{MONTH}(?: \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?\b| \d{{4}})?\b",
+    ))
 });
 
 const UNIT: &str = r"(?:ns|us|µs|ms|s|(?:nano|micro|milli)?seconds?|min|minutes?|hours?|percent|IOPS|[KMGT]i?B(?:/s| (?:a|per) second))\b|%";
@@ -74,11 +76,23 @@ static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A number ahead of `of` or `in` and the whole of which it is a share. It begins where no word and no other number
 /// stands ahead of it, so the digits that end a name, as in `SHA-256 of the file` or `slot/2 of the standby`, are none.
+/// A letter or a word for its size can stand behind it, as in `3M` or `1.2 million`.
 /// `whole` holds a whole that begins with a digit, with the letters behind it. Each blank can be more than one, since
-/// [`plain`] leaves one for each sign of emphasis.
+/// [`plain`] leaves one for each sign of emphasis. Behind `in` a whole in digits is ten, a hundred and so on, or any
+/// number behind `every`: `3 in 4 rows` tells a place. Behind `of them` a verb of a run has to follow, since a count of
+/// things named ahead reads `12 of them name a host` as well. Behind `out of the` a number has to follow, since a limit
+/// can go `out of the profile`.
 static SHARE: LazyLock<Regex> = LazyLock::new(|| {
+    const SIZES: &str = "(?:hundred|thousand|million|billion)";
     compiled(&format!(
-        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d|\d[\d.,]*e[+-]?\d+|0x[\da-f]+)\s+(?:of\s+(?:(?P<whole>\d[\w.,]*)|a\s+hundred\b|its\b|the\b|raw\b)|in\s+(?:every\s+)?(?:10{{0,2}}(?:[,\s]0{{3}})+\b|10{{2,}}\b|a\s+(?:hundred|thousand|million)\b))",
+        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d|\d[\d.,]*e[+-]?\d+|0x[\da-f]+)(?:[kMG]|\s+{SIZES})?\s+(?:(?:out\s+)?of\s+(?:(?P<whole>\d[\w.,]*)|a\s+{SIZES}\b)|out\s+of\s+the\s+\d|of\s+(?:its\b|the\b|raw\b|them\s+(?:{PAST}|{EITHER})\b)|in\s+(?:every\s+\d|10{{0,2}}(?:[.,\s]0{{3}})+\b|10{{2,}}\b|10(?:[.,]?(?:[^\w.,/{HYPHENS}]|$))|a\s+{SIZES}\b))",
+    ))
+});
+
+/// A fraction ahead of a word in `s`, as in `12/100 reads`. [`part`] judges the two numbers.
+static FRACTION: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?:^|[^\w.,/{HYPHENS}])(?P<upper>\d[\d,]*)/(?P<lower>\d[\d,]*)\s+[a-z]{{2,}}s\b"
     ))
 });
 
@@ -202,7 +216,8 @@ pub fn quantity(plain: &str) -> bool {
     figure(plain) && (QUANTITY.is_match(plain) || share(plain) || valued(plain))
 }
 
-/// `share` is true where a [`SHARE`] stands in `plain` that is not passed over. Behind a whole in digits the number is
+/// `share` is true where a [`SHARE`] or a [`part`] stands in `plain` that is not passed over. Behind a whole in digits
+/// the number is
 /// a share whatever its form, unless the whole is a [`name`]. Ahead of the other wholes an ordinal and a version
 /// ([`apart`]) are none, and another count in the sentence makes no share of them.
 fn share(plain: &str) -> bool {
@@ -218,7 +233,20 @@ fn share(plain: &str) -> bool {
         }
         at = number.end();
     }
-    TAIL.is_match(plain)
+    TAIL.is_match(plain) || part(plain)
+}
+
+/// `part` is true for a [`FRACTION`] below one that no [`LABEL`] names as a place. `80/443 were` ends in no word in
+/// `s`, and the sizes `8192/50 pages` are above one.
+fn part(plain: &str) -> bool {
+    FRACTION.captures_iter(plain).any(|found| {
+        let count = |side: &str| found[side].replace(',', "").parse::<u128>().ok();
+        let upper = found.name("upper").expect("each match holds the group");
+        count("upper")
+            .zip(count("lower"))
+            .is_some_and(|(upper, lower)| upper < lower)
+            && !LABEL.is_match(&plain[..upper.start()])
+    })
 }
 
 /// `name` is true for the two names that begin with a digit and are known to stand behind `of`. Every other word that

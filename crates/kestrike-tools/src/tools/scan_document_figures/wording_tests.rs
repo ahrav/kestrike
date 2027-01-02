@@ -158,6 +158,56 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
     }
 }
 
+/// Each text of the first list writes one measured share in an ordinary way: with a whole of ten, one grouped by points
+/// or any one behind `every`, behind `out of`, of `them`, of a thousand in words, with a number that ends in a letter or a
+/// word for its size, as a fraction, and behind a date. The second list holds what looks like one of them: another number
+/// behind `in`, a count of which a sentence says what it does, the digits of a name, a place, a pair of ports or of sizes,
+/// and each form of a date beside a count.
+#[test]
+fn each_ordinary_way_to_write_a_share_is_read() {
+    for text in [
+        "1 in 10 reads was late.",
+        "At restart, 3 in 1.000 reads were late.",
+        "At restart, 3 in every 2,500 reads were late.",
+        "At restart, 3 in every 4 reads were late.",
+        "After replay, 12 out of 100 reads were late.",
+        "After replay, 12 out of the 100 reads were late.",
+        "After replay, 12 of them were late.",
+        "After replay, 12 of them ended late, and the rest were cold.",
+        "After replay, 3 of a thousand reads were late.",
+        "After replay, 3 of a million reads were late.",
+        "After replay, 3M of 100M reads were late.",
+        "After replay, 3k of the reads were late.",
+        "After replay, 1.2 million of the reads were late.",
+        "After replay, 2 thousand out of 3 million reads were late.",
+        "After replay, 12/100 reads were late.",
+        "After replay, 1,200/10,000 reads were late.",
+        "On 3 May 12 of 100 reads were late.",
+        "On 3 May 12/100 reads were late.",
+        "On 3 May 2026 12 of 100 reads were late.",
+    ] {
+        assert!(refused(text), "{text}");
+    }
+    for text in [
+        "The field read 3 in 4 rows.",
+        "The field read 3 in 10.5 rounds.",
+        "Of the rows that were read 12 of them name a host.",
+        "The change took the limit of 400 out of the profile, since it was of another shape.",
+        "The map was loaded from slot/2 of the standby.",
+        "The client was on step 1 of 2FA enrollment.",
+        "The client was on page 2/3 rows down.",
+        "The ports 80/443 were open on 2 hosts.",
+        "The address 10.0.1.6/24 reads first of the 2 that were set.",
+        "The split was 8192/50 pages over 2 files.",
+        "The 12 rows were read on 3 May.",
+        "The 12 rows were read on 3 May 2026.",
+        "The 12 rows were read on May 3rd, and 4 on May 4, 2026.",
+        "The 12 rows were read in May 2026, and 4 on 2026-05-04.",
+    ] {
+        assert!(!refused(text), "{text}");
+    }
+}
+
 #[test]
 fn a_grouped_whole_is_read_to_its_end_and_a_grouped_number_is_no_version() {
     let found = SHARE.find("3 in 100 000 reads");

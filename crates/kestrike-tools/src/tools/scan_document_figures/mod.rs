@@ -100,7 +100,11 @@ fn help() -> String {
          one that opens behind the sign of a list item.\n\n\
          The tool misses a figure in words, a figure in a code span, a figure whose sentence tells\n\
          of no run by the words the tool knows, a count that a run read, a figure in a picture, and a\n\
-         unit that a page stores in another encoding than UTF-8.\n\n\
+         unit that a page stores in another encoding than UTF-8. Of the shares it misses those that\n\
+         read as another thing as well: 3 in 4 rows, the 12 behind a month in May 12 of 100 reads, a\n\
+         number of four digits behind a day and a month, 12 of them with no verb of a run behind it,\n\
+         400 out of the profile, and a fraction behind the name of a place, such as page 2/3, or ahead\n\
+         of a word that does not end in s.\n\n\
          Exit 0 where nothing is refused. Exit 1 with one line on standard output for each refused\n\
          and each marked part, as the verdict, path, line number and text, and the cure on standard\n\
          error. Exit 2 with one line on standard error where the range has no verdict, as where Git\n\
