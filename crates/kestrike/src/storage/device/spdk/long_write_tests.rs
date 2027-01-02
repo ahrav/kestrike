@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ptr::NonNull;
 
 use super::super::disk::{
@@ -967,8 +968,9 @@ fn nine_reads_beside_29_writes_and_the_journal_s_fit_the_192_commands_of_256_ent
     );
     let more = (192 - sum) / 4;
     let past = of(&format!("{table}{}", "w".repeat(more + 1)), 256);
-    assert_eq!(past[past.len() - 2], parts(&[128; 4]), "the last that fits");
-    assert_eq!(past.last(), Some(&Err(RefusalReason::QueueFull)));
+    whole.extend(vec![parts(&[128; 4]); more]);
+    whole.push(Err(RefusalReason::QueueFull));
+    assert_eq!(past, whole, "{more} further writes fit");
     let shape = AttachShape::expected(DeviceKind::Hdd, 4096);
     let grant = DriverGrant::expected(DeviceKind::Hdd, None);
     let host = HostGrant::planned(DeviceKind::Hdd);
@@ -1123,20 +1125,22 @@ fn body(disk: &mut SpdkDisk<'_, Scripted>, raw: u64, len: u32, bytes: &mut [u8])
 const EIGHT: [u32; 8] = [64, 64, 64, 56, 56, 56, 56, 56];
 
 #[test]
-fn a_large_read_beside_four_others_leaves_in_eight_parts_and_beside_five_or_more_as_one_command() {
-    assert_eq!(AttachShape::whole_beside(DeviceKind::Hdd), Some(5));
+fn a_large_read_beside_seven_others_leaves_in_eight_parts_and_beside_eight_or_more_as_one_command()
+{
+    assert_eq!(AttachShape::whole_beside(DeviceKind::Hdd), Some(8));
     for (name, other) in [("bodies", BODY), ("pages", 4096), ("two-parts", 61_440)] {
         let mut bytes = backing();
         let mut disk = hdd(&format!("crowd-{name}"), 48, &mut bytes);
-        for others in 0..8 {
+        for others in 0..10 {
             let cut = body(&mut disk, 100 + others, BODY, &mut bytes);
-            let owed = if others < 5 {
+            let owed = if others < 8 {
                 EIGHT.to_vec()
             } else {
                 vec![472]
             };
             assert_eq!(cut, owed, "beside {others} {name}");
-            assert_eq!(disk.staging().standing(true, 8), others as u32 + 1);
+            let standing = disk.staging().standing(true, 8);
+            assert_eq!(standing, (others as u32 + 1).min(8), "no count past 8");
             SCRIPT.with_borrow_mut(|script| {
                 let all = script.queued.len();
                 script.queued.rotate_right(cut.len() % all);
@@ -1151,17 +1155,48 @@ fn a_large_read_beside_four_others_leaves_in_eight_parts_and_beside_five_or_more
     }
 }
 
+/// Gets of four sizes come at drawn instants and end in the order in which they came, and at most eight are out. Each
+/// large one leaves in parts, whatever stands beside it, and some find five, six and seven others.
+#[test]
+fn a_large_get_beside_up_to_seven_others_that_came_at_drawn_instants_leaves_in_eight_parts() {
+    let mut bytes = backing();
+    let mut disk = hdd("drawn-instants", 48, &mut bytes);
+    let mut seed = 20_270_102_u64;
+    let mut draw = move |below: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let (mut out, mut beside) = (VecDeque::new(), [0; 8]);
+    for raw in 0..4_000 {
+        while out.len() == 8 || (!out.is_empty() && draw(100) < 47) {
+            let (first, commands) = out.pop_front().unwrap();
+            let ended: Vec<_> = (pick(&mut disk, commands).iter())
+                .map(|end| end.token.raw())
+                .collect();
+            assert_eq!(ended, [first], "its parts end as one read");
+        }
+        let len = [8_192, 8_704, 15_872, BODY][draw(4) as usize];
+        let cut = body(&mut disk, raw, len, &mut bytes);
+        if len == BODY {
+            assert_eq!(cut, EIGHT, "get {raw} beside {} others", out.len());
+            beside[out.len()] += 1;
+        }
+        out.push_back((raw, cut.len()));
+    }
+    assert!(beside.iter().all(|&large| large > 20), "{beside:?}");
+}
+
 /// Each row lists the reads ahead of a large one: `f` a following read, `g` a get of 241,664 bytes, `p` a page's read, and `.` the end of the one command out.
 #[test]
-fn a_following_read_is_none_of_the_five_others_beside_which_a_large_read_leaves_as_one_command() {
+fn a_following_read_is_none_of_the_eight_others_beside_which_a_large_read_leaves_as_one_command() {
     for (ahead, cut) in [
         ("fff", &EIGHT[..]),
-        ("fffpp", &EIGHT),
-        ("fffgg", &EIGHT),
-        ("fpppp", &EIGHT),
-        ("fppppp", &[472]),
-        ("f.ppppp", &[472]),
-        ("fggggg", &[472]),
+        ("fffppppp", &EIGHT),
+        ("fffggggg", &EIGHT),
+        ("fppppppp", &EIGHT),
+        ("fpppppppp", &[472]),
+        ("f.pppppppp", &[472]),
+        ("fgggggggg", &[472]),
     ] {
         let mut bytes = backing();
         let mut disk = hdd(&format!("crowd-{ahead}"), 48, &mut bytes);
@@ -1188,7 +1223,7 @@ fn a_following_read_is_none_of_the_five_others_beside_which_a_large_read_leaves_
 fn a_read_counts_once_among_the_others_until_its_last_part_ends_and_a_write_never_does() {
     let mut bytes = backing();
     let mut disk = hdd("counts-once", 48, &mut bytes);
-    for raw in 0..5 {
+    for raw in 10..18 {
         assert_eq!(body(&mut disk, raw, BODY, &mut bytes), EIGHT, "read {raw}");
     }
     let pages = range(0, BODY, &mut bytes);
@@ -1196,7 +1231,7 @@ fn a_read_counts_once_among_the_others_until_its_last_part_ends_and_a_write_neve
     assert_eq!(disk.staging().standing(false, 8), 1, "the one write");
     assert_eq!(pick(&mut disk, 7), [], "one part of the first read is out");
     assert_eq!(
-        body(&mut disk, 5, BODY, &mut bytes),
+        body(&mut disk, 18, BODY, &mut bytes),
         [472],
         "it counts still"
     );
@@ -1204,35 +1239,35 @@ fn a_read_counts_once_among_the_others_until_its_last_part_ends_and_a_write_neve
         .iter()
         .map(|end| end.token.raw())
         .collect();
-    assert_eq!(ended, [0], "the first read ended");
-    assert_eq!(body(&mut disk, 6, BODY, &mut bytes), [472], "five others");
+    assert_eq!(ended, [10], "the first read ended");
+    assert_eq!(body(&mut disk, 19, BODY, &mut bytes), [472], "eight others");
     assert_eq!(pick(&mut disk, 8).len(), 1, "the second read ended");
     assert_eq!(pick(&mut disk, 8).len(), 1, "the third read ended");
-    assert_eq!(body(&mut disk, 17, BODY, &mut bytes), EIGHT, "four others");
+    assert_eq!(body(&mut disk, 20, BODY, &mut bytes), EIGHT, "seven others");
 }
 
 #[test]
-fn a_full_house_of_eight_reads_takes_43_commands_and_each_read_that_is_out_keeps_the_cut_it_left_in()
- {
+fn a_full_house_of_nine_reads_takes_65_commands_and_each_read_that_is_out_keeps_the_cut_it_left_in()
+{
     let mut bytes = backing();
     let mut disk = hdd("full-house", 48, &mut bytes);
-    let cuts: Vec<usize> = (0..8)
+    let cuts: Vec<usize> = (0..9)
         .map(|raw| body(&mut disk, raw, BODY, &mut bytes).len())
         .collect();
-    assert_eq!(cuts, [8, 8, 8, 8, 8, 1, 1, 1]);
-    assert_eq!(sent(0).len(), 43);
+    assert_eq!(cuts, [8, 8, 8, 8, 8, 8, 8, 8, 1]);
+    assert_eq!(sent(0).len(), 65);
     assert_eq!(pick(&mut disk, 8).len(), 1, "the first read ended");
-    assert_eq!(body(&mut disk, 8, BODY, &mut bytes), [472], "seven others");
-    let ends: Vec<_> = (0..4).flat_map(|_| pick(&mut disk, 8)).collect();
+    assert_eq!(body(&mut disk, 9, BODY, &mut bytes), [472], "eight others");
+    let ends: Vec<_> = (0..7).flat_map(|_| pick(&mut disk, 8)).collect();
     let ended: Vec<u64> = ends.iter().map(|end| end.token.raw()).collect();
-    assert_eq!(ended, [1, 2, 3, 4], "eight ends each, as they left");
-    let ends = pick(&mut disk, 4);
+    assert_eq!(ended, [1, 2, 3, 4, 5, 6, 7], "eight ends each");
+    let ends = pick(&mut disk, 2);
     let ended: Vec<u64> = ends.iter().map(|end| end.token.raw()).collect();
-    assert_eq!(ended, [5, 6, 7, 8], "one end each");
+    assert_eq!(ended, [8, 9], "one end each");
     let whole = |end: &Completion| end.status.classify(BODY) == Classification::Success;
     assert!(ends.iter().all(whole));
     assert_eq!(
-        body(&mut disk, 9, BODY, &mut bytes),
+        body(&mut disk, 10, BODY, &mut bytes),
         EIGHT,
         "an idle device"
     );
@@ -1243,34 +1278,27 @@ fn a_fault_of_a_read_that_left_as_one_command_ends_that_read_alone_with_its_stat
  {
     let mut bytes = backing();
     let mut disk = hdd("crowd-fault", 48, &mut bytes);
-    for raw in 0..6 {
+    for raw in 0..9 {
         body(&mut disk, raw, BODY, &mut bytes);
     }
     SCRIPT.with_borrow_mut(|script| {
         script.status.extend([0, READ_ERROR]);
-        script.status.extend([0; 38]);
+        script.status.extend([0; 62]);
         script.status.push_back(READ_ERROR);
     });
-    let ends: Vec<_> = (0..6).flat_map(|_| pick(&mut disk, 8)).collect();
+    let ends: Vec<_> = (0..9).flat_map(|_| pick(&mut disk, 8)).collect();
     let failed = DeviceStatus::Nvme(READ_ERROR);
     let ended: Vec<_> = (ends
         .iter()
         .map(|end| (end.token.raw(), end.status == failed)))
     .collect();
-    let owed = [
-        (0, true),
-        (1, false),
-        (2, false),
-        (3, false),
-        (4, false),
-        (5, true),
-    ];
+    let owed: Vec<_> = (0..9).map(|raw| (raw, raw == 0 || raw == 8)).collect();
     assert_eq!(
         ended, owed,
-        "the first read by its part, the sixth by itself"
+        "the first read by its part, the ninth by itself"
     );
     assert_eq!(
-        body(&mut disk, 6, BODY, &mut bytes),
+        body(&mut disk, 9, BODY, &mut bytes),
         EIGHT,
         "the same read again"
     );
@@ -1417,7 +1445,8 @@ fn a_write_in_eight_is_open_until_its_last_part_ends_and_reads_leave_the_count_a
     assert_eq!(tokens(&mut disk, 7), [0; 0], "one part of eight is out");
     assert_eq!(put(&mut disk, 2, BODY, &mut bytes), BESIDE);
     assert_eq!(tokens(&mut disk, 1), [1], "told behind the last part");
-    assert_eq!(tokens(&mut disk, natives).len(), 8, "the reads ended");
+    let ended: usize = (0..8).map(|_| tokens(&mut disk, natives / 8).len()).sum();
+    assert_eq!(ended, 8, "the reads ended");
     reads(&mut disk, &mut bytes);
     assert_eq!(tokens(&mut disk, 4), [2], "eight reads are open");
     assert_eq!(put(&mut disk, 3, BODY, &mut bytes), LONE);

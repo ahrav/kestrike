@@ -2768,9 +2768,9 @@ fn five_due_reads_that_the_hdd_driver_splits_in_eight_parts_are_credited_behind_
             part,
             AttachShape::whole_beside(DeviceKind::Hdd)
         ),
-        (262_144, 8, 32_768, Some(READS as u32)),
+        (262_144, 8, 32_768, Some(8)),
         "premise: a command of the kind hdd moves 262,144 bytes, its shape holds eight read commands, a read \
-         leaves in parts of 32,768 bytes, and a read that finds five reads at the device leaves whole"
+         leaves in parts of 32,768 bytes, and a read that finds fewer than eight reads at the device leaves in them"
     );
     let config = SoakConfig {
         patience: PATIENT.patience,

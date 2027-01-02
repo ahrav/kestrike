@@ -3197,7 +3197,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         refusal(RefusalReason::DeviceGone, code)
     }
 
-    /// Whether `whole_beside` other reads or more are at the device, a following read not counted: gets that wait beside each other are what one command a read helps, and behind a part a whole read ends far later than in parts.
+    /// Whether `whole_beside` other reads or more are at the device, a following read not counted: the read past the gets leaves as one command, so that its parts take no place of a write.
     fn crowded(&mut self) -> bool {
         let most = AttachShape::whole_beside(self.facts.kind);
         most.is_some_and(|most| self.staging().standing(true, most) == most)

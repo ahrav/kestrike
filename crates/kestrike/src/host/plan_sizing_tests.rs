@@ -6343,9 +6343,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         writes / of(write)
     ));
     page.states(&format!(
-        "A large get that finds {0} other reads at the device leaves as one command. With gets and puts asked without a \
-         limit, an owner on that volume then carried more bytes than with every large get in 8 parts. With 3 in the \
-         place of {0} the gets at nine tenths stayed in whole commands, and their 90th percentile was higher.",
+        "A large read that finds {0} others at the device leaves as one command, so a large get leaves in its parts \
+         beside each of the 7 other gets. With 5 in the place of {0} gets that met at drawn instants left as one \
+         command, and their 90th percentile at nine tenths of the rate was higher. With gets and puts asked without a \
+         limit the owner then carried more bytes.",
         AttachShape::whole_beside(DeviceKind::Hdd).unwrap()
     ));
     page.states(&format!(

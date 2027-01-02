@@ -58,8 +58,8 @@ const _: () = assert!(WALK_SLOTS_MOST == 410);
 pub(crate) const RUN_HEAD: u32 = 32_768;
 
 const _: () = assert!(
-    matches!(AttachShape::whole_beside(DeviceKind::Hdd), Some(5..)),
-    "a large read leaves whole beside five other reads or more"
+    matches!(AttachShape::whole_beside(DeviceKind::Hdd), Some(8)),
+    "each of eight gets leaves in parts, and a ninth read leaves whole"
 );
 
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
@@ -1099,10 +1099,14 @@ impl AttachShape {
         }
     }
 
+    /// The count of other reads at the device beside which a large read leaves as one command: the gets that a kind
+    /// with read parts has out at the most. An `st1` volume ends one command of 241,664 bytes far later than eight
+    /// parts of it, so a get leaves in parts beside every other get. The read past them leaves whole, which keeps
+    /// nine reads and the open writes within the commands of the queue.
     pub(crate) const fn whole_beside(kind: DeviceKind) -> Option<u32> {
-        match (Self::read_part_bytes(kind), Self::facts(kind).reads) {
-            (Some(_), Some(places)) => Some(places / 2 + 1),
-            _ => None,
+        match Self::read_part_bytes(kind) {
+            Some(_) => Self::facts(kind).reads,
+            None => None,
         }
     }
 
