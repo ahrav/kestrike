@@ -1087,7 +1087,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.router.take_rows_changed()
     }
 
-    /// THE REFUSALS' WORD: whether `refusals`, `put_refusals`, `invalidate_refusals` or `put_source_waits` of [`counters`](Self::counters) could differ from what they were when this was last asked, and from zero at the first asking. The call takes the word, so a caller that asks behind each turn reads whether that turn could have moved one of the four, and one that asks more seldom reads true where any turn between could have. A false word says that each of the four is as it was; a true one says that the driver counted an operation an engine turned down.
+    /// THE REFUSALS' WORD: whether `refusals`, `put_refusals`, `invalidate_refusals` or `put_source_waits` of [`counters`](Self::counters) could differ from what they were when this was last asked, and from zero at the first asking. The call takes the word, so a caller that asks behind each turn reads whether that turn could have moved one of the four, and one that asks more seldom reads true where any turn between could have. A false word says that each of the four is as it was; a true one says that the driver counted an operation an engine turned down. ONE CALLER TAKES THE WORD: in this crate the hosted runtime's polling turn is its one caller, once behind each turn of the driver. A second caller would take the word of a turn that counted ahead of that asking: the polling turn would read false, hand its report none of the three counts, and the report would hold them without that turn's counts until a later count set the word again.
     pub fn refusals_changed(&mut self) -> bool {
         std::mem::take(&mut self.turned_down.changed)
     }
