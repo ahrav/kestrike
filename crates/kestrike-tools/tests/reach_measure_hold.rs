@@ -14,7 +14,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use rustix::fs::OFlags;
 
 use crate::chaos_receipt_replay::streams::{polling, watchable};
-use crate::process_support::{Pinned, Stat, report};
+use crate::process_support::{Pinned, Stat, probed, report};
 use crate::restart::own_proc;
 use crate::rust_lane::scanned;
 use crate::scratch_support::scratch_root;
@@ -1255,23 +1255,8 @@ impl Drop for Spawned {
 #[test]
 fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_status_line() {
     own_proc();
-    let unshared = ["--user", "--map-root-user", "--pid", "--fork"];
-    let probe = Command::new("unshare")
-        .args(unshared)
-        .arg("true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output();
-    if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
-        let refusal = match &probe {
-            Ok(probe) => String::from_utf8_lossy(&probe.stderr).trim().to_owned(),
-            Err(error) => error.to_string(),
-        };
-        eprintln!(
-            "not run: `unshare {}` makes no namespace on this host: {refusal}",
-            unshared.join(" ")
-        );
+    let spaces = ["--user", "--map-root-user", "--pid", "--fork"];
+    if !unshared(&spaces) {
         return;
     }
     let case = Case::new();
@@ -1286,7 +1271,7 @@ fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_stat
     let group = libc::pid_t::try_from(leader).expect("a process id fits pid_t");
     let mut joiner = Command::new("unshare");
     joiner
-        .args(unshared)
+        .args(spaces)
         .args(["sleep", "120"])
         .env("RUNNER_TRACKING_ID", &case.0)
         .stdin(Stdio::null());
@@ -2370,19 +2355,13 @@ fn a_failed_wait_whose_state_reads_fail_still_sends_sigkill_at_the_tool_s_bound(
 }
 
 fn unshared(words: &[&str]) -> bool {
-    let probe = Command::new("unshare")
-        .args(words)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output();
-    if probe.as_ref().is_ok_and(|probe| probe.status.success()) {
+    let mut probe = Command::new("unshare");
+    probe.args(words);
+    let probe = probed(probe);
+    if probe.status.success() {
         return true;
     }
-    let refusal = match &probe {
-        Ok(probe) => String::from_utf8_lossy(&probe.stderr).trim().to_owned(),
-        Err(error) => error.to_string(),
-    };
+    let refusal = String::from_utf8_lossy(&probe.stderr).trim().to_owned();
     eprintln!(
         "not run: `unshare {}` fails on this host: {refusal}",
         words.join(" ")
@@ -2450,11 +2429,9 @@ fn a_mount_case_reads_its_option_on_the_row_of_its_own_mount_alone() {
 
 const SPACES: [&str; 5] = ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
 
-/// `spaced` probes whether `unshare` can run `true` with [`SPACES`].
+/// `spaced` probes whether `unshare` makes the namespaces of [`SPACES`].
 fn spaced() -> bool {
-    let mut probe = SPACES.to_vec();
-    probe.push("true");
-    unshared(&probe)
+    unshared(&SPACES)
 }
 
 /// A mount that fails, and a row of the case's own mount that shows none of `shown`, fail the
@@ -2548,9 +2525,7 @@ fn a_group_drain_under_a_noaccess_procfs_reads_the_command_s_status() {
 fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
     own_proc();
     let spaces = ["--user", "--map-root-user", "--pid", "--fork"];
-    let mut probe = spaces.to_vec();
-    probe.push("true");
-    if !unshared(&probe) {
+    if !unshared(&spaces) {
         return;
     }
     let case = Case::new();

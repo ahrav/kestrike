@@ -1005,7 +1005,7 @@ fn a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alon
     let refused = format!("no propagation mount in a user namespace here: {refused}");
     not_run(PROBED, NAME, "refused", &refused);
     let (code, stdout, stderr) = again(PROBED, NAME, "unstarted", false);
-    let failed = run(127, NO_SHELL);
+    let failed = format!("Some(127): {NO_SHELL}");
     let failed = format!(
         "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {failed}"
     );
@@ -1016,4 +1016,61 @@ fn a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alon
             && !stderr.contains("not run"),
         "unstarted: {code:?}: {stdout}{stderr}"
     );
+}
+
+/// A reader outside this module that says a case as not run for a host without a namespace
+/// fails on an end of `unshare` that no host explains. Each row is one start of the test
+/// executable for the reader's case, with a directory first on its `PATH` that holds the row's
+/// `unshare` and a `mount` alone: a [`Lane`] links its programs through that `PATH`, and the
+/// other readers start `unshare` by name. An `unshare` that ends at 127, as where it cannot
+/// start the shell, fails each reader with the run in its message. Under [`STARTS`], with a
+/// `mount` that ends at 0 and takes away the directory it was to cover, the script of the TLC
+/// case ends at 97 at its own write, which fails that case as well.
+#[test]
+fn a_reader_of_a_namespace_fails_its_case_on_an_end_that_no_host_explains() {
+    const TLC: &str = "rust_lane_workflows::\
+        a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails";
+    let unstarted = "#!/bin/sh\nexit 127\n";
+    let probe = "`unshare`'s own failure: Some(127)";
+    let rows = [
+        (TLC, unstarted, "Run { code: Some(127), stdout: \"\", "),
+        (TLC, STARTS, "Run { code: Some(97), stdout: \"\", "),
+        (
+            "process_support::a_pidfd_is_owned_only_through_records_beneath_the_held_proc",
+            unstarted,
+            probe,
+        ),
+        (
+            "reach_measure_hold::\
+             a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_status_line",
+            unstarted,
+            probe,
+        ),
+        (
+            "reach_measure_hold::\
+             a_mount_case_whose_mount_fails_fails_where_unshare_makes_its_namespaces",
+            unstarted,
+            probe,
+        ),
+    ];
+    let mount = "#!/bin/sh\nrmdir \"$4\"\n";
+    let mut passed = Vec::new();
+    for (case, unshare, failed) in rows {
+        let planted = host(&[("unshare", unshare), ("mount", mount)]);
+        let path = std::env::var_os("PATH").expect("PATH is set");
+        let path = std::iter::once(planted.dir().into()).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(path).expect("the directories join");
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args(["--exact", case, "--nocapture", "--test-threads", "1"])
+            .env("PATH", path)
+            .env_remove("KESTRIKE_REQUIRE_BODY");
+        let bound = super::tool::WARM.saturating_add(Duration::from_secs(120));
+        let output = bounded(command, bound);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() != Some(101) || !stderr.contains(failed) {
+            passed.push(format!("{case}: {:?}: {stderr}", output.status.code()));
+        }
+    }
+    assert!(passed.is_empty(), "{}", passed.join("\n"));
 }

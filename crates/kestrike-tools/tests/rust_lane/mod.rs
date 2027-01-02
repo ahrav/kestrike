@@ -59,7 +59,7 @@ use kestrike_tools::genmc::configuration::shapes_as_variable;
 
 use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, signal, top, which};
-use crate::process_support::{Pinned, Stat, marker as read_marker};
+use crate::process_support::{Pinned, Stat, marker as read_marker, probed};
 use crate::restart::{bounded, bounded_by_work, executable};
 use crate::rust_lane_workflows::workflow::checkout_lane_commands;
 use crate::scratch_support::scratch_root;
@@ -574,7 +574,7 @@ impl Lane {
         command
     }
 
-    /// `unshared` is the probe of the lane cases, and it stands ahead of the run it answers for.
+    /// `unshared` is [`probed`] for the lane cases, and it stands ahead of the run it answers for.
     /// It runs `bash -c :` under `unshare` with `spaces`, the words a case gives `unshare` for
     /// the namespaces of its run, and returns the run. The run exits 0 where the host makes
     /// those namespaces for this user and starts in them the shell of a case's body, whose
@@ -591,16 +591,8 @@ impl Lane {
     /// `unshare` fails, so the case fails.
     pub(crate) fn unshared(&self, spaces: &[&str]) -> Run {
         let mut probe = self.command("unshare");
-        probe
-            .args(spaces)
-            .args(["bash", "-c", ":"])
-            .env("LC_ALL", "C");
-        let run = self.run(probe);
-        assert!(
-            matches!(run.code, Some(0 | 1)),
-            "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {run:?}"
-        );
-        run
+        probe.args(spaces);
+        ran(probed(probe))
     }
 
     /// `mount_kept` reads `step`, the run of the lane's last [`Lane::over_mount`], by that run's

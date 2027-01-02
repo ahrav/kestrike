@@ -242,6 +242,22 @@ Pull requests and pushes to `main` run, in dependency order:
    where it ended at 77 or at 1, the status of `unshare`'s own failure,
    which is also the lane's own exit. Any other end without the mark
    fails the case.
+   A probe that stands ahead of a run holds the same rule in one
+   function, `probed` of
+   `crates/kestrike-tools/tests/process_support/mod.rs`: it runs the
+   shell's builtin `:` under `unshare`, an end of 0 runs the body, an
+   end of 1 is said as not run, and any other end fails the case. Its
+   readers are `Lane::unshared`, the namespace legs of
+   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc`, and
+   `unshared` of `crates/kestrike-tools/tests/reach_measure_hold.rs`.
+   The last two print a `not run` line of their own and pass under
+   `KESTRIKE_REQUIRE_BODY` as well, so a green run with the variable
+   set does not show that their bodies ran.
+   `a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails`
+   of `rust_lane_workflows` makes no probe and reads its own run: an
+   end of 1 with no output, and an end of 0 with the line `no mount`
+   by which its script names its own failed mount, are said as not
+   run, and every other end fails the case.
    Five of the listed cases, the four of `bind::fuse_base_tests` and
    `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
    of `bind::equated_names_tests`, mount a

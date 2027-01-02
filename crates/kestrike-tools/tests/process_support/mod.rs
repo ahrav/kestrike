@@ -6,7 +6,8 @@
 //! itself and handed over, or one opened on a published id and confirmed by the case's token in that
 //! process's environment. A signal through the pidfd reaches that process alone, even if the kernel
 //! reassigns its PID. A case polls a child it holds unreaped through [`report`], which makes one
-//! nonblocking `waitid` call and returns `None` when `waitid` succeeds with no report.
+//! nonblocking `waitid` call and returns `None` when `waitid` succeeds with no report. A case that
+//! needs namespaces of its host asks [`probed`] for them ahead of its run.
 
 #![cfg(target_os = "linux")]
 
@@ -17,7 +18,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
 /// [`marker`] accepts at most `MARKER_BOUND` bytes and reads up to one extra byte to detect oversized
@@ -26,6 +27,9 @@ const MARKER_BOUND: u64 = 64 * 1024;
 
 /// How long [`Pinned::carrying`] reads a living process's environment again while its token is absent.
 const TOKEN_WAIT: Duration = Duration::from_secs(2);
+
+/// The bound of the run of [`probed`].
+const PROBE: Duration = Duration::from_secs(60);
 
 /// One `/proc/<pid>/stat` record: the id, the state letter, the parent, the process group and the start
 /// time in clock ticks since boot.
@@ -167,6 +171,29 @@ pub(crate) fn report(id: u32, options: libc::c_int) -> io::Result<Option<(i32, i
         return Err(io::Error::last_os_error());
     }
     Ok((pid != 0).then_some((code, status)))
+}
+
+/// `probed` is the probe of a case that needs namespaces of its host, ahead of the run it answers
+/// for: under `unshare`, that program with the words for those namespaces, it runs `bash -c :`
+/// with `LC_ALL` as `C` and returns the run. The run exits 0 where the host makes the namespaces
+/// and starts the shell in them, and 1, the status of `unshare`'s own failure, where `unshare`
+/// ends ahead of the shell: the caller then says its case, or the leg that needs them, as not run.
+///
+/// # Panics
+///
+/// `probed` panics where the probe ends otherwise, as where `unshare` cannot start the shell:
+/// no host explains that end, so the case fails. It panics where `bounded` does, as where
+/// `unshare` does not start.
+pub(crate) fn probed(mut unshare: Command) -> Output {
+    unshare.args(["bash", "-c", ":"]).env("LC_ALL", "C");
+    let probe = crate::restart::bounded(unshare, PROBE);
+    let code = probe.status.code();
+    assert!(
+        matches!(code, Some(0 | 1)),
+        "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {code:?}: {}",
+        String::from_utf8_lossy(&probe.stderr).trim_end()
+    );
+    probe
 }
 
 /// A process held by a pidfd. Dropping it sends the process SIGKILL through the pidfd, unless
@@ -1349,21 +1376,14 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
         drop(held.expect("a child's pidfd is owned"));
         drop(parent.expect("the pidfd of a live process that is no child is owned"));
         let unshared = ["--user", "--map-root-user", "--mount"];
-        let probe = Command::new("unshare")
-            .args(unshared)
-            .arg("true")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output();
-        if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
-            let refusal = match &probe {
-                Ok(probe) => String::from_utf8_lossy(&probe.stderr).trim().to_owned(),
-                Err(error) => error.to_string(),
-            };
+        let mut probe = Command::new("unshare");
+        probe.args(unshared);
+        let probe = probed(probe);
+        if !probe.status.success() {
             eprintln!(
-                "not run: `unshare {}` makes no namespace on this host: {refusal}",
-                unshared.join(" ")
+                "not run: `unshare {}` makes no namespace on this host: {}",
+                unshared.join(" "),
+                String::from_utf8_lossy(&probe.stderr).trim()
             );
             return;
         }

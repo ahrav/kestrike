@@ -25,3 +25,11 @@ hands on its environment and its words as it got them.
 A run that left no mark and ended at neither 1 nor 77 fails with those
 words. The mark shows the bind and the wrapper's write; a run without
 it shows neither, and the message no longer says where that run ended.
+
+The probe that stands ahead of a run has one home as well: `probed` of
+`crates/kestrike-tools/tests/process_support/mod.rs`, which the test
+target and the library's cases both build. `Lane::unshared` is that
+function in the lane's environment, and the probes of `process_support`
+and of `reach_measure_hold.rs` call it, where each ran `true` and read
+every failed end as a host without the namespace. A Linux host with no
+program `unshare` now fails those cases, as it fails every lane case.
