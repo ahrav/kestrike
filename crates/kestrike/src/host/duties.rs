@@ -182,7 +182,7 @@
 //!   and the status period. The sample is the contract of each: where the owner's thread pauses between
 //!   the sample and the decision, the decision can come one turn late, and the next due time it stamps from the
 //!   sample lands early by that pause, for one period. None of them judges a bound, and no deadline counts from
-//!   their stamps. Four further stamps are the sample by the same contract. The open's start (`open_from`) is the
+//!   their stamps. Three further stamps are the sample by the same contract. The open's start (`open_from`) is the
 //!   sample of the turn that set the open under way, and the least age of a roll over a record with no standby
 //!   counts from it, so that roll can start short of its least age behind that step by that one turn's pause.
 //!   The time the report's checkpoint age counts from ([`Owner::observe_shard_view`],
@@ -190,10 +190,6 @@
 //!   current, and the status subtracts it from the sample of the turn that builds it: the age reads longer than
 //!   the checkpoint has been named by the pause between the sample and the adoption, once for each naming, and a
 //!   status built in the naming turn reads the age zero.
-//!   The end of the REQUEST-AGAIN window (`again_until` in `duties_roll.rs`) is stamped from the sample of the
-//!   turn whose step resumed the restart at its deadline, and the receipt it is judged against is a reading of
-//!   the clock (STEP-READING): behind a pause between that sample and the step the window ends early by the
-//!   pause, and a restart received in that stretch gets a first request's reach.
 //!   The date of a command that the device holds with no answer (`Sighting::Since` in `duties_unanswered.rs`) is
 //!   the sample of a status turn later than the one that knew the command sent, and the command's age is judged
 //!   against `HELD_US` on the sample of a later turn whose pick proved the device's completion queue empty: the
@@ -205,7 +201,10 @@
 //!   submission, against the listing period; the listing's age at its adoption, against the listing deadline, with
 //!   the adoption stamp the first age counts from; the listing's request stamp, read ahead of the submit, which
 //!   the second age counts from; a planned request's receipt; the deadline of an accepted request and of a
-//!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`). Every time the duties hand the
+//!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`); and the end of the REQUEST-AGAIN
+//!   window (`again_until` in `duties_roll.rs`), which counts from the reading that judged a restart's deadline
+//!   passed, at each step that resumes one there, and is judged against a restart's receipt, a reading too.
+//!   Every time the duties hand the
 //!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock. A
 //!   view's submission reads that clock by the same rule: it takes the authority's deadline sample at its own
 //!   step ([`Owner::serving_now`]), ahead of its snapshot, so the age of the stored Report is judged, and the

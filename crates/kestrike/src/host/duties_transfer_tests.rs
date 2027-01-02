@@ -124,6 +124,13 @@ thread_local! {
     /// request and the turn's own sample: the value of the step that the turn clock answers each reading of that
     /// turn with, as a clock does that gave no reading, or `None` for a turn whose clock reads.
     static STEPS: std::cell::RefCell<Option<Box<Steps>>> = const { std::cell::RefCell::new(None) };
+    /// The pause of the harness's next plain turn between its sample and its steps: that turn's readings of the
+    /// turn clock stand this far behind its sample, and the turn behind it samples the clock behind the pause.
+    static PAUSE_US: Cell<u64> = const { Cell::new(0) };
+    /// The pause the harness's last turn took, which the next round's clock skips.
+    static PAUSED_US: Cell<u64> = const { Cell::new(0) };
+    /// The pause [`a_restart_sent_again`] gives each turn of its first restart behind the acceptance.
+    static RESUME_PAUSE_US: Cell<u64> = const { Cell::new(0) };
 }
 
 type Probe = dyn for<'t, 'w> FnMut(Turn<'t, 'w>);
@@ -846,6 +853,7 @@ fn requested_with(
             let mut gets_on = super::capture_tests::GetRun::new(&keys_on);
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
+                    rounds.skip.set(rounds.skip.get() + PAUSED_US.take());
                     let reads = CLOCK_READS.with(Cell::get);
                     if let Some(reading) = reads.filter(|_| reads != clocked) {
                         volume_clock.queue(&[reading]);
@@ -1004,12 +1012,17 @@ fn requested_with(
                                 let steps = steps.as_mut()?;
                                 steps(duties, received_at.get(), now)
                             });
-                            match step {
-                                Some(value) => {
+                            match (step, PAUSE_US.take()) {
+                                (Some(value), _) => {
                                     let step = crate::host::turns::TurnTime::Stepped(value);
                                     duties.turn_reading(owner, now, &mut || step)
                                 }
-                                None => duties.turn(owner, now),
+                                (None, 0) => duties.turn(owner, now),
+                                (None, pause_us) => {
+                                    PAUSED_US.set(pause_us);
+                                    super::tests::turn_behind_a_pause(duties, owner, now, pause_us)
+                                        .0
+                                }
                             }
                         }
                     };
@@ -7045,13 +7058,20 @@ struct Again {
     record: ShardRecord,
     /// The session of the tenure.
     session: Option<u64>,
+    /// The sample of the turn that resumed the first restart `deadline`, and the end of the minute of
+    /// REQUEST-AGAIN that the roll held behind that turn.
+    resumed: Option<(u64, Option<u64>)>,
+    /// The machines the tenure's restarts started.
+    starts: u32,
 }
 
 /// Runs the tenure of [`an_exit_that_meets`] with `above` blocks appended behind its first publication, so its
 /// log's head stands that far above the record's cut, and with the capture's `lets` held at `lets`. A restart
 /// whose own deadline is 1 ms reaches the tenure in the wait between the second pass's two unit writes and resumes
 /// `deadline`. A second restart is delivered on the first turn behind that resume on which the pass stands at
-/// `meets`, with the end of the resume's 60 seconds moved `aged_us` back.
+/// `meets`, with the end of the resume's 60 seconds moved `aged_us` back. Under [`RESUME_PAUSE_US`] each turn of
+/// the first restart behind its acceptance, while it waits accepted and while its machine runs, pauses that long
+/// between its sample and its steps.
 fn a_restart_sent_again(
     above: u64,
     lets: u64,
@@ -7064,14 +7084,20 @@ fn a_restart_sent_again(
     let met = Rc::new(Cell::new(None::<(u64, u64, u64)>));
     let passes = Rc::new(Cell::new((0_u64, 0_u64)));
     let session = Rc::new(Cell::new(None::<u64>));
-    let probe = (met.clone(), passes.clone(), session.clone());
+    let stamped = Rc::new(Cell::new(None::<(u64, Option<u64>)>));
+    let probe = (
+        met.clone(),
+        passes.clone(),
+        session.clone(),
+        stamped.clone(),
+    );
     let (mut records, mut asked, mut phase) = (0_u64, 0_u64, 0_u8);
     let left = probed(
         move |turn| {
             let Turn {
                 owner, duties, now, ..
             } = turn;
-            let (met, counts, session) = &probe;
+            let (met, counts, session, stamped) = &probe;
             let storage = owner.storage();
             session.set(Some(owner.tenure().get()));
             let opened = duties.open() == super::Open::Opened;
@@ -7083,6 +7109,12 @@ fn a_restart_sent_again(
                 .map(|(cut, (head, half))| (head, cut, half));
             let read = duties.read.as_ref().map(|read| *read.value());
             let resumed = super::roll_tests::resumed_reason() == Some(Resume::Deadline);
+            let accepted = duties.restart_accepted();
+            let running = duties.roll_active();
+            if resumed && stamped.get().is_none() {
+                let until = duties.rolling.as_ref().and_then(|roll| roll.again_until);
+                stamped.set(Some((now, until)));
+            }
             let capture = duties.capture.as_mut().unwrap();
             capture.lets = lets;
             counts.set((capture.published, capture.abandoned));
@@ -7144,6 +7176,7 @@ fn a_restart_sent_again(
                     phase = 4;
                 }
                 3 if resumed && quiet => capture.policy.changed_bytes(u64::MAX),
+                3 if !resumed && (accepted || running) => PAUSE_US.set(RESUME_PAUSE_US.get()),
                 _ => {}
             }
         },
@@ -7174,6 +7207,8 @@ fn a_restart_sent_again(
         met: met.get(),
         record: left.record,
         session: session.get(),
+        resumed: stamped.get(),
+        starts: super::roll_tests::starts(),
     }
 }
 
@@ -7262,6 +7297,76 @@ fn a_restart_sent_again_at_the_pass_s_publish_waits_for_the_publish() {
         "{again:?}"
     );
     assert_eq!(again.passes, (2, 0), "{again:?}");
+}
+
+/// The minute of REQUEST-AGAIN counts from the reading that resumed the first restart at its deadline. The turn
+/// that resumes it here pauses between its sample and its steps, and the second restart is received a minute or
+/// more behind that turn's sample and less than a minute behind the reading that judged the deadline, which is
+/// inside the minute from the resume: it drops the pass within a request-again's reach, as
+/// [`a_restart_sent_again_drops_the_pass_within_the_region_less_what_a_pass_lets_in`] states. A window stamped
+/// from the resuming turn's sample has ended by the pause, and the restart waits for the pass as a first request
+/// does. The control: the same restart a minute behind that reading waits for the pass.
+#[test]
+fn a_restart_sent_again_inside_the_minute_behind_a_resume_that_paused_ahead_of_its_step_drops_the_pass()
+ {
+    const PAUSE: u64 = 10 * crate::host::serve::loop_tests::ROUND_US;
+    const MINUTE_US: u64 = 60_000_000;
+    let margin = super::step_tests::wide().margin;
+    let sent = |aged_us| {
+        with_cell(&RESUME_PAUSE_US, PAUSE, || {
+            let met = (First::MeetsAPass, aged_us);
+            a_restart_sent_again(past_half(), margin, Meets::Between, met)
+        })
+    };
+    let inside = sent(MINUTE_US - PAUSE);
+    let (head, cut, half) = inside.met.expect("the second request was delivered");
+    assert!(head - cut > half, "the premise: {inside:?}");
+    assert_eq!(
+        (&inside.exit, inside.passes),
+        (&Exit::Rerun(crate::host::Rerun::Planned), (1, 1)),
+        "received inside the minute behind the reading that resumed: {inside:?}"
+    );
+    assert_eq!(
+        inside.record.cut, cut,
+        "the standing checkpoint: {inside:?}"
+    );
+    let past = sent(MINUTE_US);
+    assert_eq!(
+        (&past.exit, past.passes),
+        (&Exit::Rerun(crate::host::Rerun::Planned), (2, 0)),
+        "the control, received a minute behind that reading: {past:?}"
+    );
+}
+
+/// The end of the minute of REQUEST-AGAIN stands a minute behind the reading that judged a restart's deadline
+/// passed, at the step that resumes the restart there. The turns of the first restart here pause between their
+/// sample and their steps. A restart that waits accepted is resumed by the roll's step, which judges the passed
+/// deadline itself, and one whose machine runs is resumed by its machine, on the time that the roll's step hands
+/// it. Each leaves the end of the minute a minute behind that reading, which lies the pause behind the sample of
+/// the resuming turn. A stamp from that sample ends the minute early by the pause.
+#[test]
+fn the_minute_of_a_restart_sent_again_counts_from_the_reading_that_judged_the_deadline_at_each_step_that_resumes()
+ {
+    const PAUSE: u64 = crate::host::serve::loop_tests::ROUND_US;
+    const MINUTE_US: u64 = 60_000_000;
+    let margin = super::step_tests::wide().margin;
+    let stamps = [First::MeetsAPass, First::StartsItsExit].map(|first| {
+        let again = with_cell(&RESUME_PAUSE_US, PAUSE, || {
+            a_restart_sent_again(past_half(), margin, Meets::Between, (first, 0))
+        });
+        let (sampled, until) = again.resumed.expect("the first restart resumed");
+        (first, again.starts, until.map(|until| until - sampled))
+    });
+    let minute = Some(PAUSE + MINUTE_US);
+    assert_eq!(
+        stamps,
+        [
+            (First::MeetsAPass, 1, minute),
+            (First::StartsItsExit, 2, minute),
+        ],
+        "for each first restart: the machines the two restarts started, the first one's among them where it \
+         ran, and the end of the minute behind the sample of the resuming turn"
+    );
 }
 
 /// Which turn of [`request_held_to_its_deadline`] pauses between its sample and its steps.

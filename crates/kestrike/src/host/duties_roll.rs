@@ -93,7 +93,8 @@
 //!   request is built on the receipt. Where it finds a machine that has not withdrawn, it reads the clock once:
 //!   the deadline is judged on that reading, and the machine takes no other time in that turn. For a withdrawn
 //!   transfer it reads no clock. So a withdrawal can follow the deadline by the rest of the roll's step behind
-//!   that reading, any suspension inside it included, and by none of the turn's work ahead of the step. An answer
+//!   that reading, any suspension inside it included, and by none of the turn's work ahead of the step. The end of
+//!   the 60 seconds of REQUEST-AGAIN is stamped from the reading that judged a restart's deadline passed. An answer
 //!   of the clock that is no reading ([`TurnTime::Stepped`]) ends a wait and starts no act: an accepted request and
 //!   a machine that has not withdrawn resume `deadline` where its value has reached their deadline, and otherwise
 //!   the request is not received and not committed to the ledger, no machine starts and a machine takes no input.
@@ -244,7 +245,8 @@ const _: () = assert!(
 );
 
 /// REQUEST-AGAIN applies to a restart request received less than `AGAIN_US` after a requested restart of the
-/// tenure resumed `deadline`, counted from the sample of the resuming turn (TURN-SAMPLE in `duties.rs`).
+/// tenure resumed `deadline`, counted from the reading of the turn clock that judged that deadline passed
+/// (STEP-READING in `duties.rs`).
 const AGAIN_US: u64 = 60_000_000;
 
 /// The capture pass a roll asked for.
@@ -1284,11 +1286,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let deadline_us = cap.of(Some(request.request().deadline_us));
             let restarts = ExitKind::from(request.request().kind) == ExitKind::Restart;
             let time = clock();
-            let waited_us = time.value().saturating_sub(received_us);
+            let read = time.value();
+            let waited_us = read.saturating_sub(received_us);
             if waited_us >= deadline_us {
                 (roll.accepted, roll.kept) = (None, None);
                 if restarts {
-                    roll.again_until = Some(now.saturating_add(AGAIN_US));
+                    // STEP-READING: REQUEST-AGAIN counts from the reading that judged the deadline passed.
+                    roll.again_until = Some(read.saturating_add(AGAIN_US));
                 }
                 return self.perform(roll, Step::Resume(Resume::Deadline), owner, now);
             }
@@ -1394,7 +1398,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     Ok(false) if kept.is_some() && !transfers(&planned) => {
                         let left_us = deadline_us - waited_us;
                         match self.outlasts(owner, &record, (again, kept), left_us) {
-                            Ok(true) => step = Step::Resume(Resume::Deadline),
+                            Ok(true) => {
+                                // STEP-READING: the reading that judged the time left stamps REQUEST-AGAIN.
+                                roll.again_until = Some(read.saturating_add(AGAIN_US));
+                                step = Step::Resume(Resume::Deadline);
+                            }
                             Err(CaptureError::Unavailable) => return None,
                             Ok(false) | Err(_) => {}
                         }
@@ -1490,6 +1498,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             None if passed => 1,
             None => return None,
         };
+        let restarts =
+            (roll.planned.as_ref()).is_some_and(|planned| planned.kind() == ExitKind::Restart);
         for at in 0..inputs {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
@@ -1585,6 +1595,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 step => step,
             };
+            if restarts && step == Step::Resume(Resume::Deadline) {
+                // STEP-READING: REQUEST-AGAIN counts from the reading that judged the deadline passed.
+                roll.again_until = Some(read.saturating_add(AGAIN_US));
+            }
             if let Some(exit) = self.perform(roll, step, owner, now) {
                 return Some(exit);
             }
@@ -1711,12 +1725,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         None => ledger.roll_resumed(),
                     }
                 }
-                let restarted = (roll.planned.as_ref())
-                    .is_some_and(|planned| planned.kind() == ExitKind::Restart);
-                let again_until = match restarted && reason == Resume::Deadline {
-                    true => Some(now.saturating_add(AGAIN_US)),
-                    false => roll.again_until,
-                };
+                // The step whose reading judged a restart's deadline passed has stamped REQUEST-AGAIN from it
+                // (STEP-READING): the window stands as the roll holds it, and `start_at` is due on the sample.
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
                     least_us: roll.least_us,
@@ -1730,7 +1740,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     seen: roll.seen,
                     requests: roll.requests,
                     ledger,
-                    again_until,
+                    again_until: roll.again_until,
                     ..Roll::new()
                 };
             }
