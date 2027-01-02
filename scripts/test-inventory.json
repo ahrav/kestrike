@@ -182,6 +182,7 @@
       "target": "kestrike",
       "tests": [
         "host::link::link_model::a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither",
+        "host::link::link_model::a_service_beside_two_takes_sets_back_the_starts_that_they_tell",
         "host::link::link_model::a_take_beside_a_first_slot_that_its_publisher_empties_gives_what_one_lock_gives",
         "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
         "host::link::link_model::negative_control_a_relaxed_clear_lets_a_take_give_a_superseded_final_status",
@@ -4425,6 +4426,7 @@
             "host::agent::health_tests::a_second_start_past_the_grace_keeps_its_own_grace_and_a_third_turns_the_bit",
             "host::agent::health_tests::a_second_unserved_start_and_a_start_behind_a_held_end_seal_their_phase_and_label_from_the_agent_s_row",
             "host::agent::health_tests::a_start_whose_status_the_next_start_replaced_in_the_cell_counts_toward_the_entry",
+            "host::agent::health_tests::a_service_replaced_in_the_cell_sets_the_count_of_starts_back",
             "host::agent::health_tests::a_start_whose_statuses_its_own_later_ones_replaced_counts_once",
             "host::agent::health_tests::a_replaced_run_counts_only_where_the_agent_took_no_status_of_it",
             "host::agent::health_tests::a_start_replaced_ahead_of_the_sync_that_gains_the_role_counts_in_no_ownership",

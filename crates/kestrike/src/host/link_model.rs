@@ -20,6 +20,8 @@ use loom::thread;
 
 use super::tests::{Call, Gave, OneLock, TAKE, made, starting_and_final};
 use super::{Status, StatusCell};
+use crate::failover::report::Phase;
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
 // `unit_test!` routes this module's tests to the library's test target, the one that the Loom lane builds.
 macro_rules! unit_test {
@@ -223,7 +225,7 @@ fn a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither() {
 
 /// Runs `calls` beside two takes behind `before`, and holds `starts` to the starts that the taken statuses tell in
 /// each execution that accepts every publication: the ones that a status carries, and its first where the last taken
-/// status was of an earlier run.
+/// status was of an earlier run and the status tells of no service. A service, told or taken, sets them back.
 fn told_beside_two_takes(before: &[Status], calls: &[Call], starts: u32) {
     explored(before, calls, 2, move |[calls, taken, left]| {
         let accepted = |gave: &Gave| matches!(gave, Gave::Published(_, true));
@@ -236,7 +238,11 @@ fn told_beside_two_takes(before: &[Status], calls: &[Call], starts: u32) {
                 continue;
             };
             let told = status.told();
-            count += told.starts + u32::from(last < Some(told.from));
+            let served = status.served() || told.served;
+            if served {
+                count = 0;
+            }
+            count += told.starts + u32::from(!served && last < Some(told.from));
             last = Some(status.incarnation);
         }
         assert_eq!(count, starts, "{taken:?}, then {left:?}");
@@ -251,4 +257,19 @@ fn two_takes_beside_a_publisher_tell_each_start_once() {
     told_beside_two_takes(&[], &[Some(first), Some(second), Some(third)], 3);
     told_beside_two_takes(&[first], &[Some(second), Some(third)], 3);
     told_beside_two_takes(&[first, second], &[Some(third)], 3);
+}
+
+/// Two takes tell the starts behind a service and none ahead of it, whichever status a later one replaced. A taker
+/// that sets its count back at the services it is given misses one that a later status replaced.
+#[test]
+fn a_service_beside_two_takes_sets_back_the_starts_that_they_tell() {
+    let [first, second, third] = [7, 8, 9].map(|pid| starting_and_final(pid)[0]);
+    let serving = Status {
+        phase: Phase::Serving,
+        tenure: ShardGeneration::new(3).zip(ActivatedEpoch::new(4)),
+        ..first
+    };
+    assert!(serving.served());
+    told_beside_two_takes(&[first], &[Some(serving), Some(second)], 1);
+    told_beside_two_takes(&[first], &[Some(serving), Some(second), Some(third)], 2);
 }

@@ -6869,6 +6869,7 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_successor_s_row_and
     let later = Status {
         replaced: Some(super::super::link::Replaced {
             from: held.incarnation,
+            served: false,
             starts: 1,
         }),
         ..starting(8)

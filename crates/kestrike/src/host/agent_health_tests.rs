@@ -1030,7 +1030,11 @@ fn a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_cl
         assert!(cell.publish(withdrawn));
         assert_eq!(core.step(Event::status(&withdrawn)), None);
         let taken = cell.take().unwrap();
-        assert_eq!(taken, withdrawn, "the take returns the later status");
+        let later = Status {
+            replaced: taken.replaced,
+            ..withdrawn
+        };
+        assert_eq!(taken, later, "the take returns the later status");
         assert_eq!(cell.take(), None, "the Serving status is never taken");
         turn(&mut agent, 96 * S, None, &[taken]);
         let wake = keeper.end(&mut core, incarnation, 97 * S, Some(Ended::Rerun), None);
@@ -1332,6 +1336,43 @@ fn a_start_whose_status_the_next_start_replaced_in_the_cell_counts_toward_the_en
     assert!(read.is_empty(), "a served tenure: {read:?}");
     let read = sealed_behind(&mut agent, 20 * S, None, &[first, second, third]);
     assert_eq!(read, again(), "three starts met behind a service");
+}
+
+/// A service whose status a later one replaced in the cell sets the count back as one that the agent took does, and
+/// the starts behind it count from there. A count that only a taken service sets back reads two starts at the first
+/// two takes, and one that takes the distance of two incarnations for the starts between them reads four.
+#[test]
+fn a_service_replaced_in_the_cell_sets_the_count_of_starts_back() {
+    let [first, second, third] = [1, 5, 9].map(|number| start(number, Phase::Starting, RERUN));
+    let serving = start(1, Phase::Serving, RERUN);
+    let withdrawn = start(1, Phase::Withdrawn, RERUN);
+    let counted_once = || {
+        let mut agent = owner();
+        let read = sealed_behind(&mut agent, 10 * S, None, &[first]);
+        assert!(read.is_empty(), "one start: {read:?}");
+        agent
+    };
+
+    let mut agent = counted_once();
+    let read = sealed_behind(&mut agent, 20 * S, None, &[serving, second]);
+    assert!(read.is_empty(), "replaced by the next start: {read:?}");
+    let read = sealed_behind(&mut agent, 30 * S, None, &[third]);
+    assert_eq!(read, again(), "the second start behind the service");
+
+    let mut agent = counted_once();
+    sealed_behind(&mut agent, 20 * S, None, &[serving, withdrawn]);
+    let read = sealed_behind(&mut agent, 30 * S, None, &[second]);
+    assert!(read.is_empty(), "replaced by its own run: {read:?}");
+
+    let mut agent = owner();
+    let met = [first, serving, second];
+    let read = sealed_behind(&mut agent, 10 * S, None, &met);
+    assert!(read.is_empty(), "all three met: {read:?}");
+
+    let mut agent = owner();
+    let met = [first, serving, withdrawn, second, third];
+    let read = sealed_behind(&mut agent, 10 * S, None, &met);
+    assert_eq!(read, again(), "two starts met behind the service");
 }
 
 /// A start counts once, however many of its statuses later ones of its own run replaced. A count of the replaced

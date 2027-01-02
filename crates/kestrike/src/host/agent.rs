@@ -391,7 +391,7 @@ struct Unserved {
     taken_starts: u32,
     since: u64,
     turned: bool,
-    /// The starts of the role since the agent last took a status that served, with those whose statuses later ones
+    /// The starts of the role since it last served, with the starts and the service whose statuses later ones
     /// replaced in the cell ([`Status::replaced`]). [`Agent::began_short`] alone reads it.
     begun_since_served: u32,
 }
@@ -1789,8 +1789,8 @@ impl Agent {
                     published_after: self.turned_at,
                 });
             let renews = self.renews(status, first, run, now);
-            let starts = (told.starts).saturating_add(u32::from(!counted));
-            self.begin(role, starts);
+            let starts = (told.starts).saturating_add(u32::from(!told.served && !counted));
+            self.begin(role, told.served, starts);
             #[cfg(test)]
             let renews = renews || tests::unbounded(!renews);
             let since = match renews {
@@ -2017,10 +2017,11 @@ impl Agent {
         }
     }
 
-    /// Adds `starts` to the starts of `role` since it last served.
-    fn begin(&mut self, role: (Shard, VolumeId), starts: u32) {
+    /// Adds `starts` to the starts of `role` since it last served, from none where it `served` ahead of them.
+    fn begin(&mut self, role: (Shard, VolumeId), served: bool, starts: u32) {
         if let Some(kept) = (self.unserved.iter_mut()).find(|kept| kept.role == role) {
-            kept.begun_since_served = kept.begun_since_served.saturating_add(starts);
+            let before = if served { 0 } else { kept.begun_since_served };
+            kept.begun_since_served = before.saturating_add(starts);
         }
     }
 
@@ -2182,7 +2183,7 @@ impl Agent {
             let standing = (self.newest.iter()).position(|kept| (kept.shard, kept.volume) == role);
             if let Some(run) = standing {
                 self.count(run, now, false);
-                self.begin(role, 1);
+                self.begin(role, false, 1);
             }
         }
         self.gained = gained;

@@ -631,8 +631,8 @@ fn overlapped(
 pub(super) struct OneLock {
     status: Option<Status>,
     last: Option<Status>,
-    /// The incarnation of each status replaced since the last take, in their order.
-    replaced: [Option<Incarnation>; 8],
+    /// The incarnation of each status replaced since the last take, and whether it served, in their order.
+    replaced: [Option<(Incarnation, bool)>; 8],
 }
 
 impl OneLock {
@@ -646,22 +646,26 @@ impl OneLock {
         }
         if let Some(old) = self.status.replace(status) {
             let free = self.replaced.iter_mut().find(|place| place.is_none());
-            *free.expect("no run replaces more than eight") = Some(old.incarnation);
+            *free.expect("no run replaces more than eight") = Some((old.incarnation, old.served()));
         }
     }
 
-    /// What `taken` tells of the statuses replaced ahead of it: how often the incarnation rises along them and it.
+    /// What `taken` tells of the statuses replaced ahead of it: how often the incarnation rises along them and it,
+    /// behind the last that served, or behind the first where none did.
     fn told(&self, taken: &Status) -> Option<Replaced> {
         let run: Vec<_> = (self.replaced.iter().flatten().copied())
-            .chain([taken.incarnation])
+            .chain([(taken.incarnation, taken.served())])
             .collect();
-        let starts = run.windows(2).filter(|pair| pair[1] > pair[0]);
+        let served = run.iter().rposition(|&(_, served)| served);
+        let behind = &run[served.unwrap_or(0)..];
+        let starts = behind.windows(2).filter(|pair| pair[1].0 > pair[0].0);
         let told = Replaced {
-            from: run[0],
+            from: behind[0].0,
+            served: served.is_some(),
             starts: starts.count() as u32,
         };
-        let nothing = (told.from, told.starts) == (taken.incarnation, 0);
-        (!nothing).then_some(told)
+        let nothing = !told.served && (told.from, told.starts) == (taken.incarnation, 0);
+        (!taken.served() && !nothing).then_some(told)
     }
 
     fn take(&mut self) -> Option<Status> {
@@ -891,6 +895,7 @@ fn a_final_status_published_behind_a_later_incarnation_s_status_waits_behind_it(
     assert!(cell.publish(starting) && cell.publish(late) && cell.publish(successor));
     let replaced = Some(Replaced {
         from: starting.incarnation,
+        served: false,
         starts: 1,
     });
     let successor = Status {
@@ -898,6 +903,35 @@ fn a_final_status_published_behind_a_later_incarnation_s_status_waits_behind_it(
         ..successor
     };
     assert_eq!((cell.take(), cell.waiting()), (Some(successor), false));
+}
+
+/// A range's loop takes each status from its owner's cell and publishes it to the range's. What the status tells goes
+/// on with it: as it is into an empty slot, and joined to what an untaken status tells in its place. A cell that
+/// writes the field anew at each publication loses the start, or the service, that the first cell replaced.
+#[test]
+fn a_status_taken_from_one_cell_tells_as_much_in_the_next() {
+    let [earlier, first, second] = [6, 7, 8].map(|pid| starting_and_final(pid)[0]);
+    let serving = Status {
+        phase: Phase::Serving,
+        tenure: ShardGeneration::new(3).zip(ActivatedEpoch::new(4)),
+        ..first
+    };
+    for (replaced, from, served, starts) in [(first, earlier, false, 2), (serving, first, true, 1)]
+    {
+        let (owner, range) = (StatusCell::default(), StatusCell::default());
+        assert!(owner.publish(replaced) && owner.publish(second));
+        let taken = owner.take().unwrap();
+        assert!(range.publish(taken));
+        assert_eq!(range.take(), Some(taken));
+        assert!(range.publish(earlier) && range.publish(taken));
+        let from = from.incarnation;
+        let told = Some(Replaced {
+            from,
+            served,
+            starts,
+        });
+        assert_eq!(range.take().unwrap().replaced, told);
+    }
 }
 
 #[test]
@@ -979,6 +1013,7 @@ fn no_byte_of_a_status_carries_what_it_replaced() {
     let plain = full(Phase::Withdrawn, None);
     let replaced = Some(Replaced {
         from: incarnation(7),
+        served: true,
         starts: 2,
     });
     let bytes = encoded(&Message::Status(Box::new(Status { replaced, ..plain })));
