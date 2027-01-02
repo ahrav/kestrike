@@ -17,9 +17,9 @@ use super::{Entered, entered, siblings};
 /// constants their entry functions compare the argument with, and each of those with one letter more and with
 /// its last letter gone. The case tries no other word.
 ///
-/// The case rejects an `entered` whose two readers' answers are exchanged, a line that leaves out a word an
-/// entry takes, a line one of whose words enters nothing, and an entry that takes a word by its opening
-/// letters. A further variant of [`Entered`] requires another match arm.
+/// Among the words tried, the case rejects an `entered` whose two readers' answers are exchanged, a line that
+/// leaves out a word an entry takes, a line one of whose words enters nothing, and an entry that takes a word
+/// by its opening letters. A further variant of [`Entered`] requires another match arm.
 #[test]
 fn siblings_enters_the_reader_of_pairs_siblings_acts_the_reader_of_acts_and_a_word_is_taken_only_where_the_line_names_it()
  {

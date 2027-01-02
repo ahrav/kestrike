@@ -15,12 +15,13 @@
  * its three write signals, or the thread's CPU mask is read and needs a
  * move, since it allows a CPU at or above the native environment's limit
  * on a core's number, and the choice of a CPU below the limit or the move
- * to it fails. A start whose places the library cannot reserve, for want
- * of memory, ends ahead of the thread's stage as well, and answers
- * KESTRIKE_START_CONFIG_ENTRIES.
+ * to it fails. Apart from those three, a start whose places the library
+ * cannot reserve, for want of memory, ends ahead of the thread's stage
+ * and answers KESTRIKE_START_CONFIG_ENTRIES.
  *
  * The program prints one line for the start: `start`, the number the start
- * returned and, at every run, KESTRIKE_START_CONFIG_MAPPINGS, the number
+ * returned and, on each start line that is printed,
+ * KESTRIKE_START_CONFIG_MAPPINGS, the number
  * the header states for a refused `mappings`: the expected answer beside
  * the one that came. A record
  * that names the mappings' file of a bound device goes on to the start's

@@ -603,9 +603,10 @@ mod interface {
     /// one slot, an owner and its standby, is built as C and as C++ against
     /// the shipped library. Its start answers the header's number of a
     /// refused `mappings`, the first program's own answer: the record of two
-    /// endpoints passed every check a start makes ahead of a native step,
-    /// those of its lists and of each client among them, and the start went
-    /// on to read the mappings' file, which cannot stand on a host. The copy keeps
+    /// endpoints loaded, past every check a start makes ahead of a native
+    /// step, those of its lists and of each client among them, and the start
+    /// turned it down where it admits the mappings, whose path cannot stand
+    /// on a host. The copy keeps
     /// the first program's path, whose form the first program's own run with
     /// no budget shows to pass. A library that takes one endpoint alone
     /// answers the copy the header's number of the `clients`. The rows of a
