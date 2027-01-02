@@ -252,26 +252,33 @@ what to do where one fails behind it.
    ```
 
 3. Compare, in the same shell. Where nobody knows the commit of the install,
-   leave the two lines on the patches out and build a new one in step 5:
+   leave the lines up to `fi` out and build a new one in step 5:
 
    ```sh
-   git diff --quiet BUILT "$TARGET" -- crates/spdk-sys/native/patches
-   echo "patches: exit $?"
+   if git diff --quiet BUILT "$TARGET" -- crates/spdk-sys/native/patches; then
+     echo "patches: exit 0"
+   else
+     echo "patches: exit $?"
+   fi
    WORK=$(mktemp -d) &&
      git show "$TARGET:.github/workflows/agent-checks.yml" > "$WORK/workflow.yml"
    echo "workflow: exit $?"
-   sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' "$WORK/workflow.yml"
+   PIN=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' "$WORK/workflow.yml") &&
+     [ -n "$PIN" ] && [ "$(printf '%s\n' "$PIN" | wc -l)" -eq 1 ]
+   echo "pin: exit $? $PIN"
    (cd /data/sim-publish/checkout &&
      env -u RUSTUP_TOOLCHAIN /home/sim/.cargo/bin/rustc --version)
    echo "compiler: exit $?"
    ```
 
    The patches are equal at `patches: exit 0` and different at
-   `patches: exit 1`. Any other exit there, and one of the two other lines
-   that is not 0, is a command that failed. The line
-   behind `workflow: exit 0` is the version that the head asks for: none, or
-   two, ends the procedure as well. The compilers agree where `rustc` names
-   that version. Where both agree, go on at step 6.
+   `patches: exit 1`. Any other exit there, and one of the other lines
+   that is not 0, is a command that failed. `pin: exit 0` names the version
+   that the head asks for; a filter that failed, no pin and two of them give
+   another exit there. The compilers agree where `rustc` names
+   that version. The directory `$WORK` holds the one file: remove both once
+   the pin is read, also where the procedure ends here. Where both agree, go
+   on at step 6.
 4. Write down first what `rustup default` names as `sim`, or that there is
    none: the way back needs it. Where the compilers differ, run
    `rustup toolchain install VERSION --profile minimal` and
@@ -321,6 +328,13 @@ what to do where one fails behind it.
    line. That shows the compiler. It does not show the patches. For a new
    install those rest on `install: exit 0` of step 5; where step 5 was passed
    over, the install was kept and step 3 compared two trees of patches.
+   Hold what the build's record has besides against the reported `head`: the
+   pin of that head's own workflow against the compiler, the patches of that
+   head against those of the install's commit, as in step 3, and
+   `.record.provenance.environment.SPDK_PKG_CONFIG_PATH` against the
+   `PREFIX/lib/pkgconfig` that step 5 switched to. Where one of the three
+   differs, the renewal is not verified. Where one cannot be read, write down
+   "published; compiler checked; native inputs not verified".
 
 **What these steps do not hold.** The comparison of step 3 is one of two
 trees of patches and not of the install: a drop-in that names another
@@ -450,11 +464,17 @@ refuses every checkout, the recovery below among them: a pass that comes
 to its checkout reads
 `failed`, and its `reason` names the file. Where the killed Git also left a
 changed file, the pass refuses the head as dirty ahead of that, and the
-record names no lock. With the unit stopped and no
-Git running in the checkout, remove the file if it stands. Then recover
+record names no lock. The recovery throws
+away each change of a tracked file, so look at what stands there first. With
+the unit stopped and no Git running in the checkout, run as `sim`
+`git --no-optional-locks -C /data/sim-publish/checkout status --porcelain`.
+A half-done checkout of the publisher leaves files of the head that it was
+taking. Of any other line copy the file, or the output of `git diff HEAD` for
+it, to a place outside the checkout, and find out whose it is. Only then
+remove `.git/index.lock`, if it stands and no Git holds it, and recover
 the checkout as `sim` with
-`git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
-and, where that command succeeded, check that
+`git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`.
+Where that command succeeded, check that
 `git -C /data/sim-publish/checkout status --porcelain` succeeds and prints
 nothing. Starting the unit
 again also tries a head that it had refused.
@@ -700,6 +720,12 @@ going add CPU while the capacity grows with the elapsed time, so the
 stint's share can fall below 0.9.
 
 Measure again on another instance type.
+
+One run of each recovery profile at `restarts=20` takes every cut of its table,
+and a further root repeats it. Sweep them for one stint of a new build, and not
+on hosts of their own: the hand sweep of
+[Recovery crash windows](../../crates/campaign-supervisor/README.md#recovery-crash-windows)
+takes that stint on one host.
 
 A second example assignment sweeps the three recovery profiles,
 `recovery-16k`, `recovery-512` and `recovery-torn`, at `restarts=20`,
@@ -1759,19 +1785,20 @@ on `PATH`:
      aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar &&
      aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign &&
      tar -xf archive.tar &&                             # makes ./archive
-     [ "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD" ] &&
+     HELD=$(sha256sum archive/build) && [ "${HELD%% *}" = "$BUILD" ] &&
      REVISION=$(jq -er .record.provenance.revision archive/build) &&
      aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json &&
      [ "$(jq -er .build commit.json)" = "$BUILD" ] &&
-     SUM=$(jq -er .campaign commit.json) &&
-     [ "$(sha256sum campaign | cut -d' ' -f1)" = "$SUM" ] &&
+     SUM=$(jq -er .campaign commit.json) && [ -n "$SUM" ] &&
+     HELD=$(sha256sum campaign) && [ "${HELD%% *}" = "$SUM" ] &&
      chmod 0755 campaign &&
      echo "build $BUILD checked: the build record and campaign match; campaign verifies the archive's other files at each use" ||
      { echo "build ${BUILD:-} is NOT checked" >&2; false; }
    ```
 
    The block ends at the first download or check that fails, an empty
-   `BUILD` first. It then writes `build <BUILD> is NOT checked` to standard
+   `BUILD` first, and at a sum that cannot be read or that the record leaves
+   empty. It then writes `build <BUILD> is NOT checked` to standard
    error and returns 1, which ends a script that runs under `set -e`. It
    prints the line `build <BUILD> checked` only when every download and
    check passed. Run `campaign` only after that line. Without it the binary

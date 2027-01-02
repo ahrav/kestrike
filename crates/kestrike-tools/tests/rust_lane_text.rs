@@ -520,6 +520,46 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
     );
 }
 
+/// The one shell block of `text` that holds `mark`, without the indent of its fence.
+fn guide_block(text: &str, mark: &str) -> String {
+    let at = text
+        .find(mark)
+        .unwrap_or_else(|| panic!("the guide holds no `{mark}`"));
+    let (ahead, behind) = text.split_at(at);
+    let (before, first) = ahead.rsplit_once("```sh\n").expect("a shell block");
+    let (last, _) = behind.split_once("```").expect("the block's end");
+    let indent = before.rsplit('\n').next().expect("the fence's line");
+    let block = format!("{first}{last}");
+    let lines = block
+        .lines()
+        .map(|line| line.strip_prefix(indent).unwrap_or(line));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// What a shell ends `script` with and prints, with `stand_ins`, each a name and the body of its script,
+/// ahead of the host's own programs.
+fn said_by(
+    script: &str,
+    stand_ins: &[(&str, &str)],
+    variables: &[(&str, &str)],
+) -> (Option<i32>, String) {
+    let own = crate::scratch_support::Own::new();
+    let programs = own.directory("bin", 0o700);
+    for (name, body) in stand_ins {
+        crate::stand_in::executable(&programs.join(name), &format!("#!/bin/sh\n{body}\n"));
+    }
+    let path = std::env::var("PATH").expect("a search path");
+    let ran = std::process::Command::new("sh")
+        .args(["-c", script])
+        .env("PATH", format!("{}:{path}", programs.display()))
+        .envs(variables.iter().copied())
+        .current_dir(&own.0)
+        .output()
+        .expect("a shell");
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    (ran.status.code(), said)
+}
+
 /// The publisher builds the archive of each head by itself and links the native SPDK into it, by the
 /// compiler that its user has as the default. Its section of the guide names the native SPDK ahead of
 /// the unit's start, and holds a comparison for each thing that a later head can ask for anew: the
@@ -555,36 +595,83 @@ fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     );
     place("`STABLE`");
     place("SPDK_PKG_CONFIG_PATH");
-    place(&format!(
-        "\n   git diff --quiet BUILT \"$TARGET\" -- crates/spdk-sys/{root}/patches\n"
-    ));
-    let shown = format!(
-        "\n   WORK=$(mktemp -d) &&\n     git show \"$TARGET:{pin}\" > \"$WORK/workflow.yml\"\n   \
-         echo \"workflow: exit $?\"\n"
-    );
-    let (_, filter) = section
-        .split_once(&shown)
-        .unwrap_or_else(|| panic!("the publisher's section holds no `{shown}`"));
-    let filter = filter.lines().next().expect("a filter").trim_start();
-    let workflow = read(pin);
-    let pinned = &matched(r#"(?m)^  STABLE: "([^"]+)"$"#, &workflow)[1];
-    let other = "0.0.1-other";
-    let own = crate::scratch_support::Own::new();
-    std::fs::write(own.0.join("workflow.yml"), workflow.replace(pinned, other))
-        .expect("the workflow");
-    let ran = std::process::Command::new("sh")
-        .args(["-c", filter])
-        .env("WORK", &own.0)
-        .current_dir(top())
-        .output()
-        .expect("a shell");
-    assert!(ran.status.success(), "{ran:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&ran.stdout),
-        format!("{other}\n"),
-        "`{filter}` reads another pin than the one of the file that it is given"
-    );
+    let compared = format!("git diff --quiet BUILT \"$TARGET\" -- crates/spdk-sys/{root}/patches");
+    let block = guide_block(section, &compared);
     place("/home/sim/.cargo/bin/rustc --version)\n");
+    let (patches, rest) = block.split_once("\nfi\n").expect("the comparison's end");
+    for code in ["0", "1", "128"] {
+        let git = format!("exit {code}");
+        let said = said_by(&format!("set -e\n{patches}\nfi"), &[("git", &git)], &[]);
+        assert_eq!(said, (Some(0), format!("patches: exit {code}\n")));
+    }
+    let written = format!("git show \"$TARGET:{pin}\" > \"$WORK/workflow.yml\"");
+    assert!(
+        rest.starts_with(&format!(
+            "WORK=$(mktemp -d) &&\n  {written}\necho \"workflow: exit $?\"\n"
+        )),
+        "the workflow is read outside a new directory, or with no look at the command's end: {rest}"
+    );
+    let (_, filter) = rest
+        .split_once("workflow: exit $?\"\n")
+        .expect("the filter");
+    let (filter, _) = filter.split_once("\n(cd ").expect("the filter's end");
+    let workflow = read(pin);
+    let line = &matched(r#"(?m)^  STABLE: "[^"]+"\n"#, &workflow)[0];
+    let other = "  STABLE: \"0.0.1-other\"\n";
+    let own = crate::scratch_support::Own::new();
+    let work = own.0.to_str().expect("a text path");
+    let failing = "echo 0.0.1-other; exit 4";
+    for (lines, sed, told) in [
+        (other.to_owned(), None, "pin: exit 0 0.0.1-other\n"),
+        (String::new(), None, "pin: exit 1 \n"),
+        (
+            other.repeat(2),
+            None,
+            "pin: exit 1 0.0.1-other\n0.0.1-other\n",
+        ),
+        (other.to_owned(), Some(failing), "pin: exit 4 0.0.1-other\n"),
+    ] {
+        std::fs::write(own.0.join("workflow.yml"), workflow.replace(line, &lines))
+            .expect("the workflow");
+        let sed: Vec<_> = sed.map(|sed| ("sed", sed)).into_iter().collect();
+        assert_eq!(
+            said_by(filter, &sed, &[("WORK", work)]),
+            (Some(0), told.to_owned()),
+            "the pin in {lines:?}, by a stand-in for sed: {sed:?}"
+        );
+    }
+}
+
+/// A suspect's build is checked by two sums. A sum that no command gave is not equal to one that a record
+/// leaves empty: the guide's block then ends unchecked. The stand-ins answer for the store and for the
+/// records, and `sha256sum` reads no file in each row but the first.
+#[test]
+fn the_guide_s_check_of_a_stored_build_takes_no_empty_sum() {
+    let guide = read("docs/agents/sim-hosts.md");
+    let block = guide_block(&guide, "[ -n \"${BUILD:-}\" ] &&");
+    let jq = |campaign: &str| {
+        format!("case \"$2\" in .campaign) echo '{campaign}';; .build) echo b;; *) echo r;; esac")
+    };
+    let sums = "case \"$1\" in archive/build) echo \"b  $1\";; *) echo \"c  $1\";; esac";
+    let half = "case \"$1\" in archive/build) echo \"b  $1\";; *) exit 1;; esac";
+    for (campaign, sum, code) in [
+        ("c", sums, 0),
+        ("", half, 1),
+        ("c", half, 1),
+        ("c", "exit 1", 1),
+    ] {
+        let jq = jq(campaign);
+        let stand_ins = [
+            ("aws", "exit 0"),
+            ("tar", "exit 0"),
+            ("chmod", "exit 0"),
+            ("jq", jq.as_str()),
+            ("sha256sum", sum),
+        ];
+        let (ended, said) = said_by(&block, &stand_ins, &[("BUILD", "b"), ("BUCKET", "s")]);
+        assert_eq!(ended, Some(code), "{campaign:?} by `{sum}`: {said}");
+        assert_eq!(said.contains("build b checked"), code == 0, "{said}");
+    }
 }
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive
