@@ -203,7 +203,9 @@ escalate to `{escalation_owner}` with the rows.
   record the reason as unknown and leave the hold set under step 2's reviews; this runbook gives no clear for
   it. For any hold that reads `true` under the lock with no setter named, the question goes to this runbook's
   escalation owner, who decides nothing new. A run changes the flag only where the value read is the opposite of
-  the value it sets, and writes nothing otherwise. A hold that already reads `true` when the run begins is an
+  the value it sets, and writes nothing otherwise, but for the one edit that the last rule of this Action orders
+  of whoever records work behind a recorded end: that edit writes `true` also where the flag reads `true`.
+  A hold that already reads `true` when the run begins is an
   inherited hold: another run set it, for that run's reason. A hold that this run itself set, at its start or
   behind another run's clear, is its own and not inherited, while this run is still the run that set it by that
   rule: where another run changed the flag since, the hold now read is an inherited hold, whatever this run
@@ -594,7 +596,8 @@ escalate to `{escalation_owner}` with the rows.
   set admitted, as the Expected invariant states, nobody relies on the hold, and a refused or unread file goes
   by the Deviation, whose repair of this set writes `zone_hold` `true` and never `false`.
   Behind the release they tell the escalation owner of the runbook being run, as the first thing, whether the
-  file now reads `zone_hold` `true` or still the `false` of the clear, and then what failed the
+  file now reads `zone_hold` `true` or still the `false` of the clear, and whether a document that counts has
+  shown that `true` admitted, and then what failed the
   look, each `version` written or tried, the time of each rename, and whether `check` kept the set from being
   installed or, behind its rename, it reads admitted, refused, unread or not yet known. With the next write that
   the store takes they record the same in this run's Evidence, with the copies, the times of the look's first
