@@ -24,10 +24,14 @@ fn poll(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u16)> {
 }
 
 fn placed(places: u32, common: u32) -> Core<Chunk> {
+    backed(8, places, common)
+}
+
+fn backed(read_backed: u32, places: u32, common: u32) -> Core<Chunk> {
     let mut budget = EngineBudget::new(1 << 20);
     let requests = Requests::new(RequestTable::new(8, 2, 8), CONFIG.slots, &mut budget)
         .expect("the budget holds the namespace");
-    let reads = (4, 0, 8, (places, common));
+    let reads = (4, 0, read_backed, (places, common));
     let serve = ServeCore::new(CONFIG, &requests, 128, 0, reads, &mut budget)
         .expect("the budget holds the core");
     Core { serve, requests }
@@ -47,9 +51,13 @@ fn reading(core: &mut Core<Chunk>, by: Admitted, slot: u16) -> RequestId {
 }
 
 fn cancelled(core: &mut Core<Chunk>, by: Admitted, slot: u16, now_us: u64) {
+    cancelled_as(core, by, slot, Status::Cancelled, now_us);
+}
+
+fn cancelled_as(core: &mut Core<Chunk>, by: Admitted, slot: u16, status: Status, now_us: u64) {
     let cancel = Header {
         kind: Kind::Cancel,
-        status: Status::Cancelled as u16,
+        status: status as u16,
         ..get(slot, 0, 1)
     };
     core.cancel(by, &cancel, now_us);
@@ -305,9 +313,130 @@ fn a_finished_get_in_a_peer_s_own_place_stays_while_only_another_peer_waits() {
     assert_eq!(core.report().given_up, 0);
 }
 
+/// What ends the wait of a GET that waits behind the one read there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Cancelled,
+    TimedOut,
+    /// Its repeat finds a place.
+    Placed,
+    /// Its repeat finds none.
+    Refused,
+    /// Its repeat asks for more than the session's window.
+    Invalid,
+    /// A later GET arrives on its wire slot.
+    Later,
+    /// The CANCEL `TimedOut` of a later GET arrives on its wire slot.
+    LaterTimedOut,
+    /// A later BEGIN arrives on its wire slot.
+    Begun,
+    /// The read ahead of it is released.
+    Released,
+    /// Its session ends.
+    Retired,
+}
+
+/// The GET arrives at 7 us with 1 ms left, so its deadline at the owner is 1,007 us. Each event ends the wait once in the last microsecond ahead of that deadline, where its own CANCEL `TimedOut` alone counts, and once behind the tick that passed it, where the wait counts already and its end changes nothing, also where the caller's clock has stepped back.
+#[test]
+fn a_wait_past_its_deadline_counts_once_whatever_ends_it_then_and_the_count_never_falls() {
+    let rows = [
+        (Left::Cancelled, 0),
+        (Left::TimedOut, 1),
+        (Left::Placed, 0),
+        (Left::Refused, 0),
+        (Left::Invalid, 0),
+        (Left::Later, 0),
+        (Left::LaterTimedOut, 0),
+        (Left::Begun, 0),
+        (Left::Released, 0),
+        (Left::Retired, 0),
+    ];
+    let short = Header {
+        remaining_ms: 1,
+        ..get(1, 0, 1)
+    };
+    let mut read = Vec::new();
+    let mut wanted = Vec::new();
+    for (left, ahead) in rows {
+        for (tick_us, end_us, counts) in [
+            (1_006, 1_006, [0, ahead, ahead]),
+            (1_007, 1_008, [1, 1, 1]),
+            (1_007, 1_000, [1, 1, 1]),
+        ] {
+            let mut core = backed(1, 2, 0);
+            let first = reading(&mut core, session(1), 0);
+            assert_eq!(core.take_get(session(1), &short, 7), GetOutcome::Waiting);
+            core.tick(tick_us);
+            let ticked = core.serve.unserved_waits();
+            match left {
+                Left::Cancelled => cancelled(&mut core, session(1), 1, end_us),
+                Left::TimedOut => {
+                    cancelled_as(&mut core, session(1), 1, Status::TimedOut, end_us);
+                }
+                Left::Placed => {
+                    core.serve.lift_get_bound();
+                    let asked = core.get(session(1), &short, end_us);
+                    assert!(matches!(asked, GetOutcome::Read { .. }), "{asked:?}");
+                }
+                Left::Refused => assert_eq!(core.get(session(1), &short, end_us), PRESSED),
+                Left::Invalid => {
+                    let past = Header {
+                        grant: session(1).caps.window + 1,
+                        ..short
+                    };
+                    let asked = core.get(session(1), &past, end_us);
+                    assert_eq!(asked, GetOutcome::Refused(Status::InvalidRequest));
+                }
+                Left::Later => {
+                    let asked = core.take_get(session(1), &get(1, 1, 1), end_us);
+                    assert_eq!(asked, GetOutcome::Waiting);
+                }
+                Left::LaterTimedOut => {
+                    let cancel = Header {
+                        kind: Kind::Cancel,
+                        status: Status::TimedOut as u16,
+                        ..get(1, 1, 1)
+                    };
+                    core.cancel(session(1), &cancel, end_us);
+                }
+                Left::Begun => {
+                    let begin = RequestId::from_wire(get(1, 1, 1).request);
+                    (core.serve).supersede(&mut core.requests, PeerId(0), begin, end_us);
+                }
+                Left::Released => {
+                    core.read_done(first, ReadEnd::Failed(Status::DeviceError), end_us);
+                    poll(&mut core, end_us);
+                    assert_eq!(core.release_at(end_us, |_| true), 1);
+                }
+                Left::Retired => core.retire_peer(PeerId(0), end_us),
+            }
+            core.check_indexes();
+            let waits = u32::from(left == Left::Later);
+            assert_eq!(core.serve.waiting(), waits, "{left:?}: the wait ended");
+            let ended = core.serve.unserved_waits();
+            core.tick(2_000);
+            let report = core.report();
+            let refusals = (
+                report.refused_pressure.reads,
+                report.refused_of(Status::RequestPressure),
+            );
+            read.push((
+                left,
+                end_us,
+                [ticked, ended, core.serve.unserved_waits()],
+                refusals,
+            ));
+            let refused = u64::from(left == Left::Refused);
+            wanted.push((left, end_us, counts, (refused, refused)));
+        }
+    }
+    assert_eq!(read, wanted);
+}
+
+/// The model follows the drawn inputs alone for the waits: who waits, which release gives a place to which GET, which waits end by their deadline, and the count of the waits that ended unserved. It takes from the core which GET records it released, in the order of their release.
 #[test]
 fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
-    let mut totals = [0u64; 7];
+    let mut totals = [0u64; 11];
     for seed in 0..64u64 {
         let mut rng = SplitMix64::new(seed);
         let mut core = placed(2, 1);
@@ -316,8 +445,11 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
         let mut bound: BTreeSet<u64> = BTreeSet::new();
         let mut held: BTreeSet<u64> = BTreeSet::new();
         let mut waiting: BTreeMap<(u16, u16), (Header, u64)> = BTreeMap::new();
+        // The refused GETs, the waits that ended unserved, the last tick and the count the core read last.
+        let (mut refused, mut unserved, mut ticked, mut read) = (0u64, 0u64, 0u64, 0u64);
         for _ in 0..600 {
             now += rng.below(900);
+            let passed = |due: u64| u64::from(due <= now);
             let peer = rng.below(2) as u16;
             let by = Admitted {
                 peer: PeerId(peer),
@@ -350,8 +482,9 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
                     let repeated = kept.is_some_and(|(kept, _)| kept.request == asked.request);
                     let wire = RequestId::from_wire(asked.request);
                     core.serve.supersede(&mut core.requests, by.peer, wire, now);
-                    if !repeated {
-                        waiting.remove(&(peer, slot));
+                    if !repeated && let Some((_, due)) = waiting.remove(&(peer, slot)) {
+                        unserved += passed(due);
+                        totals[7] += passed(due);
                     }
                     let count = |of: u16| live.values().filter(|(_, peer, _)| *peer == of).count();
                     let past: usize = [0, 1].map(|of| count(of).saturating_sub(2)).iter().sum();
@@ -359,12 +492,15 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
                     let bounded = !place && !repeated;
                     let before = waiting.len();
                     waiting.retain(|(of, _), (_, due)| !bounded || *of != peer || *due > now);
-                    totals[6] += (before - waiting.len()) as u64;
+                    let swept = (before - waiting.len()) as u64;
+                    totals[6] += swept;
+                    unserved += swept;
                     let waits = waiting.keys().filter(|(of, _)| *of == peer).count() as u32;
                     let room = waits < ending(&core, &bound, &live, peer);
                     let outcome = core.get(by, &asked, now);
-                    if repeated {
-                        waiting.remove(&(peer, slot));
+                    if repeated && let Some((_, due)) = waiting.remove(&(peer, slot)) {
+                        unserved += passed(due);
+                        totals[8] += passed(due);
                     }
                     match outcome {
                         GetOutcome::Read { id, .. } => {
@@ -382,6 +518,7 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
                         outcome => {
                             assert_eq!(outcome, PRESSED, "seed {seed}");
                             assert!(!place && (repeated || !room), "seed {seed}");
+                            refused += 1;
                             totals[1] += u64::from(repeated);
                             totals[2] += u64::from(!repeated);
                         }
@@ -402,18 +539,19 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
                     let wire = generation.wrapping_sub(rng.below(8));
                     let of_slot = waiting.get(&(peer, slot)).map(|(kept, _)| *kept);
                     let request = of_slot.unwrap_or(get(slot, wire, 1));
+                    let status = [Status::Cancelled, Status::TimedOut][rng.below(2) as usize];
                     let cancel = Header {
                         kind: Kind::Cancel,
-                        status: Status::Cancelled as u16,
+                        status: status as u16,
                         epoch: by.epoch,
                         ..request
                     };
                     core.cancel(by, &cancel, now);
-                    let ended = RequestId::from_wire(request.request).generation();
-                    waiting.retain(|at, (kept, _)| {
-                        let kept = RequestId::from_wire(kept.request).generation();
-                        *at != (peer, slot) || kept > ended
-                    });
+                    if let Some((_, due)) = waiting.remove(&(peer, slot)) {
+                        let timed_out = u64::from(status == Status::TimedOut);
+                        unserved += timed_out.max(passed(due));
+                        totals[9] += timed_out;
+                    }
                 }
                 8 => {
                     generation += 1;
@@ -421,15 +559,22 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
                     core.serve
                         .supersede(&mut core.requests, by.peer, begin, now);
                     core.requests.settle(by.peer, begin, None);
-                    waiting.remove(&(peer, slot));
+                    let left = waiting.remove(&(peer, slot));
+                    unserved += left.map_or(0, |(_, due)| passed(due));
                 }
                 9 if rng.below(6) == 0 => {
                     core.retire_peer(by.peer, now);
                     epochs[usize::from(peer)] += 1;
-                    waiting.retain(|(of, _), _| *of != peer);
+                    waiting.retain(|(of, _), (_, due)| {
+                        unserved += u64::from(*of == peer) * passed(*due);
+                        *of != peer
+                    });
                     totals[3] += 1;
                 }
-                9 => core.tick(now),
+                9 => {
+                    core.tick(now);
+                    ticked = now;
+                }
                 10 => {
                     poll(&mut core, now);
                 }
@@ -440,30 +585,88 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
                     if rng.below(3) == 0 {
                         held.clear();
                     }
-                    core.release_at(now, |id| !held.contains(&id.wire()));
-                    let table = core.requests();
-                    live.retain(|_, (id, ..)| table.get(*id).is_some());
+                    let mut released = Vec::new();
+                    core.release_at(now, |id| {
+                        let free = !held.contains(&id.wire());
+                        released.extend(free.then_some(id.wire()));
+                        free
+                    });
+                    let of = |peer: u16| live.values().filter(|(_, of, _)| *of == peer).count();
+                    let mut counts = [0, 1].map(of);
+                    // Each released record offers its place once: to the earliest GET that waits of its own peer, else of a peer that may take the place. A wait past its deadline ends there and passes the place on.
+                    let mut wakes = BTreeSet::new();
+                    for id in released {
+                        let (_, of, _) = live.remove(&id).expect("a released GET was live");
+                        counts[usize::from(of)] -= 1;
+                        loop {
+                            let past: usize =
+                                counts.iter().map(|held| held.saturating_sub(2)).sum();
+                            let room = |peer: u16| counts[usize::from(peer)] < 2 || past < 1;
+                            let first = |peer: u16| {
+                                let own = waiting.iter().filter(|((of, _), _)| *of == peer);
+                                own.map(|(at, (_, due))| (*due, *at)).min()
+                            };
+                            let own = first(of).filter(|(due, _)| *due <= now || room(of));
+                            let others = [0, 1].into_iter().filter(|peer| room(*peer));
+                            let Some((due, at)) = own.or_else(|| others.filter_map(first).min())
+                            else {
+                                break;
+                            };
+                            waiting.remove(&at);
+                            if due > now {
+                                counts[usize::from(at.0)] += 1;
+                                wakes.insert((at, due));
+                                break;
+                            }
+                            unserved += 1;
+                            totals[5] += 1;
+                        }
+                    }
+                    let mut woken = BTreeSet::new();
                     while let Some((id, of, _, due)) = core.take_woken() {
                         let bound =
                             |slot: &u16| core.requests.slot(of, *slot).unwrap().active == Some(id);
                         let slot = (0..8).find(bound).expect("a woken GET is bound");
-                        let kept = waiting.remove(&(of.0, slot));
-                        assert_eq!(kept.map(|(_, due)| due), Some(due), "seed {seed}");
+                        woken.insert(((of.0, slot), due));
                         live.insert(id.wire(), (id, of.0, slot));
                         totals[4] += 1;
                     }
-                    waiting.retain(|(of, slot), (_, due)| {
-                        let kept = core.serve.waits_at(PeerId(*of), *slot);
-                        assert!(
-                            kept || *due <= now,
-                            "seed {seed}: a waiting GET left unserved"
-                        );
-                        totals[5] += u64::from(!kept);
-                        kept
-                    });
+                    assert_eq!(
+                        woken, wakes,
+                        "seed {seed}: the GETs that a release gives a place"
+                    );
                 }
             }
             core.check_indexes();
+            let report = core.report();
+            assert_eq!(
+                (
+                    report.refused_pressure.peer,
+                    report.refused_of(Status::RequestPressure)
+                ),
+                (refused, refused),
+                "seed {seed}: the GETs that were answered with a refusal"
+            );
+            let late = waiting.values().filter(|(_, due)| *due <= ticked).count() as u64;
+            totals[10] += late;
+            let counted = core.serve.unserved_waits();
+            assert!(counted >= read, "seed {seed}: the count fell from {read}");
+            read = counted;
+            assert_eq!(
+                counted,
+                unserved + late,
+                "seed {seed}: the waits that ended unserved"
+            );
+            for (of, slot) in [0, 1]
+                .into_iter()
+                .flat_map(|of| (0..8).map(move |slot| (of, slot)))
+            {
+                assert_eq!(
+                    core.serve.waits_at(PeerId(of), slot),
+                    waiting.contains_key(&(of, slot)),
+                    "seed {seed}: the wait of peer {of} on wire slot {slot}"
+                );
+            }
             for of in [0, 1] {
                 let census = core.requests().peer_census(PeerId(of));
                 let waits = waiting.keys().filter(|(peer, _)| *peer == of).count() as u32;
@@ -514,6 +717,13 @@ fn a_waiting_get_past_its_deadline_gives_its_wait_to_the_next_get() {
         (outcome, core.serve.waiting())
     };
     assert_eq!(ask(&mut core, 2, 1_006), (PRESSED, 1));
+    let counted = [1_006, 1_007].map(|now_us| {
+        core.tick(now_us);
+        core.serve.unserved_waits()
+    });
+    assert_eq!(counted, [0, 1], "the deadline counts the wait");
     assert_eq!(ask(&mut core, 3, 1_007), (GetOutcome::Waiting, 1));
+    let counted = core.serve.unserved_waits();
+    assert_eq!(counted, 1, "the end of a counted wait counts nothing more");
     assert!(core.serve.waits_at(PeerId(0), 3));
 }

@@ -2423,6 +2423,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.serve.report()
     }
 
+    /// The waits for a place that ended with no place and no answer over the owner's life; see [`ServeCore::unserved_waits`](super::serve::ServeCore::unserved_waits).
+    pub fn unserved_waits(&self) -> u64 {
+        self.serve.unserved_waits()
+    }
+
     pub fn volume_report(&self) -> crate::storage::VolumeReport {
         self.volume.report()
     }

@@ -1276,7 +1276,7 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// none.
 ///
 /// After the last serving turn and before teardown, `serve` makes one attempt to write the tenure's
-/// [`refusal_line`] to `record` if any refusal count is nonzero, in one `write` call.
+/// [`refusal_line`] to `record` if any of its counts is nonzero, in one `write` call.
 pub fn serve<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     mut owner: Owner<'s, 'a, 'm, P, D, T>,
@@ -1827,16 +1827,19 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     })
 }
 
-/// `refusal_line` formats the tenure's GET refusal counts by cause, or returns `None` while every count is
-/// zero:
+/// `refusal_line` formats the tenure's counts of the GETs its owner refused or left unserved, or returns `None`
+/// while every count is zero:
 ///
 /// ```text
 /// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> followers <n> volume <volume>
+/// unserved <n>
 /// ```
 ///
-/// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer`, `table` and `reads` are the fields
-/// of [`PressureRefusals`], `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport), and
-/// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused).
+/// The two rows above are one line. `g` and `a` identify the tenure's generation and epoch. The first six counts
+/// are refusals that the owner answered: `busy`, `peer`, `table` and `reads` are the fields of
+/// [`PressureRefusals`], `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport), and
+/// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused). `unserved` is
+/// [`Owner::unserved_waits`], the waits for a place that ended with no place and no answer, under no cause.
 pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Option<String> {
@@ -1849,7 +1852,8 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     } = report.refused_pressure;
     let deadline = report.refused_deadline;
     let followers = owner.report().parked.refused();
-    if [busy, peer, table, reads, deadline, followers] == [0; 6] {
+    let unserved = owner.unserved_waits();
+    if [busy, peer, table, reads, deadline, followers, unserved] == [0; 7] {
         return None;
     }
     let (generation, epoch) = owner.authority_report().tenure;
@@ -1857,7 +1861,7 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let volume = owner.tenure().active();
     Some(format!(
         "get-refusals g {generation} a {epoch} busy {busy} peer {peer} table {table} reads {reads} deadline \
-         {deadline} followers {followers} volume {}",
+         {deadline} followers {followers} volume {} unserved {unserved}",
         volume.as_str()
     ))
 }

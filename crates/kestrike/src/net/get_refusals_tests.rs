@@ -1,4 +1,4 @@
-//! An owner states each GET it refused `RequestPressure` under one of six causes. Every scene drives one cause through received frames and reads zero under the other five.
+//! An owner states each GET it refused `RequestPressure` under one of six causes, and beside them each GET that left its wait for a place with no place and no answer. Every scene drives its counts through received frames and reads zero under each of the others.
 
 use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
@@ -12,6 +12,7 @@ use super::parked_tests::{self, NAME, open_upload};
 use super::put_tests::{Scene, request, scene, scene_with};
 use super::requests::GENERATION_LIMIT;
 use super::session::Caps;
+use super::window_tests::cancel_frame;
 use crate::failover::report::{GetRefusals, Observed};
 use crate::host::serve::refusal_line;
 
@@ -37,8 +38,33 @@ const THREE_PLACES: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
-#[track_caller]
-fn stated(scene: &mut Scene<'_, '_>, causes: Causes) {
+const TWO_GET_PLACES: OwnerConfig = OwnerConfig {
+    peer_put_reserve: 1,
+    ..THREE_PLACES
+};
+
+/// What an owner states of the GETs it did not serve: its line, its entry of the host report, and its count of refusals with the status `RequestPressure`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stated {
+    line: Option<String>,
+    entry: GetRefusals,
+    by_status: u64,
+}
+
+fn states(scene: &mut Scene<'_, '_>) -> Stated {
+    let exhid = token(scene).exhid;
+    observe(scene, None, None, exhid);
+    let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+    let report = scene.owner.serve_report();
+    Stated {
+        line: refusal_line(&scene.owner),
+        entry: entry.get_refusals,
+        by_status: report.refused_of(Status::RequestPressure),
+    }
+}
+
+/// What the owner has to state where it answered the refusals of `causes`, and `unserved` GETs left their wait for a place with no place and no answer.
+fn stating(scene: &Scene<'_, '_>, causes: Causes, unserved: u32) -> Stated {
     let (generation, epoch) = scene.owner.authority_report().tenure;
     let Causes {
         busy,
@@ -50,17 +76,13 @@ fn stated(scene: &mut Scene<'_, '_>, causes: Causes) {
     } = causes;
     let line = format!(
         "get-refusals g {} a {} busy {busy} peer {peer} table {table} reads {reads} deadline {deadline} \
-         followers {followers} volume {}",
+         followers {followers} volume {} unserved {unserved}",
         generation.get(),
         epoch.get(),
         scene.owner.tenure().active().as_str()
     );
-    let refused = causes != Causes::default();
-    assert_eq!(refusal_line(&scene.owner), refused.then_some(line));
-    let exhid = token(scene).exhid;
-    observe(scene, None, None, exhid);
-    let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
-    let reported = GetRefusals {
+    let counted = (causes, unserved) != (Causes::default(), 0);
+    let entry = GetRefusals {
         busy: Some(busy),
         peer: Some(peer),
         table: Some(table),
@@ -68,7 +90,23 @@ fn stated(scene: &mut Scene<'_, '_>, causes: Causes) {
         deadline: Some(deadline),
         followers: Some(followers),
     };
-    assert_eq!(entry.get_refusals, reported);
+    Stated {
+        line: counted.then_some(line),
+        entry,
+        // `deadline` and `followers` end a GET that the owner admitted, so their ERRORs are no refusals of `ServeCore::get`.
+        by_status: u64::from(busy + peer + table + reads),
+    }
+}
+
+#[track_caller]
+fn stated(scene: &mut Scene<'_, '_>, causes: Causes) {
+    stated_beside(scene, causes, 0);
+}
+
+#[track_caller]
+fn stated_beside(scene: &mut Scene<'_, '_>, causes: Causes, unserved: u32) {
+    let stating = stating(scene, causes, unserved);
+    assert_eq!(states(scene), stating);
 }
 
 fn answers(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) -> Vec<Status> {
@@ -101,6 +139,25 @@ fn refused_at_its_repeat(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
     refused(scene, peer, &again);
 }
 
+/// The frame of peer 1's GET `request` with 2 ms left.
+fn short(scene: &mut Scene<'_, '_>, request: u64) -> Header {
+    Header {
+        remaining_ms: 2,
+        ..scene.get(1, request, HELD)
+    }
+}
+
+/// Two GETs hold peer 1's places, and its GET `request` waits behind them with 2 ms left.
+fn waiting(scene: &mut Scene<'_, '_>, request: u64) -> Header {
+    admitted(scene, 1, &[0, 1], HELD);
+    let get = short(scene, request);
+    scene.inject(1, &get);
+    scene.polls(2);
+    let waited = scene.owner.serve_report().waited;
+    assert_eq!(waited, 1, "premise: the third GET waits");
+    get
+}
+
 #[test]
 fn a_get_on_a_wire_slot_a_put_holds_counts_as_busy() {
     scene(&PRINCIPALS, |mut scene| {
@@ -118,11 +175,7 @@ fn a_get_on_a_wire_slot_a_put_holds_counts_as_busy() {
 
 #[test]
 fn a_get_past_its_client_s_get_places_counts_as_peer() {
-    let config = OwnerConfig {
-        peer_put_reserve: 1,
-        ..THREE_PLACES
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(TWO_GET_PLACES, &PRINCIPALS, |mut scene| {
         admitted(&mut scene, 1, &[0, 1], HELD);
         let third = scene.get(1, request(2, 1), HELD);
         refused_at_its_repeat(&mut scene, 1, &third);
@@ -132,6 +185,94 @@ fn a_get_past_its_client_s_get_places_counts_as_peer() {
         };
         stated(&mut scene, causes);
     });
+}
+
+/// Each row's third GET leaves its wait with no place: by a CANCEL `TimedOut`, by the CANCEL of a caller that gave up, and by the deadline that the owner holds for it, where no CANCEL arrives. The scene then ends the two reads and runs on, so a reply to that GET at any later turn shows.
+#[test]
+fn a_get_that_left_its_wait_unserved_counts_under_no_cause_and_draws_no_reply() {
+    let rows = [
+        (Some(Status::TimedOut), 1),
+        (Some(Status::Cancelled), 0),
+        (None, 1),
+    ];
+    let ends = rows.map(|(cancel, unserved)| {
+        let mut end = None;
+        scene_with(TWO_GET_PLACES, &PRINCIPALS, |mut scene| {
+            let third = waiting(&mut scene, request(2, 1));
+            stated(&mut scene, Causes::default());
+            if let Some(status) = cancel {
+                let cancel = Header {
+                    status: status as u16,
+                    ..cancel_frame(&mut scene, 1, third.request)
+                };
+                scene.inject(1, &cancel);
+                scene.polls(2);
+            }
+            scene.polls(20);
+            let ended = states(&mut scene);
+            scene.turns(40);
+            let later = states(&mut scene);
+            let replies: Vec<_> = (scene.sent(1).iter())
+                .filter(|header| header.request == third.request)
+                .map(|header| (header.kind, header.status))
+                .collect();
+            let report = scene.owner.serve_report();
+            let stating = stating(&scene, Causes::default(), unserved);
+            end = Some((
+                (ended, later, replies, report.woken),
+                (stating.clone(), stating, Vec::new(), 0),
+            ));
+        });
+        end.expect("the scene ran")
+    });
+    let (read, stating): (Vec<_>, Vec<_>) = ends.into_iter().unzip();
+    assert_eq!(read, stating);
+}
+
+/// A client's BEGIN arrives behind the later GET that the client sent on the same wire slot, and takes the slot while that GET waits. The GET's repeat is refused as `busy`, and the deadline of the wait counts nothing more.
+#[test]
+fn a_get_refused_on_a_slot_that_an_older_put_took_from_its_wait_counts_as_busy_alone() {
+    scene_with(TWO_GET_PLACES, &PRINCIPALS, |mut scene| {
+        let third = waiting(&mut scene, request(2, 3));
+        let begin = scene.frame(1, Kind::PutBegin, request(2, 2), 7, |_| {});
+        scene.inject(1, &begin);
+        scene.polls(2);
+        let begun = scene.owner.put_report().begun;
+        assert_eq!(begun, 1, "premise: the older PUT holds the slot");
+        stated(&mut scene, Causes::default());
+        let again = short(&mut scene, third.request);
+        refused(&mut scene, 1, &again);
+        let causes = Causes {
+            busy: 1,
+            ..Causes::default()
+        };
+        stated(&mut scene, causes);
+        scene.polls(20);
+        stated(&mut scene, causes);
+        scene.turns(40);
+        stated(&mut scene, causes);
+    });
+}
+
+/// A repeat refused ahead of the deadline that the owner holds takes the wait with it. One that the network delayed past that deadline finds the GET counted, so the refusal counts beside it and the count stays.
+#[test]
+fn a_get_refused_at_its_repeat_counts_as_unserved_only_where_its_deadline_had_passed() {
+    for (polls, unserved) in [(1, 0), (20, 1)] {
+        scene_with(TWO_GET_PLACES, &PRINCIPALS, |mut scene| {
+            let third = waiting(&mut scene, request(2, 1));
+            scene.polls(polls);
+            stated_beside(&mut scene, Causes::default(), unserved);
+            let again = short(&mut scene, third.request);
+            refused(&mut scene, 1, &again);
+            let causes = Causes {
+                peer: 1,
+                ..Causes::default()
+            };
+            stated_beside(&mut scene, causes, unserved);
+            scene.polls(40);
+            stated_beside(&mut scene, causes, unserved);
+        });
+    }
 }
 
 #[test]
