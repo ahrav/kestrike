@@ -19,13 +19,15 @@ use crate::storage::warm_sim::{block_unit, checkpoint_entries, payload_unit};
 
 /// What the journal of `tenure` can settle behind its close: the objects of the INVALIDATEs that it never acknowledged,
 /// with the named checkpoint's cut and entries. `resident` holds the payload unit of each entry that the tenure's index
-/// held at the close, where its suffix log had no record pending then.
+/// held at the close, without the FILLs whose record lay at or above the log's durable end then, and `pending` tells
+/// whether the log had a record pending.
 pub(super) struct Held {
     pub(super) tenure: Tenure,
     pub(super) objects: BTreeSet<u8>,
     pub(super) cut: CutId,
     pub(super) rows: Vec<CaptureEntry>,
-    pub(super) resident: Option<BTreeSet<u32>>,
+    pub(super) resident: BTreeSet<u32>,
+    pub(super) pending: bool,
 }
 
 /// What the journals of a cell's lost tenures told, each read to its end.
@@ -72,8 +74,8 @@ impl Cell {
 
     /// [`Cell::close`], with what the tenure's journal can settle behind its last device round: the INVALIDATEs that the
     /// close settled by no coverage page, and those of `phase`, whatever their page holds. `None` where there is none in
-    /// a cell that no removal record settled yet, and where the named checkpoint does not stand whole
-    /// ([`World::whole_cut`]).
+    /// a cell that no removal record settled yet, where the named checkpoint does not stand whole ([`World::whole_cut`]),
+    /// and where the tenure's suffix log does not answer.
     pub(super) fn close_holding(
         &mut self,
         serving: &Serving<'_>,
@@ -89,14 +91,18 @@ impl Cell {
         let reads = settled || !objects.is_empty();
         let (named, cut) = self.world.whole_cut().filter(|_| reads)?;
         let checkpoint = (self.world.shard, named);
-        let pending = serving.storage.with_suffix(|log| log.pending_records());
-        let resident = || serving.resident().into_iter().map(|(_, unit)| unit as u32);
+        let log = (serving.storage).with_suffix(|log| (log.pending_records() > 0, log.durable()));
+        let (pending, end) = log.ok()?;
+        let fills = self.world.journaled_fills(serving);
+        let late = |unit: &u32| fills.iter().any(|(_, lsn, of)| *lsn >= end && of == unit);
+        let resident = serving.resident().into_iter().map(|(_, unit)| unit as u32);
         Some(Held {
             tenure: serving.tenure,
             objects,
             cut,
             rows: checkpoint_entries(serving.storage, &self.world.a.media, checkpoint),
-            resident: (pending == Ok(0)).then(|| resident().collect()),
+            resident: resident.filter(|unit| !late(unit)).collect(),
+            pending,
         })
     }
 
@@ -105,10 +111,10 @@ impl Cell {
     /// checkpoint's cut under its own label, and of a held object the history also holds that the INVALIDATE left it in
     /// place.
     ///
-    /// Returns `None` and changes nothing, so that each held object stays retained, where the read is not whole, where
-    /// its entries are not those that the tenure held behind its last record, coverage apart, so that the journal lost one,
-    /// where the record's last suffix is not the tenure's own, where a later tenure activated already, and where the
-    /// history does not tell an entry's label.
+    /// Returns `None` and changes nothing, so that each held object stays retained, where the read is not whole, where it
+    /// lacks an entry that the tenure held by a durable record, coverage apart, so that the journal lost one, where it
+    /// leaves an entry that the tenure no longer held with no record pending, where the record's last suffix is not the
+    /// tenure's own, where a later tenure activated already, and where the history does not tell an entry's label.
     pub(super) fn settle_by_journal(&mut self, held: Option<Held>) -> Option<()> {
         let (held, record) = (held?, self.record_read());
         let (tenure, cut) = (held.tenure, held.cut);
@@ -134,7 +140,8 @@ impl Cell {
             .iter()
             .filter(|(n, ..)| !self.invalidated.contains(n));
         let units: BTreeSet<u32> = uncovered.map(|(.., entry)| payload_unit(entry)).collect();
-        if held.resident.is_some_and(|resident| resident != units) {
+        let more = units.len() > held.resident.len() && !held.pending;
+        if more || !held.resident.is_subset(&units) {
             return None;
         }
         gone.retain(|(n, label, _)| {

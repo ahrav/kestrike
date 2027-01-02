@@ -4018,8 +4018,8 @@ impl Cell {
     /// names, so a cut that leaves out a live entry loses that entry at the next host loss, whichever tenure
     /// loads it. A history that the oracle does not fail is violated where a tenure holds an entry that the journal of a
     /// lost one left removed ([`oracles::REVIVED`]), since the oracle holds the record of an unanswered INVALIDATE
-    /// against the entries of the activated cut alone, and it is undecided where a journal stayed unread
-    /// ([`Cell::unread`]).
+    /// against the entries of the activated cut alone. A history that breaks none of these rules is undecided where a
+    /// journal stayed unread ([`Cell::unread`]).
     fn judged(&self) -> Judged {
         self.judgment().0
     }
@@ -4035,11 +4035,9 @@ impl Cell {
         if unbroken && self.revived(0, None) {
             return (Judged::Violated(oracles::REVIVED), Vec::new());
         }
-        if judged.is_ok() && self.unread() {
-            return (Judged::Undecided, Vec::new());
-        }
         let failed = match judged {
             Ok(accounts) if accounted(&accounts, &self.warm()) => match self.world.off_walk[..] {
+                [] if self.unread() => Judged::Undecided,
                 [] => return (Judged::Passed, accounts),
                 _ => Judged::Violated(oracles::OFF_WALK),
             },

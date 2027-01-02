@@ -262,8 +262,9 @@ pub(crate) struct Left {
 /// valid pad and joins a record that runs across its block's end with the next block; a record whose last part never
 /// landed counts as none.
 ///
-/// A block verifies by [`verifies`], and the parts of a record and the fold of the records are this module's own, so no
-/// defect of the replay's fold or of its decoder reaches the result.
+/// A block verifies by [`verifies`], which reads the header and the checksum by the format's own functions, as the
+/// replay's decoder does. The parts of a record and the fold of the records are this module's own, so no defect of the
+/// replay's fold or of its reading of the parts reaches the result.
 ///
 /// `None` where the read is not whole, since it then does not tell what a load owes: a suffix's first block that does
 /// not verify lies below its certified end, or a later block of the suffix verifies, or the parts of a block do not go on

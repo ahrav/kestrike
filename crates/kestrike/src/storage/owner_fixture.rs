@@ -740,10 +740,24 @@ pub(crate) fn whole_suffix_records(
     }
 }
 
-/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each and
-/// all of one write command, the first record at sequence `seq`. A record that the rest of a block cannot hold goes on in
-/// the next block, which so opens inside it.
+/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each, the
+/// first record at sequence `seq`. A record that the rest of a block cannot hold goes on in the next block, which so
+/// opens inside it.
 pub(crate) fn suffix_blocks(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    seq: u64,
+    records: &[super::warm_sim::SuffixRecord],
+) -> Vec<Box<[u8; IO_UNIT]>> {
+    let first = super::recovery::delta::Block {
+        shard,
+        session,
+        lsn,
+    };
+    super::recovery::delta_tests::packed_at(first, (seq..).zip(records))
+}
+
+/// [`suffix_blocks`] with every block of one write command, whose first block is `lsn`.
+pub(crate) fn suffix_command(
     (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
     seq: u64,
     records: &[super::warm_sim::SuffixRecord],

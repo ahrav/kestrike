@@ -14,7 +14,8 @@ use crate::net::takeover_history_tests::{Answer, Event, hold, readmitted};
 use crate::oracle::Label;
 use crate::storage::CaptureEntry;
 use crate::storage::owner_fixture::{
-    admit_by_magic, left_by, missummed, set_clock, suffix_blocks, suffix_pad, whole_suffix_records,
+    admit_by_magic, left_by, missummed, set_clock, suffix_blocks, suffix_command, suffix_pad,
+    whole_suffix_records,
 };
 use crate::storage::warm_sim::{SuffixRecord, block_unit, checkpoint_entries, invalidation_of};
 use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
@@ -544,6 +545,14 @@ const REMOVALS: Act<'_> = &|fleet, live, held| {
     holds(fleet, live, last);
 };
 
+/// The act by which the boot workload's FILL leaves the index, with its removal's record pending in the log.
+const REMOVAL_PENDING: Act<'_> = &|fleet, live, _| {
+    holds(fleet, live, FILLS[0]);
+    let serving = live[LOST].as_ref().expect("the lost shard's tenure");
+    let pending = serving.storage.with_suffix(|log| log.pending_records());
+    assert_eq!(pending, Ok(1), "premise: a pending removal");
+};
+
 /// Packs the block of [`REMOVALS`] again with the refill and its removal repeated until the last removal's record runs
 /// across the block's end. One write command carries both blocks. The log's own packer deals the record out. The fleet's
 /// log fills no block inside the outage, since a removed slot returns only behind a certified end.
@@ -562,7 +571,7 @@ fn straddled(world: &super::super::World, journal: &Journal) {
     let repeated: Vec<_> = repeated.collect();
     let packed = (0..repeated.len()).step_by(2).map(|count| {
         let records = [ahead, &repeated[..count], std::slice::from_ref(last)].concat();
-        suffix_blocks(block, seq, &records)
+        suffix_command(block, seq, &records)
     });
     let straddles = |blocks: &Vec<Box<[u8; crate::storage::IO_UNIT]>>| {
         let first = whole_suffix_records((block.0, block.1))(at, &blocks[0][..]);
@@ -602,13 +611,7 @@ fn a_journal_with_a_whole_block_behind_a_missing_one_settles_no_held_invalidate(
         let missing = block_unit(journal.ends[1] - 1);
         world.land(missing, &[0; crate::storage::IO_UNIT]);
     };
-    let removal: Act<'_> = &|fleet, live, _| {
-        holds(fleet, live, FILLS[0]);
-        let serving = live[LOST].as_ref().expect("the lost shard's tenure");
-        let pending = serving.storage.with_suffix(|log| log.pending_records());
-        assert_eq!(pending, Ok(1), "premise: a pending removal");
-    };
-    let lost = lost_pending(&[REMOVALS], removal, torn, right);
+    let lost = lost_pending(&[REMOVALS], REMOVAL_PENDING, torn, right);
     lost.falls_short(5, 7);
     assert!(
         others(&lost.held).iter().all(|n| lost.served(*n)),
@@ -620,8 +623,9 @@ fn a_journal_with_a_whole_block_behind_a_missing_one_settles_no_held_invalidate(
 }
 
 /// A journal whose every block verifies and that lacks the record of a FILL which the lost tenure's log counted durable:
-/// the case lands a pad over the block of that one record. The entries that the journal leaves are not those that the
-/// tenure held, so it settles nothing, and the run falls short by both held objects, as it does where no journal is read.
+/// the case lands a pad over the block of that one record. The tenure held the FILL and the journal leaves no entry of it,
+/// so the journal settles nothing, and the run falls short by both held objects, as it does where no journal is read. It
+/// does so too where the log has a later removal pending at the loss.
 #[test]
 fn a_journal_that_lacks_a_fill_which_its_log_counted_durable_settles_no_held_invalidate() {
     let fills: Act<'_> = &|fleet, live, _| {
@@ -637,18 +641,22 @@ fn a_journal_that_lacks_a_fill_which_its_log_counted_durable_settles_no_held_inv
         let pad = suffix_pad((world.shard, session, at));
         world.land(block_unit(at), &pad[..]);
     };
-    let lost = lost_behind(&[fills], lacks, right);
-    lost.falls_short(5, 7);
+    let quiet: Act<'_> = &|_, _, _| ();
+    for pending in [quiet, REMOVAL_PENDING] {
+        let lost = lost_pending(&[fills], pending, lacks, right);
+        lost.falls_short(5, 7);
+    }
 }
 
-/// The oracle's judgment of object 1, whether a tenure held its gone entry ([`Cell::revived`]) and whether a journal stayed
-/// unread ([`Cell::unread`]), on a seeded cell behind `later`. Its tenure `T` restored and served the object and was lost
+/// What a seeded cell reads behind `later`: whether the oracle passes object 1, whether a tenure held its gone entry
+/// ([`Cell::revived`]) and whether a journal stayed unread ([`Cell::unread`]). Beside them stand two judgments of the
+/// cell, on no other object's captures: with each cut on its walk, and with one off it. Its tenure `T` restored and served the object and was lost
 /// with the object's INVALIDATE held and the removal's record whole in its journal, which settled it. The rows of `later`
 /// stand behind that. The cuts that they are given are those of two later checkpoints that hold no entry of the object,
 /// one that `T` published and one of [`NEXT`].
 fn behind_a_settled_loss(
     later: impl FnOnce([crate::oracle::CutId; 2]) -> Vec<Event>,
-) -> (bool, bool, bool) {
+) -> ((bool, bool, bool), [Judged; 2]) {
     use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
     const T: Tenure = Tenure { g: 3, a: 12 };
     let config = Config::host_loss(1);
@@ -701,7 +709,8 @@ fn behind_a_settled_loss(
         objects,
         cut,
         rows,
-        resident: None,
+        resident: BTreeSet::new(),
+        pending: true,
     };
     assert_eq!(cell.settle_by_journal(Some(held)), Some(()));
     let cuts = [T, NEXT].map(|publisher| {
@@ -713,7 +722,13 @@ fn behind_a_settled_loss(
     });
     cell.world.events.extend(later(cuts));
     let judged = cell.world.judged_group(&[1]).is_ok();
-    (judged, cell.revived(0, None), cell.unread())
+    let found = (judged, cell.revived(0, None), cell.unread());
+    let captured = |event: &Event| matches!(event, Event::Captured { n, .. } if *n != 1);
+    cell.world.events.retain(|event| !captured(event));
+    cell.world.fence_tenure(T);
+    let on_walk = cell.judged();
+    cell.world.off_walk.push(cut);
+    (found, [on_walk, cell.judged()])
 }
 
 /// The tenure behind the lost one of [`behind_a_settled_loss`].
@@ -722,7 +737,7 @@ const NEXT: Tenure = Tenure { g: 3, a: 14 };
 /// No tenure behind a settled loss may find the removed entry, also where its own checkpoint lists none of the object, so
 /// that the oracle passes the hit of it: a GET that gave its bytes, and one whose record did not read. Nor may it publish
 /// a checkpoint that holds the entry. A miss passes. A tenure that another follows with its journal unread leaves the
-/// cell undecided.
+/// cell undecided; a cut off its walk fails that cell as it fails one that passes.
 #[test]
 fn a_removed_entry_bars_each_later_tenure_and_an_unread_journal_decides_nothing() {
     const LAST: Tenure = Tenure { g: 3, a: 16 };
@@ -738,12 +753,15 @@ fn a_removed_entry_bars_each_later_tenure_and_an_unread_journal_decides_nothing(
     };
     let old = || read(Answer::Hit(first(1), content(1, first(1))));
     let missed = behind_a_settled_loss(|[cut, _]| vec![activate(NEXT, cut), read(Answer::Missing)]);
-    assert_eq!(missed, (true, false, false), "a miss");
+    let off_walk = Judged::Violated(oracles::OFF_WALK);
+    let passes = [Judged::Passed, off_walk];
+    assert_eq!(missed, ((true, false, false), passes), "a miss");
     let hit = behind_a_settled_loss(|[cut, _]| vec![activate(NEXT, cut), old()]);
-    assert_eq!(hit, (true, true, false), "a hit");
+    let revived = [Judged::Violated(oracles::REVIVED); 2];
+    assert_eq!(hit, ((true, true, false), revived), "a hit");
     let unread = || read(Answer::Unreadable(first(1)));
     let found = behind_a_settled_loss(|[cut, _]| vec![activate(NEXT, cut), unread()]);
-    assert!(found.1, "an entry found whose record did not read");
+    assert!(found.0.1, "an entry found whose record did not read");
     let captured = behind_a_settled_loss(|[cut, own]| {
         let row = Event::Captured {
             n: 1,
@@ -754,11 +772,11 @@ fn a_removed_entry_bars_each_later_tenure_and_an_unread_journal_decides_nothing(
         };
         vec![activate(NEXT, cut), row]
     });
-    assert_eq!(captured, (true, true, false), "a capture");
+    assert_eq!(captured, ((true, true, false), revived), "a capture");
     let followed = behind_a_settled_loss(|[cut, _]| vec![activate(NEXT, cut), activate(LAST, cut)]);
     assert_eq!(
         followed,
-        (true, false, true),
+        ((true, false, true), [Judged::Undecided, off_walk]),
         "a journal that stayed unread"
     );
 }
