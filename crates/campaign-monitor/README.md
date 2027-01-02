@@ -99,8 +99,9 @@ signals for low space and for no free inodes need no history.
 
 The workload pane of Profiles lists the counts in which variants of one
 profile on one build differ, then `bytes`, `no_progress`, `records`,
-`same_time` and `turns`, and says how many of these do not fit. The command
-`campaign status` prints each count of a variant under `variants`.
+`same_time` and `turns`, and says how many of these do not fit where at
+least one does. The command `campaign status` prints each count of a variant
+under `variants`.
 
 A signal's domain says where to look first: `service` (a checked property
 failed), `simulator` (the worker or replay disagrees with itself),
@@ -108,10 +109,11 @@ failed), `simulator` (the worker or replay disagrees with itself),
 `chaos` (controller interruptions).
 
 A name that a table has no room for ends in `…`. Where the subjects of a
-signal do not fit, `y` copies all of them as the screen has them; a `check`
-reads the source anew and can find others. On Jobs, `2+/3` says that two
-attempts are listed of a history that is not whole, and `?/3` that the
-history is unavailable.
+signal do not fit, `y` copies all of them as the screen has them, and
+refuses where one of them holds a control character or the whole passes
+16 MiB; a `check` reads the source anew and can find others. On Jobs, `2+/3`
+says that two attempts are listed of a history that is not whole, and `?/3`
+that the history is unavailable.
 
 `campaign calibrate` runs faulty controls that have to fail, and two of
 them end `unsuccessful` where their plant works: `cluster-late-leak` under
@@ -156,9 +158,12 @@ than an hour make it shorter.
 
 A sample holds a group only while one of its findings is unresolved, so a
 group that was resolved in the sample compared and fails again reads `NEW`.
+That is one earlier sample of the history: a group that was resolved and
+came back between two samples can get its `NEW` late, or not at all.
 A failure identity names no build: a rule that fails again on the build of
 its fix joins the group of the old failure. The line of each finding on the
-Findings tab therefore names its build, by the first twelve digits.
+Findings tab therefore names its build, by the first twelve digits, where the
+pane has room for it.
 
 The history key of a joined group names its build with its place or its
 profile, so a group that an earlier sample keyed by its first finding
@@ -185,7 +190,7 @@ Press `?` for the full list on the current tab.
 | `h` `l` | Profiles: older, newer runs |
 | `y` | ask the terminal to copy (see below) |
 | `r` | ask for a snapshot; it keeps the wait of four times the last fetch, and two presses can become one fetch |
-| `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits |
+| `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits, or the same one with other signals |
 | `q` | quit |
 
 `y` copies with OSC 52, so it works over ssh in terminals that support it.

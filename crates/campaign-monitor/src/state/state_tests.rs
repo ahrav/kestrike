@@ -2047,6 +2047,46 @@ fn y_asks_its_own_operand_whether_the_screen_changed_it() {
     }
 }
 
+/// The first finding of a group is resolved, and its id reads like the one of an
+/// open finding of another group once the tab of that one is expanded, so the
+/// rows of the two cannot be told apart by what the screen has. Rejects a
+/// command for the resolved one, and a refusal for a group whose open finding
+/// has an id that no other one reads like.
+#[test]
+fn y_takes_no_command_for_a_finding_whose_id_another_one_reads_like() {
+    let asked = |other: &str, findings: [(&str, bool); 2]| {
+        let rows = [(other, false), findings[0], findings[1]].map(|(id, resolved)| {
+            json!({"id": id, "resolved": resolved, "triage": null,
+                   "verified": {"kind": "violation",
+                                "admission": {"job": {"experiment": {"profile": "p"}}}}})
+        });
+        let mut app = Monitor::new();
+        app.feed(
+            parsed(json!({"findings": rows, "failure_groups": [
+                group("violation", "02aa", &findings.map(|(id, _)| id.to_owned())),
+                group("violation", "03bb", &[other.to_owned()]),
+            ]})),
+            Duration::ZERO,
+        );
+        app.tab = Tab::Findings;
+        (press(&mut app, KeyCode::Char('y')), flashed(&app))
+    };
+    let (dirty, clean) = ("a\tb", "a       b");
+    let (copied, said) = asked(dirty, [(clean, true), ("c", false)]);
+    assert_eq!(copied, Effect::None);
+    assert!(said.contains("control character"), "{said}");
+    for (other, findings) in [
+        ("z", [(clean, true), ("c", false)]),
+        (dirty, [("c", false), (clean, true)]),
+    ] {
+        let (copied, said) = asked(other, findings);
+        let Effect::Yank(copied) = copied else {
+            panic!("{other:?} beside {findings:?}: {said}");
+        };
+        assert!(copied.contains(" --from-run c --step replay"), "{copied}");
+    }
+}
+
 #[test]
 fn y_refuses_subjects_past_the_copy_bound() {
     let mut app = Monitor::new();

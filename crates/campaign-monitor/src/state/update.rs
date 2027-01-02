@@ -270,8 +270,9 @@ impl App {
     }
 
     /// Whether the snapshot held while paused is another observation than the
-    /// one shown, newer or older. A source that gives the shown one again is
-    /// held as well, and a resume then shows the same one.
+    /// one shown, newer or older, or the same one with other signals. A source
+    /// that gives the shown one again is held as well, and a resume then shows
+    /// the same one.
     pub fn holding(&self) -> bool {
         let held = self
             .held
@@ -279,7 +280,7 @@ impl App {
             .and_then(|held| held.result.as_ref().ok());
         held.is_some_and(|held| {
             self.derived()
-                .is_none_or(|shown| !same_observation(shown, held))
+                .is_none_or(|shown| !same_observation(shown, held) || shown.signals != held.signals)
         })
     }
 
@@ -386,7 +387,9 @@ impl Yank<'_> {
             Yank::Job(_) => "the job id holds a control character",
             Yank::Profile(_) => "the profile name holds a control character",
             Yank::Subjects(_) => "a subject holds a control character",
-            Yank::Replay { .. } => "the finding id or state path holds a control character",
+            Yank::Replay { .. } => {
+                "the finding id or state path holds a control character, or two ids read alike"
+            }
         }
     }
 }

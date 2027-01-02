@@ -225,22 +225,34 @@ pub(super) fn jobs(
         ),
         None => format!("{} of {} jobs", app.listed.len(), snapshot.jobs.len()),
     };
+    let search = app.search(Tab::Jobs);
+    let mut search = (!search.is_empty()).then(|| format!("search \"{search}\""));
     let listing = match &app.focus {
         Some(focus) => {
             // A part that does not fit is left out whole, so the count leaves
-            // room for a focus and its label takes what is left.
+            // room for a focus and for the mark of a search. What is left goes
+            // to the label, or in halves to it and a search that both need more.
             let room = title_room(table.width);
-            count = clip(&count, room.saturating_sub(width(" · focus …")));
-            let room = room.saturating_sub(width(&count) + width(" · focus "));
-            format!("focus {}", clip(&focus.label, room.min(41)))
+            let mark = search.as_ref().map_or(0, |_| width(" · /…"));
+            count = clip(&count, room.saturating_sub(width(" · focus …") + mark));
+            let mut room = room.saturating_sub(width(&count) + width(" · focus "));
+            let label = clip(&focus.label, 41);
+            if let Some(search) = &mut search {
+                room = room.saturating_sub(width(" · "));
+                let share = room.saturating_sub(width(&label)).max(room / 2);
+                *search = if share < width("search \"…") {
+                    "/…".to_owned()
+                } else {
+                    clip(search, share)
+                };
+                room = room.saturating_sub(width(search));
+            }
+            format!("focus {}", clip(&label, room))
         }
         None => format!("filter {}", app.filter.name()),
     };
     let mut parts = vec![count, listing];
-    let search = app.search(Tab::Jobs);
-    if !search.is_empty() {
-        parts.push(format!("search \"{search}\""));
-    }
+    parts.extend(search);
     if app.focus.is_none() && app.filter == JobFilter::Problems {
         parts.push("!! ! i: worst signal naming the job".to_owned());
     }

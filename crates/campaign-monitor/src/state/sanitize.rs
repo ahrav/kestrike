@@ -127,6 +127,8 @@ pub(super) fn unclean_jobs(jobs: &[Job]) -> Vec<usize> {
 /// The operands of a copy and of a shown command that differ from the value
 /// fetched, because sanitizing changed that very text. Each is named by its
 /// place, since another text can read like a clean one once it is sanitized.
+/// A finding that another one reads like then is noted as well: the row of a
+/// finding is found by its display form, so the two share the first one's row.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Altered {
     /// Whether the state path is one.
@@ -212,8 +214,11 @@ fn sanitize_snapshot(snapshot: &mut Snapshot, altered: &mut Altered) {
             (name, counts)
         })
         .collect();
+    let mut changed = BTreeSet::new();
     for row in &mut snapshot.findings {
-        clean(&mut row.id);
+        if clean(&mut row.id) {
+            changed.insert(row.id.clone());
+        }
         clean_all(row.held.as_mut());
         for value in row
             .verified
@@ -240,7 +245,7 @@ fn sanitize_snapshot(snapshot: &mut Snapshot, altered: &mut Altered) {
         clean_all(group.build.as_mut());
         clean_all(group.reason.as_mut());
         for (index, id) in group.findings.iter_mut().enumerate() {
-            if clean(id) {
+            if clean(id) || changed.contains(id) {
                 altered.findings.insert((row, index));
             }
         }

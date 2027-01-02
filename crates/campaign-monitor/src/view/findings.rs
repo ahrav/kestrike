@@ -138,9 +138,10 @@ pub(super) fn findings(
 /// fits; then the evidence line, then the identity line, then the finding
 /// list take the remaining rows in that order, so the list shrinks first
 /// when space is short. It starts with the target, so that the result of the
-/// target's replay stays longest. Where the display text of the state path or
-/// of the finding differs from its value, because that held a control
-/// character, it cannot be pasted as shown, so the commands are left out.
+/// target's replay stays longest, and a line whose build does not fit stands
+/// without it. Where the display text of the state path or of the finding
+/// differs from its value, because that held a control character, it cannot be
+/// pasted as shown, so the commands are left out.
 pub(super) fn group_detail(
     group: &FailureGroup,
     target: Option<usize>,
@@ -161,7 +162,7 @@ pub(super) fn group_detail(
         Some(id) if altered => {
             notice = Some(
                 Line::from(format!(
-                    "▸ {id}: the id or state path holds a control character; take the commands from `check --json`"
+                    "▸ {id}: the id or state path holds a control character, or two ids read alike; take the commands from `check --json`"
                 ))
                 .style(t.muted),
             );
@@ -237,11 +238,13 @@ pub(super) fn group_detail(
     if rows(&identity, width) <= room {
         lines.push(identity);
     }
-    let others = group
-        .findings
-        .iter()
-        .filter(|id| target.as_ref() != Some(id));
-    let members = target.iter().chain(others).map(|id| {
+    let members = || {
+        let others = group.findings.iter();
+        target
+            .iter()
+            .chain(others.filter(|id| target.as_ref() != Some(id)))
+    };
+    let member = |id: &String, named: bool| {
         let row = app.finding(id);
         let profile = row.and_then(|row| row.profile()).unwrap_or("?");
         let run = row
@@ -249,6 +252,7 @@ pub(super) fn group_detail(
             .map_or("?".to_owned(), |run| run.to_string());
         let build = row
             .and_then(|row| row.build())
+            .filter(|_| named)
             .map(|build| format!(" · build {}", prefix(build, 12)))
             .unwrap_or_default();
         let triage = row.map_or("?", |row| row.triage_state());
@@ -264,9 +268,12 @@ pub(super) fn group_detail(
             profile,
             decision
         ))]
-    });
+    };
     let total = group.findings.len();
-    let shown = fill(&mut lines, members, total, room, width);
+    let named = members().map(|id| member(id, true));
+    let shown = fill(&mut lines, named, total, room, width);
+    let rest = members().skip(shown).map(|id| member(id, false));
+    let shown = shown + fill(&mut lines, rest, total - shown, room, width);
     if shown < total && rows_of(&lines, width) < room {
         lines.push(Line::from(format!("  {} more findings", total - shown)).style(t.muted));
     }

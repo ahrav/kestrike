@@ -922,6 +922,71 @@ fn the_jobs_title_keeps_the_focus_and_cuts_its_label_to_the_room() {
     assert!(full.contains("-1000000 of 100… · focus … "), "{full}");
 }
 
+/// A search stands in a drilled list whose label would take the whole title. At
+/// 60 columns the two share 33 behind the count, of which the search has 16 at
+/// most while the label needs more than the rest. Rejects a title that names
+/// the focus alone, as if each of its jobs were listed, one that gives the room
+/// of the label to the search, and a cut with no mark.
+#[test]
+fn the_jobs_title_names_a_search_beside_a_long_focus() {
+    let far = "omega-with-a-long-profile-name";
+    let titled = |query: &str, listed: usize, width: u16| {
+        let ids: Vec<String> = (1..=2).map(|n| format!("{n:064x}-0001")).collect();
+        let group = json!({"kind": "violation", "identity": "02aa", "findings": ids,
+                           "profiles": ["alpha", far], "runs": [0], "unresolved": 2});
+        let jobs = vec![
+            job(1, "alpha", "violation"),
+            job(2, far, "violation"),
+            job(3, "r", "pass"),
+        ];
+        let mut app = app(jobs, json!({"failure_groups": [group]}));
+        app.tab = Tab::Findings;
+        key(&mut app, KeyCode::Enter.into());
+        key(&mut app, KeyCode::Char('/').into());
+        for letter in query.chars() {
+            key(&mut app, KeyCode::Char(letter).into());
+        }
+        key(&mut app, KeyCode::Enter.into());
+        if listed > 0 {
+            app.listed = vec![0; listed];
+            app.selections[Tab::Jobs.index()] = listed - 1;
+        }
+        let shown = screen(&app, width, MIN_HEIGHT);
+        let line = shown.lines().find(|line| line.contains(" focus "));
+        line.expect("Jobs names its focus").to_owned()
+    };
+    for (query, listed, width, wanted) in [
+        (
+            "alpha",
+            0,
+            MIN_WIDTH,
+            " 1 of 3 jobs · focus violation in alpha… · search \"alpha\" ",
+        ),
+        (
+            far,
+            0,
+            MIN_WIDTH,
+            " 1 of 3 jobs · focus violation in alp… · search \"omega-w… ",
+        ),
+        (
+            far,
+            0,
+            120,
+            " 1 of 3 jobs · focus violation in alpha,omega-with-a-long-pro… · \
+             search \"omega-with-a-long-profile-name\" ",
+        ),
+        (
+            "alpha",
+            1_000_000,
+            MIN_WIDTH,
+            " 1000000 of 3 jobs, rows 999997-1000000 o… · focus … · /… ",
+        ),
+    ] {
+        let title = titled(query, listed, width);
+        assert!(title.contains(wanted), "{width} lacks {wanted:?}: {title}");
+    }
+}
+
 /// A group of 120 findings has 12 open, which is one column more than its cell
 /// holds at each width. Rejects `12/12`, which reads as a whole group open.
 #[test]
@@ -1402,6 +1467,46 @@ fn a_finding_s_line_names_the_build_that_failed() {
     }
 }
 
+/// Two findings with ids of the supervisor's length. At 80x19 the pane has two
+/// rows for them, and a line with its build takes both. Rejects a pane that
+/// drops the result of a replay for the build, and one that drops the build
+/// where there is room for it.
+#[test]
+fn a_finding_s_result_stays_where_its_build_does_not_fit() {
+    let ids = [1, 2].map(|n| format!("{n:064x}-0001"));
+    let rows = [(&ids[0], 1), (&ids[1], 2)].map(|(id, run)| {
+        json!({"id": id,
+               "verified": {"kind": "violation", "admission": {"job": {"experiment":
+                   {"profile": "cluster-broad", "run": run,
+                    "pins": {"build": "0123456789abcdef".repeat(4)}}}}},
+               "triage": {"latest": {"state": "complete", "status": "reproduced"},
+                          "stalled": false, "limit_hit": null}})
+    });
+    let group = json!({"kind": "violation", "identity": "02aa", "findings": ids,
+                       "profiles": ["cluster-broad"], "runs": [1, 2], "unresolved": 2});
+    let mut app = app(
+        Vec::new(),
+        json!({"state": "/s", "findings": rows, "failure_groups": [group]}),
+    );
+    app.tab = Tab::Findings;
+    let target = "▸ 0000000000000000… · cluster-broad run 1";
+    let short = screen(&app, 80, 19);
+    let result = format!("{target} · triage reproduced · undisposed");
+    assert!(short.contains(&result), "{short}");
+    assert_eq!(
+        short.matches("reproduced · undisposed").count(),
+        2,
+        "{short}"
+    );
+    for (width, height) in [(80, 24), (200, 55)] {
+        let shown = screen(&app, width, height);
+        let named = format!("{target} · build 0123456789ab");
+        assert!(shown.contains(&named), "{width}: {shown}");
+        let results = shown.matches("reproduced · undisposed").count();
+        assert_eq!(results, 2, "{width}: {shown}");
+    }
+}
+
 /// A failed run that two signals name, its outcome and the seed change of its
 /// workload, with one attempt. At 120x18 the pane has two rows behind the
 /// identity, and at 60x16 none. Rejects a pane that drops a signal and the
@@ -1536,6 +1641,69 @@ fn the_workload_detail_names_the_count_that_separates_two_variants() {
         for (width, height, line) in [(180, 40, wide.as_str()), (80, 24, narrow)] {
             let shown = screen(&app, width, height);
             assert!(shown.contains(line), "{width} lacks {line:?}: {shown}");
+        }
+        key(&mut app, KeyCode::Down.into());
+    }
+}
+
+/// Two variants of one profile on one build that differ in `turns`, one of the
+/// five common counts, and in `disk_depth`; a third one on another build, whose
+/// `actors` differ as well; and two of another profile with equal counts.
+/// Rejects a list that opens with one fixed key, the order of the keys alone, a
+/// count that stands twice, a comparison across builds, and a remainder that
+/// counts a key that no line would show.
+#[test]
+fn the_workload_detail_compares_the_variants_of_one_profile_and_build() {
+    let counts = |actors: u64, disk_depth: u64, turns: u64| {
+        json!({"actors": actors, "bytes": 16_777_216, "disk_depth": disk_depth,
+               "no_progress": 5000, "records": 65_536, "same_time": 400, "turns": turns})
+    };
+    let ids = ["1", "2", "3", "4", "5"].map(|digit| digit.repeat(64));
+    let jobs = [
+        ("upload", "b"),
+        ("upload", "b"),
+        ("upload", "c"),
+        ("verify", "b"),
+        ("verify", "b"),
+    ]
+    .into_iter()
+    .zip(&ids)
+    .enumerate()
+    .map(|(n, ((profile, build), variant))| {
+        let mut row = job(n, profile, "pass");
+        row["build"] = json!(build.repeat(64));
+        row["variant"] = json!(variant);
+        row
+    })
+    .collect();
+    let [first, second, third, fourth, fifth] = &ids;
+    let variants = json!({first: counts(16, 8, 20_000), second: counts(16, 16, 30_000),
+                          third: counts(4, 8, 20_000), fourth: counts(16, 8, 20_000),
+                          fifth: counts(16, 8, 20_000)});
+    let mut app = app(jobs, json!({"variants": variants}));
+    app.tab = Tab::Profiles;
+    let five = "bytes=16777216 no_progress=5000 records=65536 same_time=400 turns=20000";
+    for (variant, wide, narrow) in [
+        (
+            first,
+            "disk_depth=8 turns=20000 bytes=16777216 no_progress=5000 records=65536 same_time=400",
+            "disk_depth=8 turns=20000 bytes=16777216 no_progress=5000 records=65536 +1 more",
+        ),
+        (
+            second,
+            "disk_depth=16 turns=30000 bytes=16777216 no_progress=5000 records=65536 same_time=400",
+            "disk_depth=16 turns=30000 bytes=16777216 no_progress=5000 +2 more",
+        ),
+        (third, five, five),
+        (fourth, five, five),
+        (fifth, five, five),
+    ] {
+        for (width, height, wanted) in [(180, 40, wide), (80, 24, narrow)] {
+            let shown = screen(&app, width, height);
+            let pane = &shown[shown.find(" workload ").unwrap()..];
+            assert!(pane.contains(&variant[..8]), "{width}: {shown}");
+            let line = pane.lines().find(|line| line.contains("bytes=")).unwrap();
+            assert_eq!(line.trim_matches(['│', ' ']), wanted, "{width}: {shown}");
         }
         key(&mut app, KeyCode::Down.into());
     }
@@ -2193,6 +2361,25 @@ fn an_unchanged_file_while_paused_is_not_advertised_as_a_newer_snapshot() {
         next.observed_ms = observed_ms;
         app.feed(next, Duration::ZERO);
         assert!(top(&app).contains("PAUSED other held"), "{}", top(&app));
+    }
+}
+
+/// The state directory runs out of inodes between two reads of one observation.
+/// Rejects a pause that says nothing of the critical signal that waits, and the
+/// note for a read that gives what is shown.
+#[test]
+fn a_repeat_with_another_signal_is_noted_while_paused() {
+    let mut app = Monitor::new();
+    let shown = parsed(json!({}));
+    app.feed(shown.clone(), Duration::ZERO);
+    key(&mut app, KeyCode::Char('p').into());
+    let mut full = shown.clone();
+    full.space.as_mut().unwrap().free_inodes = 0;
+    for (read, noted) in [(&shown, false), (&full, true), (&shown, false)] {
+        app.feed(read.clone(), Duration::ZERO);
+        let top = screen(&app, 180, 24).lines().next().unwrap().to_owned();
+        assert!(top.contains("PAUSED"), "{top}");
+        assert_eq!(top.contains("PAUSED other held"), noted, "{top}");
     }
 }
 
