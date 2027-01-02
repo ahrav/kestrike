@@ -98,7 +98,7 @@ use crate::oracle::ownership::Step;
 use crate::oracle::{Inconclusive, Obligation, Preserved, Tenure, Verdict};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
-use crate::storage::page_coverage::{Withdraw, decode_entries};
+use crate::storage::page_coverage::{PageRequest, Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
 use crate::storage::store_tests::{client as store_client, shard};
@@ -376,7 +376,7 @@ enum Ahead {
 ///
 /// When `lost`'s suffix is not the last one or starts below the cut: a load reads a suffix that another session's
 /// follows below its certified end alone, and none below the cut.
-fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
+pub(super) fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
     let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
     let captured = captured.expect("an entry A captured");
     let record = restart_tests::shard_now(&world.records);
@@ -401,7 +401,7 @@ fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
 /// INVALIDATE's, and when it covers the INVALIDATE and holds no entry of its interval: a load omits a version 0 entry
 /// for any interval of its key, and [`covers`] tests the INVALIDATE's interval on a page with entries, and gives true
 /// for a saturated page.
-fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
+pub(super) fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
     let entry = (object_key(n), super::interval());
     let page = world.page_key(n);
     let stored = (world.records.0.borrow().current(&page)).map(|item| item.value.clone());
@@ -1021,7 +1021,7 @@ fn a_successor_whose_device_a_loss_fence_detaches_behind_its_takeover_surfaces_n
 
 /// The cut of an INVALIDATE that C's host is lost at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cut {
+pub(super) enum Cut {
     /// C holds the entry and began no page write.
     Held,
     /// C began the page write and no store request left it.
@@ -1072,6 +1072,45 @@ fn beside_2(world: &World) -> u8 {
     let page = world.page_key(2);
     let other = (1..=OBJECTS).find(|&n| n != 2 && world.page_key(n) == page);
     other.expect("an object whose key lies on object 2's coverage page")
+}
+
+/// Takes C's one held INVALIDATE, whose key lies on the coverage page `page`, to `cut`. Its premise is the cut's own:
+/// the page's commits and its acknowledged replies grow as `cut` states. Returns the page write that [`Cut::Begun`]
+/// began, which no store request left.
+pub(super) fn cut_at(
+    world: &World,
+    c: &mut Serving<'_>,
+    page: Key,
+    cut: Cut,
+    name: &str,
+) -> Option<PageRequest> {
+    let (before, mut begun) = (counts(&world.records, page), None);
+    let mut client = store_client(&world.records);
+    let grown = match cut {
+        Cut::Held => (0, 0),
+        Cut::Begun => {
+            let now = c.time();
+            begun = c.owner.cover_begin(None, now).expect("C's fence stands");
+            assert!(begun.is_some(), "{name}: C begins the page write");
+            (0, 0)
+        }
+        Cut::Unknown => {
+            world.records.schedule(Arm::Timeout { commit: true });
+            assert_eq!(cover(c, &mut client), (Ok(()), 0), "{name}");
+            (1, 0)
+        }
+        Cut::Taken | Cut::Acknowledged => {
+            assert_eq!(cover(c, &mut client), (Ok(()), 1), "{name}");
+            (1, 1)
+        }
+    };
+    let after = (before.0 + grown.0, before.1 + grown.1);
+    assert_eq!(
+        counts(&world.records, page),
+        after,
+        "{name}: the page's commits and acknowledged replies"
+    );
+    begun
 }
 
 /// As [`lost_at`], with an INVALIDATE of the object [`beside_2`] draws, which C takes to `beside` ahead of its hold of
@@ -1132,32 +1171,7 @@ fn lost_beside(
             c.capture_pass();
             c.run_until_quiet();
         }
-        let before = counts(&world.records, page);
-        let mut begun = None;
-        let grown = match cut {
-            Cut::Held => (0, 0),
-            Cut::Begun => {
-                let now = c.time();
-                begun = c.owner.cover_begin(None, now).expect("C's fence stands");
-                assert!(begun.is_some(), "{name}: C begins the page write");
-                (0, 0)
-            }
-            Cut::Unknown => {
-                world.records.schedule(Arm::Timeout { commit: true });
-                assert_eq!(cover(c, &mut client), (Ok(()), 0), "{name}");
-                (1, 0)
-            }
-            Cut::Taken | Cut::Acknowledged => {
-                assert_eq!(cover(c, &mut client), (Ok(()), 1), "{name}");
-                (1, 1)
-            }
-        };
-        let after = (before.0 + grown.0, before.1 + grown.1);
-        assert_eq!(
-            counts(&world.records, page),
-            after,
-            "{name}: the page's commits and acknowledged replies"
-        );
+        let begun = cut_at(world, c, page, cut, &name);
         let writes = c.control.accepted(Operation::Write);
         assert_eq!(
             writes,

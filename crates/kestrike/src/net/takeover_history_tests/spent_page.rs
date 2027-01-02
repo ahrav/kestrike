@@ -38,9 +38,9 @@ struct Ended {
     granted_begins: u64,
 }
 
-struct Turned<'t, 'w> {
-    serving: &'t mut Serving<'w>,
-    pages: StoreClient<Shared, MemLog>,
+pub(super) struct Turned<'t, 'w> {
+    pub(super) serving: &'t mut Serving<'w>,
+    pub(super) pages: StoreClient<Shared, MemLog>,
 }
 
 impl Turned<'_, '_> {
@@ -57,7 +57,7 @@ impl Turned<'_, '_> {
         panic!("{what} did not end");
     }
 
-    fn invalidate(&mut self, key: [u8; 32], high: u64) {
+    pub(super) fn invalidate(&mut self, key: [u8; 32], high: u64) {
         let sent = (self.serving.client).invalidate(key, 0, high);
         let request = sent.expect("the link takes the INVALIDATE");
         let answered = self.until("the INVALIDATE", |serving| {

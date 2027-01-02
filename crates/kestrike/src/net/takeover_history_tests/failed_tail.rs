@@ -79,7 +79,7 @@ fn late_fill(world: &mut World, serving: &mut Serving<'_>, plan: Plan) -> Result
     filled_as(world, serving, plan.invalidated, plan.covered_to, label)
 }
 
-fn clear_page(world: &World, n: u8) {
+pub(super) fn clear_page(world: &World, n: u8) {
     let key = world.page_key(n);
     let page = store_client(&world.records).read::<CoveragePage>(key);
     let cleared = CoveragePage {
