@@ -119,7 +119,7 @@ use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
-use super::listed::Chosen;
+use super::listed::{Chosen, identified};
 use super::ranges::{Composed, given_back, undone};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
@@ -290,6 +290,29 @@ pub(crate) fn first_records(
     let mapped = mapped.ok_or("the mappings record no volume")?;
     let store = LabRangesStore::of_one_owner(lock, mapped)?.paced(call_us);
     store.first_records(&[(volume.as_str(), layout)], mappings)
+}
+
+/// The first records of a start of one owner ([`first_records`]), behind the two acts that stand ahead of
+/// the start's first write of the failover store: the file's instance is held to `verified`, the instance of
+/// the verified assignment, where the file names a region (ONE-IDENTITY of `listed`), and the start's line
+/// of its list is offered to the handoff in front of standard error. The offer is no delivery: a line the
+/// handoff refuses, or one it still holds where the process ends, is written nowhere, so a record of a run
+/// shows its list only where the line stands in it. A mark of the boot, which a start on a host without an
+/// IOMMU lays ahead of this step, is no record of that store.
+///
+/// # Errors
+///
+/// The words of the compare's refusal, ahead of the line and of every write, or of the first records'.
+pub(crate) fn first_writes(
+    lock: &OwnerLock,
+    mappings: &Mappings,
+    first: (&VolumeId, Layout),
+    (config, verified): (&Config, InstanceId),
+    lines: &Lines,
+) -> Result<(), String> {
+    identified(config, verified)?;
+    lines.say(Chosen::of(config));
+    first_records(lock, mappings, first, config.store_call_us)
 }
 
 /// Whether an assignment of `content` lets this build bring its volume up (ORDER). A bring-up formats a
@@ -1078,8 +1101,7 @@ impl Start<'_> {
                 return short(unnamed.to_owned());
             };
             let first = (&volume, plan.layout());
-            lines.say(Chosen::of(config));
-            if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) {
+            if let Err(refused) = first_writes(lock, &mappings, first, (config, instance), lines) {
                 return short(refused);
             }
             let (lock, client, (shard, serving, _)) =

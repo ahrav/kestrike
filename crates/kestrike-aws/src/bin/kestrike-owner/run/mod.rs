@@ -72,12 +72,17 @@
 //! - The list of the volume's attachments a run reads is the one its configuration names, in every place
 //!   that reads one (`listed`): the provider's own under a `region`, asked with the credentials of the host's
 //!   instance role under the file's listing deadline, and the configured listing without one. No reading
-//!   changes the choice, and a provider that gives no answer gives no list. The start says which list it
-//!   reads ahead of its first write of a record. A run under the configured listing is no evidence of what a
-//!   provider reports, and its line says so. Under a `region` a list that holds an instance that no attach or
+//!   changes the choice, and a provider that gives no answer gives no list. The start offers the line that
+//!   says which list it reads ahead of its first write of the failover store; an offer is no delivery, so a
+//!   record of a run shows its list only where that line stands in it, and a line that is absent shows
+//!   nothing. A run under the configured listing is no evidence of what a
+//!   provider reports, and its line says so. Under a `region` the start holds the file's `attachment` to the
+//!   verified assignment's instance ahead of that line, and the reader accepts no list that is whole behind
+//!   the file's listing deadline (`listed`). Under a `region` a list that holds an instance that no attach or
 //!   ended entry of the volume's record binds retires the owner at the first poll that judges it, which the
-//!   configured listing never showed: the poll's rule stands as it is, and a run under a `region` starts
-//!   behind a comparison of the provider's list with that record.
+//!   configured listing never showed: the poll's rule stands as it is. The compare of the provider's list
+//!   with that record ahead of a run under a `region` is the operator's, by the runbook, and no check of the
+//!   start.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.

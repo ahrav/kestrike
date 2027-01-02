@@ -34,7 +34,7 @@ use super::exits::End;
 /// each takeover's read of its list two lines, and a run a few lines of its own.
 const LINES: usize = 16;
 /// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
-const LINE_BYTES: usize = 4096;
+pub(super) const LINE_BYTES: usize = 4096;
 /// How long a run's end waits for the two drain threads to write what they hold.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 

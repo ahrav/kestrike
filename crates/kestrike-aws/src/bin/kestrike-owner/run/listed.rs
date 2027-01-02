@@ -13,24 +13,47 @@
 //!   configuration's periods were admitted with (`Periods::new`), its credential refresh included. The
 //!   client reads its credentials from the instance role through IMDSv2 (`Role::instance`), as the
 //!   reconciler's clients do, and the configuration holds none.
+//! - ONE-CUTOFF: the provider's reader (`Provided`) accepts a list under one cutoff. It reads its monotonic
+//!   clock at its entry, asks the client, and reads the clock again once the client's answer is whole: the
+//!   client parses the reply and holds it to the volume and to one page inside its call, behind the send
+//!   that FILE-DEADLINE bounds. A list that is whole more than the file's `listing_deadline_us` behind the
+//!   entry is `Unlisted`, as a provider that gave no answer is. So a fresh start, a resumed first start and
+//!   the settling of a first bump, which ask no age of the list they read, act on no list that took longer
+//!   than the file's deadline. The cutoff bounds what this reader accepts and not how long the client
+//!   parses a body under its cap. It stands in this reader alone: the takeover's rule on a late list, the
+//!   serving owner's adoption and the zone service's reader keep their own.
 //! - NO-CALL-AT-BUILD: building a list sends no request. The client fetches its credentials at its first
 //!   call.
+//! - ONE-IDENTITY: under a region no list of the file's is read, so no listing's check holds the file's
+//!   `attachment` to the host's verified instance, while the owner's supervisor reads its key by the file's
+//!   value (`supervise`) and seals no report where the assignment names another. A start under a region
+//!   therefore compares the file's instance with the instance of the verified assignment
+//!   ([`identified`]) ahead of its first write of the failover store, and a difference ends it there with
+//!   words that name both. Without a region nothing is compared here: the configured listing names the
+//!   file's instance, and the listing's check compares it where the listing is read.
 //! - TAKEOVER-TOLD: a takeover's read of its list offers two lines to the handoff in front of standard
 //!   error, each with the shard, the attempt of the tenure the takeover would take and the instant, in
 //!   microseconds of UTC since 1970: `takeover-begun` ahead of the call, with the host of the owner the
-//!   records name, and `takeover-list` behind it, with the instances the list holds or, where no list was
-//!   read, the reason this file can tell. The takeover asks for its list directly ahead of its
+//!   records name, and `takeover-list` behind it, with the time since the ask on a monotonic clock and what
+//!   the list held (`Named`) or, where no list was read, that none was: the reader gives no cause, and
+//!   the line guesses none. The takeover asks for its list directly ahead of its
 //!   compare-and-swap and directly behind the vetting of the record that write conditions on, which is where
 //!   the lines take the shard, the attempt and the host from ([`Begun::of`]). The lines report the call and
 //!   decide nothing: the takeover's own rule reads the list (`listing_refuses` of `failover::takeover`), and
-//!   a list that returned later than that rule's bound counts there as none. A read of any other sequence
-//!   offers no line. Each line is offered once and without a wait (LINES-NEVER-WAIT of `tenure`).
+//!   a list that returned later than that rule's bound counts there as none. That rule measures the whole
+//!   read, so both offers stand inside its time: each is one formatting of a line inside the handoff's bound
+//!   and one offer without a wait. They can only make a list count as late there that returned in time, and
+//!   then the takeover goes on by the marks; they never make a late list count as in time. The time since
+//!   the ask that the second line states is read directly behind the call, ahead of that line's own work,
+//!   so it counts the call and neither offer. A read that unwinds leaves the first line alone. A read
+//!   of any other sequence offers no line. Each line is offered once and without a wait (LINES-NEVER-WAIT of
+//!   `tenure`); an offer is no delivery, and a line that is absent shows nothing.
 
 use std::cell::Cell;
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kestrike::failover::attachments::{ControlPlane, Unlisted};
+use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::records::{Host, ShardRecord, VolumeId};
 use kestrike::host::config::Config;
 use kestrike::host::lane::Plane;
@@ -40,7 +63,7 @@ use kestrike::net::ownership::Shard;
 use kestrike_aws::ec2::Volumes;
 use kestrike_aws::{Client, EC2, Https, Role as Credentials, Service, SystemClock};
 
-use super::lines::said;
+use super::lines::{LINE_BYTES, said};
 
 /// Which list a configuration names (FILE-CHOOSES).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +95,8 @@ impl<'c> Chosen<'c> {
     }
 }
 
-/// The one line a start says of its list, ahead of its first write of a record. Under the configured listing
-/// it says that the run is no evidence of what a provider reports.
+/// The one line a start says of its list, which it offers ahead of its first write of the failover store.
+/// Under the configured listing it says that the run is no evidence of what a provider reports.
 impl fmt::Display for Chosen<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -115,29 +138,83 @@ pub(crate) fn service(region: &str, deadline_us: u64) -> Option<kestrike_aws::Co
     kestrike_aws::Config::new(service, region)
 }
 
-/// The provider's list through the tree's one client. It holds no client where the client's own rule built
-/// none, and each read is then `Unlisted` (FILE-CHOOSES).
-struct Provided(Option<Volumes<Https, SystemClock>>);
+/// The provider's list through one reader, accepted under the read's one cutoff (ONE-CUTOFF). It holds no
+/// reader where the client's own rule built none, and each read is then `Unlisted` (FILE-CHOOSES).
+struct Provided<P, N> {
+    list: Option<P>,
+    /// The file's `listing_deadline_us`: how far behind the read's entry its cutoff stands.
+    deadline: Duration,
+    /// The monotonic clock the cutoff is taken on at the entry and read on once the list is whole.
+    now: N,
+}
 
-impl ControlPlane for Provided {
+impl<P: ControlPlane, N: FnMut() -> Instant> ControlPlane for Provided<P, N> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        self.0.as_mut().ok_or(Unlisted)?.attachments(volume)
+        let entered = (self.now)();
+        let listed = self.list.as_mut().ok_or(Unlisted)?.attachments(volume)?;
+        // The list is whole here: the reader parsed its reply and held it to the volume inside its call.
+        let whole = (self.now)();
+        (whole.saturating_duration_since(entered) <= self.deadline)
+            .then_some(listed)
+            .ok_or(Unlisted)
     }
+}
+
+/// The tree's one client of the provider's list under `service`, with the credentials of the host's instance
+/// role. Building it sends no request (NO-CALL-AT-BUILD): each of the four constructors stores its parts.
+fn client(service: kestrike_aws::Config) -> Option<Volumes<Https, SystemClock>> {
+    let client = Client::new(service, Https::new(), Credentials::instance(), SystemClock);
+    Volumes::new(client)
 }
 
 /// The list of `volume` that `config` names, for one reader (FILE-CHOOSES, NO-CALL-AT-BUILD).
 pub(crate) fn plane(config: &Config, volume: VolumeId) -> Plane {
+    plane_over(config, volume, client, Instant::now)
+}
+
+/// [`plane`] over its two parts of the provider's reader: `made`, which builds the reader from the client's
+/// settings and which the configured listing never calls, and `now`, the monotonic clock of the reader's
+/// cutoff (ONE-CUTOFF).
+pub(super) fn plane_over<P, N>(
+    config: &Config,
+    volume: VolumeId,
+    made: impl FnOnce(kestrike_aws::Config) -> Option<P>,
+    now: N,
+) -> Plane
+where
+    P: ControlPlane + Send + 'static,
+    N: FnMut() -> Instant + Send + 'static,
+{
     match Chosen::of(config) {
         Chosen::Configured(config) => Plane(Box::new(config.listing(volume))),
         Chosen::Provider {
             region,
             deadline_us,
-        } => {
-            let client = service(region, deadline_us).map(|service| {
-                Client::new(service, Https::new(), Credentials::instance(), SystemClock)
-            });
-            Plane(Box::new(Provided(client.and_then(Volumes::new))))
-        }
+        } => Plane(Box::new(Provided {
+            list: service(region, deadline_us).and_then(made),
+            deadline: Duration::from_micros(deadline_us),
+            now,
+        })),
+    }
+}
+
+/// ONE-IDENTITY: whether a start under `config` may go on to its first write of the failover store for the
+/// host whose verified assignment names `verified`.
+///
+/// # Errors
+///
+/// Under a region, for a file whose `attachment` is another instance than `verified`: the refusal's words,
+/// which name the two instances and the region.
+pub(crate) fn identified(config: &Config, verified: InstanceId) -> Result<(), String> {
+    match &config.region {
+        Some(region) if config.attachment != verified => Err(format!(
+            "the file's attachment {} is not the instance {} of the verified assignment; under region \
+             {region} no list of the file's is read that would be held to that instance, so the start \
+             ends ahead of its first write of the failover store",
+            config.attachment.as_str(),
+            verified.as_str()
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -175,6 +252,8 @@ pub(crate) struct Told<'t> {
     pub(super) err: &'t Handoff,
     /// The instant a line states, in microseconds of UTC since 1970.
     pub(super) utc_us: fn() -> u64,
+    /// The monotonic clock the time since the ask is read on.
+    pub(super) now: fn() -> Instant,
 }
 
 /// The sequences' list of `volume` under `config`, whose takeover lines name what `begun` holds at the read
@@ -191,6 +270,7 @@ pub(crate) fn told<'t>(
         begun,
         err,
         utc_us,
+        now: Instant::now,
     }
 }
 
@@ -202,16 +282,43 @@ fn utc_us() -> u64 {
     })
 }
 
-/// The instances of `listed` as a line names them: each record's ID, `unread` for a record whose ID the client
-/// could not read, and `none` for a list of no record.
-fn named(listed: &[String]) -> String {
-    let ids = listed.iter().map(|id| match id.is_empty() {
-        true => "unread",
-        false => id.as_str(),
-    });
-    match listed.is_empty() {
-        true => "none".to_owned(),
-        false => ids.collect::<Vec<&str>>().join(","),
+/// The most instances a `takeover-list` line prints. A list that holds more prints its counts alone, so the
+/// line stays inside the handoff's bound whatever the provider lists.
+pub(super) const PRINTED: usize = 128;
+
+/// The bytes that the fixed words and the numbers of a `takeover-list` line take at most, the run's prefix
+/// and the line feed included.
+pub(super) const LIST_WORDS: usize = 512;
+
+// A printed instance takes the 19 bytes of its long form and its comma.
+const _: () = assert!(LIST_WORDS + PRINTED * 20 <= LINE_BYTES);
+
+/// The records of a list as a `takeover-list` line names them (TAKEOVER-TOLD): the count of the records, the
+/// instances in their proper form (`InstanceId::new`) in the list's order, `none` where the list holds no
+/// such instance, and the count of every other record, whose text the line does not print: an ID the client
+/// could not read, and a text of any other form, a line break in it included. So a list of no record and a
+/// list of one record that reads `none` print apart, and a line holds no byte of the provider's outside an
+/// instance's form. A list of more than [`PRINTED`] instances prints `unprinted` and their count in their
+/// place. The line names the list and changes nothing of it: the takeover gets each record as it came.
+struct Named<'l>(&'l [String]);
+
+impl fmt::Display for Named<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let proper = || (self.0.iter()).filter(|record| InstanceId::new(record).is_some());
+        let (records, instances) = (self.0.len(), proper().count());
+        let unreadable = records - instances;
+        write!(f, "records={records} listed=")?;
+        if instances > PRINTED {
+            return write!(f, "unprinted proper={instances} unreadable={unreadable}");
+        }
+        if instances == 0 {
+            f.write_str("none")?;
+        }
+        for (at, instance) in proper().enumerate() {
+            let comma = if at == 0 { "" } else { "," };
+            write!(f, "{comma}{instance}")?;
+        }
+        write!(f, " unreadable={unreadable}")
     }
 }
 
@@ -234,41 +341,33 @@ impl ControlPlane for Told<'_> {
                 (self.utc_us)()
             ),
         );
-        let asked = Instant::now();
+        let asked = (self.now)();
         let listed = self.plane.attachments(volume);
+        // Read directly behind the call: the line's own work counts toward no time it states.
+        let since_ask = (self.now)().saturating_duration_since(asked);
+        let since_ask_us = u64::try_from(since_ask.as_micros()).unwrap_or(u64::MAX);
         let head = format!(
-            "takeover-list shard={shard} attempt={attempt} at_us={}",
+            "takeover-list shard={shard} attempt={attempt} at_us={} since_ask_us={since_ask_us}",
             (self.utc_us)()
         );
         match (&listed, self.deadline_us) {
             (Ok(listed), Some(_)) => said(
                 self.err,
-                format_args!("{head} listed={}: the provider's list", named(listed)),
+                format_args!("{head} {}: the provider's list", Named(listed)),
             ),
             (Ok(listed), None) => said(
                 self.err,
                 format_args!(
-                    "{head} listed={}: the configured list, and no provider was asked",
-                    named(listed)
+                    "{head} {}: the configured list, and no provider was asked",
+                    Named(listed)
                 ),
             ),
-            (Err(Unlisted), Some(deadline_us))
-                if asked.elapsed() >= Duration::from_micros(deadline_us) =>
-            {
-                said(
-                    self.err,
-                    format_args!(
-                        "{head} unlisted=deadline: no list was read, since the provider gave no answer \
-                         inside listing_deadline_us={deadline_us}; the takeover goes on by the fence's marks"
-                    ),
-                );
-            }
-            (Err(Unlisted), Some(_)) => said(
+            (Err(Unlisted), Some(deadline_us)) => said(
                 self.err,
                 format_args!(
-                    "{head} unlisted=answer: no list was read, since the call ended inside its deadline \
-                     with a fault or with a reply that is no whole list of the volume; the takeover goes on \
-                     by the fence's marks"
+                    "{head} unlisted=provider: no usable list was read under \
+                     listing_deadline_us={deadline_us}, and the reader tells no cause; the takeover goes \
+                     on by the fence's marks"
                 ),
             ),
             (Err(Unlisted), None) => said(

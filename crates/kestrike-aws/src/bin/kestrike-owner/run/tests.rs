@@ -32,7 +32,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -44,9 +44,11 @@ use kestrike::bind::{
     Seating,
 };
 use kestrike::failover::assignment::Content;
-use kestrike::failover::attachments::{ControlPlane, Unlisted};
+use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
+use kestrike::failover::poll::{self, Holder, Reads, Verdict};
 use kestrike::failover::records::{
-    Ancestry, CoveragePage, Layout, NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId,
+    Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EventKind, Layout, Lineage,
+    NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
@@ -79,19 +81,19 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
-    tell_passes,
+    Counted, LINE_BYTES, Last, Lines, Under, kept_panic, kept_places, offered, panicked,
+    quiet_panics, tell, tell_passes,
 };
-use super::listed::{Begun, Chosen, Told, plane, service};
+use super::listed::{Begun, Chosen, LIST_WORDS, PRINTED, Told, plane, plane_over, service};
 use super::relayed::relayed;
 use super::start::{
-    Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
-    left, mapped, on, over, permits_format, settled,
+    Built, Seated, Start, Words, cleaned, closed, finished, first_records, first_writes, guarded,
+    held_under, left, mapped, on, over, permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
-    identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
-    verified,
+    INSTANCE, identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning,
+    state_dir, verified,
 };
 
 /// The usage text, whole.
@@ -1580,9 +1582,20 @@ fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_mak
         let found = start.windows(run.len()).position(|held| *held == run);
         found.unwrap_or_else(|| panic!("{run:?} stands in the start"))
     };
-    let call = "if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) { return \
-                short(refused); } let (lock, client, (shard, serving, _)) = match lab_client(";
+    let call = "if let Err(refused) = first_writes(lock, &mappings, first, (config, instance), lines) { \
+                return short(refused); } let (lock, client, (shard, serving, _)) = match lab_client(";
     assert_eq!(stands(&start, call), 1);
+    // The start makes its first records in the one step that stands behind the compare and the line.
+    assert_eq!(
+        stands(&start, "first_writes("),
+        2,
+        "its declaration and one call"
+    );
+    assert_eq!(
+        stands(&start, "first_records(lock,"),
+        1,
+        "the step's own call"
+    );
     let (admitted, permitted) = (
         "lock.admitted_binding(host, metadata)",
         "permits_format(assignment.fields().content)",
@@ -4901,15 +4914,20 @@ fn listed_volume() -> VolumeId {
     VolumeId::new("vol-0123456789abcdef0").expect("a volume ID")
 }
 
-/// The configuration of a lab host's file with `lines` behind it, as the loader reads it.
-fn with_lines(row: &str, lines: &str) -> Result<Config, String> {
+/// The configuration of a lab host's file as `edit` changes its text, as the loader reads it.
+fn edited(row: &str, edit: impl Fn(&str) -> String) -> Result<Config, String> {
     let (files, state, config) = lab_host(row, None);
     let text = std::fs::read_to_string(&config).expect("the configuration's text");
     let path = config.with_file_name("listed.conf");
-    private(&path, &format!("{text}{lines}"));
+    private(&path, &edit(&text));
     let loaded = Config::load(&path).map_err(|refused| format!("{refused:?}"));
     removed([files, state]);
     loaded
+}
+
+/// The configuration of a lab host's file with `lines` behind it, as the loader reads it.
+fn with_lines(row: &str, lines: &str) -> Result<Config, String> {
+    edited(row, |text| format!("{text}{lines}"))
 }
 
 /// FILE-CHOOSES and FILE-DEADLINE: a file that names a region chooses the provider's list of that region with
@@ -4952,35 +4970,88 @@ fn a_file_s_region_chooses_the_provider_s_list_under_the_file_s_deadline() {
     }
 }
 
+/// The layout of the first records in the cases of a start's first writes.
+const FIRST: Layout = Layout {
+    units: 64,
+    slots: 3,
+    slot_units: 3,
+    entries: 64,
+};
+
+/// One call of a start's step of its first writes under `config` for the host whose verified assignment
+/// names `verified`, over `mappings` and their volume: what the step returned and the lines it offered.
+fn first_written(
+    lock: &OwnerLock,
+    mappings: &Mappings,
+    (config, verified): (&Config, &str),
+) -> (Result<(), String>, String) {
+    let mapped = mappings.nvme.as_ref().expect("the mappings' volume");
+    let volume = VolumeId::new(&mapped.volume).expect("the volume's name");
+    let verified = InstanceId::new(verified).expect("an instance");
+    let (out, err) = (Kept::default(), Kept::default());
+    let lines = patient(out, err.clone()).expect("the handoffs");
+    let ended = first_writes(lock, mappings, (&volume, FIRST), (config, verified), &lines);
+    lines.finish();
+    (ended, err.text())
+}
+
+/// The two records of a first start in `state`, each as its file's bytes.
+fn first_two(state: &Path) -> [Option<Vec<u8>>; 2] {
+    let store = state.join("soak-store");
+    let read = |name: &str| std::fs::read(store.join(name)).ok();
+    [read("shard-1"), read("volume-vol-0123456789abcdef0")]
+}
+
 /// A start without a region says which list it reads and that the run is no evidence of what a provider
-/// reports, and it says so ahead of its first write of a record: the line's call stands once in each start,
-/// ahead of the first records of one owner and ahead of the open of the ranges' store. The configured listing
-/// then answers each read with the file's own attachment and asks nobody.
+/// reports, and it offers that line ahead of its first write of the failover store. Over mappings whose
+/// first records the serving gate refuses, the step of a start's first writes offers the line and leaves no
+/// store, which a start that said the line behind its records fails; over the host's own mappings it
+/// offers the line and makes the two records. The start of several owners offers the line ahead of the
+/// open of the ranges' store, by the order of its source. The configured listing then answers each read
+/// with the file's own attachment and asks nobody.
 #[test]
 fn a_start_without_a_region_says_ahead_of_its_first_records_that_the_run_is_no_evidence_of_a_provider()
  {
     let bare = with_lines("listed-said", "").expect("the file with no region");
-    assert_eq!(
-        Chosen::of(&bare).to_string(),
-        "the list of the volume's attachments is the configured one, the file's own attachment \
-         i-0123456789abcdef0, and no provider is asked: this run is no evidence of what a provider reports"
-    );
+    let said = "the list of the volume's attachments is the configured one, the file's own attachment \
+                i-0123456789abcdef0, and no provider is asked: this run is no evidence of what a provider \
+                reports";
+    assert_eq!(Chosen::of(&bare).to_string(), said);
     let own = Ok(vec!["i-0123456789abcdef0".to_owned()]);
     let mut list = plane(&bare, listed_volume());
     assert_eq!(list.attachments(&listed_volume()), own);
     assert_eq!(list.attachments(&listed_volume()), own);
-    let start = tokens(include_str!("start.rs"));
+
+    let _locks = locking();
+    let (files, state, _) = lab_host("listed-said-first", None);
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let held = lock.mappings().expect("the mappings");
+    let drive = Mappings {
+        nvme: Some(mapping(DeviceKind::Nvme, 0xcd01)),
+        ..held.clone()
+    };
+    let line = format!("kestrike-owner: run: {said}\n");
+    let (ended, lines) = first_written(&lock, &drive, (&bare, INSTANCE));
+    let refused = ended.expect_err("the serving gate refuses the drive");
+    let gate = "the mappings record kind nvme on reach Instance, ";
+    assert!(refused.starts_with(gate), "{refused}");
+    assert_eq!(
+        lines, line,
+        "the line is offered ahead of the refused write"
+    );
+    assert!(!state.join("soak-store").exists(), "no store stands");
+    let (ended, lines) = first_written(&lock, &held, (&bare, INSTANCE));
+    assert_eq!((ended, lines), (Ok(()), line));
+    let made = first_two(&state);
+    assert!(made.iter().all(Option::is_some), "{made:?}");
+    drop(lock);
+    removed([files, state]);
+
     let at = |code: &[&str], run: &str| {
         let run = tokens(run);
         let found = code.windows(run.len()).position(|held| *held == run);
         found.unwrap_or_else(|| panic!("{run:?} stands in the source"))
     };
-    let (said, first) = (
-        "lines.say(Chosen::of(config));",
-        "first_records(lock, &mappings, first, config.store_call_us)",
-    );
-    assert_eq!(stands(&start, said), 1);
-    assert!(at(&start, said) < at(&start, first));
     let ranges = tokens(include_str!("ranges.rs"));
     let (said, first) = (
         "said(err, listed::Chosen::of(&first.config));",
@@ -5011,33 +5082,63 @@ fn a_region_the_client_refuses_reads_no_list_and_no_configured_one() {
     );
 }
 
-/// A list that answers from a script and counts its reads.
-struct Scripted(Vec<Result<Vec<String>, Unlisted>>, Arc<Mutex<usize>>);
+/// What one read of a list returns.
+type Listed = Result<Vec<String>, Unlisted>;
+
+/// A list that answers from a script, counts its reads, and runs `inside` within each read, ahead of its
+/// answer, with the number of the read.
+struct Scripted {
+    script: Vec<Listed>,
+    asked: Arc<Mutex<usize>>,
+    inside: Box<dyn FnMut(usize) + Send>,
+}
 
 impl ControlPlane for Scripted {
     fn attachments(&mut self, _: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        let mut asked = self.1.lock().unwrap_or_else(PoisonError::into_inner);
-        *asked += 1;
-        self.0.remove(0)
+        let read = {
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            *asked += 1;
+            *asked - 1
+        };
+        (self.inside)(read);
+        self.script.remove(0)
     }
 }
 
-/// TAKEOVER-TOLD: a takeover's read offers two lines, `takeover-begun` ahead of the call and
-/// `takeover-list` behind it, each with the shard, the attempt of the tenure the takeover would take, one
-/// above the record's, and the instant. The second names the instances the list holds, or that no list was
-/// read and why: the call ended at its deadline, or inside it with no whole list. A read with no takeover
-/// vetted, as a fresh start's, and a read behind the vetting of another role offer no line, and each read asks
-/// its list once. A wrapper that named the record's own attempt, that printed for every read or that kept an
-/// answer fails here.
-#[test]
-fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_instant() {
-    let (own, lost) = ("i-0123456789abcdef0", "i-0fedcba9876543210");
-    let record = ShardRecord {
+thread_local! {
+    /// How many readings each scripted clock of a takeover's case has given on this thread: UTC's and the
+    /// monotonic clock's.
+    static READINGS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// The instant the scripted monotonic clock counts from.
+    static ORIGIN: Instant = Instant::now();
+}
+
+/// The first reading of the scripted UTC clock, in microseconds since 1970.
+const UTC_US: u64 = 1_798_862_640_000_001;
+
+/// A UTC clock whose readings on one thread each stand 1,000 us behind the one before.
+fn stepped_utc_us() -> u64 {
+    let (utc, monotonic) = READINGS.get();
+    READINGS.set((utc + 1, monotonic));
+    UTC_US + utc * 1_000
+}
+
+/// A monotonic clock whose reading `k` on one thread stands `100 * k * k` us behind its origin, so the two
+/// readings around the read `j` of a case, `2j` and `2j + 1`, stand `100 * (4j + 1)` us apart: 100, 500, 900.
+fn stepped_instant() -> Instant {
+    let (utc, monotonic) = READINGS.get();
+    READINGS.set((utc, monotonic + 1));
+    ORIGIN.with(|origin| *origin + Duration::from_micros(100 * monotonic * monotonic))
+}
+
+/// The record of shard 7 that names host 41 owner of the listed volume at `attempts`.
+fn shard_record(attempts: u32) -> ShardRecord {
+    ShardRecord {
         shard: Shard::new(7).expect("a shard"),
         generation: ShardGeneration::new(3).expect("a generation"),
         active: listed_volume(),
         owner: kestrike::failover::records::Host::new(41).expect("a host"),
-        attempts: 3,
+        attempts,
         spare: None,
         checkpoint: None,
         cut: 0,
@@ -5049,7 +5150,51 @@ fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_ins
         reach: Reach::Shared,
         label: None,
         binding: None,
-    };
+    }
+}
+
+/// How many of the lines `err` holds open with `word` behind the run's prefix.
+fn lines_of(err: &Kept, word: &str) -> usize {
+    let opens = format!("kestrike-owner: run: {word} ");
+    (err.text().lines())
+        .filter(|line| line.starts_with(&opens))
+        .count()
+}
+
+/// Waits, for at most [`WAIT`], until `err` holds `begun` lines of `takeover-begun`, and requires that many
+/// and fewer lines of `takeover-list`: a read that stands behind its takeover's first line and ahead of its
+/// second.
+fn inside_its_lines(err: &Kept, begun: usize) {
+    let from = Instant::now();
+    while lines_of(err, "takeover-begun") < begun && from.elapsed() < WAIT {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        lines_of(err, "takeover-begun"),
+        begun,
+        "the first line stands ahead of the call"
+    );
+    assert!(
+        lines_of(err, "takeover-list") < begun,
+        "the second line stands behind the call"
+    );
+}
+
+/// TAKEOVER-TOLD: a takeover's read offers two lines, `takeover-begun` ahead of the call and
+/// `takeover-list` behind it, each with the shard, the attempt of the tenure the takeover would take, one
+/// above the record's, and an instant of its own. The second states the time since the ask, which it reads
+/// on the monotonic clock directly around the call, and what the list held, or that no usable list was read:
+/// under a provider it names the file's deadline and no cause, and under the configured listing it names the
+/// listing's other volume. The clocks of the case step at each reading, so a line that took its instant or
+/// its time since the ask from another reading than its own fails. Each read looks, inside its call, whether
+/// its takeover's first line is there and its second is not, so a wrapper that offered both lines behind
+/// the call fails. A read with no takeover vetted, as a fresh start's, and a read behind the vetting of
+/// another role offer no line, and each read asks its list once. A wrapper that named the record's own
+/// attempt, that printed for every read or that kept an answer fails here.
+#[test]
+fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_instant() {
+    let (own, lost) = ("i-0123456789abcdef0", "i-0fedcba9876543210");
+    let record = shard_record(3);
     let standby = Role::Standby {
         target: Target::of(&record),
     };
@@ -5057,22 +5202,34 @@ fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_ins
         Ok(vec![own.to_owned()]),
         Ok(vec![lost.to_owned(), own.to_owned()]),
         Err(Unlisted),
-        Err(Unlisted),
         Ok(Vec::new()),
         Ok(vec![String::new(), own.to_owned()]),
         Ok(vec![own.to_owned()]),
+        Err(Unlisted),
         Ok(vec![own.to_owned()]),
     ];
     let asked = Arc::new(Mutex::new(0));
     let (out, err) = (Kept::default(), Kept::default());
     let lines = patient(out, err.clone()).expect("the handoffs");
     let begun = Cell::new(None::<Begun>);
+    // The reads 1 to 6 stand behind a vetted takeover: the takeovers one to six.
+    let seen = err.clone();
+    let inside = move |read: usize| {
+        if (1..=6).contains(&read) {
+            inside_its_lines(&seen, read);
+        }
+    };
     let mut told = Told {
-        plane: Plane(Box::new(Scripted(script, Arc::clone(&asked)))),
-        deadline_us: Some(u64::MAX),
+        plane: Plane(Box::new(Scripted {
+            script,
+            asked: Arc::clone(&asked),
+            inside: Box::new(inside),
+        })),
+        deadline_us: Some(6_000),
         begun: &begun,
         err: &lines.err,
-        utc_us: || 1_798_862_640_000_001,
+        utc_us: stepped_utc_us,
+        now: stepped_instant,
     };
     let volume = listed_volume();
     // A fresh start's read: no takeover was vetted.
@@ -5083,8 +5240,6 @@ fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_ins
         Ok(vec![lost.to_owned(), own.to_owned()])
     );
     assert_eq!(told.attachments(&volume), Err(Unlisted));
-    told.deadline_us = Some(0);
-    assert_eq!(told.attachments(&volume), Err(Unlisted));
     assert_eq!(told.attachments(&volume), Ok(Vec::new()));
     assert_eq!(
         told.attachments(&volume),
@@ -5092,6 +5247,7 @@ fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_ins
     );
     told.deadline_us = None;
     assert_eq!(told.attachments(&volume), Ok(vec![own.to_owned()]));
+    assert_eq!(told.attachments(&volume), Err(Unlisted));
     begun.set(Begun::of(Role::Fresh, &record));
     assert_eq!(told.attachments(&volume), Ok(vec![own.to_owned()]));
     assert_eq!(
@@ -5101,30 +5257,447 @@ fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_ins
     );
     drop(told);
     lines.finish();
-    let head = "kestrike-owner: run: takeover-begun shard=7 attempt=4 at_us=1798862640000001 lost_owner=41: \
-                the takeover asks for its list, ahead of its compare-and-swap";
-    let list = "kestrike-owner: run: takeover-list shard=7 attempt=4 at_us=1798862640000001";
+    // Takeover `j`, from zero, reads UTC as its readings `2j` and `2j + 1` and the monotonic clock
+    // `100 * (4j + 1)` us apart.
+    let head = |j: u64| {
+        format!(
+            "kestrike-owner: run: takeover-begun shard=7 attempt=4 at_us={} lost_owner=41: the takeover \
+             asks for its list, ahead of its compare-and-swap",
+            UTC_US + 2 * j * 1_000
+        )
+    };
+    let list = |j: u64| {
+        format!(
+            "kestrike-owner: run: takeover-list shard=7 attempt=4 at_us={} since_ask_us={}",
+            UTC_US + (2 * j + 1) * 1_000,
+            100 * (4 * j + 1)
+        )
+    };
     let marks = "the takeover goes on by the fence's marks";
     let expected = [
-        head.to_owned(),
-        format!("{list} listed={lost},{own}: the provider's list"),
-        head.to_owned(),
+        head(0),
         format!(
-            "{list} unlisted=answer: no list was read, since the call ended inside its deadline with a fault \
-             or with a reply that is no whole list of the volume; {marks}"
+            "{} records=2 listed={lost},{own} unreadable=0: the provider's list",
+            list(0)
         ),
-        head.to_owned(),
+        head(1),
         format!(
-            "{list} unlisted=deadline: no list was read, since the provider gave no answer inside \
-             listing_deadline_us=0; {marks}"
+            "{} unlisted=provider: no usable list was read under listing_deadline_us=6000, and the \
+             reader tells no cause; {marks}",
+            list(1)
         ),
-        head.to_owned(),
-        format!("{list} listed=none: the provider's list"),
-        head.to_owned(),
-        format!("{list} listed=unread,{own}: the provider's list"),
-        head.to_owned(),
-        format!("{list} listed={own}: the configured list, and no provider was asked"),
+        head(2),
+        format!(
+            "{} records=0 listed=none unreadable=0: the provider's list",
+            list(2)
+        ),
+        head(3),
+        format!(
+            "{} records=2 listed={own} unreadable=1: the provider's list",
+            list(3)
+        ),
+        head(4),
+        format!(
+            "{} records=1 listed={own} unreadable=0: the configured list, and no provider was asked",
+            list(4)
+        ),
+        head(5),
+        format!(
+            "{} unlisted=volume: no list was read, since the configured list names another volume; \
+             {marks}",
+            list(5)
+        ),
     ];
     let written = err.text();
     assert_eq!(written.lines().collect::<Vec<&str>>(), expected);
+}
+
+/// The reads of one vetted takeover after another over `script`, under a provider's list: what each read
+/// returned, or that it unwound, and the lines they offered. `inside` runs within each read, with the
+/// number of the read and the sink of the lines.
+fn vetted_reads(
+    script: Vec<Listed>,
+    mut inside: impl FnMut(usize, &Kept) + Send + 'static,
+) -> (Vec<Option<Listed>>, Vec<String>) {
+    let record = shard_record(3);
+    let standby = Role::Standby {
+        target: Target::of(&record),
+    };
+    let reads = script.len();
+    let (out, err) = (Kept::default(), Kept::default());
+    let lines = patient(out, err.clone()).expect("the handoffs");
+    let begun = Cell::new(Begun::of(standby, &record));
+    let seen = err.clone();
+    let mut told = Told {
+        plane: Plane(Box::new(Scripted {
+            script,
+            asked: Arc::default(),
+            inside: Box::new(move |read| inside(read, &seen)),
+        })),
+        deadline_us: Some(6_000),
+        begun: &begun,
+        err: &lines.err,
+        utc_us: || UTC_US,
+        now: Instant::now,
+    };
+    let volume = listed_volume();
+    let read = |told: &mut Told<'_>| {
+        let call = std::panic::AssertUnwindSafe(|| told.attachments(&volume));
+        std::panic::catch_unwind(call).ok()
+    };
+    let returned = (0..reads).map(|_| read(&mut told)).collect();
+    drop(told);
+    lines.finish();
+    let offered = err.text().lines().map(str::to_owned).collect();
+    (returned, offered)
+}
+
+/// What a `takeover-list` line says of its list, behind its time since the ask.
+fn said_of_the_list(line: &str) -> &str {
+    let head =
+        "kestrike-owner: run: takeover-list shard=7 attempt=4 at_us=1798862640000001 since_ask_us=";
+    let rest = line.strip_prefix(head).expect("a line of the list");
+    let (since, said) = rest.split_once(' ').expect("the time since the ask");
+    assert!(since.parse::<u64>().is_ok(), "{since}");
+    said
+}
+
+/// TAKEOVER-TOLD, what a line prints of a list: the count of its records, each instance in its proper form
+/// as it is, and every other record by its count alone. A list of no record and a list of one record that
+/// reads `none` print apart, though the first refuses a takeover and the second does not. A record with a
+/// line break in it, and one that is an instance's form with a word behind it, print no byte of their text,
+/// so each read leaves two lines and no more. A list of 128 instances prints each and stays inside the
+/// longest line a handoff takes; one of 129 prints its counts in the fixed form. The takeover gets each
+/// list as the provider gave it. A line that copied a record's text, or that printed an unreadable record
+/// as the word of an empty list, fails here.
+#[test]
+fn a_takeover_s_line_prints_instances_in_their_form_alone_and_counts_each_other_record() {
+    let (own, lost) = ("i-0123456789abcdef0", "i-0fedcba9876543210");
+    let broken = "i-0123456789abcdef0\nkestrike-owner: run: takeover-list shard=7 listed=none";
+    let many = |count: usize| -> Vec<String> {
+        (0..count)
+            .map(|at| format!("i-{at:017x}"))
+            .chain([String::new()])
+            .collect()
+    };
+    let script = vec![
+        Ok(Vec::new()),
+        Ok(vec!["none".to_owned()]),
+        Ok(vec![broken.to_owned(), own.to_owned()]),
+        Ok(vec![
+            format!("{lost} unread"),
+            lost.to_owned(),
+            "i-12ab".to_owned(),
+        ]),
+        Ok(many(PRINTED)),
+        Ok(many(PRINTED + 1)),
+    ];
+    let (returned, offered) = vetted_reads(script.clone(), |_, _| {});
+    let given: Vec<_> = script.into_iter().map(Some).collect();
+    assert_eq!(returned, given, "the takeover gets each list as it came");
+    assert_eq!(offered.len(), 12, "two lines a read: {offered:?}");
+    let said: Vec<&str> = (offered.iter().skip(1).step_by(2))
+        .map(|line| said_of_the_list(line))
+        .collect();
+    let printed: Vec<String> = (0..PRINTED).map(|at| format!("i-{at:017x}")).collect();
+    let expected = [
+        "records=0 listed=none unreadable=0: the provider's list".to_owned(),
+        "records=1 listed=none unreadable=1: the provider's list".to_owned(),
+        format!("records=2 listed={own} unreadable=1: the provider's list"),
+        format!("records=3 listed={lost} unreadable=2: the provider's list"),
+        format!(
+            "records=129 listed={} unreadable=1: the provider's list",
+            printed.join(",")
+        ),
+        "records=130 listed=unprinted proper=129 unreadable=1: the provider's list".to_owned(),
+    ];
+    assert_eq!(said, expected);
+    // The longest line: each number at its widest, the longest words behind the list, 128 instances.
+    let widest = format!(
+        "kestrike-owner: run: takeover-list shard={0} attempt={0} at_us={1} since_ask_us={1} records={1} \
+         listed= unreadable={1}: the configured list, and no provider was asked\n",
+        u32::MAX,
+        u64::MAX
+    );
+    assert!(widest.len() <= LIST_WORDS, "{}", widest.len());
+    assert!(widest.len() + printed.join(",").len() <= LINE_BYTES);
+}
+
+/// TAKEOVER-TOLD over a read that unwinds: the first line stands alone. The read looks, inside its call,
+/// whether that line is there, and then unwinds; the wrapper offers no second line for it, and the unwind
+/// reaches the caller, which ends its sequence unwound and reads no `Unlisted` from it. The next read
+/// offers its own two lines. A wrapper that caught the unwind and reported no list would let a takeover go
+/// on by the marks behind a read that gave no answer at all.
+#[test]
+fn a_read_that_unwinds_leaves_the_takeover_s_first_line_alone() {
+    let own = "i-0123456789abcdef0";
+    let script = vec![Ok(vec![own.to_owned()]), Ok(vec![own.to_owned()])];
+    let looked = Arc::new(AtomicBool::new(false));
+    let inside = {
+        let looked = Arc::clone(&looked);
+        move |read: usize, err: &Kept| {
+            if read == 0 {
+                inside_its_lines(err, 1);
+                looked.store(true, Ordering::SeqCst);
+                // No hook runs for this unwind, so the process keeps no panic of this case.
+                std::panic::resume_unwind(Box::new("the read unwinds"));
+            }
+        }
+    };
+    let (returned, offered) = vetted_reads(script, inside);
+    assert!(looked.load(Ordering::SeqCst));
+    assert_eq!(returned, [None, Some(Ok(vec![own.to_owned()]))]);
+    let begun = "kestrike-owner: run: takeover-begun shard=7 attempt=4 at_us=1798862640000001 \
+                 lost_owner=41: the takeover asks for its list, ahead of its compare-and-swap";
+    assert_eq!(offered.len(), 3, "{offered:?}");
+    assert_eq!((offered[0].as_str(), offered[1].as_str()), (begun, begun));
+    assert_eq!(
+        said_of_the_list(&offered[2]),
+        format!("records=1 listed={own} unreadable=0: the provider's list")
+    );
+}
+
+/// A provider's reader at the client's boundary of the owner's maker: it answers from a script, keeps the
+/// volume of each ask, and moves the case's clock by the time its answer takes inside each call, as the
+/// parse of a reply does behind the send.
+struct StandIn {
+    script: Vec<(u64, Listed)>,
+    asked: Arc<Mutex<Vec<VolumeId>>>,
+    clock_us: Arc<AtomicU64>,
+}
+
+impl ControlPlane for StandIn {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push(*volume);
+        let (takes_us, answer) = self.script.remove(0);
+        self.clock_us.fetch_add(takes_us, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// What a case reads of one list that the owner's maker built over a [`StandIn`]: the list, the settings the
+/// maker handed the client's boundary, and the volume of each ask.
+struct Made {
+    list: Plane,
+    settings: Arc<Mutex<Vec<kestrike_aws::Config>>>,
+    asked: Arc<Mutex<Vec<VolumeId>>>,
+}
+
+/// The list of the listed volume that the owner's maker builds under `config`, over a stand-in that answers
+/// from `script`, each answer with the time it takes, and over a clock that reads a fixed instant and the
+/// time the stand-in's answers took so far: no read of the case waits.
+fn made(config: &Config, script: Vec<(u64, Listed)>) -> Made {
+    let settings: Arc<Mutex<Vec<kestrike_aws::Config>>> = Arc::default();
+    let asked: Arc<Mutex<Vec<VolumeId>>> = Arc::default();
+    let clock_us = Arc::new(AtomicU64::new(0));
+    let stand_in = StandIn {
+        script,
+        asked: Arc::clone(&asked),
+        clock_us: Arc::clone(&clock_us),
+    };
+    let handed = Arc::clone(&settings);
+    let build = move |service: kestrike_aws::Config| {
+        let mut handed = handed.lock().unwrap_or_else(PoisonError::into_inner);
+        handed.push(service);
+        Some(stand_in)
+    };
+    let origin = Instant::now();
+    let now = move || origin + Duration::from_micros(clock_us.load(Ordering::SeqCst));
+    Made {
+        list: plane_over(config, listed_volume(), build, now),
+        settings,
+        asked,
+    }
+}
+
+/// The lab host's file with the region `eu-west-1` behind it and `from` replaced by `to`.
+fn regional(row: &str, from: &str, to: &str) -> Config {
+    let loaded = edited(row, |text| {
+        assert!(text.contains(from), "{from:?} stands in the file");
+        format!("{}region=eu-west-1\n", text.replace(from, to))
+    });
+    loaded.expect("the file with its region")
+}
+
+/// FILE-CHOOSES, FILE-DEADLINE and NO-CALL-AT-BUILD at the owner's own maker of a provider's list, over a
+/// file whose listing deadline, 7,000 us, is another than the lab host's usual 6,000. The maker hands the
+/// client's boundary the settings of that file once: the region's EC2 endpoint with EC2's name and body cap
+/// and the file's deadline, which the case builds by hand. While the list is built the stand-in is asked
+/// nothing. Each read then asks it once, for the file's volume: a list, a changed list, a denial, which
+/// reads `Unlisted` with no earlier list in its place, and a success behind it. A maker that built no
+/// reader for a valid region, one that passed the usual deadline or the service's own, and a reader that
+/// kept a list across a denial each fail here.
+#[test]
+fn the_owner_s_maker_builds_the_provider_s_list_without_a_request_and_asks_at_each_read() {
+    let (own, lost) = ("i-0123456789abcdef0", "i-0fedcba9876543210");
+    let file = regional(
+        "listed-maker",
+        "listing_deadline_us=6000\n",
+        "listing_deadline_us=7000\n",
+    );
+    let both = vec![lost.to_owned(), own.to_owned()];
+    let alone = vec![own.to_owned()];
+    let script = vec![
+        (0, Ok(both.clone())),
+        (0, Ok(alone.clone())),
+        (0, Err(Unlisted)),
+        (0, Ok(alone.clone())),
+    ];
+    let Made {
+        mut list,
+        settings,
+        asked,
+    } = made(&file, script);
+    let service = kestrike_aws::Service {
+        deadline: Duration::from_micros(7_000),
+        ..kestrike_aws::EC2
+    };
+    let expected = kestrike_aws::Config::new(service, "eu-west-1").expect("the settings by hand");
+    assert_eq!(expected.host(), "ec2.eu-west-1.amazonaws.com");
+    assert_eq!(*settings.lock().expect("the settings"), [expected]);
+    assert!(
+        asked.lock().expect("the asks").is_empty(),
+        "no ask at the build"
+    );
+    let volume = listed_volume();
+    let read: Vec<_> = (0..4).map(|_| list.attachments(&volume)).collect();
+    assert_eq!(
+        read,
+        [Ok(both), Ok(alone.clone()), Err(Unlisted), Ok(alone)]
+    );
+    assert_eq!(*asked.lock().expect("the asks"), [volume; 4]);
+    assert_eq!(settings.lock().expect("the settings").len(), 1);
+}
+
+/// ONE-CUTOFF: a whole list that is finished behind the cutoff is no list. The file's listing deadline is
+/// 6,000 us, the stand-in's answers are whole lists of the own instance alone, and each moves the case's
+/// clock by the time it took, so no read waits. A list that is whole exactly at the cutoff stands; one that
+/// is whole a microsecond behind it reads `Unlisted`; and the next read, whole in time, lists again, since
+/// each read takes a cutoff of its own. A fresh start asks no age of the list it reads: it hands the read to
+/// its judge as this case does (`ok()` into the judge's `listed`), and over records that continue on a list
+/// in time, a list finished behind the cutoff leaves the judge `Unobserved`, on which the start takes no
+/// step. A reader that returned the late list would continue it. A resumed first start hands its read to
+/// its own judge in the same way; that judge and both sequences stand in the kernel crate, whose rows `a
+/// listing that was not read` hold the resumed start on it
+/// (`each_admission_term_holds_the_resume_with_no_write_and_no_register_or_acquire` and
+/// `a_hold_reruns_behind_a_read_that_returned_nothing_or_one_holder_and_parks_behind_every_other`).
+#[test]
+fn a_whole_list_finished_behind_the_cutoff_is_no_list_for_the_reader_or_for_a_fresh_start() {
+    let file = regional("listed-cutoff", "attachment=", "attachment=");
+    let own = vec![INSTANCE.to_owned()];
+    let whole = |takes_us: u64| (takes_us, Ok(own.clone()));
+    let script = [6_000, 6_001, 0, 5_999, 6_001].map(whole);
+    let Made {
+        mut list, asked, ..
+    } = made(&file, script.to_vec());
+    let volume = listed_volume();
+    assert_eq!(list.attachments(&volume), Ok(own.clone()), "at the cutoff");
+    assert_eq!(
+        list.attachments(&volume),
+        Err(Unlisted),
+        "behind the cutoff"
+    );
+    assert_eq!(list.attachments(&volume), Ok(own.clone()), "the next read");
+
+    let holder = Holder {
+        volume,
+        host: shard_record(0).owner,
+        instance: InstanceId::new(INSTANCE).expect("an instance"),
+    };
+    let held = VolumeRecord {
+        volume,
+        state: VolumeState::Active,
+        source: CreationSource::Provisioned,
+        lineage: Lineage::None,
+        modification: None,
+        layout: FIRST,
+        next: 1,
+        forced: false,
+        fence: 0,
+        pairs: Vec::new(),
+        events: vec![AttachmentEvent {
+            seq: 0,
+            kind: EventKind::Attach,
+            host: holder.host,
+            era: ERA,
+            instance: None,
+        }],
+        shard: Some(shard_record(0).shard),
+    };
+    let shard = shard_record(0);
+    let mut judged = || {
+        let listed = list.attachments(&volume).ok();
+        let reads = Reads {
+            shard: Some(&shard),
+            volume: Some(&held),
+            listed: listed.as_deref(),
+            peers: &[],
+        };
+        poll::fresh(&holder, &reads)
+    };
+    assert_eq!(judged(), Verdict::Continue, "a fresh start, in time");
+    assert_eq!(judged(), Verdict::Unobserved, "a fresh start, late");
+    assert_eq!(*asked.lock().expect("the asks"), [volume; 5]);
+}
+
+/// ONE-IDENTITY: under a region a file whose `attachment` is another instance than the verified
+/// assignment's ends the start's step of its first writes ahead of them. The refusal names both instances
+/// and the region, no line of the list is offered, no store stands, and the provider, which would rightly
+/// list the assignment's instance, is asked nothing. Without a region nothing is compared: the same two
+/// instances make the first records as they did, behind the line of the configured listing, which names the
+/// file's instance for the listing's own check. With the two instances equal a start under the region goes
+/// on behind its line. A start that compared behind its records, or under no region, fails here.
+#[test]
+fn a_file_whose_instance_is_not_the_assignment_s_ends_a_start_under_a_region_ahead_of_its_first_record()
+ {
+    let other = "i-0fedcba9876543210";
+    let own_line = format!("attachment={INSTANCE}\n");
+    let other_line = format!("attachment={other}\n");
+    let differing = regional("listed-identity", &own_line, &other_line);
+    let equal = regional("listed-identity-equal", &own_line, &own_line);
+    let bare = edited("listed-identity-bare", |text| {
+        text.replace(&own_line, &other_line)
+    });
+    let bare = bare.expect("the file with no region");
+    assert_eq!(
+        (differing.attachment.as_str(), bare.attachment.as_str()),
+        (other, other)
+    );
+    let provider = made(&differing, vec![(0, Ok(vec![INSTANCE.to_owned()]))]);
+
+    let _locks = locking();
+    let (files, state, _) = lab_host("listed-identity-first", None);
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let held = lock.mappings().expect("the mappings");
+    let (ended, lines) = first_written(&lock, &held, (&differing, INSTANCE));
+    assert_eq!(
+        ended,
+        Err(format!(
+            "the file's attachment {other} is not the instance {INSTANCE} of the verified assignment; \
+             under region eu-west-1 no list of the file's is read that would be held to that instance, so \
+             the start ends ahead of its first write of the failover store"
+        ))
+    );
+    assert_eq!(lines, "", "no line of the list");
+    assert!(!state.join("soak-store").exists(), "no store stands");
+    assert!(provider.asked.lock().expect("the asks").is_empty());
+    assert_eq!(provider.settings.lock().expect("the settings").len(), 1);
+
+    let (ended, lines) = first_written(&lock, &held, (&bare, INSTANCE));
+    let configured = format!(
+        "kestrike-owner: run: the list of the volume's attachments is the configured one, the file's own \
+         attachment {other}, and no provider is asked: this run is no evidence of what a provider reports\n"
+    );
+    assert_eq!((ended, lines), (Ok(()), configured));
+    let records = first_two(&state);
+    assert!(records.iter().all(Option::is_some), "{records:?}");
+
+    let (ended, lines) = first_written(&lock, &held, (&equal, INSTANCE));
+    let asked = "kestrike-owner: run: the list of the volume's attachments is the provider's, asked of \
+                 ec2.eu-west-1.amazonaws.com with each call under listing_deadline_us=6000\n";
+    assert_eq!((ended, lines.as_str()), (Ok(()), asked));
+    assert_eq!(first_two(&state), records, "a later start writes none");
+    drop(lock);
+    removed([files, state]);
 }
