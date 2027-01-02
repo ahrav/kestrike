@@ -74,8 +74,9 @@
 //!   session's client over the store the plan read (`lab_store`), and only then brings the dataplane up, whose owner stage takes its bound claim ahead of
 //!   every acquisition and, behind a claim that held, attaches the volume's controller with the medium
 //!   withheld. The incarnation is the bring-up's body.
-//! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
-//!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
+//! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends its
+//!   handoffs behind a bounded wait for their drain threads, standard output's first and the registrant
+//!   lines' inside what that wait left of its bound (REGISTRANT-BEHIND of `lines`), so a line a handoff
 //!   took is written before the process ends, the open's line among them. The stop guard stands from behind
 //!   the bind of the run's thread to the owner's CPU until behind that drain, so a stop request inside the
 //!   run's end sets its flag and ends no process ahead of its lines. The guard's drop tries to put back the
@@ -228,7 +229,7 @@ pub(crate) type Entered<'a> =
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
 /// boot, its metadata, the one sample of its thread's CPUs, the open of the store the configuration names,
-/// the stream that takes the lines of a run that ends ahead of its handoffs, and the maker of the two
+/// the stream that takes the lines of a run that ends ahead of its handoffs, and the maker of the
 /// handoffs. The process's own invocation gives the reader the binder stamps its record by
 /// (`Host::shown_instance_and_boot`) as the read of the pair, the plan's own sample
 /// (`plan::recovery_cpus`) as the sample, and the open of the configuration's table (`table::opened`) as
@@ -1182,6 +1183,7 @@ impl<S: Store + Send> Start<'_, S> {
                         cpus,
                         stop: stop.flag(),
                         out: &lines.out,
+                        registrants: lines.registrants(),
                         err: &lines.err,
                         status,
                         unproven: &unproven,

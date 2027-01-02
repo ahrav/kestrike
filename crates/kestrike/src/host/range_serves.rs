@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::fmt::Display;
+use std::io::Write as _;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -28,6 +29,7 @@ use crate::bind::{FreshRecords, Host, Metadata, NvmeBinding, OwnerLock, identity
 use crate::failover::admission::AdmissionError;
 use crate::failover::assignment::{AuthenticatedAssignment, Content};
 use crate::failover::attachments::InstanceId;
+use crate::failover::evidence::RegistrantLine;
 use crate::failover::fresh::Refusals;
 use crate::failover::identity::Key;
 use crate::failover::poll::Holder;
@@ -44,7 +46,7 @@ use crate::storage::device::{Leased, Native};
 use crate::storage::portable::PhysicalClock;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    BootClock, DeviceNotes, HeadWord, Platform, SpdkAttachError, SpdkConfig, Storage,
+    BootClock, DeviceNotes, HeadWord, Platform, SpdkAttachError, SpdkConfig, Storage, contain,
 };
 
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
@@ -52,6 +54,48 @@ const PATIENCE_US: u64 = 30_000_000;
 const CHECK_US: u64 = 10_000;
 
 pub type Opened<S, L> = (Client<S, L>, Shard, records::Host);
+
+/// Runs `report`, a report of an accepted open that is sent by best effort, inside an unwind boundary, so
+/// nothing it does reaches its caller: an unwind out of a driver's `opened` would end an accepted tenure.
+/// The process's panic hook runs ahead of the boundary, as for every panic of the thread: it counts the
+/// panic for the thread's owner and keeps its text where the process keeps one, so a run's end names it
+/// and reads its cycle as it does behind any panic.
+pub fn best_effort(report: impl FnOnce()) {
+    let _ = contain(report);
+}
+
+/// Offers the registrant line of `opening` with its line feed to `registrants`, the handoff of its caller's
+/// registrant lines, for the incarnation `incarnation` of `volume`: one `write` call for an accepted open
+/// that carries its registrants, and none for a refused open, for an accepted one that carries none and
+/// for a caller with no such handoff. A caller's `opened` runs it, so the offer stands behind the library's
+/// offer of the open's line and on no writer of opens. The handoff takes the line whole or refuses it with
+/// no wait, and its answer is dropped here: a line it turns down is counted there and offered no second
+/// time. The offer runs under [`best_effort`]; the text is built from integers and bytes and the handoff's
+/// take counts and sends, so nothing inside is known to unwind.
+pub fn offer_registrant(
+    registrants: Option<&Handoff>,
+    volume: VolumeId,
+    incarnation: Incarnation,
+    opening: &Opening,
+) {
+    best_effort(|| {
+        let (Opening::Warm(_, _, digests)
+        | Opening::Cold(_, _, digests)
+        | Opening::Fresh(_, _, digests)) = opening
+        else {
+            return;
+        };
+        let (Some(mut registrants), Some(digests)) = (registrants, *digests) else {
+            return;
+        };
+        let line = RegistrantLine {
+            volume,
+            incarnation: incarnation.get(),
+            registrants: digests,
+        };
+        let _ = registrants.write(format!("{line}\n").as_bytes());
+    });
+}
 
 pub struct Clocks {
     pub restart: Box<dyn PhysicalClock>,
@@ -69,6 +113,8 @@ pub struct Given<'p, P, C> {
     pub platform: &'p (dyn Fn() -> P + Sync),
     pub cells: &'p [StatusCell],
     pub out: &'p Handoff,
+    /// The handoff of the registrant lines, where the caller has one ([`offer_registrant`]).
+    pub registrants: Option<&'p Handoff>,
     pub err: &'p Handoff,
     pub said: &'p (dyn Fn(String) + Sync),
     pub pause: &'p (dyn Fn(Duration) + Sync),
@@ -496,6 +542,7 @@ where
                 ranges::vet(plan, client, (role, &config.state), volume, shard)
             };
             let opened = |opening: &Opening| {
+                offer_registrant(given.registrants, volume, incarnation, opening);
                 if let Opening::Refused(cause @ Cause::Late(_)) = opening {
                     late.set(Some(cause.to_string()));
                 }

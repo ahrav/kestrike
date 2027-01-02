@@ -1,7 +1,7 @@
 use super::bounds::Bounds;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-use super::evidence::RegistrantDigests;
 use super::evidence::{Holding, Pair, Registrant, Report, ReservationType, find_from};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use super::evidence::{REGISTRANT, RegistrantDigests, RegistrantLine};
 use super::identity::{Epoch, Exhid, Incarnation, Key};
 
 pub(super) fn bounds() -> Bounds {
@@ -547,4 +547,78 @@ fn an_open_s_registrant_digests_name_the_own_row_by_its_identifier_and_the_holde
         (Some(local.digest()), Some(other.digest())),
         "the first of two holding rows"
     );
+}
+
+/// The registrant line prints its volume, its incarnation and its three digests each in its place, and an
+/// absent digest as `none`, under the tag [`REGISTRANT`] and not under the open line's. The three digests
+/// differ here: a line that printed `own` in `holder`'s place, or the local digest in each place, reads
+/// otherwise.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[test]
+fn the_registrant_line_prints_each_digest_in_its_place_and_an_absent_one_as_none() {
+    let volume = super::records::VolumeId::new("vol-0123456789abcdef0").expect("a volume name");
+    let line = |registrants: RegistrantDigests| {
+        let line = RegistrantLine {
+            volume,
+            incarnation: 7,
+            registrants,
+        };
+        line.to_string()
+    };
+    let (local, own, holder) = ("01".repeat(32), "a2".repeat(32), "f3".repeat(32));
+    let head = "registrant volume=vol-0123456789abcdef0 incarnation=7";
+    let digests = RegistrantDigests {
+        local: [0x01; 32],
+        own: Some([0xa2; 32]),
+        holder: Some([0xf3; 32]),
+    };
+    assert_eq!(
+        line(digests),
+        format!("{head} local={local} own={own} holder={holder}")
+    );
+    let unlisted = RegistrantDigests {
+        own: None,
+        ..digests
+    };
+    assert_eq!(
+        line(unlisted),
+        format!("{head} local={local} own=none holder={holder}")
+    );
+    let unheld = RegistrantDigests {
+        holder: None,
+        ..digests
+    };
+    assert_eq!(
+        line(unheld),
+        format!("{head} local={local} own={own} holder=none")
+    );
+    assert!(line(digests).starts_with(REGISTRANT) && !line(digests).starts_with("open "));
+}
+
+/// The longest registrant line: a volume name of the type's longest form, `vol-` and 17 digits, the greatest
+/// incarnation number and three digests. By hand: the tag's 11 bytes, `volume=` and 21, ` incarnation=` and
+/// 20, ` local=`, ` own=` and ` holder=` with 64 each are 284 bytes, and 285 with the line feed, under the
+/// 4,096 that a pipe takes whole or not at all. A type that printed a digest longer, or a host identifier
+/// beside it, reads another length.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[test]
+fn the_longest_registrant_line_is_284_bytes_which_a_pipe_takes_whole() {
+    use super::records::VolumeId;
+    let volume = VolumeId::new("vol-0123456789abcdef0").expect("the longest volume name");
+    let longer = VolumeId::new("vol-0123456789abcdef01");
+    assert!(longer.is_none(), "one digit more is no volume name");
+    let digests = RegistrantDigests {
+        local: [0xff; 32],
+        own: Some([0xff; 32]),
+        holder: Some([0xff; 32]),
+    };
+    let line = RegistrantLine {
+        volume,
+        incarnation: u64::MAX,
+        registrants: digests,
+    };
+    let line = line.to_string();
+    assert_eq!(line.len(), 11 + 7 + 21 + 13 + 20 + 7 + 64 + 5 + 64 + 8 + 64);
+    assert_eq!(line.len(), 284);
+    assert!(line.len() + 1 < 4096, "with its line feed");
 }

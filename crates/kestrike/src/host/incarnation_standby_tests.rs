@@ -1140,9 +1140,9 @@ pub(super) fn nominated<'d>(deliver: &'d mut dyn FnMut()) -> Drive<'d> {
 /// Through the driver a standby's takeover goes on as a restart does: the nomination its first view period
 /// finds in the link's inbox starts the takeover, whose tenure the driver brings up warm, tells its caller of
 /// ahead of the first serving turn, serves to the stop and hands to the caller's stop once. The record names C
-/// owner at `E = 5`, and the open is at the epoch of that attempt. The open's registrant line names C's pair
+/// owner at `E = 5`, and the open is at the epoch of that attempt. The opening carries the digest of C's pair
 /// in each of its three places: the takeover's last Report, behind its preempt, lists C's own pair as the
-/// holder, where its first lists the owner it took over from, so a line read from the first Report names
+/// holder, where its first lists the owner it took over from, so digests read from the first Report name
 /// another holder.
 #[test]
 fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
@@ -1152,17 +1152,8 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
     };
     let ran = incarnation(&world, &link, nominated(&mut deliver));
-    let digest = |pair: Pair| -> String {
-        let digits = pair.digest().into_iter().map(|byte| format!("{byte:02x}"));
-        digits.collect()
-    };
-    let (c, taken_from) = (digest(c_pair()), digest(own()));
+    let (c, taken_from) = (c_pair().digest(), own().digest());
     assert_ne!(c, taken_from);
-    let [line] = registrant_lines(&ran)[..] else {
-        panic!("one registrant line: {:?}", registrant_lines(&ran));
-    };
-    let places = format!(" local={c} own={c} holder={c}");
-    assert!(line.ends_with(&places), "{line}");
     let ending = ran.ending.expect("a takeover's tenure ends at the stop");
     let record = shard_now(&world.store);
     assert_eq!(
@@ -1173,9 +1164,15 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
         commands(&world.registry)[..3],
         ["report", "lineage", "report"]
     );
-    let Opening::Warm(generation, epoch, _) = ending.open else {
+    let Opening::Warm(generation, epoch, carried) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
+    let places = crate::failover::evidence::RegistrantDigests {
+        local: c,
+        own: Some(c),
+        holder: Some(c),
+    };
+    assert_eq!(carried, Some(places));
     assert_eq!((generation, epoch.get()), (record.generation, 10));
     assert_eq!(ran.opened, Some(ending.open.clone()));
     assert_eq!(

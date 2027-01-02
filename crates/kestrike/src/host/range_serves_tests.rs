@@ -481,6 +481,7 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
             platform: &platform,
             cells: &cells,
             out: &out,
+            registrants: None,
             err: &err,
             said: &said,
             pause: &std::thread::sleep,
@@ -1145,4 +1146,131 @@ fn two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_state
             seen.said
         );
     });
+}
+
+/// The registrant line's offer ([`super::offer_registrant`]). An accepted open that carries its registrants,
+/// warm, cold or fresh, offers the handoff one line, the type's text with its line feed, and the sink takes
+/// each whole; a refused open, an accepted one with no digests and a caller with no handoff offer nothing. An
+/// offer that took a refused open for an accepted one, or that printed a line for an absent set of digests,
+/// counts one line more.
+///
+/// The offer never waits. Over a queue of one place whose drain thread stands inside a write, the second
+/// line takes the place and the third is turned down and counted, and each call has returned while the sink
+/// still holds its first write: an offer that waited for room would stand until the case's word, which
+/// comes only behind the tally's reading.
+#[test]
+fn an_accepted_open_s_registrant_line_is_offered_once_and_a_full_queue_turns_it_down_with_no_wait()
+{
+    use super::offer_registrant;
+    use crate::failover::evidence::RegistrantDigests;
+    use crate::host::cause::Cause;
+    use crate::host::incarnation::Opening;
+    use crate::native::Tally;
+    use crate::net::ownership::ActivatedEpoch;
+    use crate::storage::OpenReason;
+    use std::io::Write;
+    use std::sync::mpsc;
+
+    /// A sink that keeps what it is given and, where it holds a gate, reports each write's start and
+    /// waits for the case's word ahead of taking the bytes.
+    struct Sink(
+        Arc<Mutex<Vec<u8>>>,
+        Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    );
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if let Some((began, word)) = &self.1 {
+                let _ = began.send(());
+                let _ = word.recv_timeout(DEADLINE);
+            }
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    const DEADLINE: Duration = Duration::from_secs(60);
+    let tally = |taken, refused, written, failed| Tally {
+        taken,
+        refused,
+        written,
+        failed,
+    };
+    let text =
+        |kept: &Arc<Mutex<Vec<u8>>>| String::from_utf8(kept.lock().unwrap().clone()).unwrap();
+
+    let volume = VolumeId::new("vol-0a").expect("a volume name");
+    let incarnation = crate::host::link::Incarnation::new(7).expect("an incarnation");
+    let digests = RegistrantDigests {
+        local: [0x01; 32],
+        own: None,
+        holder: Some([0xf3; 32]),
+    };
+    let (g, a) = (
+        ShardGeneration::new(5).expect("a generation"),
+        ActivatedEpoch::new(4).expect("an even epoch"),
+    );
+    let accepted = [
+        Opening::Warm(g, a, Some(digests)),
+        Opening::Cold(g, a, Some(digests)),
+        Opening::Fresh(g, a, Some(digests)),
+    ];
+    let silent = [
+        Opening::Warm(g, a, None),
+        Opening::Refused(Cause::Open(OpenReason::Unfit)),
+    ];
+    let line = format!(
+        "registrant volume=vol-0a incarnation=7 local={} own=none holder={}\n",
+        "01".repeat(32),
+        "f3".repeat(32)
+    );
+
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let sink = Sink(Arc::clone(&kept), None);
+    let handoff = Handoff::over(sink, "registrants", 4, 4096).expect("the handoff");
+    for opening in accepted.iter().chain(&silent) {
+        offer_registrant(Some(&handoff), volume, incarnation, opening);
+    }
+    offer_registrant(None, volume, incarnation, &accepted[0]);
+    assert_eq!(handoff.finish(DEADLINE), tally(3, 0, 3, 0));
+    assert_eq!(text(&kept), line.repeat(3));
+
+    let ((began, begun), (say, word)) = (mpsc::channel(), mpsc::channel());
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let sink = Sink(Arc::clone(&kept), Some((began, word)));
+    let handoff = Handoff::over(sink, "registrants", 1, 4096).expect("the handoff");
+    offer_registrant(Some(&handoff), volume, incarnation, &accepted[0]);
+    begun
+        .recv_timeout(DEADLINE)
+        .expect("the drain thread's first write");
+    offer_registrant(Some(&handoff), volume, incarnation, &accepted[1]);
+    offer_registrant(Some(&handoff), volume, incarnation, &accepted[2]);
+    assert_eq!(
+        handoff.tally(),
+        tally(2, 1, 0, 0),
+        "the queue's one place is taken and the third line is turned down, with the first write still out"
+    );
+    for _ in 0..2 {
+        say.send(()).expect("the sink's word");
+    }
+    assert_eq!(handoff.finish(DEADLINE), tally(2, 1, 2, 0));
+    assert_eq!(text(&kept), line.repeat(2));
+}
+
+/// A report that unwinds ends inside [`super::best_effort`]: the call returns and its caller goes on to the
+/// statement behind it, with what the report did ahead of its unwind in place. A boundary that let the
+/// unwind pass would end the case at the call, as it would end the driver's `opened` and the accepted
+/// tenure with it.
+#[test]
+fn a_report_that_unwinds_ends_inside_best_effort_and_its_caller_goes_on() {
+    let (ran, went_on) = (Cell::new(false), Cell::new(false));
+    super::best_effort(|| {
+        ran.set(true);
+        std::panic::resume_unwind(Box::new("the report unwound"));
+    });
+    went_on.set(true);
+    assert!(ran.get() && went_on.get());
+    super::best_effort(|| went_on.set(false));
+    assert!(!went_on.get(), "a report that returns has run whole");
 }

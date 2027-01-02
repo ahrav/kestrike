@@ -171,10 +171,11 @@ use super::keyed;
 use super::record::{Record, Waited};
 use super::volumes::Volumes;
 use crate::failover::attachments::InstanceId;
+use crate::failover::evidence::REGISTRANT;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::incarnation::{OPEN, REGISTRANT};
+use crate::host::incarnation::OPEN;
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Faulted, Output, PUBLISH_TRIES, Policy, State, Terms,

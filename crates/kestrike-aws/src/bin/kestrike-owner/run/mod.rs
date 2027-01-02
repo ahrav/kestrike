@@ -29,7 +29,7 @@
 //!    with status 1 and one line. Each stands ahead of the owner lock, of
 //!    the first device or port and of the store's first write.
 //!    `time_namespace::check` runs after `Plan::of` and before `plan.storage`.
-//! 3. Startup sets up both stream handoffs, installs the stop guard, and acquires the state directory's owner
+//! 3. Startup sets up the stream handoffs, installs the stop guard, and acquires the state directory's owner
 //!    lock. The stop guard remains active until the run's last line drains. Failure to acquire the owner lock
 //!    ends the run with status 1.
 //! 4. Under the lock it checks the mark of the boot at its current name (`quiet_boot`). Behind that check,
@@ -59,7 +59,7 @@
 //!    stopped: status 0. A bring-up ends on it held, status 4: the library withdraws a bring-up's storage on
 //!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
 //! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, or the run's
-//!    last line names the lift's refusal, both handoffs are drained, and the status names the end.
+//!    last line names the lift's refusal, the handoffs are drained, and the status names the end.
 //!
 //! What a run keeps:
 //!

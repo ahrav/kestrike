@@ -161,6 +161,7 @@ use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Hosted, Plan};
+use kestrike::host::range_serves::offer_registrant;
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
@@ -203,8 +204,9 @@ const PARK_US: u64 = 1_000_000;
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
 /// built from, the endpoint's caps the plan gave over the storage, the run and the label of the volume's
 /// last end, the inputs of the sequences, the store's client, the host-local records, the storage, the two
-/// clock providers the start built from the configuration's word, and the process's stop flag and two
-/// handoffs, and the write end of its supervisor's status pipe where it was given one.
+/// clock providers the start built from the configuration's word, and the process's stop flag, its two
+/// handoffs and the one of its registrant lines, and the write end of its supervisor's status pipe where it
+/// was given one.
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
@@ -229,6 +231,8 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) cpus: CpuSet,
     pub(crate) stop: &'p AtomicBool,
     pub(crate) out: &'p Handoff,
+    /// The handoff of the registrant lines, where the run has one (REGISTRANT-BEHIND of `lines`).
+    pub(crate) registrants: Option<&'p Handoff>,
     pub(crate) err: &'p Handoff,
     /// The write end of the supervisor's status pipe, where the run was given one (STATUSES-RELAYED).
     pub(crate) status: Option<&'p File>,
@@ -806,6 +810,7 @@ where
         cpus,
         stop,
         out,
+        registrants,
         err,
         status,
         unproven,
@@ -995,9 +1000,12 @@ where
             };
             lane_behind(&cycle, client, start)
         };
-        // The library writes the open's line. The binary keeps the cause of a refused open whose command
-        // passed its deadline for the run's last line.
+        // The library writes the open's line, and this report runs behind that offer. The binary offers an
+        // accepted open's registrant line to its own handoff, which unwinds into no caller and waits for
+        // nothing, and keeps the cause of a refused open whose command passed its deadline for the run's
+        // last line.
         let opened = |opening: &Opening| {
+            offer_registrant(registrants, volume, run.1, opening);
             if let Opening::Refused(cause @ Cause::Late(_)) = opening {
                 late.set(Some(cause.to_string()));
             }

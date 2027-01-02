@@ -1,6 +1,7 @@
-//! The two line handoffs of a run: the one in front of standard output, which takes the incarnation's open
-//! line, and the one in front of standard error, which takes its recovery line, its clock line, the line of
-//! its connect's wait, the lines of each reset log its port's driver writes and the run's own last lines.
+//! The line handoffs of a run: the one in front of standard output, which takes the incarnation's open
+//! line, the one in front of standard error, which takes its recovery line, its clock line, the line of
+//! its connect's wait, the lines of each reset log its port's driver writes and the run's own last lines,
+//! and the one of the registrant lines, which writes to standard output behind the opens.
 //!
 //! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
 //! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
@@ -9,6 +10,19 @@
 //! their own ([`written`]), by its status. The three signals a
 //! write to a descriptor can be answered with are ignored for the process ahead of every lab word, by the
 //! binary's entry, so a refused write fails as a write on every thread.
+//!
+//! REGISTRANT-BEHIND: an accepted open's registrant line is the program's to send, and it goes by a channel
+//! of its own, so the writer of the opens is offered an open's line and nothing else. The run's `opened`
+//! offers the line to the third handoff, which has its own queue, its own thread and its own duplicate of
+//! standard output ([`Behind`]). That thread writes a line only once the opens' handoff holds nothing
+//! unwritten, within [`DRAIN`], and only to a pipe, which takes a line of [`LINE_BYTES`] or fewer whole or
+//! not at all; where standard output is a file, a terminal or closed, and behind the bound, it turns the
+//! line down with nothing written. So no byte of a registrant line stands between the bytes of an open's
+//! line, and none joins an open's text. The line is sent by best effort: one that was not written whole is
+//! named on standard error at the run's end and read into no status, and the run's end gives the third
+//! handoff what the opens' handoff left of its bound. Both lines go through one pipe to one reader: a
+//! reader that has read nothing until the pipe is full finds a few hundred of its bytes taken by a
+//! registrant line, and the opens then wait in their own queue.
 //!
 //! A panic writes nothing either. The incarnation function contains a panic of the owner's thread and goes
 //! on to its teardown and its caller's stop, and the process's panic hook runs on that thread first: the
@@ -20,11 +34,12 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::FileTypeExt;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kestrike::host::duties::{NamedVersion, PassEnd};
-use kestrike::native::{Handoff, Tally};
+use kestrike::native::{Drained, Handoff, Tally};
 use kestrike::storage::RunBounds;
 
 use super::exits::End;
@@ -32,45 +47,104 @@ use super::exits::End;
 /// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line, one clock
 /// line and one line of its connect's wait, each recovery of its port the lines of its driver's reset log,
 /// and a run a few lines of its own.
-const LINES: usize = 16;
+pub(super) const LINES: usize = 16;
 /// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
 const LINE_BYTES: usize = 4096;
 /// How long a run's end waits for the two drain threads to write what they hold.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
-/// The two handoffs of one run.
+/// The handoffs of one run.
 pub(crate) struct Lines {
     /// The standard-output handoff takes the open lines and the checkpoint lines.
     pub(crate) out: Handoff,
     /// In front of standard error: the recovery line, the clock line, the line of the connect's wait, the
     /// port's reset logs and the run's own lines.
     pub(crate) err: Handoff,
+    /// The handoff of the registrant lines (REGISTRANT-BEHIND), or the error of its drain thread's start:
+    /// a run with no such thread offers no registrant line and says so at its end.
+    pub(crate) registrants: Result<Handoff, String>,
     /// How long the run's end waits for each of the two drain threads to write what it holds: [`DRAIN`] of
     /// every run of the process's own.
     pub(crate) drain: Duration,
 }
 
+/// The sink of the registrant lines' handoff (REGISTRANT-BEHIND): a duplicate of standard output where that
+/// descriptor is a pipe, behind the opens' handoff. A `write` carries one line. With no pipe, and where the
+/// opens' handoff still holds an unwritten line at the bound, it answers an error with nothing written;
+/// otherwise it makes one `write` to the pipe, which takes the line whole or answers an error with nothing
+/// written.
+struct Behind {
+    pipe: Option<File>,
+    opens: Drained,
+    bound: Duration,
+}
+
+impl Write for Behind {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        let Some(pipe) = self.pipe.as_mut() else {
+            return Err(io::Error::other("standard output is no pipe"));
+        };
+        if !self.opens.within(self.bound) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        pipe.write(line)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Lines {
-    /// The handoffs over `out` and `err`, each with a drain thread of its own.
+    /// The handoffs over `out` and `err`, each with a drain thread of its own, and the registrant lines'
+    /// handoff over no pipe, which turns each line down.
     ///
     /// # Errors
     ///
     /// The error of a drain thread that could not start.
+    #[cfg(test)]
     pub(crate) fn over(
         out: impl Write + Send + 'static,
         err: impl Write + Send + 'static,
         writers: usize,
     ) -> io::Result<Self> {
+        Self::piped(out, err, (None, DRAIN), writers)
+    }
+
+    /// [`Lines::over`] with the registrant lines' handoff over `pipe`, a descriptor of the stream that `out`
+    /// writes to where that stream is a pipe, and `None` otherwise; its thread waits at most `behind` for
+    /// the opens' handoff ahead of each line.
+    ///
+    /// # Errors
+    ///
+    /// The error of a drain thread of `out` or `err` that could not start. A drain thread of the registrant
+    /// lines that could not start fails no run: its error is kept for the run's end.
+    pub(crate) fn piped(
+        out: impl Write + Send + 'static,
+        err: impl Write + Send + 'static,
+        (pipe, behind): (Option<File>, Duration),
+        writers: usize,
+    ) -> io::Result<Self> {
         let lines = LINES.saturating_mul(writers);
+        let out = Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?;
+        let sink = Behind {
+            pipe,
+            opens: out.drained(),
+            bound: behind,
+        };
+        let registrants = Handoff::over(sink, "owner-registrant-lines", lines, LINE_BYTES);
         Ok(Self {
-            out: Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?,
+            out,
             err: Handoff::over(err, "owner-lines", lines, LINE_BYTES)?,
+            registrants: registrants.map_err(|error| error.to_string()),
             drain: DRAIN,
         })
     }
 
     /// The handoffs over duplicates of the process's standard output and standard error, which the drain
     /// threads own: no line a handoff takes is written under a lock of the process's standard streams. The
+    /// registrant lines' handoff holds a third duplicate, of standard output, where that descriptor is a
+    /// pipe. The
     /// lines of a run that ends ahead of its handoffs, the usage text, the cause of a kept process and the
     /// text of a panic that passed every boundary of the run go to the process's standard error itself,
     /// each under that stream's lock for its own write.
@@ -81,7 +155,13 @@ impl Lines {
     pub(crate) fn standard(writers: usize) -> io::Result<Self> {
         let out = io::stdout().as_fd().try_clone_to_owned()?;
         let err = io::stderr().as_fd().try_clone_to_owned()?;
-        Self::over(File::from(out), File::from(err), writers)
+        let pipe = out.try_clone().ok().map(File::from).filter(is_pipe);
+        Self::piped(File::from(out), File::from(err), (pipe, DRAIN), writers)
+    }
+
+    /// The handoff of the registrant lines, where its drain thread started.
+    pub(crate) fn registrants(&self) -> Option<&Handoff> {
+        self.registrants.as_ref().ok()
     }
 
     /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
@@ -90,14 +170,36 @@ impl Lines {
         said(&self.err, line);
     }
 
-    /// Ends both handoffs, standard output's first, each behind a wait of at most `drain` for its drain
+    /// Ends the handoffs, standard output's first, each behind a wait of at most `drain` for its drain
     /// thread, and returns the tallies of standard output and of standard error. Standard output's tally is
     /// its last, read behind its drain's end or its bound. Where it is not whole, or standard error's handoff
-    /// has refused or failed a line so far, one line that says so is offered to standard error's handoff ahead
-    /// of that handoff's end: it names standard output's last tally, then standard error's as it stood.
+    /// has refused or failed a line so far, one line that says so is offered to standard error's handoff:
+    /// it names standard output's last tally, then standard error's as it stood. Standard error's tally is
+    /// read once that handoff holds no unwritten line, or at the bound.
+    ///
+    /// The registrant lines' handoff ends between the two, behind a wait of what standard output's end
+    /// left of `drain`, so the end waits no longer for it. Where a registrant line was not written whole, or
+    /// that handoff's thread did not start, one line that says so is offered to standard error's handoff
+    /// behind the read of that handoff's tally, and the handoff then ends behind what that read's wait
+    /// left of `drain`. So neither the registrant lines' tally nor this line's own fate is read into the
+    /// tallies returned, and a registrant line changes no status.
     pub(crate) fn finish(self) -> (Tally, Tally) {
-        let Self { out, err, drain } = self;
+        let Self {
+            out,
+            err,
+            registrants,
+            drain,
+        } = self;
+        let began = Instant::now();
         let out = out.finish(drain);
+        let left = drain.saturating_sub(began.elapsed());
+        let unsent = match registrants.map(|registrants| registrants.finish(left)) {
+            Ok(sent) if sent.whole() => None,
+            Ok(sent) => Some(format!("a registrant line was not written whole: {sent:?}")),
+            Err(error) => Some(format!(
+                "no registrant line is written: its drain thread did not start: {error}"
+            )),
+        };
         let so_far = err.tally();
         if !out.whole() || so_far.refused + so_far.failed > 0 {
             let unwritten = format!(
@@ -105,8 +207,21 @@ impl Lines {
             );
             said(&err, unwritten);
         }
-        (out, err.finish(drain))
+        let began = Instant::now();
+        let _ = err.drained().within(drain);
+        let read = err.tally();
+        if let Some(unsent) = unsent {
+            said(&err, unsent);
+        }
+        let _ = err.finish(drain.saturating_sub(began.elapsed()));
+        (out, read)
     }
+}
+
+/// Whether `descriptor` is a pipe, by its file type.
+fn is_pipe(descriptor: &File) -> bool {
+    let kind = descriptor.metadata().map(|entry| entry.file_type());
+    kind.is_ok_and(|kind| kind.is_fifo())
 }
 
 /// The first panic of the process behind [`quiet_panics`]: its place and message, as one line.

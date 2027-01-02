@@ -4,7 +4,7 @@
 //!
 //! ADMITTED-REGISTRANTS: [`Report::registrants`] admits the own pair as the holder and each recorded pair as a non-holding registrant. Any holder other than the own pair refuses, recorded or not. A refusal that a recorded pair could explain yields no observation when the caller read no recorded pairs, and an over-bound count yields no observation under a bound below `MAX_REGISTRANTS` when the recorded pairs and the own pair account for every listed pair and the count; every other refusal keeps its trigger. [`NotSole::unparsed`] applies the same rule to a parse refusal, whose entries are unread. [`Report::sole`] applies the rule over an empty recorded set. `Report::census` makes one pass over the entries for the own pair. `Report::verdict`, `Report::holding_of` and, in `storage::device`, `own_record`, `held_by_recorded`, `unheld_among_recorded` and the preempt constructors read its `Census`, or a copy with `unknown` overridden, and iterate no entry for the hold test. [`Report::holding`] iterates the entries itself, and so does the ended preempt's target test, `EndedPreempt::target`, over the entries under its key.
 //!
-//! [`RegistrantDigests`] names a host's registrant for a record that holds neither a host identifier nor a key: the digest of the local record's pair ([`Pair::digest`]) beside those of the own row and of the holder of one Report. It judges nothing.
+//! [`RegistrantDigests`] names a host's registrant for a record that holds neither a host identifier nor a key: the digest of the local record's pair ([`Pair::digest`]) beside those of the own row and of the holder of one Report. It judges nothing. [`RegistrantLine`] prints the three as one line under the tag [`REGISTRANT`], which a lab owner's program writes for an accepted open and its supervisor reads by that tag.
 
 use super::bounds::Bounds;
 use super::identity::{Exhid, Key};
@@ -69,6 +69,45 @@ impl RegistrantDigests {
             own: own.map(|row| row.pair.digest()),
             holder: holder.map(|row| row.pair.digest()),
         }
+    }
+}
+
+/// The text every registrant line begins with. It is another tag than the open line's, so a reader that
+/// counts opens counts none for it.
+pub const REGISTRANT: &str = "registrant ";
+
+/// The registrant line of an accepted open, without its line feed:
+///
+/// ```text
+/// registrant volume=<id> incarnation=<n> local=<d> own=<d> holder=<d>
+/// ```
+///
+/// Each `<d>` is a digest of `registrants` in 64 lowercase hexadecimal digits, or `none` for an absent one,
+/// and `<n>` is the incarnation's number as the open's own line states it. The line holds neither a host
+/// identifier nor a key. Its longest form, a volume name of 21 bytes, an incarnation of 20 digits and three
+/// digests, is 284 bytes, so a pipe takes the line with its line feed whole or not at all.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistrantLine {
+    pub volume: super::records::VolumeId,
+    pub incarnation: u64,
+    pub registrants: RegistrantDigests,
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl std::fmt::Display for RegistrantLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (volume, incarnation) = (self.volume.as_str(), self.incarnation);
+        write!(f, "{REGISTRANT}volume={volume} incarnation={incarnation}")?;
+        let RegistrantDigests { local, own, holder } = self.registrants;
+        for (name, digest) in [("local", Some(local)), ("own", own), ("holder", holder)] {
+            write!(f, " {name}=")?;
+            match digest {
+                Some(digest) => digest.iter().try_for_each(|byte| write!(f, "{byte:02x}"))?,
+                None => f.write_str("none")?,
+            }
+        }
+        Ok(())
     }
 }
 

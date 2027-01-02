@@ -177,6 +177,7 @@ impl Composed<'_> {
                 platform: &|| LinuxPlatform,
                 cells: &cells,
                 out: &lines.out,
+                registrants: lines.registrants(),
                 err,
                 said: &told,
                 pause: &std::thread::sleep,

@@ -1,7 +1,7 @@
 //! The record files of a supervised volume, in its state directory: the supervisor's record, to which the
 //! shell appends; the open file, which holds the newest open line the child printed; and the registrant
 //! file, which holds the newest registrant line the child printed, the line of an accepted open that names
-//! the owner's registrant by three digests (`host::incarnation::REGISTRANT`). A registrant line is no open
+//! the owner's registrant by three digests (`failover::evidence::REGISTRANT`). A registrant line is no open
 //! line, so it goes into the record as every such line does, and into its file beside that.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's

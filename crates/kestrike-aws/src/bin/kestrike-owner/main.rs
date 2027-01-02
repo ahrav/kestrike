@@ -132,7 +132,7 @@ const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the wo
 /// (`ignore_write_signals`). `init` writes its provisioning files while it holds the
 /// owner lock. `init` and `reset` write their lines behind the lock's release, and so does `run` its last
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
-/// the lines its incarnation and its port hand to its two handoffs, whose drain threads write them, the one
+/// the lines its incarnation and its port hand to its handoffs, whose drain threads write them, the one
 /// line of a process it keeps, and the native environment its own log. `supervise` appends its record's lines and
 /// replaces the open file and the registrant file while a child of its own runs and, where its shell built an
 /// agent, replaces the file `report` of the state directory with each report the agent seals. Each such write can meet a
