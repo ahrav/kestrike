@@ -18,7 +18,7 @@ use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
-use crate::rust_lane::{LIMIT, Lane};
+use crate::rust_lane::{LIMIT, Lane, unrun};
 use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
@@ -26,6 +26,10 @@ use kestrike_tools::json::{self, Text, Value};
 /// The seconds one minute of a deadline lasts in the listing lane's cut lines, so the listing
 /// cases wait seconds where the lane waits minutes.
 const LISTING_MINUTE: u64 = 10;
+
+/// The longest wait for a build or a check that a case starts with the pinned toolchain's own Cargo:
+/// from nothing, on a host that runs other builds.
+pub(crate) const BUILD_LIMIT: Duration = Duration::from_secs(900);
 
 type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<(String, bool)>);
 
@@ -612,34 +616,64 @@ fn two_packages(root: &Path, side: &str) {
     old(root.join("Cargo.lock"), &lock);
 }
 
+/// `in_its_directory` enters `checkout`, a path in `lane`, as a lane starts there, takes the lane's target
+/// directory and runs `line` behind it. The home directory is the lane's own.
+fn in_its_directory(lane: &Lane, checkout: &str, line: &str) -> Command {
+    let program = format!(
+        "set -Eeuo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\ncd -- {}\nLAUNCHER=$PWD/scripts/tool.sh\n{}\
+         target_dir\n{line}\n",
+        shell_word(&lane.path(checkout)),
+        cut(&lane_script(), &["target_dir"])
+    );
+    let mut command = bash(lane, &program);
+    command.env("HOME", lane.path("home"));
+    command
+}
+
+/// A checkout has one target directory, whether a lane enters it by its path or by a link to it. Another
+/// checkout that takes its place behind a standing link has another one.
+#[test]
+fn a_target_directory_is_named_by_the_checkout_that_a_link_leads_to() {
+    let lane = Lane::new();
+    for checkout in ["first", "second"] {
+        made(&lane.path(checkout));
+    }
+    symlink("first", lane.path("link")).expect("the link is made");
+    let named = |entered: &str| {
+        let line = "printf '%s\\n' \"$CARGO_TARGET_DIR\"";
+        let ran = lane.run(in_its_directory(&lane, entered, line));
+        assert_eq!(ran.code, Some(0), "{entered}: {ran:?}");
+        ran.stdout
+    };
+    let first = named("first");
+    assert_eq!(named("link"), first);
+    fs::rename(lane.path("first"), lane.path("away")).expect("the first checkout moves away");
+    fs::rename(lane.path("second"), lane.path("first")).expect("the second one takes its path");
+    assert_ne!(named("link"), first);
+}
+
 /// Cargo takes a unit as built where it is newer than the sources, whichever checkout they stand in.
 /// The lane's target directory so belongs to one checkout: a second one whose files are all older than
-/// the first one's build runs its own tests, and so does one that is moved to the first one's path.
+/// the first one's build runs its own tests, and so does one that is moved to the first one's path. A
+/// build directory that the lane inherits joins no two of them.
 #[test]
 fn a_lane_runs_its_own_checkout_s_tests_behind_another_checkout_s_newer_build() {
-    let stable = pinned_stable();
-    let Some((cargo, _)) = pinned_cargo(
-        &stable,
-        "the case builds two checkouts with the pinned stable's Cargo",
-    ) else {
-        return;
+    let [cargo, rustc] = match pinned(&pinned_stable()) {
+        Ok(pair) => pair,
+        Err(reason) => return unrun(&reason),
     };
     let lane = Lane::new();
-    let program = format!(
-        "set -Eeuo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\nLAUNCHER=$PWD/scripts/tool.sh\n{}\
-         target_dir\n{} test --locked --quiet --lib -- --nocapture\n",
-        cut(&lane_script(), &["target_dir"]),
+    let line = format!(
+        "{} test --locked --quiet --lib -- --nocapture",
         shell_word(&cargo)
     );
     let printed = |checkout: &str| {
-        let mut command = bash(&lane, &program);
+        let mut command = in_its_directory(&lane, checkout, &line);
         command
-            .current_dir(lane.path(checkout))
-            .envs(tool::homes())
-            .env("STABLE", &stable)
-            .env("RUSTUP_TOOLCHAIN", &stable)
-            .env("RUSTUP_AUTO_INSTALL", "0");
-        let ran = lane.run(command);
+            .env("CARGO_HOME", lane.path("home/.cargo"))
+            .env("CARGO_BUILD_BUILD_DIR", lane.path("units"))
+            .env("RUSTC", &rustc);
+        let ran = lane.run_within(command, BUILD_LIMIT);
         assert_eq!(ran.code, Some(0), "{ran:?}");
         let mut sides: Vec<String> = ran
             .stdout
@@ -671,6 +705,49 @@ pub(crate) fn pinned_stable() -> String {
     let workflow = fs::read_to_string(top().join(".github/workflows/agent-checks.yml"))
         .expect("the workflow reads");
     first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &workflow)[1].to_owned()
+}
+
+/// `pinned` gives the whole paths of Cargo and of `rustc` in the toolchain `stable`, as `rustup` names
+/// them, or the reason why the host has neither: no `rustup` on the search path, or no toolchain of that
+/// release for the host's own target in its list. A `cargo` or a `rustc` of the search path can be another
+/// release, or a stand-in. The first `rustup` there is trusted, with the toolchains that it holds.
+///
+/// # Panics
+///
+/// `rustup` fails or names no host, or what it names for a toolchain of its list is no file.
+pub(crate) fn pinned(stable: &str) -> Result<[PathBuf; 2], String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let rustup = std::env::split_paths(&path)
+        .map(|directory| directory.join("rustup"))
+        .find(|found| found.is_file() && executable_by_user(found))
+        .ok_or("no rustup on PATH")?;
+    let asked = |words: &[&str]| {
+        let mut command = Command::new(&rustup);
+        command.args(words).env("RUSTUP_AUTO_INSTALL", "0");
+        let ended = bounded(command, BUILD_LIMIT);
+        assert!(ended.status.success(), "rustup {words:?}: {ended:?}");
+        String::from_utf8(ended.stdout).expect("rustup prints text")
+    };
+    let shown = asked(&["show"]);
+    let host = shown
+        .lines()
+        .find_map(|line| line.strip_prefix("Default host: "))
+        .unwrap_or_else(|| panic!("rustup names no host: {shown}"));
+    let toolchain = format!("{stable}-{host}");
+    let listed = asked(&["toolchain", "list"]);
+    if !listed
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some(&toolchain))
+    {
+        return Err(format!("rustup lists no toolchain {toolchain}"));
+    }
+    let cargo = asked(&["which", "--toolchain", &toolchain, "cargo"]);
+    let cargo = PathBuf::from(cargo.trim_end());
+    let pair = [cargo.clone(), cargo.with_file_name("rustc")];
+    for program in &pair {
+        assert!(program.is_absolute() && program.is_file(), "{program:?}");
+    }
+    Ok(pair)
 }
 
 /// `compared` runs `lines` behind the lane's `same_features` in `directory`. The `cargo` and the
@@ -2010,7 +2087,7 @@ fn cleared(path: &Path, tree: bool) {
 
 /// `executable_by_user` holds where `access(2)` grants the test's real user the right to execute
 /// `path`.
-pub(crate) fn executable_by_user(path: &Path) -> bool {
+fn executable_by_user(path: &Path) -> bool {
     let Ok(named) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
         return false;
     };

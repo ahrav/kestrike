@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 
 use super::envelopes::{asan, qemu};
 use super::loom;
-use super::report::{Summary, at, line, red};
+use super::report::{Summary, at, escaped, line, red};
 use super::values::{Number, at_most, holds, members_of, shown, sorted_items, sum};
 use crate::json::{Integer, Object, Value};
 use crate::python::{self, same, truthy, type_name};
@@ -48,7 +48,8 @@ fn selection(lane: &str, module: &Text) -> (Text, Option<Text>) {
 
 /// `another_selection` returns the sentence that names the selection of `report` and the one of
 /// `lane`, where they differ. Two lanes that keep their reports under one name are told apart by this
-/// alone. A name that the report does not state is not compared.
+/// alone. A name that the report does not state is not compared. The report's names stand as [`escaped`]
+/// gives them.
 fn another_selection(report: &Value, lane: &str, module: &Text) -> Option<Text> {
     let Value::Object(report) = report else {
         return None;
@@ -66,7 +67,8 @@ fn another_selection(report: &Value, lane: &str, module: &Text) -> Option<Text> 
         Text::join(" ", &names)
     };
     (!same).then(|| {
-        let held = named([stated_cfg, stated_module]);
+        let held = [stated_cfg, stated_module].map(|name| Some(escaped(name?.as_bytes())));
+        let held = named(held);
         let asked = named([Some(cfg), module]);
         text!(
             "the report is of the selection ",

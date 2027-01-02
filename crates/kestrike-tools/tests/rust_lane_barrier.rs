@@ -69,7 +69,7 @@ fn the_lane_pins_name_the_aarch64_core_and_keep_the_x86_cache_key() {
         let key = hexdigest(format!("{cpu} 1.99.0").as_bytes());
         assert!(pins.contains(&format!("; CPU {cpu}\n")), "{pins}");
         assert!(
-            pins.contains(&format!("- target cache {}\n", &key[..16])),
+            pins.contains(&format!("- host and toolchain key {}\n", &key[..16])),
             "{pins}"
         );
     }

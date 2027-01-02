@@ -17,7 +17,7 @@ use super::checkers;
 use super::suites;
 use super::values::shown;
 use crate::environ::Environ;
-use crate::git::Uncommunicated;
+use crate::git::{Uncommunicated, is_object_id};
 use crate::json::{self, Value};
 use crate::python::{returncode, truthy};
 use crate::text::{Text, newlines, text};
@@ -126,8 +126,8 @@ pub(super) struct Summary<'h> {
     /// The text of the evidence's `failure.txt` without the white space around it, where the
     /// file stands.
     pub(super) failure: Option<Text>,
-    /// The commit of the checkout that prints the summary, marked as that checkout's where the run
-    /// recorded none of its own.
+    /// The commit of the checkout that prints the summary. Where the run recorded none of its own, the
+    /// line says so, and that the commit is this checkout's or is not known.
     pub(super) revision: Text,
     withheld: Cell<bool>,
 }
@@ -252,8 +252,12 @@ impl<'h> Summary<'h> {
 
     /// `ran_on` returns the commit that the lane recorded of its run, or `None` where it recorded
     /// none: the line of `commit.txt`, which a lane writes ahead of its first build in a checkout at
-    /// one commit, at most its first 80 bytes and with its escapes. The lane `quint` writes no such
-    /// file, and its judge's receipt states the revision that the run's results name.
+    /// one commit, as [`escaped`] gives it. The lane `quint` writes no such file, and its judge's
+    /// receipt states the revision that the run's results name.
+    ///
+    /// # Errors
+    ///
+    /// `ran_on` refuses a receipt whose revision is no whole object name.
     fn ran_on(&self) -> Result<Option<Text>, Stop> {
         if self.lane == "quint" {
             let receipt = self.load("receipt.json")?;
@@ -261,13 +265,19 @@ impl<'h> Summary<'h> {
                 Some(receipt) => get(receipt, "revision")?.filter(|stated| truthy(stated)),
                 None => None,
             };
-            return Ok(stated.map(|stated| shown(Some(stated))));
+            return match stated {
+                None => Ok(None),
+                Some(Value::String(name)) if name.to_str().is_some_and(is_object_id) => {
+                    Ok(Some(name.clone()))
+                }
+                Some(_) => Err(Stop::refused(
+                    "receipt.json: its revision is no whole object name",
+                )),
+            };
         }
-        Ok(self.record("commit.txt")?.map(|record| {
-            let line = record.strip_suffix(b"\n").unwrap_or(&record);
-            let head = &line[..line.len().min(80)];
-            Text::from(head.escape_ascii().to_string())
-        }))
+        Ok(self
+            .record("commit.txt")?
+            .map(|record| escaped(record.strip_suffix(b"\n").unwrap_or(&record))))
     }
 
     /// The lines of the evidence's `pins.txt` without the white space behind them, where the
@@ -294,6 +304,12 @@ impl<'h> Summary<'h> {
             None => Ok(false),
         }
     }
+}
+
+/// `escaped` returns at most the first 80 bytes of `name` with its escapes, so a name that the evidence
+/// states adds no line to the summary.
+pub(super) fn escaped(name: &[u8]) -> Text {
+    Text::from(name[..name.len().min(80)].escape_ascii().to_string())
 }
 
 /// [`failure`] returns at most `REASON_LIMIT` bytes of the reason in `failure.txt`, with a mark
@@ -441,27 +457,26 @@ pub fn report(
         OsStr::new("rev-parse"),
         OsStr::new("HEAD"),
     ])?;
-    let revision = Text::from(git.stdout.as_str()).strip();
-    summary.revision = if revision.is_empty() {
-        Text::from("unknown")
-    } else {
-        revision
-    };
+    let own = Some(Text::from(git.stdout.as_str()).strip())
+        .filter(|commit| git.code == 0 && !commit.is_empty());
     let ran_on = summary.ran_on()?;
-    if ran_on.is_none() {
-        let revision = &summary.revision;
-        summary.revision = text!(
-            revision,
-            " is this checkout's commit: the run recorded none"
-        );
-    }
+    summary.revision = match (&own, &ran_on) {
+        (Some(own), Some(_)) => own.clone(),
+        (Some(own), None) => text!(own, " is this checkout's commit: the run recorded none"),
+        (None, _) => Text::from(
+            "unknown: the run recorded no commit, and this checkout's commit is not known",
+        ),
+    };
     let printed = printing(|out| {
-        if let Some(commit) = ran_on.filter(|commit| *commit != summary.revision) {
+        if let Some(commit) = ran_on.filter(|commit| Some(commit) != own.as_ref()) {
             let heading = text!("### ", summary.lane, ": red\n- revision ", commit);
-            let reason = "- reason: the run recorded that commit, and this checkout stands at ";
+            let here = match &own {
+                Some(own) => text!("this checkout stands at ", own),
+                None => Text::from("this checkout's commit is not known"),
+            };
+            let reason = "\n- reason: the run recorded that commit, and ";
             let advice = "; print the summary from a checkout of the run's commit";
-            let reason = text!("\n", reason, summary.revision, advice);
-            line(out, &text!(heading, reason))?;
+            line(out, &text!(heading, reason, here, advice))?;
             return Err(Stop::exit(1, ""));
         }
         if checkers::summarized(&summary, out)? {

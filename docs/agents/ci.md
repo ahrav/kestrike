@@ -155,7 +155,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `select-tests` among them. A held process cannot mount, even in its
    own user namespace, so the fifty-four cases that mount, `MOUNT_CASE`
    in `scripts/rust-lane.sh`, each take their
-   `not run` path held and pass without their bodies: twenty-eight of the
+   `not run` path held and pass without their bodies: thirty of the
    kernel crate's suite, ten of the reconciler's library, four of the
    campaign supervisor's library, three of the tools crate's test target
    `tools`, whose lanes end ahead of the removal of a directory that holds
@@ -805,8 +805,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `--record`, so the check refuses a source exclusion that the lane's
    own build contradicts. The message selects the unit among the units
    of the target directory, where the dependency file of the library's
-   test build stands beside the library's. Cargo's comparison of file
-   times ties a unit that the step found built to the sources, and the
+   test build stands beside the library's. A unit of the step's own
+   features, flags and profile that the step found built is tied to the
+   sources by Cargo's comparison of file times, and the
    directory is this checkout's alone, by
    [One target directory a checkout](#one-target-directory-a-checkout).
    The copy is taken right behind the `build` step, so a
@@ -1090,7 +1091,8 @@ Pull requests and pushes to `main` run, in dependency order:
    that of `lab-owner`.
 
 4. Three shallow qualified lanes: `campaigns` and `search` after the
-   workspace, reusing its target cache on the same registration, and
+   workspace, reusing its target directory where the same checkout still
+   stands on the registration, and
    `fuzz-smoke` after preflight.
 
 Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
@@ -10055,8 +10057,9 @@ records with `"outcome": "timeout"`, without a class:
   emitted code. A barrier mutant outside the declared sites is a `gap`. The
   `barriers` job scans only the unmutated head when it runs, so an author who
   classes a barrier survivor `covered` runs `scripts/rust-lane.sh barriers`
-  twice on the aarch64 host, one run after the other since both build into
-  one target directory. The environment holds the workflow-level `env` values
+  twice on the aarch64 host, one run after the other, so that neither
+  waits for the host's processors inside its deadlines. Each worktree has a
+  target directory of its own. The environment holds the workflow-level `env` values
   of `.github/workflows/agent-checks.yml` and the `barriers` job's
   `SPDK_PKG_CONFIG_PATH`, with `EVIDENCE` unset. The job's
   `SPDK_PKG_CONFIG_PATH` names the install at `/opt/spdk-v25.05.1-aarch64`,
@@ -10574,21 +10577,24 @@ before claiming the migration complete.
 
 ### One target directory a checkout
 
-Cargo takes a built unit for the sources before it where the unit is newer than they are. It compares
-file times and no path, and a unit that reads `CARGO_MANIFEST_DIR` or holds a build script's output is no
-exception. Two checkouts that build into one directory can so run each other's tests: the second one's
-files are older than the first one's build, and Cargo compiles nothing.
+Cargo takes a built unit of the same features, flags and profile for the sources before it where the unit
+is newer than they are. It compares file times and no path, and a unit that reads `CARGO_MANIFEST_DIR` or
+holds a build script's output is no exception. Two checkouts that build into one directory can so run each
+other's tests: where the second one's files are older than the first one's build, Cargo compiles nothing.
 
 `target_dir` of `scripts/rust-lane.sh` gives each checkout directories of its own below
 `$HOME/.cache/kestrike-target`, one for each suffix of a lane. A name is the digest of the host's CPU and
-the pinned stable toolchain, then the digest of the checkout: the path of its top, that directory's inode
-and its birth time. A checkout that is moved, or that takes the path of another one, has a name that the
-other had not. On a file system that keeps no birth time the path and the inode alone tell two
-checkouts apart, and a directory made anew at one path can have the inode of the one before it. The lab
-step and the lane `kani` have directories of their own.
+the pinned stable toolchain, then the digest of the checkout: the path of its top, and the inode and the
+birth time of the directory there. A link to a checkout gives the checkout's own name. A checkout that is
+moved, or that takes the path of another one, has a name that the other had not. The birth time counts
+whole seconds, and the name holds no file system: a directory made anew at one path in the same second with
+the same inode has the name of the one before it, and on a file system that keeps no birth time the inode
+alone tells the two apart. `target_dir` clears an inherited `CARGO_BUILD_BUILD_DIR`. The lab step, the lane
+`kani`, the cases of `genmc` and the launcher's tools build in directories of their own.
 
-The first lane in a new checkout so builds from nothing, the third-party packages as well. The deadlines
-of the build steps were measured on empty directories. What it leaves stays on the disk when the
+The first of these lanes in a new checkout so builds from nothing, the third-party packages as well. The
+deadlines of the build steps come from runs of whole lanes that began with an empty directory; a later step
+of such a run reuses what an earlier one built. What it leaves stays on the disk when the
 checkout goes: no lane removes another checkout's directory. One run of the `workspace` lane leaves about
 12 GiB. All of `$HOME/.cache/kestrike-target` is a
 cache. Where no lane runs on the host it can be removed, and the next lane of each checkout builds from

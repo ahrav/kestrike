@@ -212,7 +212,8 @@ case ${1:-} in
 esac
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
-# lane reads STABLE. A call for the usage needs no pin and writes nothing.
+# lane needs a STABLE that is not empty, and `tlc` has asked for it above. A call for the usage needs no pin and
+# writes nothing.
 readonly USAGE="usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE"
 case ${1:-} in
   '' | -h | --help) printf '%s\n' "$USAGE" >&2; exit 2 ;;
@@ -947,7 +948,7 @@ toolchain_pins() {
   target_dir
   TOOLCHAIN_PINS=("- $(rustc "+$STABLE" --version); $(rustc "+$NIGHTLY" --version)"
     "- $("${STABLE_CARGO[@]}" fuzz --version); host $(uname -srm); CPU $CPU"
-    "- target cache $CACHE_KEY")
+    "- host and toolchain key $CACHE_KEY")
 }
 
 toolchains() {
@@ -963,8 +964,12 @@ toolchains() {
 # times and not by the checkout's path, so in one directory for two checkouts it
 # takes the units of the one for the other wherever the other's files are older.
 # The inode and the birth time of the checkout's top tell a checkout from
-# another that stood at its path before. A file system that keeps no birth time
-# gives 0 for it.
+# another that stood at its path before. They are those of the directory that
+# the path leads to, so a link to a checkout gives the checkout's own name. A
+# file system that keeps no birth time gives 0 for it.
+# An inherited CARGO_BUILD_BUILD_DIR would place the units of every checkout in
+# one directory all the same. With it unset Cargo builds them in the target
+# directory, unless a configuration file names another place.
 target_dir() {
   local top=${LAUNCHER%/scripts/tool.sh}
   CPU=$(awk -F': ' '/^model name/ {name = $2; exit}
@@ -974,7 +979,8 @@ target_dir() {
     /proc/cpuinfo)
   [ -n "$CPU" ] || fail "/proc/cpuinfo names no CPU model"
   CACHE_KEY=$(printf '%s %s' "$CPU" "$STABLE" | sha256sum | cut -c1-16)
-  CHECKOUT_KEY=$({ realpath -- "$top" && stat -c '%i %W' -- "$top"; } | sha256sum | cut -c1-16)
+  CHECKOUT_KEY=$({ realpath -- "$top" && stat -L -c '%i %W' -- "$top"; } | sha256sum | cut -c1-16)
+  unset -v CARGO_BUILD_BUILD_DIR
   export CARGO_TARGET_DIR="$HOME/.cache/kestrike-target/$CACHE_KEY-$CHECKOUT_KEY${1:+-$1}"
 }
 
@@ -1549,8 +1555,8 @@ workspace() {
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
   # requires `lib` in the target's `kind`, as the lookup of `verus` does, so a build whose `kestrike` artifacts
-  # all lack that kind gives a count of zero and fails the lane. Lanes of other checkouts build the same unit into
-  # the target directory, so the lane copies the file into the evidence at once, with the time the check compares
+  # all lack that kind gives a count of zero and fails the lane. Another lane of this checkout can build the same unit
+  # into the target directory, so the lane copies the file into the evidence at once, with the time the check compares
   # with the sources' times; a build that lands between the `build` step's end and the copy is the window that
   # remains. The suite's run gets the copy's path as `WEAKEN_BUILD_RECORD`, the suite's hold preserves the copy
   # during test execution, and the case of the tools crate that runs `weaken-orderings check` on the checkout
@@ -3864,7 +3870,7 @@ plants() {
     selected+=("--plant=$id")
   done
   [ -z "${PLANTS_WORK:-}" ] || work=(--work "$PLANTS_WORK")
-  printf '%s\n' "- $(rustc "+$STABLE" --version); host $(uname -srm); CPU $CPU" "- target cache $CACHE_KEY" \
+  printf '%s\n' "- $(rustc "+$STABLE" --version); host $(uname -srm); CPU $CPU" "- host and toolchain key $CACHE_KEY" \
     "- plant runner: $workers workers, deadline ${PLANTS_RUN_MINUTES} minutes" > "$EVIDENCE/pins.txt"
   step campaign deadline "${PLANTS_BUILD_MINUTES}m" "${STABLE_CARGO[@]}" build --locked -p campaign-supervisor --bin campaign
   # The stop handler exits, so a stopped lane never reaches the removal behind the runner: the trap removes the

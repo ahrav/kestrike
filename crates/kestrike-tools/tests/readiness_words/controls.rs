@@ -2151,8 +2151,10 @@ const CATALOG: &str = "verification/obligations.json";
 #[test]
 fn every_word_row_over_the_obligation_catalog_holds_on_a_catalog_of_sixteen_mib() {
     let filled = |document: &str| {
-        let (open, close) = document.trim_end().split_at(document.trim_end().len() - 1);
-        assert_eq!(close, "}", "premise: the document is an object");
+        let held = document.trim_end_matches([' ', '\t', '\n', '\r']);
+        let open = held
+            .strip_suffix('}')
+            .expect("premise: the document is an object");
         let mut bytes = open.as_bytes().to_vec();
         bytes.resize((16 << 20) - 1, b' ');
         bytes.push(b'}');

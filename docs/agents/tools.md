@@ -57,14 +57,15 @@ of the first command that holds `[[ -R ]]`, which bash parses from release 4.3 o
 that macOS ships, ends with the test's line and status 126. The launcher therefore builds on Linux alone. On
 a host without `/proc`, macOS among them, every call ends with status 126, no tool runs, and the hooks of
 `.githooks`, which start their tools through the launcher, refuse a commit or a push there. The crate's
-library checks there all the same, `cargo check -p kestrike-tools --lib`. Of the tools whose work needs
-Linux, `clock-daemon-build` and `suffix_fixtures` say so there and exit 2, and a tool with an end of its own
-for that states it where it is described. The case
+library is written to compile there all the same, and it cross-checks for `aarch64-apple-darwin` on Linux. Of
+the tools whose work needs Linux, `clock-daemon-build` and `suffix_fixtures` say so there and exit 2, and a
+tool with an end of its own for that states it where it is described. The case
 `the_library_checks_for_macos_where_the_target_s_standard_library_is_installed` of
 `crates/kestrike-tools/tests/macos_library.rs` holds on Linux that the library compiles for the target
 `aarch64-apple-darwin`, and nothing of what it does there. It takes Cargo and `rustc` from the pinned stable
 toolchain, as the first `rustup` of the search path names them, and trusts that `rustup` and the toolchains
-that it holds. Where `rustup` lists no such toolchain, or the toolchain has no `core` library for the target,
+that it holds. Where `rustup` lists no such toolchain for the host's own target, or the toolchain has no
+`core` library for the target `aarch64-apple-darwin`,
 the case passes and tries to say on standard error that it did not run. Under a `KESTRIKE_REQUIRE_BODY` of any
 value it fails there, and only a pass under that variable shows that the check ran. No hosted job makes sure of
 that library. By hand on Linux, with `STABLE` at the workflow's value:
@@ -291,9 +292,10 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | An entry of `src/tools/` or `tests/` is outside the rules of [Adding a tool](#adding-a-tool), an entry of a judge's directory or a list of the build script stops it as [What a port keeps](#what-a-port-keeps) states, a tool root lacks `NAME` or `run`, or two tools share a name | the build script's `kestrike-tools build script: <path>: <reason>` line or rustc's error, then the line above |
 | 2 | The tool name is missing or names no tool | the binary's `kestrike-tools:` line on standard error |
 
-Every other exit code is the tool's own. A tool returns 127 of its own on one path: `lane-supervise` returns
-it for a command that is not found, and 126 for another command that it
-cannot start, as [The tool lane-supervise](#the-tool-lane-supervise) states. A
+Every other exit code is the tool's own. Two tools return 127 of their own, `lane-supervise` and
+`native-install cleared`: where the command that they start is not found, or the interpreter that its file
+names is not. They return 126 for another command that they cannot start, as
+[The tool lane-supervise](#the-tool-lane-supervise) states for the first. A
 126 or a 127 of a child can
 reach the caller through a tool that passes its child's status on, `peak-rss run` (as
 [The tool peak-rss](#the-tool-peak-rss) states) and `bounded-start` among them, and the exit code alone does
@@ -4152,21 +4154,22 @@ program left. The differences of [The lane's reads](#the-lanes-reads) hold here 
 ### The lane summary
 
 `lane-summary report LANE EVIDENCE MODULE` prints the lines the lane script's `summary` appends to the
-step summary: a heading, the revision `git rev-parse HEAD` prints, or `unknown`, and the lines of the
+step summary: a heading, the revision `git rev-parse HEAD` prints, and the lines of the
 lane's judgment, read from the files of the directory `EVIDENCE`. `MODULE` is the lane's profile or
 Loom module, or the empty word.
 
 Ahead of every other line the tool holds the run to the checkout that prints it. A lane records the
 commit of its run in `commit.txt`; `quint` writes none, and its judge's `receipt.json` states the
-`revision` of the run's results. Where that is another commit than `git rev-parse HEAD` prints, the
+`revision` of the run's results, which the tool refuses in any form but a whole object name. Where the
+run's commit is another one than `git rev-parse HEAD` prints, or that command fails, the
 tool prints `### LANE: red`, both commits and no word of the result, and exits 1, since the
 descriptions in a lane's lines are the checkout's. Print such a run from a checkout of its own commit.
 Where the run recorded none, as a run of a changed tree, the line `- revision` says that the commit is
-this checkout's.
+this checkout's, or that the checkout's is not known either.
 
 A `report.json` of the test selection names its selection in `cfg` and `module`. Where that is another
 one than `LANE` has, as a `search` report under `search-nightly`, the tool prints the red heading of
-`LANE` with both names and exits 1.
+`LANE` with both names, the report's with its escapes, and exits 1.
 
 The checker lanes `rc11`, `genmc`, `kani`, `verus`, `tlc` and `quint`
 read `report.json`; a failure in `failure.txt`, a report that is absent, unreadable or no JSON, and a

@@ -19,8 +19,14 @@ use crate::tools::json_field::replay_support::{
 /// The tool's ending on a row's words, with the row's directory as the summary's working
 /// directory, the row's `env` as its environment and the stand-ins of the row's `bin/` as the
 /// commands it starts. A row was recorded with no commit of its run: its evidence gets the one that
-/// the row's `git` prints, so that the run is of the checkout that prints it.
+/// the row's `git` prints, so that the run is of the checkout that prints it, and none where that
+/// `git` gives none.
 pub(super) fn ended(row: &Row<'_>) -> Result<String, Stop> {
+    ended_on(row, &row.words())
+}
+
+/// `ended_on` is [`ended`] on `words` in the place of the row's.
+fn ended_on(row: &Row<'_>, words: &[OsString]) -> Result<String, Stop> {
     let environ: Environ = std::env::vars_os().collect();
     let run = |words: &[&OsStr]| {
         let stand_in = row.dir.join("bin").join(words[0]);
@@ -33,16 +39,13 @@ pub(super) fn ended(row: &Row<'_>) -> Result<String, Stop> {
         env: &|name| row.env(name).map(OsString::from),
         run: &run,
     };
-    let words = row.words();
     if words[0] == "report" {
-        let printed = run(&[OsStr::new("git")])?.stdout;
-        let commit = match printed.trim() {
-            "" => "unknown",
-            commit => commit,
-        };
-        ran_at(&row.dir.join("evidence"), &words[1], commit);
+        let git = run(&[OsStr::new("git")])?;
+        if git.code == 0 {
+            ran_at(&row.dir.join("evidence"), &words[1], git.stdout.trim());
+        }
     }
-    answer(&words, &host)
+    answer(words, &host)
 }
 
 /// `ran_at` records in `evidence` that the run of `lane` was of `commit`, where the lane and its judge
@@ -122,16 +125,35 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
 /// Each recorded row holds what the lane script's summary program printed under Python 3.9.25
 /// for a lane, its evidence directory and its module, with stand-ins for `git`, for the
 /// launcher's `select-tests inventory` and for `cargo`, and the tool's `report` word prints the
-/// same bytes and ends alike. One sentence differs, in the two rows of an architecture lane: the
-/// program called each witness line a kernel's count, and the tool names a case's verdict beside it.
+/// same bytes and ends alike, but for the sentences that [`recorded_summaries`] replaces.
 #[test]
 fn each_recorded_lane_summary_prints_the_program_s_lines() {
-    const PROGRAM: &str =
-        "each kernel's count and detected predicate in its witness line; release-build code";
-    const TOOL: &str = "a row's witness line names either its kernel's count and detected predicate, or the verdict its case read; release-build code";
-    let recorded = include_str!("report_recorded.json");
-    assert_eq!(recorded.matches(PROGRAM).count(), 2);
-    replay(&recorded.replace(PROGRAM, TOOL), ended);
+    replay(&recorded_summaries(), ended);
+}
+
+/// `recorded_summaries` is the recorded document with the tool's own words in the place of two
+/// sentences of the program. In the two rows of an architecture lane the program called each witness
+/// line a kernel's count, and the tool names a case's verdict beside it. In the row whose `git` fails
+/// the program printed the one word `unknown`, and the tool says what is not known.
+fn recorded_summaries() -> String {
+    const SENTENCES: [(&str, &str, usize); 2] = [
+        (
+            "each kernel's count and detected predicate in its witness line; release-build code",
+            "a row's witness line names either its kernel's count and detected predicate, or the verdict its case read; release-build code",
+            2,
+        ),
+        (
+            r"- revision unknown\n",
+            r"- revision unknown: the run recorded no commit, and this checkout's commit is not known\n",
+            1,
+        ),
+    ];
+    let mut recorded = include_str!("report_recorded.json").to_owned();
+    for (program, tool, rows) in SENTENCES {
+        assert_eq!(recorded.matches(program).count(), rows, "{program}");
+        recorded = recorded.replace(program, tool);
+    }
+    recorded
 }
 
 /// A case's first output line stands behind its name on the start line, where a witness anchored at
@@ -813,9 +835,9 @@ fn summary_records() -> Vec<(String, String)> {
 }
 
 /// `summarized` returns the summary of `lane`, printed in a checkout at `REVISION`, over an evidence
-/// directory that holds [`CREDITABLE`] at `held` and the commit `ran` of its run where one is given.
-/// The host supplies stand-ins for `git`, the inventory, and `cargo`.
-fn summarized(lane: &str, held: &str, ran: Option<&str>) -> Result<String, Stop> {
+/// directory that holds [`CREDITABLE`] at `held` and, for each lane and commit of `ran`, the commit of a
+/// run where that lane records it. The host supplies stand-ins for `git`, the inventory, and `cargo`.
+fn summarized(lane: &str, held: &str, ran: &[(&str, &str)]) -> Result<String, Stop> {
     summarized_over(lane, (held, CREDITABLE), ran)
 }
 
@@ -823,13 +845,13 @@ fn summarized(lane: &str, held: &str, ran: Option<&str>) -> Result<String, Stop>
 fn summarized_over(
     lane: &str,
     (held, text): (&str, &str),
-    ran: Option<&str>,
+    ran: &[(&str, &str)],
 ) -> Result<String, Stop> {
     let scratch = Scratch::new("summary-record");
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     fs::write(evidence.join(held), text).expect("the record is written");
-    if let Some(commit) = ran {
+    for (lane, commit) in ran {
         ran_at(&evidence, OsStr::new(lane), commit);
     }
     let started = |words: &[&OsStr]| {
@@ -853,9 +875,9 @@ fn summarized_over(
     answer(&words, &host)
 }
 
-/// `heading` returns the first line of [`summarized`] for a run of the checkout that prints it.
-fn heading(lane: &str, held: &str) -> String {
-    let printed = match summarized(lane, held, Some(REVISION)) {
+/// `heading` returns the first line of [`summarized`] for the runs `ran`.
+fn heading(lane: &str, held: &str, ran: &[(&str, &str)]) -> String {
+    let printed = match summarized(lane, held, ran) {
         Ok(printed) => printed,
         Err(stop) => stop.stdout,
     };
@@ -864,61 +886,151 @@ fn heading(lane: &str, held: &str) -> String {
 
 /// A saved report is credited under the name of the lane that it is of, and under no other: both
 /// searches, both architecture lanes and every other lane that the selection judges keep it in
-/// `report.json`. A `pr` stands in the place of a Loom module.
+/// `report.json`. Under its own lane's name a recorded row's whole evidence prints every line that the
+/// row holds behind the heading and ends with 0. The nightly search and the x86-64 lane, which no row
+/// was recorded for, take the evidence and the declaration of the other search and of the other
+/// architecture.
 #[test]
 fn a_saved_report_is_credited_under_the_name_of_its_own_lane_alone() {
+    const SEARCH: (&str, &str) = (
+        "search",
+        "search: a search lane prints its witness and bound lines",
+    );
+    const ISA: (&str, &str) = ("isa-aarch64", "isa-aarch64: the architecture lane's lines");
+    let plain = |name: &'static str| ("", name);
+    let workspace = plain("workspace: credited with witnesses and pins");
+    let asan = plain("asan: credited with its envelope");
+    let qemu = plain("qemu: credited with its guest and envelope");
+    let miri = plain("miri: credited with controls and pins");
+    let loom = plain("loom: a module in a file of its name");
+    let campaigns = plain("campaigns: a lane with no pattern prints no run line");
+    let long_run = plain("long-run: the long-run lane's lines");
     let lanes = [
-        ("workspace", "ordinary", "null"),
-        ("asan", "asan", "null"),
-        ("qemu", "qemu", "null"),
-        ("miri", "miri", "null"),
-        ("sweep", "miri-sweep", "null"),
-        ("loom", "loom", r#""pr""#),
-        ("search", "qualified", r#""search""#),
-        ("search-nightly", "qualified", r#""search-nightly""#),
-        ("campaigns", "qualified", r#""campaigns""#),
-        ("long-run", "qualified", r#""long-run""#),
-        ("isa-x86-64", "qualified", r#""isa-x86-64""#),
-        ("isa-aarch64", "qualified", r#""isa-aarch64""#),
+        ("workspace", "ordinary", "", workspace),
+        ("asan", "asan", "", asan),
+        ("qemu", "qemu", "", qemu),
+        ("miri", "miri", "", miri),
+        ("sweep", "miri-sweep", "", plain("sweep: credited")),
+        ("loom", "loom", "word_model", loom),
+        ("search", "qualified", "search", SEARCH),
+        ("search-nightly", "qualified", "search-nightly", SEARCH),
+        ("campaigns", "qualified", "campaigns", campaigns),
+        ("long-run", "qualified", "long-run", long_run),
+        ("isa-x86-64", "qualified", "isa-x86-64", ISA),
+        ("isa-aarch64", "qualified", "isa-aarch64", ISA),
     ];
-    let shown = |cfg: &str, module: &str| {
-        let module = module.trim_matches('"');
-        match module {
-            "null" => cfg.to_owned(),
-            module => format!("{cfg} {module}"),
-        }
-    };
-    for (of, cfg, module) in lanes {
-        let stated = format!(r#"{{"cfg": "{cfg}", "module": {module}, "#);
-        let report = CREDITABLE.replacen('{', &stated, 1);
-        for (asked, asked_cfg, asked_module) in lanes {
-            let ended = summarized_over(asked, ("report.json", &report), Some(REVISION));
-            let (code, printed) = match ended {
-                Ok(printed) => (0, printed),
-                Err(stop) => (stop.code, stop.stdout),
+    let recorded = recorded_summaries();
+    let named = |cfg: &str, module: &str| format!("{cfg} {module}").trim_end().to_owned();
+    for (of, cfg, module, (declared, name)) in lanes {
+        with_row(&recorded, name, |row| {
+            let rewritten = |file: &str, from: &str, to: &str| {
+                let path = row.dir.join(file);
+                let text = fs::read_to_string(&path).expect("the row's file reads");
+                assert!(text.contains(from), "{name}: {file} holds no {from}");
+                fs::write(&path, text.replacen(from, to, 1)).expect("the row's file is written");
             };
-            let credited = printed
-                .lines()
-                .next()
-                .is_some_and(|heading| heading.ends_with(": selection credited"));
-            assert_eq!(credited, of == asked, "{of} as {asked}: {printed}");
-            if of != asked {
+            let stated = match module {
+                "" => "null".to_owned(),
+                module => format!(r#""{module}""#),
+            };
+            let selection = format!(r#"{{"cfg": "{cfg}", "module": {stated}, "#);
+            rewritten("evidence/report.json", "{", &selection);
+            if !declared.is_empty() {
+                let key = |lane: &str| format!(r#""{lane}": {{"crate""#);
+                rewritten("inventory.json", &key(declared), &key(of));
+            }
+            for (asked, asked_cfg, asked_module, _) in lanes {
+                let loom = if asked == "loom" { asked_module } else { "" };
+                let words = ["report", asked, "evidence", loom].map(OsString::from);
+                let ended = ended_on(row, &words);
+                if of == asked {
+                    let printed = ended.unwrap_or_else(|stop| panic!("{of}: {stop:?}"));
+                    let (heading, lines) = printed.split_once('\n').expect("a heading");
+                    assert!(heading.ends_with(": selection credited"), "{of}: {heading}");
+                    let recorded = row.text("stdout").expect("the row's output");
+                    let (_, recorded) = recorded.split_once('\n').expect("a recorded heading");
+                    assert!(recorded.lines().count() > 2, "{name}: {recorded}");
+                    assert_eq!(lines, recorded, "{of}");
+                    continue;
+                }
+                let stop = ended.expect_err("another lane's report");
                 let reason = format!(
                     ": red\n- revision {REVISION}\n- reason: the report is of the selection {}, and the \
                      summary of {} was asked for\n",
-                    shown(cfg, module),
-                    shown(asked_cfg, asked_module)
+                    named(cfg, module),
+                    named(asked_cfg, asked_module)
                 );
+                let printed = stop.stdout;
                 assert!(printed.ends_with(&reason), "{of} as {asked}: {printed}");
-                assert_eq!(code, 1, "{of} as {asked}");
+                assert_eq!(printed.lines().count(), 3, "{of} as {asked}: {printed}");
+                assert_eq!(stop.code, 1, "{of} as {asked}");
             }
-        }
+        });
     }
+}
+
+/// A name that the evidence states adds no line to the summary: a report's selection prints with its
+/// escapes, and a receipt whose revision is no whole object name is refused ahead of every line.
+#[test]
+fn a_stored_name_of_several_lines_prints_no_line_of_its_own() {
+    let report = CREDITABLE.replacen(
+        '{',
+        r####"{"cfg": "asan\n### Workspace suite: selection credited", "module": "a\tb", "####,
+        1,
+    );
+    let ran = [("workspace", REVISION)];
+    let stop = summarized_over("workspace", ("report.json", &report), &ran)
+        .expect_err("another selection's report");
+    let red = format!(
+        "### Workspace suite: red\n- revision {REVISION}\n- reason: the report is of the selection \
+         asan\\n### Workspace suite: selection credited a\\tb, and the summary of ordinary was asked for\n"
+    );
+    assert_eq!((stop.code, stop.stdout), (1, red));
+    for stated in [
+        r"0123\n### Quint models: credited",
+        &REVISION[1..],
+        &REVISION.to_uppercase(),
+        "HEAD",
+    ] {
+        assert_eq!(
+            summarized("quint", "report.json", &[("quint", stated)]),
+            Err(Stop::refused(
+                "receipt.json: its revision is no whole object name"
+            )),
+            "{stated}"
+        );
+    }
+}
+
+/// Where Git names no commit the summary calls nothing one. Git prints `HEAD` and fails in a repository
+/// that holds no commit.
+#[test]
+fn a_checkout_without_a_commit_is_said_to_have_none_that_is_known() {
+    let name = "rc11: no git output";
+    with_row(include_str!("report_recorded.json"), name, |row| {
+        script(&row.dir.join("bin/git"), "#!/bin/sh\necho HEAD\nexit 128\n");
+        let printed = ended(row).expect("the summary prints");
+        assert_eq!(
+            printed.lines().nth(1),
+            Some(
+                "- revision unknown: the run recorded no commit, and this checkout's commit is not known"
+            ),
+            "{printed}"
+        );
+        ran_at(&row.dir.join("evidence"), OsStr::new("rc11"), REVISION);
+        let stop = ended(row).expect_err("a run of a commit that is not the checkout's");
+        let red = format!(
+            "### rc11: red\n- revision {REVISION}\n- reason: the run recorded that commit, and this checkout's \
+             commit is not known; print the summary from a checkout of the run's commit\n"
+        );
+        assert_eq!((stop.code, stop.stdout), (1, red));
+    });
 }
 
 /// The evidence that reads as credited in a checkout at the run's own commit gives no word of its
 /// result in a checkout at another. A run that recorded no commit has its lines, and the commit that
-/// they name is marked as the checkout's.
+/// they name is marked as the checkout's. A lane takes its commit from its own record alone: `quint`
+/// from the receipt and every other lane from `commit.txt`, whatever the other file states.
 #[test]
 fn a_run_of_another_commit_is_summarized_by_both_commits_and_no_word_of_its_result() {
     const OTHER: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -927,9 +1039,21 @@ fn a_run_of_another_commit_is_summarized_by_both_commits_and_no_word_of_its_resu
             "### {lane}: red\n- revision {OTHER}\n- reason: the run recorded that commit, and this checkout \
              stands at {REVISION}; print the summary from a checkout of the run's commit\n"
         );
-        let elsewhere = summarized(&lane, &file, Some(OTHER)).expect_err("another checkout");
-        assert_eq!((elsewhere.code, elsewhere.stdout), (1, red), "{lane}");
-        let unrecorded = match summarized(&lane, &file, None) {
+        let left = if lane == "quint" {
+            "workspace"
+        } else {
+            "quint"
+        };
+        for ran in [&[(&*lane, OTHER)][..], &[(&*lane, OTHER), (left, REVISION)]] {
+            let elsewhere = summarized(&lane, &file, ran).expect_err("another checkout");
+            assert_eq!((elsewhere.code, &elsewhere.stdout), (1, &red), "{ran:?}");
+        }
+        let own = [(&*lane, REVISION), (left, OTHER)];
+        assert_eq!(
+            heading(&lane, &file, &own),
+            heading(&lane, &file, &own[..1])
+        );
+        let unrecorded = match summarized(&lane, &file, &[]) {
             Ok(printed) => printed,
             Err(stop) => stop.stdout,
         };
@@ -953,7 +1077,7 @@ fn each_lane_of_the_script_s_record_list_is_credited_from_its_listed_file_and_fr
     let mut listed = Vec::new();
     for (lane, file) in &rows {
         for held in &files {
-            let heading = heading(lane, held);
+            let heading = heading(lane, held, &[(lane, REVISION)]);
             let credited = heading.ends_with(": credited")
                 || heading.ends_with(": selection credited")
                 || heading.ends_with(": passed");
@@ -964,7 +1088,8 @@ fn each_lane_of_the_script_s_record_list_is_credited_from_its_listed_file_and_fr
             read.push((lane.as_str(), *held, credited));
             listed.push((lane.as_str(), *held, held == file));
         }
-        let named = lane == "workspace" || !heading(lane, file).contains("Workspace suite");
+        let heading = heading(lane, file, &[(lane, REVISION)]);
+        let named = lane == "workspace" || !heading.contains("Workspace suite");
         assert!(named, "the summary holds no title for the lane {lane}");
     }
     assert_eq!(read, listed);
