@@ -83,8 +83,12 @@
 //! expiry across a restart or a takeover, and no run under these items is evidence for a control plane that
 //! reports the loss of an attachment.
 //! The configured listing is the one of these items that stands for a control plane, and an owner whose file
-//! names a `region` reads none of it. A run under a `region` shows what the provider's list held at the reads
-//! its lines name, and nothing of how long that list lags behind an attach or a detach.
+//! names a `region` reads the provider's list in its place and runs under each other item of this door. A
+//! record of a run under a `region` states each of the limits above, the one on the listing as the limit of
+//! the configured list, which that run did not read, and beside them the region whose list it read. Such a
+//! run shows what the provider's list held at the reads its lines name, and nothing of how long that list
+//! lags behind an attach or a detach: it is no evidence for a control plane that reports the loss of an
+//! attachment, or for the detector.
 //!
 //! The wipe holds inside the lab as well, wherever the provider changes. A lab owner reads `SegmentV2` where
 //! the key `clock` of its configuration reads `segment`, the soak's bound run reads it in every build, and

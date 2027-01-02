@@ -691,7 +691,12 @@ kestrike-inspect plan --config <file> --layout '<words>'
 The first prints the layout behind `layout:`, and the second takes those words. It
 exits 1 with the refusal where the changed file does not hold the layout. Exit 0
 says that the plan admits the recorded layout, and not yet that the volume opens
-warm. On `nvme` and `hdd` a smaller `engine_bytes` can leave the tables of shared tail pages
+warm. `kestrike-inspect` is a program of the ordinary build and reads the file
+through the owner's loader, which takes the key `region` in a lab build alone: it
+turns a lab file with a region down by the key's name, as
+`--config "<file>": Value(Field("region"))`, ahead of every plan. Plan such a file
+from a copy without that line; the key names the list an owner reads and changes no
+layout and no budget. On `nvme` and `hdd` a smaller `engine_bytes` can leave the tables of shared tail pages
 out of an admitted plan. The load is then refused if it would otherwise restore an
 object that needs such a page. So read `tails_lack_bytes` in the second command's line
 as well: `-` says that the tables are there, or that this kind asks for none
@@ -1036,24 +1041,61 @@ no region. The provider lists such a drive as no volume, so each read would
 return no list, and the loader refuses a region beside more than one owner;
 it cannot tell a single owner of such a drive.
 
-Under the provider's list two things are events of a run that the configured
-listing never showed.
+The key `attachment` stays in every file. Without a region it is the one
+record of the configured listing. Under a region no list of the file's is
+read, so the start compares the file's instance with the instance of the
+host's verified assignment and ends, ahead of its first write of the failover
+store, where the two differ: its line names both. The owner's supervisor reads
+the host's key by the same value and seals no report for a child whose file
+names another instance than the assignment.
 
-- A whole list that omits the owner's own instance retires nothing and
-  withdraws nothing. The poll reads it as no observation (NO-OBSERVATION of
-  `crates/kestrike/src/failover/poll.rs`), the owner's report reads `missing`
-  for its enumeration, and the owner serves on until its device or the records
-  end the tenure. A list that lags and omits the instance wrongly reads the
-  same way. At a takeover such a list turns the attempt down ahead of its
-  write, and the next role read asks again; a fresh start does not activate on it.
+Under a region a list counts only where it is whole inside
+`listing_deadline_us` of the read's start. A reply that arrives inside the
+deadline and whose list is finished behind it, as the reading of a long reply
+is, gives no list, exactly as a provider that gives no answer. A fresh start
+and a resumed first start act on no list older than that; a takeover's rule
+and the serving owner's look keep their own bounds beside it.
+
+The start asks the provider nothing. A host whose role lacks the right, or
+whose file names a region that does not hold the volume, starts and reads no
+list at each read: a fresh start then never activates, a takeover goes on by
+the fence's marks, and a serving owner's report reads `unlisted`. So the
+operator reads the provider's list of the volume once under the host's role
+ahead of a run, which shows the right at that instant and no later one.
+
+Under the provider's list the following are events of a run that the
+configured listing never showed. The poll judges a list in one order
+(`check` of `crates/kestrike/src/failover/attachments.rs`): first an instance
+outside the admitted set, then an admitted instance that is listed twice,
+then the own instance missing. The first two retire; the third does not.
+
 - A list that holds an instance outside the owner's admitted set retires the
   volume at the first poll that judges it
-  (ATTACH-OUTSIDE-DESIRED-STATE-RETIRES of the same file): the owner withdraws
+  (ATTACH-OUTSIDE-DESIRED-STATE-RETIRES of
+  `crates/kestrike/src/failover/poll.rs`): the owner withdraws
   and asks for the retirement. A lab owner admits its own instance and each
   instance that an attach or ended entry of the volume's record binds for
   another host, and binds no peer of its own. One list suffices: the poll
   counts no second look, since an owner that looked again would serve on
   beside a disk that another host may hold.
+- A list that holds the owner's own instance twice, or an admitted peer's
+  twice, retires the volume in the same way, though no instance outside the
+  set stands in it. Records that are byte for byte the same count as two.
+- A whole list that holds neither of those and omits the owner's own
+  instance retires nothing and withdraws nothing. The poll reads it as no
+  observation (NO-OBSERVATION of the same file), the owner's report reads
+  `missing` for its enumeration, and the owner serves on until its device or
+  the records end the tenure. A list that lags and omits the instance wrongly
+  reads the same way. A list that omits the own instance beside an outside
+  instance or a doubled one reads as that finding, and not as `missing`. At a
+  takeover a whole list without the own instance turns the attempt down ahead
+  of its write, and the next role read asks again.
+
+A first start of a shared volume wants more than a poll does: its own
+instance, once, and no other record. It admits no peer, a bound one included,
+so any other record on its list asks for the retirement ahead of the start's
+first bump, and a list without the own instance, or no list, leaves the start
+waiting.
 
 Behind a takeover the former owner's attachment can stand in the provider's
 list for a while, and that retires nobody: the fence's mark leaves the former
@@ -1069,18 +1111,33 @@ entry:
 | ended, its pair dropped, behind the fence's mark | continues | continues |
 | gone | retires, `Attachment(Foreign)` | continues |
 
+The table is for a poll that is clean beside that entry and whose list holds
+one record for each instance: a second record of an admitted instance retires
+by itself, as above. An entry that reads gone forbids its instance only while
+no other entry binds it: an instance that a later attach or ended entry of
+the record binds is admitted again.
+
 Two roads are left by which the provider's list retires a healthy lab owner.
 
-- An instance whose entry the record holds gone, listed again. The zone loop
-  turns an ended entry gone only behind two whole listings a settle time apart
-  that omit its instance (GONE-AFTER-CLEAN-LISTINGS of
-  `crates/kestrike/src/failover/reconcile.rs`), so this road needs the
-  provider to show a disk again behind two whole lists that did not hold it.
-  The operator then sees the owner stop serving at one such list: it withdraws
-  with the cause `attachment` and ends its tenure with a request to retire the
-  volume. That answer is the safe one. The code reads such a list as an attach
-  that landed late, and then it is one. This tree states no figure for how long
-  the provider's list can lag behind a detach;
+- An instance whose entry the record holds gone, on the owner's list. The
+  zone loop turns an ended entry gone only behind two whole listings a settle
+  time apart that omit its instance (GONE-AFTER-CLEAN-LISTINGS of
+  `crates/kestrike/src/failover/reconcile.rs`). What that gives an owner's
+  poll is stated there and is no more than this: the list beside which the
+  owner reads the entry gone was asked for behind the earlier of those two
+  listings. It need not be younger than the second. Take a former owner B
+  whose entry is ended and whose pair is dropped. The zone's first clean
+  listing omits B. Directly ahead of the zone's second clean listing the
+  owner reads a list that still holds B, as a list that lags can. The zone's
+  second listing omits B, and the zone writes the entry gone. The owner's
+  next look reads that record beside the list it still holds, young by its
+  own periods, and asks for the retirement, though no list behind the second
+  clean listing ever showed B. The operator sees the owner stop serving at
+  one such list: it withdraws with the cause `attachment` and ends its tenure
+  with a request to retire the volume. The owner withdraws on what it saw,
+  which is the safe answer and no proof that an attach landed late. The poll
+  waits for no younger list and looks no second time. This tree states no
+  figure for how long the provider's list can lag behind a detach;
   [the storage assumptions](storage-assumptions.md), behind the list of what
   the repository states of a control-plane listing, say so.
 - An instance that no entry of the record binds: a second attachment whose
@@ -1090,16 +1147,34 @@ Two roads are left by which the provider's list retires a healthy lab owner.
 
 Whoever builds a lab cell attaches no further instance to the volume unless
 the volume's record holds an entry that binds it. Before a run under a region,
-read the volume's record against the provider's list: each listed instance but
-the owner's own stands bound in an attach or ended entry.
+the operator reads the volume's record against the provider's list and counts
+the records of each instance: the owner's own instance stands in the list
+once, each other listed instance stands once and is bound in an attach or
+ended entry, and ahead of a first start of a shared volume the list holds the
+owner's own record alone. That compare is the operator's. No start makes it,
+and a start under a region checks the file's instance alone.
+
+A start offers one line that says which list it reads, ahead of its first
+write of the failover store. The offer is no delivery: a line that is absent
+from a run's record shows nothing, and a run counts as a run under a named
+list only where its line is there.
 
 A takeover's read of its list offers two lines to the owner's standard error,
 `takeover-begun` ahead of the call and `takeover-list` behind it, each with
 the shard, the attempt of the tenure the takeover would take and the instant
-in microseconds of UTC. The second names the instances the list held, or says
-that no list was read and why, and a takeover that read no list goes on by the
-fence's marks alone. No program runs a standby's wait today, so no run of this
-tree prints them.
+in microseconds of UTC. The second states the time since the ask
+(`since_ask_us`) and what the list held: the count of its records, each
+instance in its proper form, and the count of every other record, whose text
+it does not print; a list past the line's bound prints its counts alone. Where
+no usable list was read it says so, with the file's deadline and no cause: the
+reader gives none. A takeover that read no list goes on by the fence's marks
+alone. The takeover measures its list's one second around the whole read, the
+two offers included, and `since_ask_us` counts the call alone. So the offers
+can only make a list count as late that returned in time: where the record of
+a run shows `since_ask_us` inside the second, an instance listed that is not
+the takeover's own, and the takeover went on all the same, the list came late
+for that reason alone, and the marks decided. No program runs a standby's wait
+today, so no run of this tree prints them.
 
 A directory's `host_roles_max` bounds the roles of one host, its owned shards
 and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
