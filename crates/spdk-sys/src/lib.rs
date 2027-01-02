@@ -589,6 +589,9 @@ pub const ENA_START_MARKED: bool = !env!("SPDK_SYS_ENA_START_MARKED").is_empty()
 #[cfg(test)]
 extern crate std;
 
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod admin_copy_tests;
+
 #[cfg(all(test, target_arch = "aarch64", target_os = "linux"))]
 mod cpu_tests;
 

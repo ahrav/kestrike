@@ -9,10 +9,11 @@ use super::super::super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
-    PLACE, PLAN, Pinger, Plan, READY, RECEIPT, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp,
-    Stamped, Tape, WINDOW, admitted, concluded, created, datagrams, hexadecimal, identity, loaded,
-    named, observe, part, part_rows, patch_sets, pinger_word, placed, placed_below, reserved, room,
-    run, stamp, stamped, totals, unrecovered, vacant, verdict,
+    PLACE, PLAN, PLAN_BYTES, Pinger, Plan, READY, RECEIPT, REPLY, Request, Rising, SCAN, SLOTS,
+    STRIPE, Settled, Stamp, Stamped, TAPE_LINES_BYTES, TAPE_ROW_BYTES, Tape, WINDOW, admitted,
+    concluded, created, datagrams, entered, hexadecimal, identity, loaded, named, observe, opened,
+    part, part_rows, patch_sets, pinger_word, placed, placed_below, request, reserved, room, run,
+    stamp, stamped, tape_bytes, totals, unrecovered, vacant, verdict,
 };
 use super::{ASK, BOUNDS, Beside, COUNTERS, COUNTS_AT, Counters, Snapshot, TOLD};
 use super::{DRAIN_TURNS, Drops, closing};
@@ -661,7 +662,7 @@ fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
 
 /// [`admitted`] for texts a case holds: each loader hands over a copy of its text.
 fn admitted_of(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, Vec<Stamp>), String> {
-    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit)
+    admitted(|| Ok(plan.to_owned()), |_| Ok(tape.to_owned()), commit)
 }
 
 /// What the pinger fixes ahead of its port, beside the samples path: it reads the plan and the tape the plan
@@ -711,9 +712,9 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
     let absent = dir.join("absent.tape");
     let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
     let called = Cell::new(0);
-    let tape = || {
+    let tape = |bound| {
         called.set(called.get() + 1);
-        loaded("KESTRIKE_RAW_TAPE", &absent, true)
+        loaded("KESTRIKE_RAW_TAPE", &absent, bound)
     };
     let refused = admitted(|| Ok(unbounded), tape, COMMIT).map(drop);
     assert_eq!(
@@ -728,7 +729,7 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
         format!("KESTRIKE_RAW_TAPE: {unloaded}")
     );
     assert_eq!(called.get(), 1);
-    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), false);
+    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), PLAN_BYTES);
     let refused = admitted(plan, tape, COMMIT).map(drop);
     assert_eq!(
         refused.unwrap_err(),
@@ -748,8 +749,8 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
 /// the kernel's table of symbols, which reports no byte, where the host gives it, and where not the case
 /// writes that this part did not run. A FIFO with no writer, at the plan's path and at the tape's, is refused
 /// by its type: each load runs on a thread of its own, and one that waited for a writer would stand past the
-/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file longer than the
-/// plan's bound is loaded whole, byte for byte.
+/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file above the plan's
+/// bound is loaded whole, byte for byte, at a bound of its own length.
 #[test]
 fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_s_reader() {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -757,11 +758,11 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let (plan, fifo, tape) = (dir.join("plan"), dir.join("fifo"), dir.join("tape"));
     let padded = |bytes: usize| format!("{PLAN_TEXT}{}", "9".repeat(bytes - PLAN_TEXT.len()));
     let called = Cell::new(0);
-    let uncalled = || {
+    let uncalled = |_| {
         called.set(called.get() + 1);
         Err("the tape's loader is called".to_owned())
     };
-    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, false);
+    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, PLAN_BYTES);
     std::fs::write(&plan, padded(16_384)).unwrap();
     assert_eq!(load().map(|text| text.len()), Ok(16_384));
     let refused = admitted(load, uncalled, COMMIT).map(drop);
@@ -770,8 +771,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
         "the plan's lines or classes are outside its form"
     );
     std::fs::write(&plan, padded(16_385)).unwrap();
-    let past =
-        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to";
+    let past = "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes its text is read to";
     let refused = admitted(load, uncalled, COMMIT).map(drop);
     assert_eq!(refused.unwrap_err(), past);
     assert_eq!(called.get(), 0, "no tape behind a plan that is not loaded");
@@ -791,7 +791,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     if matches!(reported, Ok((true, 0))) && yielded > 1 << 20 {
         crate::instrument::reset_peak();
         let before = crate::instrument::live_bytes();
-        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, false);
+        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, PLAN_BYTES);
         let grown = crate::instrument::peak_bytes().wrapping_sub(before);
         assert_eq!(refused.unwrap_err(), past);
         assert!(
@@ -805,10 +805,13 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `path` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", u64::MAX),
+    ] {
         let (sent, ended) = std::sync::mpsc::channel();
         let at = fifo.clone();
-        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, whole)));
+        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, limit)));
         let read = ended.recv_timeout(std::time::Duration::from_secs(20));
         while read.is_err() && !loader.is_finished() {
             let mut writer = std::fs::OpenOptions::new();
@@ -831,7 +834,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let long = long_tape(1024);
     assert!(long.len() > 16_385, "{} bytes", long.len());
     std::fs::write(&tape, &long).unwrap();
-    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, true);
+    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, long.len() as u64);
     assert_eq!(whole.as_deref(), Ok(long.as_str()));
     cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
 }
@@ -847,14 +850,136 @@ fn a_plan_s_file_far_above_its_bound_is_refused_by_its_length_with_none_of_its_b
     std::fs::write(&path, "9".repeat(1 << 20)).unwrap();
     crate::instrument::reset_peak();
     let before = crate::instrument::live_bytes();
-    let refused = loaded("KESTRIKE_RAW_PLAN", &path, false);
+    let refused = loaded("KESTRIKE_RAW_PLAN", &path, PLAN_BYTES);
     let grown = crate::instrument::peak_bytes().wrapping_sub(before);
     assert_eq!(
         refused.unwrap_err(),
-        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to"
+        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes its text is read to"
     );
     assert!(grown < 4096, "{grown} bytes live for a refused file");
     cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// INPUTS: the pinger holds its tape's file to the bound its plan gives. The fixture plan's population of
+/// four gives 1,879,048,857 bytes: the 341 of a tape's four fixed lines, four rows of 41 and of 40 bytes,
+/// and 33,554,432 open rows of 56. A file that reports one byte more, a sparse one whose length no block
+/// backs, is refused by that length through [`entered`], the one function the pinger's case reads its two
+/// files by, with the plan's file beside it. The case holds two things: the refusal word for word, with
+/// the bound in the loader's sentence, and a peak of the bytes live on the case's thread that stands
+/// fewer than 4,096 bytes above the bytes live ahead of the call. The peak is the whole call's, the
+/// plan's load included, so the case sees no allocation of the tape's loader by itself, and it sees no
+/// read: it shows that the room of the file's length was not reserved, and not that the loader took no
+/// room or read no byte ahead of the refusal. A loader that took a tape whole would reserve that room,
+/// read the file through and refuse its text behind that, as no tape.
+#[test]
+fn a_tape_s_file_above_the_bound_of_its_plan_is_refused_with_no_room_taken_for_its_bytes() {
+    let dir = scratch("raw-wire-tape-bound");
+    let (plan, path) = (dir.join("plan"), dir.join("tape"));
+    std::fs::write(&plan, PLAN_TEXT).unwrap();
+    let bound: u64 = 341 + 4 * (41 + 40) + 33_554_432 * 56;
+    assert_eq!(bound, 1_879_048_857);
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(bound + 1).unwrap();
+    drop(file);
+    crate::instrument::reset_peak();
+    let before = crate::instrument::live_bytes();
+    let refused = entered(&plan, &path, COMMIT).map(drop);
+    let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+    assert_eq!(
+        refused.unwrap_err(),
+        "KESTRIKE_RAW_TAPE: the file holds more than the 1879048857 bytes its text is read to"
+    );
+    assert!(grown < 4096, "{grown} bytes live for a refused file");
+    cleared(&[&plan, &path], &[&dir]).unwrap();
+}
+
+/// INPUTS: the tape's bound is stated at the widest lines the pinger's readers take of a plan's classes,
+/// and the pinger admits its inputs with the bound of the plan's population handed to the tape's loader.
+/// A header of a kind of 32 bytes and a seed of 20 digits is read, and so is each section's opening with
+/// counts of 20 digits: 166, 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each
+/// section with a key and an offset of 20 digits and the class 254, the last of a plan's 255, is read: 41,
+/// 56 and 40 bytes. The case reads no row of a wider class, which the readers take as well and no plan
+/// names. A population whose bound passes 64 bits is refused ahead of the tape's load, by the product of
+/// its rows and by the sum alone: the greatest population whose rows and fixed lines fit gives a bound, and
+/// the next one, whose rows still fit, gives none.
+#[test]
+fn the_tape_s_bound_is_stated_from_the_plan_s_population_at_the_widest_lines_read() {
+    let most = u64::MAX;
+    let (kind, digest) = ("k".repeat(32), "0".repeat(64));
+    let header = format!(
+        "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":{most},\"workload_sha256\":\"{digest}\"}}"
+    );
+    assert!(identity(&header).is_some(), "{header}");
+    let openings = [
+        ("load", format!("{{\"section\":\"load\",\"rows\":{most}}}")),
+        (
+            "open",
+            format!("{{\"section\":\"open\",\"rows\":{most},\"rate\":{most}}}"),
+        ),
+        (
+            "saturation",
+            format!("{{\"section\":\"saturation\",\"rows\":{most}}}"),
+        ),
+    ];
+    for (name, line) in &openings {
+        assert!(opened(line, name).is_some(), "{line}");
+    }
+    let lengths =
+        [&header, &openings[0].1, &openings[1].1, &openings[2].1].map(|line| line.len() + 1);
+    assert_eq!(lengths, [166, 47, 75, 53]);
+    assert_eq!(TAPE_LINES_BYTES, 166 + 47 + 75 + 53);
+    let rows = [
+        (
+            format!("[null,\"fill\",{most},254,1]"),
+            ("load", most, 0, 0),
+        ),
+        (
+            format!("[{most},\"get\",{most},254,1]"),
+            ("open", most, 1_000_000, 0),
+        ),
+        (
+            format!("[null,\"get\",{},254,1]", most - 1),
+            ("saturation", 0, 0, most),
+        ),
+    ];
+    let mut written = String::new();
+    for ((line, place), bytes) in rows.iter().zip(TAPE_ROW_BYTES) {
+        let row = request(line, *place, &mut written);
+        assert_eq!(row.map(|row| row.class), Some(254), "{line}");
+        assert_eq!(line.len() as u64 + 1, bytes, "{line}");
+    }
+    assert_eq!(TAPE_ROW_BYTES, [41, 56, 40]);
+    assert_eq!(tape_bytes(64), Ok(1_879_053_717));
+    // The fixed lines and the open section's rows, and the greatest population whose rows fit beside them.
+    let fixed = 341 + 33_554_432 * 56;
+    let last = (most - fixed) / (41 + 40);
+    assert_eq!(last, 227_737_581_133_709_914);
+    assert_eq!(tape_bytes(last), Ok(18_446_744_073_709_551_567));
+    assert!(
+        (last + 1).checked_mul(41 + 40).is_some(),
+        "the next one's rows fit"
+    );
+    assert_eq!(
+        tape_bytes(last + 1).unwrap_err(),
+        "the plan's population_objects of 227737581133709915 gives its tape's file no bound in 64 bits"
+    );
+    let handed = Cell::new(0);
+    let tape = |bound| {
+        handed.set(bound);
+        Ok(TAPE_TEXT.to_owned())
+    };
+    admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT).unwrap();
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
+    let crowded = PLAN_TEXT.replace(
+        "population_objects 4",
+        &format!("population_objects {most}"),
+    );
+    let refused = admitted(|| Ok(crowded), tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        "the plan's population_objects of 18446744073709551615 gives its tape's file no bound in 64 bits"
+    );
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
 }
 
 /// A length whose bytes find no memory is refused by that name, a plan's file and a tape's alike. The loader
@@ -871,20 +996,23 @@ fn a_length_whose_bytes_find_no_memory_is_refused_by_that_name() {
     let (empty, path) = (dir.join("empty"), dir.join("launched"));
     std::fs::write(&empty, "").unwrap();
     std::fs::write(&path, PLAN_TEXT).unwrap();
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", 1 << 20),
+    ] {
         let before = crate::instrument::allocations();
-        let none = loaded(name, &empty, whole);
+        let none = loaded(name, &empty, limit);
         let asked = crate::instrument::allocations() - before;
         assert_eq!((none.as_deref(), asked), (Ok(""), 0), "{name}");
         let fired = crate::instrument::refusals();
         crate::instrument::refuse_next();
-        let refused = loaded(name, &path, whole);
+        let refused = loaded(name, &path, limit);
         assert_eq!(crate::instrument::refusals() - fired, 1, "{name}");
         assert_eq!(
             refused,
             Err(format!("{name}: no memory for the file's bytes"))
         );
-        assert_eq!(loaded(name, &path, whole).as_deref(), Ok(PLAN_TEXT));
+        assert_eq!(loaded(name, &path, limit).as_deref(), Ok(PLAN_TEXT));
     }
     cleared(&[&empty, &path], &[&dir]).unwrap();
 }
@@ -898,9 +1026,12 @@ fn a_file_of_bytes_that_are_no_utf_8_text_is_refused_by_that_name() {
     let path = dir.join("launched");
     let bytes = [PLAN_TEXT.as_bytes(), &[0xff]].concat();
     std::fs::write(&path, &bytes).unwrap();
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", 1 << 20),
+    ] {
         assert_eq!(
-            loaded(name, &path, whole),
+            loaded(name, &path, limit),
             Err(format!("{name}: the file's bytes are no UTF-8 text"))
         );
     }
@@ -3430,7 +3561,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
         client,
         &[
             "placed(samples)",
-            "admitted(",
+            "entered(",
             "pinger_word()",
             "mappings();",
             "stations(&mappings, ",
@@ -3977,9 +4108,9 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     assert!(pinger.outlasted, "a clock read below the send is no span");
     drop(pinger);
     // A run whose clock reads below the open part's begin from its fourth read to its eleventh, behind the send
-    // of the part's first request at its third: each of those reads counts as the third, the part runs to its
-    // end under a clock that rises again, and the run is refused for the read that fell, with the header alone
-    // written.
+    // of the part's first request at its third: each of those reads counts as the third, the part ends at the
+    // turn that finds the fall, ahead of the clock's rise, and the run is refused for the read that fell, with
+    // the header alone written.
     let ((mut pinger, responder), _probes) = ends();
     let responder = RefCell::new(responder);
     let reads = Cell::new(0_u64);
@@ -4015,9 +4146,11 @@ fn rated(probe: &Probe) -> bool {
 
 /// SPAN: the clock's guard holds the reads of a rate part as it holds the open part's. The run's clock rises a
 /// millisecond a read, against a responder that answers, through the open part and the opening ask of the
-/// part `hit-1`. The three reads behind the send of that part's first request stand at zero, below the part's
-/// begin, and the clock rises again behind them. The part runs to its end by reads that never fall, and the
-/// run ends with that part's name, the open part's ten lines written and no line of `hit-1`. A rate loop that
+/// part `hit-1`. The reads behind the send of that part's first request stand at zero, below the part's
+/// begin, three of them before the clock would rise again. The part ends at the first turn that finds the
+/// fall, two of those reads in, the turn's and the part's end, and the run ends with that part's name,
+/// whatever the clock reads behind it, the open part's ten lines written and no line of `hit-1`. A rate
+/// loop that
 /// took a turn's read below its begin would count the part's time from the later read to the earlier one.
 #[test]
 fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
@@ -4041,10 +4174,378 @@ fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_p
         ended.unwrap_err(),
         "a clock read stood below the read before it, at the part hit-1 or ahead of it"
     );
-    assert_eq!(low.get(), 3, "three reads fell");
+    assert_eq!(low.get(), 2, "two reads fell");
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text.lines().count(), 11, "the header and the open part");
     assert!(!text.contains("hit-1") && text.ends_with('\n'));
+}
+
+/// The clock reads a run makes at the most from a read that fell on, in the cases of a clock that stays
+/// below its old mark.
+const SUNK_READS: u64 = 64;
+
+/// Whether the pinger of `probe`'s end has sent a request of any part.
+fn requested(probe: &Probe) -> bool {
+    let stamps = probe.stamps.borrow();
+    stamps
+        .iter()
+        .any(|stamp| matches!(stamp.0, HIT | HELD | FILL))
+}
+
+/// Runs the fixture's tape by the fixture's plan from a pinger against a responder, under a clock that rises
+/// a millisecond a read until `begun` holds of the pinger's probe and, from its first read behind that on,
+/// ticks a microsecond a read from one: it falls and goes on far below its old mark for the rest of the run.
+/// The responder takes a turn ahead of each read, and ahead of none from the fall on where `silent` is set,
+/// so the exchange in flight at the fall never completes. Returns the run's end, the samples it wrote, and
+/// the clock reads the run made and the datagrams its pinger received from the read that fell on, with no
+/// slot of the pinger's end left with a datagram to await and none left in its sending order.
+///
+/// # Panics
+///
+/// When the pinger sends a datagram behind the read that fell, when the run reads its clock
+/// [`SUNK_READS`] times from that read on, so a run that goes on by a value the fall froze fails here and
+/// does not run on, and when the run returns with an exchange still in flight or a datagram still queued.
+fn sunk(begun: fn(&Probe) -> bool, silent: bool) -> (Result<(), String>, String, [u64; 2]) {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let (reads, low) = (Cell::new(0_u64), Cell::new(0_u64));
+    // The datagrams the pinger had sent and received at the read that fell.
+    let stood = Cell::new((0, 0));
+    let clock = || {
+        let fell = low.get() > 0 || begun(&probes[0]);
+        if !(fell && silent) {
+            responder.borrow_mut().answer();
+        }
+        if !fell {
+            return reads.replace(reads.get() + 1) * 1000;
+        }
+        let sent = probes[0].stamps.borrow().len();
+        if low.get() == 0 {
+            stood.set((sent, probes[0].received.get()));
+        }
+        assert_eq!(
+            sent,
+            stood.get().0,
+            "the pinger sent a datagram behind the read that fell"
+        );
+        low.set(low.get() + 1);
+        assert!(
+            low.get() < SUNK_READS,
+            "the run read its clock {SUNK_READS} times from the read that fell on"
+        );
+        low.get()
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    let (sent, received) = stood.get();
+    assert!(low.get() > 0, "a read fell");
+    assert_eq!(
+        probes[0].stamps.borrow().len(),
+        sent,
+        "no datagram behind the read that fell"
+    );
+    let waits = pinger.slots.iter().any(|run| run.awaits != 0);
+    assert!(
+        !waits && pinger.sending.is_empty(),
+        "an exchange is in flight or a datagram queued behind the run"
+    );
+    let drained = (probes[0].received.get() - received) as u64;
+    (ended, String::from_utf8(out).unwrap(), [low.get(), drained])
+}
+
+/// SPAN: a rate part in which a clock read fell starts nothing more, whatever is left of its time, and ends
+/// at the turn that finds the fall. The clock falls behind the first request of the part `hit-1` and ticks
+/// on far below its old mark: by the value the run holds its reads to, the part's second never passes. The
+/// part ends at its next turn: the hit in flight ends as lost, the pinger sends nothing more and drains the
+/// eight DATA datagrams of one window that the responder had sent for the held hit, and the run ends with
+/// the fall's sentence and that part's name, two clock reads from the read that fell: the turn's and the
+/// part's end. The samples hold the header and the open part. A part that went on by the held reads would
+/// start its next hit behind the first, turn after turn, until its rows were full.
+#[test]
+fn a_rate_part_in_which_the_clock_fell_and_stays_below_its_mark_starts_nothing_more_and_ends() {
+    let (ended, text, behind) = sunk(rated, false);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(behind, [2, 8], "the reads and the drained datagrams");
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
+}
+
+/// SPAN: an exchange that does not complete holds no part behind a clock read that fell. The clock falls
+/// behind the first request of the part `hit-1` and ticks on far below its old mark, and the responder
+/// answers nothing from then on: the second behind which the hit is lost, judged at the held reads, would
+/// never pass. The part ends at its next turn, with the hit ended as lost and a drain that takes nothing,
+/// and the run ends with the fall's sentence, two clock reads from the read that fell. A part that kept to
+/// the second alone would take turns without end with the hit in flight.
+#[test]
+fn an_exchange_that_does_not_complete_behind_a_fallen_clock_ends_with_its_part() {
+    let (ended, text, behind) = sunk(rated, true);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(behind, [2, 0], "the reads and the drained datagrams");
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
+}
+
+/// SPAN: an open part in which a clock read fell sends none of the rows still to come. The clock falls
+/// behind the part's first request, with seven rows due at later offsets, and ticks on far below its old
+/// mark: by the value the run holds its reads to, no further row ever comes due. The part ends at its next
+/// turn: the hit in flight ends as lost, the pinger drains the hit's two DATA datagrams, and the run ends
+/// with the fall's sentence at the part `open`, two clock reads from the read that fell, with the header
+/// alone written. A part that waited for its next row's time would take turns without end.
+#[test]
+fn an_open_part_in_which_the_clock_fell_and_stays_below_its_mark_leaves_its_later_rows_unsent() {
+    let (ended, text, behind) = sunk(requested, false);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert_eq!(behind, [2, 2], "the reads and the drained datagrams");
+    assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
+}
+
+/// Whether the pinger of `probe`'s end has sent an ask.
+fn asked(probe: &Probe) -> bool {
+    probe.stamps.borrow().iter().any(|stamp| stamp.0 == ASK)
+}
+
+/// SPAN and COUNTERS: an ask ends at a clock read that fell, ahead of that turn's receive, and the run ends
+/// there. The clock falls behind the opening ask of the part `hit-1` and ticks on far below its old mark.
+/// Against a responder that answers nothing from then on, the ask's second, judged at the held reads, would
+/// never pass: the ask ends at its first turn's read, with no answer taken, and the run ends with the
+/// fall's sentence and that part's name, not with the refusal of a part whose ask got no answer: one clock
+/// read from the fall on, no request of the part sent and the open part's lines written. An ask that kept
+/// to its second alone would take turns without end. Against a responder that answers, the answer stands
+/// with the pinger's transport at that read, and the run ends the same way with no datagram received from
+/// the fall on: an ask that judged the fall behind its turn's receive would take the answer.
+#[test]
+fn an_ask_ends_at_a_clock_read_that_fell_and_the_run_ends_there() {
+    for silent in [true, false] {
+        let (ended, text, behind) = sunk(asked, silent);
+        assert_eq!(
+            ended.unwrap_err(),
+            "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+        );
+        assert_eq!(behind, [1, 0], "the reads and the received datagrams");
+        assert_eq!(text.lines().count(), 11, "the header and the open part");
+    }
+}
+
+/// SPAN: a start whose own clock read fell ends its turn ahead of the turn's send of queued datagrams, in
+/// the open part and in a rate part of fills. A fill of 30 DATA datagrams is in flight with its reply
+/// heard, so its datagrams stand queued, when the part comes to its next start and the clock read at that
+/// start falls, far below its old mark: the open part's second row comes due at its third turn, and the
+/// rate part, whose transport refused its second fill at the first turn, starts it again at the second.
+/// The part ends there: the pinger's transport took the first fill's request and no other datagram, the
+/// fill ended as lost with its slot free and nothing of its run left in the sending order, and the part
+/// read its clock eight times: at its begin, at the first fill's start, at the reply's receive, at the
+/// start that fell, at its end, and at three turns in the open part, or at two turns and at the start the
+/// transport refused in the rate part. A turn that went on to its send behind the fallen start would hand
+/// the transport the fill's first eight DATA datagrams.
+#[test]
+fn a_start_whose_read_fell_ends_its_turn_ahead_of_the_queued_datagrams() {
+    for rate in [false, true] {
+        let ((mut near, far), probes) = ends();
+        let far = RefCell::new(far);
+        let mut pinger = Pinger::new(&mut near, vec![241_059], storage(4));
+        let reads = Cell::new(0_u64);
+        let ticks = || {
+            far.borrow_mut().answer();
+            match reads.replace(reads.get() + 1) {
+                read @ 0..=5 => 1000 * (read + 1),
+                read => {
+                    assert!(read < SUNK_READS, "the part reads its clock on");
+                    read
+                }
+            }
+        };
+        let clock = Rising {
+            clock: &ticks,
+            last_us: Cell::new(0),
+            fell: Cell::new(false),
+        };
+        let span = if rate {
+            // The transport takes the first fill's request and refuses the second once.
+            probes[0].caps.borrow_mut().extend([1, 0]);
+            pinger.closed(&[row(0, 1, 0)], true, 2, 1_000_000, &clock)
+        } else {
+            // The fill is due at the begin and the second row five milliseconds behind it, at the third turn.
+            let rows = [row(0, 1, 0), row(5000, 2, 0)];
+            pinger.open(1, &rows, &clock).unwrap()
+        };
+        assert_eq!(span, (1000, 6000), "the begin, and an end at the held read");
+        assert_eq!(
+            *probes[0].sent.borrow(),
+            [HEADER_LEN],
+            "the fill's request alone: rate {rate}"
+        );
+        assert_eq!((pinger.rows.len(), reads.get()), (1, 8), "rate {rate}");
+        assert!(pinger.rows[0].lost && pinger.end.sending.is_empty());
+        assert_eq!((pinger.live, pinger.free.len()), (0, SLOTS as usize));
+    }
+}
+
+/// SPAN: a part that ends at a fall ends each exchange in flight as lost and frees its slot, the open part
+/// and a rate part alike. Two hits are in flight, against a responder that takes no turn, when the read of
+/// the part's second turn falls, far below its old mark. The part ends there, six clock reads in: its
+/// begin, its first turn, the two starts, the turn that fell and its end. Each hit is a row `lost` that
+/// ends at the held read, the second's start, and none is in flight: every slot is free and awaits no
+/// datagram, and the sending order is empty. An end that drained and left the exchanges as they stood
+/// would keep both slots taken.
+#[test]
+fn a_part_that_ends_at_a_fall_ends_each_exchange_in_flight_as_lost_and_frees_its_slot() {
+    for rate in [false, true] {
+        let ((mut near, _far), probes) = ends();
+        let mut pinger = Pinger::new(&mut near, vec![8076], storage(4));
+        let reads = Cell::new(0_u64);
+        let ticks = || match reads.replace(reads.get() + 1) {
+            read @ 0..=3 => 1000 * (read + 1),
+            read => {
+                assert!(read < SUNK_READS, "the part reads its clock on");
+                read
+            }
+        };
+        let clock = Rising {
+            clock: &ticks,
+            last_us: Cell::new(0),
+            fell: Cell::new(false),
+        };
+        let rows = [row(0, 0, 0), row(0, 1, 0)];
+        let span = match rate {
+            true => pinger.closed(&rows, false, 2, 1_000_000, &clock),
+            false => pinger.open(2, &rows, &clock).unwrap(),
+        };
+        assert_eq!(span, (1000, 4000), "rate {rate}");
+        assert_eq!(probes[0].sent.borrow().len(), 2, "the two requests");
+        let ended: Vec<_> = pinger
+            .rows
+            .iter()
+            .map(|row| (row.start_us, row.span_us, row.lost))
+            .collect();
+        assert_eq!(ended, [(3000, 1000, true), (4000, 0, true)], "rate {rate}");
+        assert_eq!(
+            (pinger.live, pinger.free.len(), reads.get()),
+            (0, SLOTS as usize, 6),
+            "rate {rate}"
+        );
+        let waits = pinger.end.slots.iter().any(|run| run.awaits != 0);
+        assert!(!waits && pinger.end.sending.is_empty(), "rate {rate}");
+    }
+}
+
+/// SPAN: a part in which a clock read fell ends through its one cleanup whichever read fell, its last
+/// ones too, and a receive whose own read fell ends no exchange as complete. Each of three parts runs one
+/// hit of one DATA datagram, and one read falls: the read behind the receive that returned the hit's
+/// datagram, in an open part; the open part's end read; and a rate part's end read. At the first the hit
+/// ends as lost and its datagram is dropped as one of no exchange in flight; at the two end reads the hit
+/// had ended whole. In each the part's loop then ends by itself, and behind the fall the responder's side
+/// hands the pinger one more datagram, of no exchange. The part drains it: the pinger counts it as a
+/// datagram of no exchange in flight, beside the hit's own at the first fall, with no other drop and no
+/// drain that ended at its bound. A part that ended such a fall with no cleanup would leave that datagram
+/// with its transport and count none, and a receive that went on at its fallen read would end the hit
+/// whole.
+#[test]
+fn a_fall_at_a_part_s_last_reads_ends_through_the_part_s_cleanup() {
+    // The read at which the clock falls, whether the part is a rate part, the reads the part makes, and
+    // whether the hit ends as lost, with its datagram dropped.
+    let parts = [
+        (4, false, 6, true),
+        (5, false, 6, false),
+        (6, true, 7, false),
+    ];
+    for (fall, rate, made, lost) in parts {
+        let ((mut near, far), probes) = ends();
+        let far = Rc::new(RefCell::new(far));
+        let mut pinger = Pinger::new(&mut near, vec![8076], storage(4));
+        let (reads, fell) = (Cell::new(0_u64), Rc::new(Cell::new(false)));
+        // Ahead of the pinger's first receive behind the fall, a DATA datagram of a sequence it never sent.
+        let (other, armed) = (Rc::clone(&far), Rc::clone(&fell));
+        let stray = move || {
+            if armed.replace(false) {
+                bare(&mut *other.borrow_mut(), (DATA, 0, 99), (8076, 0));
+            }
+        };
+        probes[0].turn.replace(Some(Box::new(stray)));
+        let ticks = || {
+            far.borrow_mut().answer();
+            match reads.replace(reads.get() + 1) {
+                read if read < fall => 1000 * (read + 1),
+                read => {
+                    assert!(read < SUNK_READS, "the part reads its clock on");
+                    if read == fall {
+                        fell.set(true);
+                    }
+                    read
+                }
+            }
+        };
+        let clock = Rising {
+            clock: &ticks,
+            last_us: Cell::new(0),
+            fell: Cell::new(false),
+        };
+        if rate {
+            pinger.closed(&[row(0, 0, 0)], false, 1, 1500, &clock);
+        } else {
+            pinger.open(1, &[row(0, 0, 0)], &clock).unwrap();
+        }
+        assert_eq!(
+            (reads.get(), pinger.live, pinger.free.len()),
+            (made, 0, SLOTS as usize),
+            "the fall at read {fall}"
+        );
+        assert_eq!(pinger.rows[0].lost, lost, "the fall at read {fall}");
+        let dropped = 1 + u64::from(lost);
+        assert_eq!(
+            (pinger.end.drops.by, pinger.end.drops.bounded),
+            ([0, 0, 0, 0, dropped, 0, 0], 0),
+            "the fall at read {fall}"
+        );
+    }
+}
+
+/// SPAN: the fall is told ahead of the open part's own refusal. The transport takes no request, so the
+/// part's first row waits with no exchange in flight from the part's first turn on. Its second turn is read
+/// a minute and more behind the first, and the read at that turn's start of the row falls, far below its
+/// old mark: the start offers the transport nothing. The run ends with the fall's sentence at the part
+/// `open`, with the header alone written, one offer made to the transport and six clock reads: the begin,
+/// two turns, two starts and the part's end. The part leaves its loop behind the fallen start, ahead of
+/// its test of the idle minute, and returns no refusal. A run would end with the refusal of a row not
+/// taken for a minute, which the fallen start made up, where two things stood together: a part whose
+/// fallen start did not end the turn ahead of that test, and a run that told the part's own result ahead
+/// of the fall.
+#[test]
+fn a_fall_is_told_ahead_of_the_open_part_s_own_refusal() {
+    let ((mut pinger, _responder), probes) = ends();
+    probes[0].caps.borrow_mut().extend([0; 2]);
+    let reads = Cell::new(0_u64);
+    let clock = || match reads.replace(reads.get() + 1) {
+        read @ 0..=2 => 1000 * (read + 1),
+        3 => 62_000_000,
+        read => {
+            assert!(read < SUNK_READS, "the run reads its clock on");
+            read
+        }
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        header(PLAN_SHA256, TAPE_SHA256) + "\n"
+    );
+    assert!(probes[0].sent.borrow().is_empty(), "no request was taken");
+    assert_eq!((probes[0].caps.borrow().len(), reads.get()), (1, 6));
 }
 
 /// SPAN: a row's stamp holds a span of `u32::MAX` microseconds at the most. An exchange found lost exactly that

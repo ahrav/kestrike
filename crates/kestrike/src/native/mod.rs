@@ -75,6 +75,11 @@
 //!   [`ignore_write_signals`] sets ignored the three signals a write to a
 //!   descriptor can be answered with, whose default actions end or stop the
 //!   process with its custody held.
+//! - [`StopRequest`] is the guard of a process's stop signals for a program
+//!   that holds a hosted client: while it lives, SIGTERM, and each of SIGINT
+//!   and SIGHUP that its install did not find ignored, sets a record that
+//!   the program's loop reads, where the signal's default action would end
+//!   the process with no stop of its client.
 //! - The native libraries' log lines go to one destination from ahead of
 //!   the environment's first native call on, for the life of the process:
 //!   one stream that SPDK and DPDK both log to, in front of a [`Handoff`]
@@ -261,6 +266,9 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+mod named;
+#[cfg(test)]
+mod named_tests;
 #[cfg(test)]
 mod owner_ports_tests;
 mod pci;
@@ -286,6 +294,7 @@ pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
 mod wire_tests;
 
+pub use crate::net::serving::StopRequest;
 pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, OwnerPorts, PortOf,
@@ -339,6 +348,7 @@ pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
+pub use named::{DeviceNumber, LIST as HELD_PAGES, Outside, Reading};
 #[cfg(test)]
 pub(crate) use pci::{BUS_MASTER, MEMORY};
 #[cfg(any(test, feature = "measure", kestrike_lab))]

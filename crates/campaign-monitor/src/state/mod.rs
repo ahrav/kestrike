@@ -1,8 +1,9 @@
 //! The terminal monitor's state: the derived snapshot shown, and the
 //! navigation, search and drill-down state that keys change. A new
 //! [`Derived`] replaces the shown one whole in [`App::apply`], which then
-//! rebuilds `listed` and the focused job set, so both always describe the
-//! snapshot shown.
+//! resolves every focus, those on the back stack included, and rebuilds
+//! `listed` against the snapshot shown. A focus whose signal or group
+//! matches no row keeps its last jobs.
 
 pub mod derived;
 mod fetched;

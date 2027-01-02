@@ -8,7 +8,7 @@ use std::time::{Duration, Instant as Reading};
 use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{DISK, fill, record_name};
 use super::super::cell::measure::Stopped;
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::sim::Sim;
 use super::commands_tests::{
@@ -384,6 +384,9 @@ struct Parked {
     lengths: RefCell<Vec<u64>>,
     published: Cell<u32>,
     decided: Cell<u32>,
+    /// The acknowledgments the fixture's link has seen, and whether its last turn ended a fill with one.
+    acked: Cell<u64>,
+    fill_ended: Cell<bool>,
 }
 
 impl Parked {
@@ -425,6 +428,8 @@ enum Live {
     /// The unit's stop is not asked, and the read lowers the requested flag behind the latched drain, so the
     /// turn's own word alone states the stop.
     Drained,
+    /// The unit's stop is asked on every turn but one that ends a fill with its acknowledgment.
+    Between,
 }
 
 /// What `first` plants in its tenure: the instant, the act that stalls the journal's writes, how the record's
@@ -468,10 +473,16 @@ fn first_armed<T: Send>(
     let stop = Arc::new(AtomicBool::new(false));
     let requested = Arc::new(AtomicBool::new(false));
     let late = Rc::new(Cell::new(false));
+    let parked = Rc::new(Parked::default());
     if stalled.is_some() || stopping.is_some() || live.is_some() {
         let (writes, asked) = (Rc::clone(&held.removals), Arc::clone(&requested));
-        let reached = Rc::clone(&late);
+        let (reached, counting) = (Rc::clone(&late), Rc::clone(&parked));
         let link: Link = Box::new(move |(request, ended), _| {
+            let acked = ended == Some(Outcome::Acked);
+            counting.acked.set(counting.acked.get() + u64::from(acked));
+            counting
+                .fill_ended
+                .set(acked && request.is_some_and(|act| act.op == Op::Fill));
             let Some(request) = request else {
                 return;
             };
@@ -497,7 +508,6 @@ fn first_armed<T: Send>(
         });
     }
     let losing = Rc::clone(&held.control);
-    let parked = Rc::new(Parked::default());
     let (deciding, lowered) = (Rc::clone(&parked), Arc::clone(&requested));
     let live_stop = move || {
         deciding.decided.set(deciding.decided.get() + 1);
@@ -513,6 +523,7 @@ fn first_armed<T: Send>(
                 lowered.store(false, Ordering::Release);
                 false
             }
+            Some((_, Live::Between)) => !deciding.fill_ended.get(),
             _ => false,
         }
     };
@@ -691,6 +702,33 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
             }
         }
     }
+}
+
+#[test]
+fn a_hold_on_the_turn_that_ends_a_fill_counts_that_fill_as_acknowledged() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = acts();
+    // No journal write executes from the first fill on, so the hold's write stays outstanding, and the stop that the
+    // hold reads lets it park on a turn that ends a fill alone.
+    let opening_fill = asked(&acts, acts.steps().next().unwrap());
+    let between = Some((opening_fill, Live::Between));
+    let held = (
+        Some(Instant::SuffixWrite),
+        Some(opening_fill),
+        None,
+        None,
+        between,
+    );
+    let (tenured, _, parked) =
+        first_armed(&setup, &mut rig, &mut doubled, (held, 2), |_, filled| {
+            filled
+        });
+    assert_eq!(parked.times.get(), 1, "{tenured:?}");
+    let record = parked.record.borrow().clone().expect("a record");
+    assert_eq!(record.acked, parked.acked.get(), "{record:?}");
 }
 
 #[test]
@@ -1199,7 +1237,7 @@ fn a_stop_behind_the_turn_s_tick_that_the_hold_s_own_read_sees_parks_no_owner() 
                 "the host loop ends the tenure of the lost volume: {tenured:?}"
             ),
             // The requested flag is lowered at the hold's read, so the latched drain alone held the hold.
-            Live::Drained => {}
+            Live::Drained | Live::Between => {}
         }
     }
 }

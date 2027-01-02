@@ -9,7 +9,7 @@
 //! one set, and the judge credits each lane's run that prints its rows' sample lines.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use super::check::{Loaded, at, string};
 use super::command::{
     Args, STREAM_FAILED, answered, load_declared, stopped, verdict_of_declared, written,
 };
+use super::fleet_scenarios::printer;
 use super::input::normalized;
 use super::{Error, Refusal, TOOL_FAILURE, libtest_lane, selection_of};
 use crate::args::{Kind, Opt, Prefixes, Reader};
@@ -227,12 +228,17 @@ fn cohort_lines(row: &Value) -> Vec<Text> {
         .collect()
 }
 
-/// `scenario_lines` gives the fleet catalog's lines on a passing run: the run line of each member of the
+/// `scenario_lines` gives the fleet catalog's lines on a passing run, in the order of the row's two
+/// tests. The sweep's lines stand first: the run line of each member of the
 /// row and of each hostile entry on roots 1 to 16, in that order with each key once, then the count line,
-/// the situations line, which counts for each situation the run lines whose scenario names it, each run
-/// once, in the names' order, the digest row of each scenario and of the drawn cycles on root 1, as the
-/// lane's own process prints it and under the label of each of the two fresh processes, and the digests
-/// line, which counts one process's rows. A hostile entry's line names its table's verdicts,
+/// the situations line, which counts for each situation the run lines that name it, in the names' order,
+/// the digest row of each scenario and of the drawn cycles on root 1 under the label of each of the two
+/// fresh processes, and the digests line, which counts one process's rows. The digest case's lines
+/// follow: the same digest rows with no label, as the lane's own process prints them. [`placed`] files
+/// each line under the test that prints it. A run line names the situations its scenario's list holds, each
+/// once and in the list's order, behind the count of the list's places: a run reaches a situation once,
+/// so a list that holds a name twice gives a line that counts one name more than it names. A hostile
+/// entry's line names its table's verdicts,
 /// each `pass` but the foreign registrant's `volume kept`, which carries `FLIP`.
 fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     let mut judged: Vec<(Text, &Value)> = Vec::new();
@@ -306,15 +312,27 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     let identity = "f1".repeat(8);
     let mut lines = Vec::new();
     let mut hostile_runs = 0u64;
-    let mut requiring: BTreeMap<Text, u64> = BTreeMap::new();
+    let mut reaching: BTreeMap<Text, u64> = BTreeMap::new();
     for key in &keys {
         let name = scenario_name(key);
         let situations = named(key)?;
         let shown = situations.len().to_string();
-        // A run reaches a situation once, whatever the places its scenario's list holds the name in.
-        for situation in situations.into_iter().collect::<BTreeSet<Text>>() {
-            *requiring.entry(situation).or_default() += 1;
+        let mut reached: Vec<Text> = Vec::new();
+        for situation in situations {
+            if !reached.contains(&situation) {
+                *reaching.entry(situation.clone()).or_default() += 1;
+                reached.push(situation);
+            }
         }
+        let situations = text!(
+            "; situations ",
+            shown.as_str(),
+            " of ",
+            shown.as_str(),
+            " [",
+            Text::join(", ", &reached),
+            "]"
+        );
         let outcome = match outcome_of(&name) {
             Some(entry) => {
                 hostile_runs += 1;
@@ -338,10 +356,7 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
                     Text::join("; ", &verdicts),
                     "; credit ",
                     credit,
-                    "; situations ",
-                    shown.as_str(),
-                    " of ",
-                    shown.as_str()
+                    situations
                 )
             }
             None => {
@@ -353,10 +368,8 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
                 text!(
                     "profile legal: ",
                     Text::join("; ", &verdicts),
-                    "; credit pass; situations ",
-                    shown.as_str(),
-                    " of ",
-                    shown.as_str()
+                    "; credit pass",
+                    situations
                 )
             }
         };
@@ -371,7 +384,7 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     }
     let legal = (keys.len() as u64 - hostile_runs).to_string();
     lines.push(text!("fleet: scenarios: ", legal, " legal runs passed and ", hostile_runs.to_string(), " hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report"));
-    let counts: Vec<Text> = requiring
+    let counts: Vec<Text> = reaching
         .iter()
         .map(|(name, runs)| text!(name, " ", runs.to_string()))
         .collect();
@@ -392,9 +405,10 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     }
     rows.push((Text::from("cycles"), Text::from("pass")));
     let digest = "5a".repeat(32);
-    for label in ["", "process 1 ", "process 2 "] {
-        for (name, word) in &rows {
-            lines.push(text!(
+    let digest_rows = |label: &'static str| {
+        let digest = digest.as_str();
+        rows.iter().map(move |(name, word)| {
+            text!(
                 "fleet: ",
                 label,
                 "scenario-digest ",
@@ -402,15 +416,19 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
                 " root 1: ",
                 word,
                 "; digest ",
-                digest.as_str()
-            ));
-        }
+                digest
+            )
+        })
+    };
+    for label in ["process 1 ", "process 2 "] {
+        lines.extend(digest_rows(label));
     }
     lines.push(text!(
         "fleet: ",
         rows.len().to_string(),
         " scenario digests of root 1 reported alike by two fresh processes"
     ));
+    lines.extend(digest_rows(""));
     Ok(lines)
 }
 
@@ -501,6 +519,12 @@ fn owner<'a>(rows: &'a [(Value, Vec<Text>)], line: &Text) -> Option<&'a Value> {
         .map(|(row, _)| row)
 }
 
+/// `placed` writes the outcome lines of the tests `ran` with `lines`, the sample lines of `rows`, among
+/// them. The tests that print a line are the one test [`printer`] names for a line of the
+/// `fleet-scenarios` row, whose two tests print lines of different kinds, and the tests of its row for
+/// every other line. A line stands in the output of the first of those tests, in the order its row
+/// lists them, that is among `ran`, whatever the order of `ran`. A line none of whose tests is among
+/// `ran` stands ahead of every outcome.
 fn placed(
     rows: &[(Value, Vec<Text>)],
     ran: &[Text],
@@ -511,9 +535,11 @@ fn placed(
         ran.iter().map(|name| (name.clone(), Vec::new())).collect();
     let mut first = Vec::new();
     for line in lines {
-        let tests = owner(rows, line)
-            .map(|row| text_list(at(row, &["tests"])))
-            .unwrap_or_default();
+        let tests = match owner(rows, line) {
+            Some(row) if row_id(row) == "fleet-scenarios" => vec![Text::from(printer(line))],
+            Some(row) => text_list(at(row, &["tests"])),
+            None => Vec::new(),
+        };
         match tests
             .iter()
             .find_map(|test| printed.iter().position(|(name, _)| name == test))
