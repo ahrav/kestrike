@@ -3167,19 +3167,15 @@ impl Host {
         if place_of(&real) != Some(directory) {
             return None;
         }
-        // The mount that the base's directory stood on at that one look. A fixture makes no mount: there
-        // it is what a case states for the base as spelled, or else the ID the case planted at the base,
-        // and the mount the table selects where the case did neither.
-        let tied = Some(directory.mount);
+        // The mount that the base's directory stood on at that one look is the mount ID of its record. A
+        // fixture makes no mount: there it is what a case states for the base as spelled, or else the ID
+        // the case planted at the base, and the mount the table selects where the case did neither.
         #[cfg(test)]
-        let tied = match self.file_nodes || self.root != Path::new("/") {
-            true => {
-                let stated =
-                    STOOD.with_borrow_mut(|stated| stated.as_mut().and_then(|stated| stated(base)));
-                stated.or(rooted)
-            }
-            false => tied,
-        };
+        let stated = (self.file_nodes || self.root != Path::new("/")).then(|| {
+            let stated =
+                STOOD.with_borrow_mut(|stated| stated.as_mut().and_then(|stated| stated(base)));
+            stated.or(rooted)
+        });
         let inside = resolved.strip_prefix(&real).ok()?;
         let (places, left, _) = entry
             .strip_prefix(base)
@@ -3235,10 +3231,10 @@ impl Host {
         // that mount is the whole mount the table selected. A later look at the base as spelled fills no
         // part of it.
         let accepted = |(whole, entry): (u64, u64)| {
-            let base = Place {
-                mount: tied.unwrap_or(whole),
-                ..directory
-            };
+            let mount = directory.mount;
+            #[cfg(test)]
+            let mount = stated.map_or(mount, |stated| stated.unwrap_or(whole));
+            let base = Place { mount, ..directory };
             (base.mount == whole).then_some(Accepted { base, entry })
         };
         if let Some(answering) = judge(&named) {
