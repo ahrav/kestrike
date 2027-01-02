@@ -16,7 +16,9 @@
 //! child of the test executable:
 //! descriptor 2, DPDK's ops table, the process's latch and the native log
 //! streams are the process's. A case reads return values and what a reader
-//! of descriptor 2 gets, and nothing else. It points descriptor 2 back at
+//! of descriptor 2 gets, and nothing else; the two cases of a burst that
+//! a wait follows also read, for each line they offer with no line feed,
+//! whether the queue took it. It points descriptor 2 back at
 //! the child's own error stream behind the calls it holds to their return,
 //! so its assertions report there and wait on no reader.
 
@@ -194,6 +196,22 @@ impl Unread {
         })
     }
 
+    /// Takes the bytes the pipe holds now, with no wait for a further one,
+    /// and returns the bytes behind the first `skip` as text.
+    fn read_held(&mut self, skip: usize) -> String {
+        let mut part = [0u8; 4096];
+        loop {
+            match self.read.read(&mut part) {
+                Ok(0) => break,
+                Ok(len) => self.text.extend_from_slice(&part[..len]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the pipe's read: {error}"),
+            }
+        }
+        let behind = self.text.get(skip..).unwrap_or_default();
+        String::from_utf8_lossy(behind).into_owned()
+    }
+
     /// Starts a reader that leaves the pipe unread for `unread` and then
     /// takes what the pipe holds, once. Its thread returns the count of the
     /// bytes it took, which stand in no later read of this value.
@@ -325,13 +343,16 @@ const COUNTED: &str = "native::log_tests::lines_past_the_queue_s_bound_are_dropp
 /// place of each run of missing ones, and returns how many lines it
 /// accounts for and how many of those were dropped. Every line received
 /// stands at the number that the lines and the counts ahead of it sum to.
-/// The cases of a burst ask for this sum, and neither for one count of
-/// every dropped line nor for a count behind the last line. Where the
-/// queue's thread takes the burst's first line only with the burst under
-/// way, a slot frees, and a line of the burst rides in with the count of
-/// the lines dropped so far; that line can be the burst's last. Under
-/// this walk and the sum, a count stands last exactly where the burst's
-/// last line was dropped.
+/// The case of a burst that no gate holds asks for this sum, and neither
+/// for one count of every dropped line nor for a count behind the last
+/// line. Where the queue's thread takes the burst's first line only with
+/// the burst under way, a slot frees, and a line of the burst rides in
+/// with the count of the lines dropped so far; that line can be the
+/// burst's last. Under this walk and the sum, a count stands last exactly
+/// where the burst's last line was dropped. The two cases of the wait ask
+/// for the sum as well, and beside it for one whole text: each holds the
+/// queue's thread at its first line ahead of the lines the queue refuses
+/// ([`held_burst`]), so no slot frees under its burst.
 fn accounted(text: &str) -> (usize, usize) {
     let (mut at, mut dropped) = (0, 0);
     for line in text.lines() {
@@ -355,8 +376,11 @@ fn accounted(text: &str) -> (usize, usize) {
 /// from `unread` into the wait, for as long as that thread runs: the
 /// wait's return, and not a quiet stream, tells that the queue's thread
 /// has written what the queue took, a count among it. The reader then
-/// takes what the pipe still holds. Returns the text behind the first
-/// `full` bytes and how long the wait took. A wait that ran out its bound
+/// takes what the pipe holds at that return, with no wait for a further
+/// byte, and then what arrives until the stream is quiet. Returns the
+/// text behind the first `full` bytes as it stood at the wait's return,
+/// that text behind the quiet read, and how long the wait took. A wait
+/// that ran out its bound
 /// left a count standing or a line unwritten, and the queue's thread may
 /// still write behind the reader's last read. The cases put the time into
 /// the message of their first assertion, so a failure there shows whether
@@ -365,7 +389,11 @@ fn accounted(text: &str) -> (usize, usize) {
 /// reads the queue as settled. That assertion has a limit: a host that
 /// starves the queue's thread past the bound fails the case there on
 /// right code.
-fn read_through_the_wait(error: &mut Unread, full: usize, unread: Duration) -> (String, Duration) {
+fn read_through_the_wait(
+    error: &mut Unread,
+    full: usize,
+    unread: Duration,
+) -> (String, String, Duration) {
     let wait = std::thread::spawn(|| {
         let began = Instant::now();
         super::log::written();
@@ -374,7 +402,87 @@ fn read_through_the_wait(error: &mut Unread, full: usize, unread: Duration) -> (
     std::thread::sleep(unread);
     error.read_behind(full, |_| wait.is_finished());
     let took = wait.join().expect("the wait returns");
-    (error.read_until_quiet(full), took)
+    let returned = error.read_held(full);
+    (returned, error.read_until_quiet(full), took)
+}
+
+/// The lines the queue in front of the error stream holds at most, beside
+/// the one its thread is writing: the queue's own bound, the constant
+/// `LINES` of `native/log.rs`, which that module keeps to itself, so the
+/// number is written here a second time. The cases of [`held_burst`] take
+/// it as their premise: over a queue of another bound their whole text
+/// differs, and they fail.
+const QUEUED: usize = 1024;
+
+/// A count's line for `lines` dropped lines.
+fn count_of(lines: usize) -> String {
+    format!("kestrike: dropped {lines} native log lines\n")
+}
+
+/// Writes `text` to the destination's stream as a native library writes
+/// its lines, under the stream's lock and with no line feed ahead of it,
+/// and returns whether the last entry the queue took then ends no line
+/// with no count standing. Behind a `text` of one line with no line feed
+/// that reads whether the queue took the line.
+fn offered(text: &str) -> bool {
+    let stream = super::log::stream().expect("premise: the start set the destination up");
+    let stream = stream.cast::<libc::FILE>();
+    // SAFETY: the destination's stream stays open for the process, the guard holds its lock across the write and the read, and `text` gives `text.len()` readable bytes.
+    unsafe {
+        let _locked = super::env::Locked::new(stream);
+        libc::fwrite(text.as_ptr().cast(), 1, text.len(), stream);
+        super::log::unfinished(stream)
+    }
+}
+
+/// Offers [`OFFERED`] numbered lines with the queue's thread held at the
+/// first of them, so that their order on the error stream is one order.
+/// The caller has filled the pipe to its last byte, and the pipe is the
+/// gate: the queue's thread waits in its write of the first line it
+/// takes until the reader takes the pipe's bytes.
+///
+/// The first [`QUEUED`] lines are echoed whole, and the queue takes each,
+/// whether or not its thread has taken line 0 out of it. The next line is
+/// then offered with no line feed until [`offered`] reads that the queue
+/// took it, behind a pause that doubles. The queue is full until its thread takes
+/// line 0, so it takes that line exactly where the thread stands at the
+/// gate, and is full again behind it. A line it refused ahead of that is
+/// counted, and the count rides with the line it takes. The lines behind
+/// that line are offered last, and the full queue refuses each.
+///
+/// Returns the text of the entries the queue took, which ends with the
+/// line that has no line feed, and the whole text a reader has once the
+/// next wait for the queue has put the count of the refused lines out:
+/// the count starts a line, so it stands behind a line feed of its own.
+/// The two texts hold each line offered or a count in its place, and no
+/// count but those two.
+fn held_burst(error: &Unread) -> (String, String) {
+    let lines = |numbers: std::ops::Range<usize>| -> String {
+        numbers.map(|line| format!("line {line}\n")).collect()
+    };
+    super::env::echo(&lines(0..QUEUED));
+    let began = Instant::now();
+    let mut refused = 0;
+    while !offered(&format!("line {}", QUEUED + refused)) {
+        refused += 1;
+        if began.elapsed() >= ARRIVAL {
+            error.restored();
+            panic!(
+                "premise: the queue's thread takes the first line; {refused} offers found the queue full"
+            );
+        }
+        // The pause doubles from two milliseconds to its eighth of a second, so the offers of a whole wait are far fewer than the lines left.
+        std::thread::sleep(Duration::from_millis(1 << refused.min(7)));
+    }
+    let held = QUEUED + refused;
+    offered(&lines(held + 1..OFFERED));
+    let mut taken = lines(0..QUEUED);
+    if refused > 0 {
+        taken.push_str(&count_of(refused));
+    }
+    taken.push_str(&format!("line {held}"));
+    let whole = format!("{taken}\n{}", count_of(OFFERED - held - 1));
+    (taken, whole)
 }
 
 /// One echo offers more lines than any queue in front of the unread error
@@ -420,38 +528,46 @@ const AT_THE_WAIT: &str = "native::log_tests::a_burst_s_count_goes_out_at_the_ne
 
 /// The count of a burst's dropped lines needs no later line to carry it:
 /// the next wait for the queue offers it by itself, also where the queue's
-/// thread has written every line the queue took. One echo passes the
-/// queue's bound on the unread error stream. The reader then reads until
-/// the stream is quiet, a drain on which no assertion rests. Where the
-/// host lets the queue's thread run, the queue is drained as the wait
-/// begins; where it holds that thread past the pause, lines are left in
-/// the queue and arrive through the wait. The wait is called with nothing
-/// offered behind the burst, and the reader reads through it
-/// ([`read_through_the_wait`]). Either way the text then accounts for
-/// every line offered, its lines in order.
+/// thread has written every line the queue took. The burst passes the
+/// queue's bound on the unread error stream with the queue's thread held
+/// at its first line ([`held_burst`]), so the lines the queue took and the
+/// lines it refused are the same at every run. The reader then takes the
+/// lines the queue took, which are that text whole and hold no count of
+/// the refused lines: the queue is drained as the wait begins. The wait
+/// is called with nothing offered behind the burst, and the reader reads
+/// through it ([`read_through_the_wait`]). The text then accounts for
+/// every line offered, its lines in order, and it is one text: the taken
+/// lines and, behind them, one count of every refused line with its line
+/// feed. The reader holds that text as the wait returns and holds no
+/// further byte behind a quiet stream.
 ///
-/// The case rejects two wrong forms, each at its first assertion, since
-/// the text then accounts for the taken lines alone. One is a count that
-/// waits for a later line to carry it, as a wait that offers none leaves
-/// it; such a wait runs out its bound where it still tests for a standing
-/// count, and the assertion's message shows the time. The other is a wait
-/// that returns on a settled tally ahead of its offer of the count. The
-/// case rejects that one where the queue is drained as the wait begins,
-/// which a pause of the host can prevent, and no other case of this file
-/// rejects it. A third wrong form fails at the last assertion: a wait that
-/// never reads the queue as settled writes every line and the count, and
-/// returns only at its bound.
+/// The case rejects two wrong forms at its first assertion behind the
+/// wait, since the text then accounts for the taken lines alone. One is a
+/// count that waits for a later line to carry it, as a wait that offers
+/// none leaves it; such a wait runs out its bound where it still tests
+/// for a standing count, and the assertion's message shows the time. The
+/// other is a wait that returns on a settled tally ahead of its offer of
+/// the count, and no other case of this file rejects it. A third wrong
+/// form fails at the wait's bound: a wait that never reads the queue as
+/// settled writes every line and the count, and returns only at its
+/// bound. The whole text rejects what the sum passes: a count that goes
+/// out in two lines, a count of all but the last refused line with that
+/// line behind it, a count that stands twice, and a count that reaches
+/// the stream only behind the wait's return.
 #[test]
 fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_it() {
     crate::exact_child::run(AT_THE_WAIT, CHILD, || {
         let mut error = Unread::standard_error();
         refused_start();
         let full = error.filled_behind(2);
-        let burst: String = (0..OFFERED).map(|line| format!("line {line}\n")).collect();
-        super::env::echo(&burst);
+        let (taken, whole) = held_burst(&error);
         error.restored();
-        error.read_until_quiet(full);
-        let (text, took) = read_through_the_wait(&mut error, full, Duration::ZERO);
+        let ahead = error.read_behind(full, |text| text.len() >= taken.len());
+        assert_eq!(
+            ahead, taken,
+            "ahead of the wait the reader holds the lines the queue took and no count of the rest"
+        );
+        let (returned, text, took) = read_through_the_wait(&mut error, full, Duration::ZERO);
         let (at, dropped) = accounted(&text);
         assert_eq!(
             at, OFFERED,
@@ -462,37 +578,48 @@ fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_i
             took < LAST_LINES,
             "the wait returned at its bound, in {took:?}"
         );
+        assert_eq!(
+            returned, whole,
+            "as the wait returns the reader holds the taken lines and one count of the rest"
+        );
+        assert_eq!(text, whole, "and nothing arrives behind the wait's return");
     });
 }
 
 const FULL_AT_THE_WAIT: &str = "native::log_tests::a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_frees_a_slot";
 
 /// The wait for the queue offers a standing count until the queue takes
-/// it. One echo passes the queue's bound on the unread error stream, and
-/// the wait begins with the queue still full, so its first offer of the
-/// count is refused. The reader starts [`UNREAD`] into the wait and reads
+/// it. The burst passes the queue's bound on the unread error stream with
+/// the queue's thread held at its first line ([`held_burst`]), so the
+/// wait begins with the queue full at every run, and its first offer of
+/// the count is refused. The reader starts [`UNREAD`] into the wait and reads
 /// through it ([`read_through_the_wait`]). A reader that stops at a pause
 /// of the stream while the wait runs leaves the queue's thread on a full
 /// pipe and the count unwritten. The text then accounts for every line
-/// offered, its lines in order.
+/// offered, its lines in order, and it is one text: the lines the queue
+/// took and, behind them, one count of every refused line with its line
+/// feed. The reader holds that text as the wait returns and holds no
+/// further byte behind a quiet stream.
 ///
 /// The case rejects a wait that offers the count once, as it begins: the
 /// reader then gets the taken lines and no count, and the first assertion
 /// fails, since the text accounts for the taken lines alone. Such a wait
 /// runs out its bound where it still tests for a standing count, and the
 /// assertion's message shows the time. A wait that never reads the queue
-/// as settled fails at the last assertion: it writes every line and the
-/// count, and returns only at its bound.
+/// as settled fails at the wait's bound: it writes every line and the
+/// count, and returns only at its bound. The whole text rejects what the
+/// sum passes: a count that goes out in two lines, a count of all but the
+/// last refused line with that line behind it, a count that stands twice,
+/// and a count that reaches the stream only behind the wait's return.
 #[test]
 fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_frees_a_slot() {
     crate::exact_child::run(FULL_AT_THE_WAIT, CHILD, || {
         let mut error = Unread::standard_error();
         refused_start();
         let full = error.filled_behind(2);
-        let burst: String = (0..OFFERED).map(|line| format!("line {line}\n")).collect();
-        super::env::echo(&burst);
+        let (_, whole) = held_burst(&error);
         error.restored();
-        let (text, took) = read_through_the_wait(&mut error, full, UNREAD);
+        let (returned, text, took) = read_through_the_wait(&mut error, full, UNREAD);
         let (at, dropped) = accounted(&text);
         assert_eq!(
             at, OFFERED,
@@ -503,6 +630,11 @@ fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_fr
             took < LAST_LINES,
             "the wait returned at its bound, in {took:?}"
         );
+        assert_eq!(
+            returned, whole,
+            "as the wait returns the reader holds the taken lines and one count of the rest"
+        );
+        assert_eq!(text, whole, "and nothing arrives behind the wait's return");
     });
 }
 
