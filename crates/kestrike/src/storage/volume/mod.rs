@@ -346,7 +346,7 @@ mod write_join_tests;
 #[cfg(test)]
 mod write_order_tests;
 #[cfg(test)]
-test_module! { mod write_room_metadata_tests; }
+mod write_room_metadata_tests;
 #[cfg(test)]
 mod write_room_read_share_tests;
 #[cfg(test)]
