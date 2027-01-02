@@ -2682,13 +2682,13 @@ fn held_to_its_shard(same: bool, at: &str) {
     let scene = ((5, 10), Some(Some(7)), (0, 2, 7), NEVER);
     let (told, last, _) = reader_of(scene, other);
     let named = format!("read: key 1 at {at}: an answer of shard 70, and the reader's shard is 7");
-    assert!(told.iter().any(|line| *line == named), "{told:?}");
+    assert!(told.contains(&named), "{told:?}");
     let ended = format!(
         "READER ENDED {{\"pid\":77,\"tenures\":[{}],\"no_answer\":1,\"no_session\":3,\
          \"other_bytes\":null,\"wait_us\":50000,\"ended\":\"other-shard\"}}",
         first_two()
     );
-    assert!(told.iter().any(|line| *line == ended), "{told:?}");
+    assert!(told.contains(&ended), "{told:?}");
     let opens = "read: ended other-shard; the session is closed; the socket is closed; ";
     assert!(
         last.starts_with(opens) && last.ends_with("; status=fail"),
