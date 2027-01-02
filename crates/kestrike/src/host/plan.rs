@@ -2273,6 +2273,11 @@ impl Plan {
         Ok(self)
     }
 
+    /// The driver's configuration for the owner that this plan starts. It names the driver no timeout for I/O
+    /// commands: the driver registers its report of a timed-out command under such a timeout alone, so this
+    /// owner's driver reports none and its count of timed-out commands stays at zero. The count of unanswered
+    /// commands in an owner's entry is another one, which the serving duties take from the owner's command table
+    /// (`duties_unanswered.rs`).
     pub fn spdk(&self) -> SpdkConfig {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),

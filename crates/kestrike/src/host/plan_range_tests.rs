@@ -143,6 +143,22 @@ fn a_plan_of_a_whole_device_hands_the_driver_no_slice_on_every_kind_and_length_o
     assert_eq!((shared.spdk().slice, shared.range()), (None, None));
 }
 
+/// A plan names the driver no timeout for I/O commands: for a drive of each kind, for a range of a drive and for
+/// a shared volume. The driver registers its report of a timed-out command under such a timeout alone, so the
+/// driver of an owner that a plan starts reports none and its count of them stays at zero. A plan that named a
+/// timeout for one kind would give that kind's owner a count of the driver's, which no entry carries.
+#[test]
+fn a_plan_of_each_kind_names_the_driver_no_timeout_for_io_commands() {
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme] {
+        let plan = whole(kind, "vol-0123456789abcd");
+        assert_eq!(plan.spdk().timeout_io_us, None, "{kind:?}");
+    }
+    let range = ranged("vol-0123456789abcd20", 2, 0);
+    assert_eq!(range.spdk().timeout_io_us, None, "a range");
+    let shared = Plan::of(&configured(), cpus(), None).expect("a shared volume plans");
+    assert_eq!(shared.spdk().timeout_io_us, None, "a shared volume");
+}
+
 #[test]
 fn a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_the_range() {
     let refused = |kind, name: &str, capacity, config: &Config| {

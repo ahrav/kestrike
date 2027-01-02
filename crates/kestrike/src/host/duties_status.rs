@@ -164,8 +164,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// until a suffix step sampled the signals, unless [`Duties::roll_due`] returns true. `publication_due` reads true while
     /// the capture holds a publication due and otherwise the publication bit of the last step's signal, so it is
     /// unavailable while the capture holds none due and the last step sampled no signal.
-    /// `unanswered` is the count the status turns keep of the commands the device held with no answer, which
-    /// duties with no link do not take.
+    /// `unanswered` is the owner's own count: the status turns keep it from the owner's command table, as the
+    /// commands that the device held with no answer (`duties_unanswered.rs`), and duties with no link do not take
+    /// it. It is no reading of the driver's count of timed-out commands, which is another count: a host's plan
+    /// names the driver no timeout for I/O commands (`Plan::spdk`), so that count stays at zero and no entry
+    /// carries it.
     pub fn observed(&self) -> Observed {
         let monitors = self.lane.monitors();
         let observed = Observed {
@@ -300,9 +303,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// come one turn late (TURN-SAMPLE in `duties.rs`). A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. It also takes the
     /// status turn's sighting of the commands the device owes an answer, which it dates and judges on `now`
-    /// (AGE-INSIDE in `duties_unanswered.rs`). When the held cell
-    /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
-    /// [`Duties::take_unpublished`].
+    /// (AGE-INSIDE in `duties_unanswered.rs`). The sighting reads the owner's command table and nothing of the
+    /// driver's report of a timed-out command, so the count it keeps is the owner's and not the driver's. When
+    /// the held cell refuses a status, a later turn builds the next one, and the status of the turn that ends
+    /// the tenure waits for [`Duties::take_unpublished`].
     pub(super) fn publish<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
