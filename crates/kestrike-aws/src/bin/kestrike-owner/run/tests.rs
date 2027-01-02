@@ -27,6 +27,7 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
@@ -43,17 +44,22 @@ use kestrike::bind::{
     Custody, DeviceKind, HeldStart, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
 };
 use kestrike::failover::assignment::Content;
-use kestrike::failover::records::{CoveragePage, NamedCheckpoint, Namespace, VolumeId};
+use kestrike::failover::evidence::RegistrantDigests;
+use kestrike::failover::records::{
+    CoveragePage, NamedCheckpoint, Namespace, ShardRecord, VolumeId,
+};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::cycle::CycleEnd;
 use kestrike::host::duties::{NamedVersion, PassEnd, Unpublished};
-use kestrike::host::lab::LabStop;
+use kestrike::host::incarnation::Opening;
+use kestrike::host::lab::{LabStop, lab_store};
 use kestrike::host::link::Incarnation;
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::range_serves::offer_registrant;
 use kestrike::host::recover::Role;
 use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
 use kestrike::native::{
@@ -61,10 +67,11 @@ use kestrike::native::{
     PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
     StartError, Supervisor,
 };
-use kestrike::net::ownership::{Shard, ShardGeneration};
+use kestrike::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use kestrike::storage::portable::{Reading, Trust, Untrusted};
+use kestrike::storage::store::dynamo::Dynamo;
 use kestrike::storage::store::{
-    Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
+    Client, Item, Key, Regression, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
 use kestrike::storage::{
     BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, RunBounds, ServingClock,
@@ -74,8 +81,8 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
-    tell_passes,
+    Counted, LINES, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics,
+    tell, tell_passes,
 };
 use super::relayed::relayed;
 use super::start::{
@@ -84,8 +91,9 @@ use super::start::{
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading, reread};
 use crate::lab_tests::{
-    SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_layout, seed_table,
-    seed_volume, served, simulated, snapshot, spawning, state_dir, tabled, verified,
+    INSTANCE, SHUT, identity_host, invoked, lab_host, locking, mapping, opened, record,
+    seed_layout, seed_table, seed_volume, served, simulated, snapshot, spawning, state_dir, tabled,
+    verified,
 };
 
 /// The usage text, whole.
@@ -842,6 +850,83 @@ fn the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records() {
     let ranges = tokens(include_str!("ranges.rs"));
     let premise = "premise: the road of several owners names its creator, and the reader finds it";
     assert!(ranges.contains(&"first_records"), "{premise}");
+}
+
+/// A start of one owner over a table that lost its shard's record ends short, serves nothing and sends the
+/// table no write. The table holds the volume's record and a coverage page, a session's log holds a durable
+/// mark of the shard, and the double returns no record of the shard. The start prints no open's line, and
+/// behind it the table holds no record of the shard and counts no write. Two refused mappings go through
+/// the same start, a single reach and a mapping that the locked directory records otherwise, with no write
+/// either. A start whose read of the layout creates first records where it finds none sends the table a
+/// write and fails the case.
+///
+/// Each start of this case ends at the assignment's admission or ahead of it, as every start under this
+/// fixture's key does. So the case holds what a start reads and writes up to there, and
+/// [`the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records`] holds the sources behind it.
+#[test]
+fn a_one_owner_start_refuses_a_lost_shard_without_creating_records() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("run-lost", None);
+    let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
+    private(&files.join("principals.1"), &keys);
+    let path = config.to_str().expect("a path of text");
+    let (seeded, ..) = invoked(&["reset", "--config", path, "fresh"], Some(INSTANCE));
+    let (shared, table) = (mapping(DeviceKind::Ebs, 0x8061), tabled(&state));
+    let lost = ["page#1#0", "volume#vol-0123456789abcdef0"];
+    assert_eq!(seeded, Some(0), "premise: the seed word seeds the table");
+    assert_eq!(table.keys(), [lost[0], "shard#1", lost[1]], "premise");
+    let shard = Key::Shard(Shard::new(1).expect("a shard"));
+    let session = || {
+        let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+        let opened = lab_store(&mut lock, &shared, Dynamo(table.clone()), 0);
+        let (_, mut client, _) = opened.expect("a session");
+        let read = client.read::<ShardRecord>(shard);
+        read.map(|read| read.version().get())
+    };
+    assert_eq!(
+        session(),
+        Ok(1),
+        "premise: a session reads the seeded shard"
+    );
+    assert!(table.lose("shard#1"), "premise: the table held the shard");
+    let marked = Err(StoreError::Regression(Regression::Value(shard)));
+    assert_eq!(session(), marked, "premise: the log holds the shard's mark");
+    let sent = table.calls().1;
+    let unwritten = |row: &str| {
+        let again = "a start that creates first records again sends the table a write";
+        assert_eq!(table.calls().1, sent, "{row}: {again}");
+        assert_eq!(table.keys(), lost, "{row}: no record of the shard");
+    };
+    let ran = ran_in(&line(&config, "1", "none"), Some(BOOT));
+    let unkeyed = format!("{PLACED}{UNSTARTED}HostKey\n");
+    assert_eq!(
+        (ran.status, ran.err.as_str(), ran.out.as_str()),
+        (1, unkeyed.as_str(), ""),
+        "the lost shard: the start ends short and says no open's line"
+    );
+    unwritten("the lost shard");
+    let places = "kestrike-owner: run: places of the payload that take new records at once: 1, and 8 \
+                  from a payload of 48 GiB\n";
+    let single = mapping(DeviceKind::Nvme, 0xcd01);
+    record(&state, Some(&single));
+    let (status, lines, _) = planned_run(&config, None, NVME_BUDGETS);
+    let unkeyed = format!("{PLACED}{places}{UNSTARTED}HostKey\n");
+    assert_eq!((status, lines), (1, unkeyed), "a mapping of a single reach");
+    unwritten("a mapping of a single reach");
+    record(&state, Some(&shared));
+    let (status, lines, _) = planned_run(&config, Some(single), NVME_BUDGETS);
+    let head = "kestrike-owner: run: the assignment: ";
+    let locked = UNSTARTED
+        .strip_suffix(head)
+        .expect("the lines under the lock");
+    let other = format!(
+        "{PLACED}{places}{locked}kestrike-owner: run: the mappings record another device entry under \
+         the owner lock than the plan was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of \
+         kind nvme\n"
+    );
+    assert_eq!((status, lines), (1, other), "a mapping recorded otherwise");
+    unwritten("a mapping the locked directory records otherwise");
+    removed([files, state]);
 }
 
 #[test]
@@ -3241,13 +3326,333 @@ impl Write for Behind {
     }
 }
 
+/// A stream with room for `room` bytes more, as a file on a full disk has: a write takes what fits, which can
+/// be a part of it, and a write behind the last byte is refused.
+struct Room {
+    kept: Kept,
+    room: usize,
+}
+
+impl Write for Room {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let fits = bytes.len().min(self.room);
+        if fits == 0 {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        self.room -= fits;
+        self.kept.write(&bytes[..fits])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A stream whose every write waits until the case opens it, and then keeps what it is given. It says when
+/// a write stands waiting.
+#[derive(Clone, Default)]
+struct Gated {
+    kept: Kept,
+    entered: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+}
+
+impl Write for Gated {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.entered.store(true, Ordering::Release);
+        let waiting = Instant::now();
+        while !self.open.load(Ordering::Acquire) {
+            if waiting.elapsed() > WAIT {
+                return Err(io::Error::other("the case opened the stream at no time"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.kept.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The opening of an accepted fresh open of the rows' volume, and its two lines for the incarnation
+/// `incarnation`, each with its line feed: the open's line as the library prints it, and the registrant
+/// line of the opening's digests, whose third is absent.
+fn accepted_lines(incarnation: u64) -> (Opening, String, String) {
+    let digests = RegistrantDigests {
+        local: [0x11; 32],
+        own: Some([0x22; 32]),
+        holder: None,
+    };
+    let tenure = (
+        ShardGeneration::new(3).expect("a generation"),
+        ActivatedEpoch::new(2).expect("an activated epoch"),
+    );
+    let opening = Opening::Fresh(tenure.0, tenure.1, Some(digests));
+    let volume = "volume=vol-0123456789abcdef0";
+    let open = format!("open {volume} incarnation={incarnation} opened fresh tenure=3.2\n");
+    let (local, own) = ("11".repeat(32), "22".repeat(32));
+    let registrant = format!(
+        "registrant {volume} incarnation={incarnation} local={local} own={own} holder=none\n"
+    );
+    (opening, open, registrant)
+}
+
+/// One accepted open over `lines`, as the library and the run's report make it: the open's line is offered
+/// to the opens' handoff in one write, as the library offers it, and the report that the library calls
+/// behind that offer then offers the registrant line to the handoff of its own. Returns the answer of the
+/// opens' handoff.
+fn accepted(lines: &Lines, incarnation: u64) -> io::Result<usize> {
+    let (_, open, _) = accepted_lines(incarnation);
+    let took = (&lines.out).write(open.as_bytes());
+    reported(lines, incarnation);
+    took
+}
+
+/// A run's report of an accepted open of the incarnation `incarnation` over `lines`: it offers the
+/// registrant line to the handoff of its own.
+fn reported(lines: &Lines, incarnation: u64) {
+    let (opening, ..) = accepted_lines(incarnation);
+    let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume");
+    let incarnation = Incarnation::new(incarnation).expect("an incarnation");
+    offer_registrant(lines.registrants(), volume, incarnation, &opening);
+}
+
+/// The writing end of a pipe whose reading end is closed: a write to it is refused whole.
+fn unheard() -> File {
+    let (gone, writer) = io::pipe().expect("a pipe");
+    drop(gone);
+    File::from(OwnedFd::from(writer))
+}
+
+/// Whether `pipe` holds no byte, read without a wait, be its writing end open or closed; the pipe is left
+/// blocking, as it stood.
+fn holds_nothing(pipe: &io::PipeReader) -> bool {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: `fd` is the open descriptor of `pipe`, and each call reads or sets its status flags alone.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert!(flags >= 0, "the pipe's status flags are read");
+    // SAFETY: as above.
+    let set = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    assert_eq!(set, 0, "the pipe answers a read of nothing at once");
+    let read = { pipe }.read(&mut [0; 1]);
+    // SAFETY: as above.
+    let unset = unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+    assert_eq!(unset, 0, "the pipe blocks a read of nothing, as it stood");
+    match read {
+        Ok(read) => read == 0,
+        Err(empty) => empty.kind() == io::ErrorKind::WouldBlock,
+    }
+}
+
+/// The run's last line of the rows, and the line that names a registrant line of `tally`.
+const STOPPED: &str = "kestrike-owner: run: ended stopped: Stopped\n";
+
+fn unsent(tally: &str) -> String {
+    format!("kestrike-owner: run: a registrant line was not written whole: Tally {{ {tally} }}\n")
+}
+
+/// REGISTRANT-BEHIND, whole runs through the run's own handoffs: the stream of opens holds what it holds
+/// with no registrant line, whatever that line's channel does.
+///
+/// A registrant channel that takes nothing, beside a stream with room for the open's line alone, as a
+/// file on a full disk has: for no pipe and for a pipe whose reader is gone, the stream holds the open's
+/// line whole, once, and no other byte, the end names the registrant line on standard error, and the
+/// status is the stop's own. A registrant line on the opens' writer, ahead of the open's line, leaves a
+/// part of itself there and no room for the open.
+///
+/// Queues with one place: the opens' queue holds every line but one that it can hold while the stream
+/// stands in a write. The open's line takes that place and is written, the registrant line stands whole
+/// on its own channel, and the end names nothing. A registrant line offered to the opens' handoff takes
+/// the place, and the open is turned down.
+fn the_stream_of_opens_is_the_same_with_and_without_a_registrant_line() {
+    let nothing = "a registrant channel that takes nothing";
+    let channels = [("no pipe", None), ("a reader gone", Some(unheard()))];
+    for (channel, pipe) in channels {
+        let (out, err) = (Kept::default(), Kept::default());
+        let (_, open, _) = accepted_lines(3);
+        let stream = Room {
+            kept: out.clone(),
+            room: open.len(),
+        };
+        let mut lines = Lines::piped(stream, err.clone(), (pipe, WAIT), 1).expect("the handoffs");
+        lines.drain = WAIT;
+        let took = accepted(&lines, 3).ok();
+        assert_eq!(took, Some(open.len()), "{nothing} ({channel}): the offer");
+        let status = finished(End::Stopped, "ended stopped: Stopped", lines);
+        assert_eq!(out.text(), open, "{nothing} ({channel}): the stream");
+        let named = unsent("taken: 1, refused: 0, written: 0, failed: 1");
+        assert_eq!(
+            err.text(),
+            format!("{STOPPED}{named}"),
+            "{nothing} ({channel})"
+        );
+        assert_eq!(status, End::Stopped.status(), "{nothing} ({channel})");
+    }
+
+    let one = "queues with one place";
+    let (out, err) = (Gated::default(), Kept::default());
+    let (mut sent, channel) = io::pipe().expect("a pipe");
+    let channel = Some(File::from(OwnedFd::from(channel)));
+    let mut lines =
+        Lines::piped(out.clone(), err.clone(), (channel, WAIT), 1).expect("the handoffs");
+    lines.drain = WAIT;
+    let earlier = |at: usize| {
+        format!("open volume=vol-0123456789abcdef0 incarnation=2 refused the line {at}\n")
+    };
+    // The drain thread takes the first line out of the queue and stands in its write, so the queue's
+    // `LINES` places are free; the lines behind it fill all of them but one.
+    let took = (&lines.out).write(earlier(0).as_bytes());
+    assert!(took.is_ok(), "{one}: the first line");
+    let waiting = Instant::now();
+    while !out.entered.load(Ordering::Acquire) {
+        assert!(waiting.elapsed() < WAIT, "{one}: the stream's first write");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for at in 1..LINES {
+        let took = (&lines.out).write(earlier(at).as_bytes());
+        assert!(took.is_ok(), "{one}: the line {at}");
+    }
+    let (_, open, registrant) = accepted_lines(3);
+    let took = accepted(&lines, 3).ok();
+    assert_eq!(took, Some(open.len()), "{one}: the offer");
+    out.open.store(true, Ordering::Release);
+    let status = finished(End::Stopped, "ended stopped: Stopped", lines);
+    let stream: String = (0..LINES).map(earlier).chain([open]).collect();
+    assert_eq!(out.kept.text(), stream, "{one}: the stream");
+    let mut channel = String::new();
+    let read = sent.read_to_string(&mut channel);
+    read.expect("the registrant line is text");
+    assert_eq!(channel, registrant, "{one}: the registrant line's channel");
+    assert_eq!(err.text(), STOPPED, "{one}");
+    assert_eq!(status, End::Stopped.status(), "{one}");
+}
+
+/// REGISTRANT-BEHIND, the line's own roads through the run's handoffs.
+///
+/// Two owners that open together over one pipe, with the registrant lines' channel a duplicate of it: the
+/// pipe holds the four lines, each whole and once, and each registrant line behind its open's line.
+///
+/// A run whose registrant thread did not start offers no registrant line, writes its opens and says so at
+/// its end, with the stop's own status.
+///
+/// The opens' handoff stuck at the line's bound: the line is turned down with nothing written, and once
+/// the stream takes the open's line, the end names the registrant line and keeps the stop's status.
+///
+/// The run's end while the line waits: the opens' handoff is stuck for the whole of the end's wait, the
+/// registrant lines' handoff gets what is left of that wait, so the end returns inside the wait of one
+/// handoff and not of two, the channel holds nothing, and the status is the one of the unwritten open
+/// alone.
+fn a_registrant_line_goes_behind_the_opens_or_is_turned_down_and_named() {
+    let stop = |lines: Lines| finished(End::Stopped, "ended stopped: Stopped", lines);
+    let piped = || {
+        let (sent, channel) = io::pipe().expect("a pipe");
+        (sent, File::from(OwnedFd::from(channel)))
+    };
+
+    let (mut sent, stream) = piped();
+    let channel = stream.try_clone().expect("a duplicate of the pipe");
+    let err = Kept::default();
+    let mut lines =
+        Lines::piped(stream, err.clone(), (Some(channel), WAIT), 2).expect("the handoffs");
+    lines.drain = WAIT;
+    for incarnation in [3, 4] {
+        assert!(accepted(&lines, incarnation).is_ok(), "two owners");
+    }
+    assert_eq!(stop(lines), End::Stopped.status(), "two owners");
+    let mut text = String::new();
+    let read = sent.read_to_string(&mut text);
+    read.expect("the pipe's lines are text");
+    let held: Vec<&str> = text.split_inclusive('\n').collect();
+    assert_eq!(held.len(), 4, "two owners: {text}");
+    for incarnation in [3, 4] {
+        let (_, open, registrant) = accepted_lines(incarnation);
+        let at = |line: &String| held.iter().position(|held| held == line);
+        let places = (at(&open), at(&registrant));
+        assert!(
+            matches!(places, (Some(open), Some(registrant)) if open < registrant),
+            "two owners, incarnation {incarnation}: {text}"
+        );
+    }
+    assert_eq!(err.text(), STOPPED, "two owners");
+
+    let (out, err) = (Kept::default(), Kept::default());
+    let mut lines = patient(out.clone(), err.clone()).expect("the handoffs");
+    lines.registrants = Err("no thread".to_owned());
+    let (_, open, _) = accepted_lines(3);
+    assert_eq!(accepted(&lines, 3).ok(), Some(open.len()), "no thread");
+    assert_eq!(stop(lines), End::Stopped.status(), "no thread");
+    assert_eq!(out.text(), open, "no thread");
+    let named = "kestrike-owner: run: no registrant line is written: its drain thread did not start: no \
+                 thread\n";
+    assert_eq!(err.text(), format!("{STOPPED}{named}"), "no thread");
+
+    let (out, err) = (Gated::default(), Kept::default());
+    let (sent, channel) = piped();
+    let bound = Duration::from_millis(200);
+    let mut lines =
+        Lines::piped(out.clone(), err.clone(), (Some(channel), bound), 1).expect("the handoffs");
+    lines.drain = WAIT;
+    assert!(accepted(&lines, 3).is_ok(), "the bound");
+    let turned = lines.registrants().expect("the registrant lines' handoff");
+    let waiting = Instant::now();
+    while turned.tally().failed == 0 {
+        assert!(waiting.elapsed() < WAIT, "the bound: {:?}", turned.tally());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(holds_nothing(&sent), "the bound: the channel");
+    out.open.store(true, Ordering::Release);
+    assert_eq!(stop(lines), End::Stopped.status(), "the bound");
+    assert_eq!(out.kept.text(), accepted_lines(3).1, "the bound");
+    let named = unsent("taken: 1, refused: 0, written: 0, failed: 1");
+    assert_eq!(err.text(), format!("{STOPPED}{named}"), "the bound");
+    assert!(
+        holds_nothing(&sent),
+        "the bound: the channel behind the end"
+    );
+
+    let (out, err) = (Gated::default(), Kept::default());
+    let (sent, channel) = piped();
+    let mut lines =
+        Lines::piped(out.clone(), err.clone(), (Some(channel), WAIT), 1).expect("the handoffs");
+    lines.drain = Duration::from_secs(4);
+    assert!(accepted(&lines, 3).is_ok(), "the end");
+    let ending = Instant::now();
+    let status = stop(lines);
+    let within = ending.elapsed();
+    assert!(
+        within < Duration::from_secs(7),
+        "the end waited {within:?}, which is the wait of a second handoff"
+    );
+    assert!(holds_nothing(&sent), "the end: the channel");
+    assert_eq!(
+        status, 8,
+        "the end: the status of the open that was not written"
+    );
+    let text = err.text();
+    let said: Vec<&str> = text.split_inclusive('\n').collect();
+    let unwritten = "kestrike-owner: run: a line was not written whole: standard output Tally { taken: 1, \
+                     refused: 0, written: 0, failed: 0 }, standard error ";
+    let named = unsent("taken: 1, refused: 0, written: 0, failed: 0");
+    assert_eq!(said.len(), 3, "the end: {text}");
+    assert_eq!((said[0], said[2]), (STOPPED, named.as_str()), "the end");
+    assert!(said[1].starts_with(unwritten), "the end: {text}");
+    // The stream takes its line, so both drain threads end: the registrant line is written behind it,
+    // where this case reads it to let the thread's write return.
+    out.open.store(true, Ordering::Release);
+    let mut late = [0; 512];
+    let read = { &sent }.read(&mut late).expect("the line behind the end");
+    assert_eq!(&late[..read], accepted_lines(3).2.as_bytes(), "the end");
+}
+
 /// DRAINED: the end of a run whose handoff took the open's line returns only behind the drain thread's write
 /// of it. The line is the one the library offers for a standby's refused open, in one write, and the stream
 /// takes that write only once the run's last line stands written on standard error, so an end that returns
 /// without the drain leaves the stream empty and the line's tally unwritten. Behind the end the stream
 /// holds that line and no second line of the open's tag, standard error holds the run's own line, which
 /// names the standby, and the status is the waiting role's. An end that forgets its handoffs, or that reads
-/// their tallies and returns, fails it.
+/// their tallies and returns, fails it. Behind it run the rows of
+/// [`the_stream_of_opens_is_the_same_with_and_without_a_registrant_line`].
 #[test]
 fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
     let (out, err) = (Kept::default(), Kept::default());
@@ -3269,6 +3674,7 @@ fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
     let own = "kestrike-owner: run: the records name this host standby; this build runs no standby's wait, \
                and no recovery ran\n";
     assert_eq!(err.text(), own);
+    the_stream_of_opens_is_the_same_with_and_without_a_registrant_line();
 }
 
 /// DRAINED, the line that names an unwritten line. Standard output's handoff took the open's line, and its
@@ -3276,7 +3682,8 @@ fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
 /// says so on standard error: behind the run's own line stands one line that names standard output's last
 /// tally, one line taken and that line failed, and the status is the one for a line that was not written
 /// whole. An end that reads the tallies ahead of the drain's end names nothing, since no failure stood
-/// yet, and fails the case.
+/// yet, and fails the case. Behind it run the rows of
+/// [`a_registrant_line_goes_behind_the_opens_or_is_turned_down_and_named`].
 #[test]
 fn a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error() {
     let err = Kept::default();
@@ -3297,6 +3704,7 @@ fn a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standar
     assert_eq!(said.len(), 2, "{written}");
     assert_eq!(said[0], "kestrike-owner: run: ended stopped: Stopped");
     assert!(said[1].starts_with(unwritten), "{written}");
+    a_registrant_line_goes_behind_the_opens_or_is_turned_down_and_named();
 }
 
 /// DRAINED, the one rule for the status behind an unwritten line. Standard output's handoff took a line
@@ -3470,7 +3878,10 @@ pub(crate) fn heard(mut said: io::PipeReader) -> String {
 /// the stop guard; open lines until the handoff refuses one, which it does once its queue is full behind
 /// the drain thread's first write; the stop request; and the run's end over the handoffs. Standard error
 /// then holds the run's last line and the line that names standard output's tally: one line refused and
-/// none written. The binary's entry sets the write signals ignored ahead of the word; this child sets them
+/// none written. The run's report of an accepted open offers a registrant line as well, to the handoff
+/// that holds a duplicate of the pipe: it goes behind the opens, which stay unwritten, so no byte of it is
+/// written, and a third line of standard error names it with no change of the status. The binary's entry
+/// sets the write signals ignored ahead of the word; this child sets them
 /// as that entry does.
 fn piped() {
     one_case_child();
@@ -3495,6 +3906,7 @@ fn piped() {
         (1..1_000).contains(&taken),
         "the handoff took {taken} lines ahead of its first refusal"
     );
+    reported(&lines, 3);
     child::report(ARMED);
     let bound = Instant::now() + Duration::from_secs(30);
     while !stop.flag().load(Ordering::Acquire) {
@@ -3513,8 +3925,13 @@ fn piped() {
          standard output Tally {{ taken: {taken}, refused: 1, written: 0, failed: 0 }}, standard error \
          Tally {{ taken: 1, refused: 0, written: "
     );
+    let named = "kestrike-owner: run: a registrant line was not written whole: Tally { taken: 1, refused: \
+                 0, written: 0, failed: ";
+    let last = text.lines().nth(2);
     assert!(
-        text.starts_with(&unwritten) && text.lines().count() == 2,
+        text.starts_with(&unwritten)
+            && text.lines().count() == 3
+            && last.is_some_and(|last| last.starts_with(named)),
         "{text}"
     );
     child::report(&format!("ended {status} within {within}"));
@@ -3556,7 +3973,9 @@ pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
 /// whose standard error is a pipe of its own while the handoffs are made: with the signals ignored the open
 /// line's write fails as a write, the handoff counts the line as failed, the process goes on, the file
 /// keeps its size, and the end's status says that a line was not written whole. Standard error holds the
-/// run's last line and the line that names standard output's tally: one line taken, and failed.
+/// run's last line and the line that names standard output's tally: one line taken, and failed. A
+/// registrant line that the run's report offers is turned down with nothing written, since the file is no
+/// pipe: the file keeps its size, and a third line of standard error names it.
 fn limited() {
     let (path, file, size) = file_at_its_limit("run");
     let (said, saying) = io::pipe().expect("a pipe");
@@ -3570,14 +3989,16 @@ fn limited() {
     (&lines.out)
         .write_all(open_line().as_bytes())
         .expect("the handoff takes the line");
+    reported(&lines, 3);
     let status = finished(End::Stopped, "ended stopped: Stopped", lines);
     assert_eq!(file.metadata().expect("the file's size").len(), size);
     let text = heard(said);
     let unwritten = "kestrike-owner: run: ended stopped: Stopped\nkestrike-owner: run: a line was not \
                      written whole: standard output Tally { taken: 1, refused: 0, written: 0, failed: 1 }, \
                      standard error Tally { taken: 1, refused: 0, written: ";
+    let named = unsent("taken: 1, refused: 0, written: 0, failed: 1");
     assert!(
-        text.starts_with(unwritten) && text.lines().count() == 2,
+        text.starts_with(unwritten) && text.lines().count() == 3 && text.ends_with(&named),
         "{text}"
     );
     child::report(&format!("ended {status}"));

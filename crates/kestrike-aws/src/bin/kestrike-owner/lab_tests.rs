@@ -471,6 +471,12 @@ impl Tabled {
         let mut rows = self.rows();
         (rows.away, rows.shut) = (away, shut);
     }
+
+    /// Takes the item under `key` out of the table, as a table that lost a record holds it, and returns
+    /// whether the item stood.
+    pub(crate) fn lose(&self, key: &str) -> bool {
+        self.rows().items.remove(key).is_some()
+    }
 }
 
 impl Exchange for Tabled {
@@ -689,6 +695,9 @@ const PACE: Duration = Duration::from_millis(300);
 /// open over a damaged log is refused and leaves its bytes. The case reads and damages the log by its name
 /// only where a look taken anew finds the fixture's own regular file there ([`read_own`], [`own_file`]);
 /// [`fixture_rules`] holds the fixture's helpers to their own rules first.
+///
+/// No row leaves a file store: behind each refused row and behind the admitted one, the directory
+/// `kestrike::soak::STORE_DIR` of the row's state directory does not stand.
 #[test]
 fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_opens_behind_its_seed()
 {
@@ -860,6 +869,9 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
             lab_store(&mut lock, &nvme, store(), 0).map(drop)
         });
         let left = read_own(&log);
+        let made = std::fs::symlink_metadata(state.join(kestrike::soak::STORE_DIR))
+            .map(|entry| entry.is_dir())
+            .map_err(|error| error.kind());
         drop(lock);
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
         let Some(text) = refusal else {
@@ -909,6 +921,11 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
                 Some(DAMAGED),
                 "{row}: the refused open's bytes"
             );
+            assert_eq!(
+                made,
+                Err(ErrorKind::NotFound),
+                "{row}: the admitted session makes no store directory"
+            );
             continue;
         };
         assert_eq!(unseeded, Err(text.clone()), "{row}: the open");
@@ -931,6 +948,11 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         assert!(
             !swept,
             "{row}: a refused mapping sweeps no staging entry of the log"
+        );
+        assert_eq!(
+            made,
+            Err(ErrorKind::NotFound),
+            "{row}: the refusal stands ahead of the store directory"
         );
     }
 }
@@ -2842,9 +2864,11 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     };
     let done = |line: &str| (Some(DONE), format!("{line}\n"), String::new());
     let (table, log) = (tabled(&state), state.join("owner-watermark"));
+    let store = state.join(kestrike::soak::STORE_DIR);
     for (status, _, err) in [retire("1", STRAY), abandon(MADE, "0")] {
         assert_eq!(status, Some(FAILED));
         assert!(err.contains(": the assignment: "), "{err}");
+        assert!(!store.exists(), "an unverified assignment opens no store");
         let opened = (table.opens(), table.calls(), log.exists());
         let none = "an unverified assignment opens no store";
         assert_eq!(opened, (0, (0, 0), false), "{none}");
@@ -2969,6 +2993,10 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     );
     assert_eq!(table.calls().1, asked, "no write is sent");
     table.set_away(false, false);
+    assert!(
+        !store.exists(),
+        "the case's seed and the words' sessions made no store directory"
+    );
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
