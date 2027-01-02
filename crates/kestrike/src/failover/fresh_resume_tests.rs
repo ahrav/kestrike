@@ -1088,6 +1088,177 @@ fn a_volume_record_that_moves_at_the_fresh_report_refuses_ahead_of_every_medium_
     }
 }
 
+/// What a resume of the fixture's shard hands its caller for a keep: the record its bump committed and the layout
+/// of the volume record its admission read.
+fn bumped_and_admitted() -> Kept {
+    Kept {
+        record: shard_record(2),
+        layout: volume_record().layout,
+    }
+}
+
+/// The resume's Confirm is the first acquisition's, and accepts only a successor of the record the resume's own
+/// bump committed. A writer outside the product replaces that record at the activation read-back, behind the
+/// resume's bump and ahead of its Confirm, with one that counts a page fewer, and in a second row with one whose
+/// page cap stands one byte higher; each keeps every other member, and no writer of the product writes either
+/// (`SuccessorRule::Pages`, `SuccessorRule::PageCap`). The Confirm's read turns the resume down `Confirm` of that
+/// rule with no flip request and no refusal marker, behind every device command and with no coverage page
+/// fenced, and hands the caller what a keep needs: the record the resume's bump committed and the admitted
+/// layout.
+///
+/// A Confirm that holds the read record to its tenure, its active volume and its named checkpoint alone writes
+/// it over itself and fences the pages it counts: the resume activates and fails the first assertion. So does,
+/// in the row it leaves out, a comparison of the page count alone or of the page cap alone.
+#[test]
+fn a_resume_s_confirm_refuses_a_record_with_a_page_fewer_or_another_page_cap_put_behind_its_bump() {
+    use crate::failover::records::SuccessorRule;
+    let wider: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        page_cap: record.page_cap.checked_add(1).unwrap(),
+        ..record
+    };
+    let rows = [
+        (
+            restart::tests::a_page_fewer as fn(_) -> _,
+            SuccessorRule::Pages,
+        ),
+        (wider, SuccessorRule::PageCap),
+    ];
+    let runs = rows.map(|(replace, _)| {
+        let mut ended = ended(2);
+        let store = ended.store.clone();
+        ended.card.on = Some(("read", Box::new(move || shard_edit(&store, replace))));
+        (ended.resume(), ended)
+    });
+    let activated: Vec<SuccessorRule> = (rows.iter().zip(&runs))
+        .filter_map(|((_, rule), (resumed, _))| matches!(resumed, Ok(Ok(_))).then_some(*rule))
+        .collect();
+    assert!(
+        activated.is_empty(),
+        "the resume activated on a record that breaks a rule against its bump's: {activated:?}"
+    );
+    for ((replace, rule), (resumed, ended)) in rows.into_iter().zip(runs) {
+        let turned = refused(resumed);
+        assert_eq!(
+            (turned.check, turned.flip),
+            (Check::Confirm(StoreError::Successor(rule)), None),
+            "{rule:?}"
+        );
+        assert_eq!(
+            *ended.log.borrow(),
+            [
+                "report", "register", "acquire", "report", "look", "write", "read"
+            ],
+            "{rule:?}"
+        );
+        assert!(!ended.local.refused, "{rule:?}: no refusal marker");
+        assert_eq!(
+            (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+            (0, 0),
+            "{rule:?}: no page fence"
+        );
+        assert_eq!(
+            shard_now(&ended.store),
+            replace(shard_record(2)),
+            "{rule:?}"
+        );
+        assert_eq!(
+            ended.refusals.kept,
+            Some(bumped_and_admitted()),
+            "{rule:?}: what a keep needs"
+        );
+    }
+}
+
+/// The resume of a first acquisition that stopped behind its bump, over a volume record that a writer outside the
+/// product replaces at the resume's fresh Report, behind its bump and its Acquire: by a raw exact-version write
+/// with `slots` checkpoint slots more, a fence raised to a session of the shard's generation, which the reread
+/// admits, and every other member kept.
+fn resumed_under(slots: u32) -> (Resumed, Ended) {
+    let mut ended = ended(2);
+    let store = ended.store.clone();
+    ended.card.skip = 1;
+    ended.card.on = Some((
+        "report",
+        Box::new(move || {
+            volume_edit(&store, |mut held| {
+                held.layout.slots += slots;
+                held.fence = session(generation(), 2);
+                held
+            });
+        }),
+    ));
+    let resumed = ended.resume();
+    (resumed, ended)
+}
+
+/// The resume completes only under the layout that its admission read. A writer outside the product replaces the
+/// volume record at the resume's fresh Report with one of a checkpoint slot more under the same units, which the
+/// layout's floor admits and no writer of the product writes (`SuccessorRule::Layout`). The resume's reread of
+/// the volume record turns it down `Confirm` of `Successor(Layout)` with no flip request and no refusal marker,
+/// ahead of its look at the volume and of every medium command, and with no coverage page fenced. It hands the
+/// caller what a keep needs: the record the resume's bump committed and the layout the admission read.
+///
+/// A reread that judges the layout by its floor alone looks at the volume under the replaced layout's units and
+/// activates a tenure that binds the replaced layout. It fails the first assertion.
+#[test]
+fn a_resume_refuses_a_volume_record_of_another_layout_read_behind_its_bump() {
+    use crate::failover::records::SuccessorRule;
+    let (resumed, ended) = resumed_under(1);
+    assert!(
+        matches!(resumed, Ok(Err(_))),
+        "the reread's layout is not the one the admission read: {resumed:?}"
+    );
+    let turned = refused(resumed);
+    assert_eq!(
+        (turned.check, turned.flip),
+        (
+            Check::Confirm(StoreError::Successor(SuccessorRule::Layout)),
+            None
+        )
+    );
+    assert_eq!(
+        *ended.log.borrow(),
+        ["report", "register", "acquire", "report"],
+        "no look and no activation write"
+    );
+    assert!(!ended.local.refused, "no refusal marker");
+    assert_eq!(
+        (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+        (0, 0),
+        "no page fence"
+    );
+    assert_eq!(shard_now(&ended.store), shard_record(2));
+    assert_eq!(
+        ended.refusals.kept,
+        Some(bumped_and_admitted()),
+        "what a keep needs"
+    );
+}
+
+/// Control of the layout's comparison: the same resume over a volume record replaced at the fresh Report with
+/// its layout kept activates. The reread returns a record at a later version that holds a raised fence, and the
+/// tenure binds the layout the admission read. A comparison of the whole record, or of its version, refuses here.
+#[test]
+fn control_a_resume_activates_over_a_volume_record_replaced_with_its_layout_kept() {
+    let (resumed, ended) = resumed_under(0);
+    let Ok(Ok(activated)) = resumed else {
+        panic!("the reread's layout is the one the admission read: {resumed:?}");
+    };
+    assert_eq!(activated.layout(), volume_record().layout);
+    assert_eq!(activated.session().target(), bumped_target());
+    let replaced = client(&ended.store)
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap();
+    assert_ne!(replaced.value().fence, 0, "the replaced record");
+    for page in 0..shard_record(0).pages.get() {
+        assert_eq!(fence_of(&ended.store, page), activated.session().get());
+    }
+    assert_eq!(
+        ended.refusals.kept, None,
+        "a resume that activates hands nothing over"
+    );
+}
+
 #[test]
 fn a_fresh_report_that_fails_behind_the_resume_s_acquire_requests_no_flip_and_the_restart_opens() {
     let mut ended = ended(2);

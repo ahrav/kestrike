@@ -20,6 +20,14 @@
 //! - ENDED-GRANTS-NOTHING, INSTANCE-BOUND: the resume rereads the volume record after the fresh Report and before
 //!   the activation write, the Confirm and every page fence. A record that names another shard, ends this host's
 //!   entry, binds another instance or enrolls another pair refuses with `flip` `None`.
+//! - LAYOUT-ADMITTED (`failover::restart`): that reread is held, ahead of each of those judgments and of the
+//!   resume's look at the volume, to the layout of the volume record the admission read, by the restart's one
+//!   comparison (`restart::keeps_layout`). The tenure binds the reread's layout, and a volume record keeps its
+//!   layout under every write of the product, so a reread of another layout refuses `Check::Confirm` of
+//!   `StoreError::Successor`, as the Confirm refuses a record that is no successor of the bumped one
+//!   (CONFIRM-JUDGED in [`super`]): `flip` `None`, no refusal marker, no medium command and no page fenced. The
+//!   turn-down leaves the resume the admitted layout and the record its bump committed. It reaches one run: the
+//!   next start is not held yet, and it is a restart that admits the replaced layout as its first read.
 
 use super::{Activated, Check, Device, Fresh, LocalRecords, Refusals, Refused};
 use crate::failover::attachments::ControlPlane;
@@ -28,10 +36,10 @@ use crate::failover::poll::{self, Contradiction, Reads, Verdict, contradiction};
 use crate::failover::reconcile::{foreign, seals};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CoveragePage, CreationSource, Lineage, Reach, ShardRecord, VolumeRecord,
+    CoveragePage, CreationSource, Layout, Lineage, Reach, ShardRecord, VolumeRecord,
 };
 use crate::failover::restart::{
-    Failed, Local, LocalSource, bound_record, enrolled, exhausted, parse,
+    Failed, Kept, Local, LocalSource, bound_record, enrolled, exhausted, keeps_layout, parse,
 };
 use crate::failover::retire::{Role, Trigger};
 use crate::storage::page_coverage::{Fencing, Limits, well_formed};
@@ -89,6 +97,8 @@ struct Admitted {
     shard: Read<ShardRecord>,
     record: LocalRecord,
     registered: bool,
+    /// The layout of the volume record the admission read, which the reread behind the bump is held to.
+    layout: Layout,
 }
 
 impl Fresh {
@@ -108,9 +118,10 @@ impl Fresh {
         R: LocalRecords + LocalSource,
     {
         let admitted = self.admitted(client, plane, &*local, device)?;
-        let result = self.acquire_resumed(client, local, device, admitted);
+        let mut kept = None;
+        let result = self.acquire_resumed(client, local, device, admitted, &mut kept);
         if let Err(refused) = &result {
-            refusals.record(refused);
+            refusals.record(refused, kept);
         }
         Ok(result)
     }
@@ -166,6 +177,7 @@ impl Fresh {
             shard,
             record: stored,
             registered,
+            layout: held.layout,
         })
     }
 
@@ -223,17 +235,21 @@ impl Fresh {
         Ok(report.entries.iter().any(|entry| entry.pair == own))
     }
 
+    /// The resume behind its admission. It leaves in `kept` the record the bump committed with the layout the
+    /// admission read, once the bump is acknowledged.
     fn acquire_resumed<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         local: &mut impl LocalRecords,
         device: &mut impl Device,
         admitted: Admitted,
+        kept: &mut Option<Kept>,
     ) -> Result<Activated, Refused> {
         let Admitted {
             shard,
             record,
             registered,
+            layout,
         } = admitted;
         let own = record.pair();
         let bumped = client.bump(&shard).map_err(|error| Refused {
@@ -241,6 +257,10 @@ impl Fresh {
             flip: None,
         })?;
         let committed = bumped.committed().clone();
+        *kept = Some(Kept {
+            record: *committed.value(),
+            layout,
+        });
         let session =
             Session::activate(bumped).expect("the admission refused an exhausted generation");
         let own_target = session.target();
@@ -263,7 +283,7 @@ impl Fresh {
                     },
                     _ => refused,
                 })?;
-        let volume = self.rebound(client, &record, committed.value())?;
+        let volume = self.rebound(client, &record, committed.value(), &layout)?;
         self.look(device, &fenced, (volume.layout.units, &session))?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, &record)?;
@@ -281,12 +301,15 @@ impl Fresh {
         client: &mut Client<S, L>,
         record: &LocalRecord,
         shard: &ShardRecord,
+        admitted: &Layout,
     ) -> Result<VolumeRecord, Refused> {
         let quiet = |check| Refused { check, flip: None };
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| quiet(Check::Records(error)))?
             .into_value();
+        keeps_layout(&volume, admitted)
+            .map_err(|rule| quiet(Check::Confirm(StoreError::Successor(rule))))?;
         if foreign(&volume, self.shard) {
             return Err(quiet(Check::Volume(Trigger::VolumeState)));
         }

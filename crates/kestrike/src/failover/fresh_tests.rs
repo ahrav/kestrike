@@ -2831,6 +2831,7 @@ fn the_monitored_entry_records_each_refusal_once() {
             after_fb: 1,
             flip_requests: 3,
             last: Some(Check::Write(Failed(None))),
+            kept: None,
         }
     );
 }
@@ -3365,7 +3366,7 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
 }
 
 #[test]
-fn a_confirm_asks_for_a_flip_on_ten_of_the_fourteen_store_answers() {
+fn a_confirm_asks_for_a_flip_on_nine_of_the_fourteen_store_answers() {
     use crate::failover::flip::FlipRefusal;
     use crate::failover::records::{CodecError, SuccessorRule};
     use crate::storage::store::Regression;
@@ -3379,7 +3380,7 @@ fn a_confirm_asks_for_a_flip_on_ten_of_the_fourteen_store_answers() {
         (StoreError::Throttled, true),
         (StoreError::Absent, true),
         (StoreError::Codec(CodecError::Length), true),
-        (StoreError::Successor(SuccessorRule::Identity), true),
+        (StoreError::Successor(SuccessorRule::Identity), false),
         (StoreError::Flip(FlipRefusal::NoSpare), true),
         (StoreError::Stale(Stale::Target), true),
         (StoreError::AttemptsExhausted, true),
@@ -3432,6 +3433,158 @@ fn a_checkpoint_named_after_the_bump_refuses_the_confirm() {
     for page in 0..shard_record(0).pages.get() {
         assert_eq!(store.0.borrow().commit_count(&Key::Page(shard(), page)), 1);
     }
+}
+
+/// The first acquisition of the fixture's shard over a record that a writer outside the host replaces once the
+/// bump's write has committed: a raw exact-version write of `replace` of the bumped record, at the bumped
+/// tenure, so the Confirm's write on the bumped version loses its condition and the Confirm reads the record.
+/// The last member returned is what the acquisition hands its caller for a keep beside a refusal.
+fn confirmed_over(
+    replace: fn(ShardRecord) -> ShardRecord,
+) -> (Result<Activated, Refused>, Log, Shared, Option<Kept>) {
+    use crate::failover::takeover::tests::rewrite;
+    let store = store(shard_record(0), volume_record());
+    let log = Log::default();
+    let racing = store.clone();
+    let mut local = Records {
+        after_bump: Some(Box::new(move || rewrite(&racing, replace))),
+        ..records(&log)
+    };
+    let mut refusals = Refusals::default();
+    let mut card = Card::new(&log);
+    let result = run_with(&store, &mut plane(), &mut local, &mut card, &mut refusals);
+    (result, log, store, refusals.kept)
+}
+
+/// The commits of each coverage page of the fixture's shard: one for a page that stands as its creation left it.
+fn page_commits(store: &Shared) -> Vec<usize> {
+    (0..shard_record(0).pages.get())
+        .map(|page| store.0.borrow().commit_count(&Key::Page(shard(), page)))
+        .collect()
+}
+
+/// What a first acquisition of the fixture's shard hands its caller for a keep: the record its bump committed and
+/// the layout of the fixture's volume record.
+fn bumped_and_admitted() -> Kept {
+    Kept {
+        record: shard_record(1),
+        layout: volume_record().layout,
+    }
+}
+
+/// The Confirm accepts only a successor of the record its own bump committed. A writer outside the product
+/// replaces the bumped record, at its tenure, with one that counts a page fewer, and in a second row with one
+/// whose page cap stands one byte higher; each keeps every other member. A shard record keeps its page count
+/// and its page cap from creation (`SuccessorRule::Pages`, `SuccessorRule::PageCap`), so no writer of the
+/// product writes either record. The Confirm's read turns the acquisition down `Confirm` of that rule with no
+/// flip request, behind every device command and with no coverage page fenced, and hands the caller what a keep
+/// needs: the record the bump committed and the admitted layout. No tenure has fenced the shard, so the page one
+/// past the lower count stands at its first version and the fence passes that count.
+///
+/// A Confirm that holds the read record to its tenure, its active volume and its named checkpoint alone writes
+/// the read record over itself, fences the pages it counts under the cap it states and activates. It fails the
+/// first assertion, and so does, in the row it leaves out, a comparison of the page count alone or of the page
+/// cap alone.
+#[test]
+fn a_confirm_refuses_a_record_with_a_page_fewer_or_another_page_cap_put_behind_the_bump() {
+    use crate::failover::records::SuccessorRule;
+    let wider: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        page_cap: record.page_cap.checked_add(1).unwrap(),
+        ..record
+    };
+    let rows = [
+        (
+            restart::tests::a_page_fewer as fn(_) -> _,
+            SuccessorRule::Pages,
+        ),
+        (wider, SuccessorRule::PageCap),
+    ];
+    let runs = rows.map(|(replace, _)| confirmed_over(replace));
+    let activated: Vec<SuccessorRule> = (rows.iter().zip(&runs))
+        .filter_map(|((_, rule), (result, ..))| result.is_ok().then_some(*rule))
+        .collect();
+    assert!(
+        activated.is_empty(),
+        "the acquisition activated on a record that breaks a rule against its bump's: {activated:?}"
+    );
+    for ((replace, rule), (result, log, store, kept)) in rows.into_iter().zip(runs) {
+        assert_eq!(shard_now(&store), replace(shard_record(1)), "{rule:?}");
+        let refused = result.expect_err("the read record is no successor of the bumped one");
+        assert_eq!(
+            (refused.check.clone(), refused.flip),
+            (Check::Confirm(StoreError::Successor(rule)), None),
+            "{rule:?}"
+        );
+        assert_eq!(refused.retirement(shard(), volume_id()), None, "{rule:?}");
+        assert_eq!(log.borrow().as_slice(), FULL, "{rule:?}");
+        assert_eq!(page_commits(&store), [1, 1], "{rule:?}: no page is fenced");
+        assert_eq!(
+            kept,
+            Some(bumped_and_admitted()),
+            "{rule:?}: what a keep needs"
+        );
+    }
+}
+
+/// Controls of the Confirm's comparison. A designation that names a standby at the bumped tenure between the
+/// bump and the Confirm still confirms: the reconciler writes it under an unchanged `(g, owner, E)`, and the
+/// comparison sets the read's standby aside. So does a write-back of the bumped value, the plain lost condition
+/// over an equal record. Each acquisition activates with both pages fenced under its session, and the confirmed
+/// record keeps the standby the designation named. A comparison by equality refuses the designation, and one
+/// that refuses every record it reads refuses both.
+#[test]
+fn control_a_confirm_confirms_a_designated_record_and_an_equal_one_put_behind_the_bump() {
+    use crate::failover::takeover::tests::c_host;
+    let designated: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    };
+    let equal: fn(ShardRecord) -> ShardRecord = |record| record;
+    for (name, replace) in [("a designation", designated), ("an equal record", equal)] {
+        let (result, log, store, kept) = confirmed_over(replace);
+        let activated = result.unwrap_or_else(|refused| panic!("{name}: {refused:?}"));
+        assert_eq!(log.borrow().as_slice(), FULL, "{name}");
+        assert_eq!(activated.session().target(), own_target(), "{name}");
+        assert!(activated.fencing().coverage().is_some(), "{name}");
+        assert_eq!(shard_now(&store), replace(shard_record(1)), "{name}");
+        assert_eq!(
+            page_commits(&store),
+            [2, 2],
+            "{name}: both pages are fenced"
+        );
+        assert_eq!(
+            kept, None,
+            "{name}: an acquisition that activates hands nothing over"
+        );
+    }
+}
+
+/// A record that holds a suffix and names no checkpoint, put behind the bump. A writer outside the product
+/// replaces the bumped record, at its tenure, with one that appends one suffix of the bumped session and names no
+/// checkpoint. The record names no checkpoint, so the check of the named checkpoint passes it, and the
+/// comparison behind that check turns the acquisition down: `Confirm` of `Successor(Ancestry)`, since a
+/// successor that names no checkpoint keeps the ancestry it found or holds no suffix. No flip is requested, every
+/// device command stands behind it, no coverage page is fenced, and the caller is handed what a keep needs. A
+/// check of the order that answers ahead of the comparison shows here as another check.
+///
+/// A Confirm that takes such a record writes it over itself, fences both pages and activates cold on a record
+/// whose suffix no warm read replays. It fails the `expect_err`.
+#[test]
+fn a_confirm_turns_down_a_record_with_a_suffix_and_no_checkpoint_put_behind_the_bump() {
+    use crate::failover::records::SuccessorRule;
+    let (result, log, store, kept) = confirmed_over(restart::tests::with_a_suffix_alone);
+    assert!(!shard_now(&store).ancestry.as_slice().is_empty());
+    let refused = result.expect_err("the read record holds a suffix and names no checkpoint");
+    assert_eq!(
+        (refused.check, refused.flip),
+        (
+            Check::Confirm(StoreError::Successor(SuccessorRule::Ancestry)),
+            None
+        )
+    );
+    assert_eq!(log.borrow().as_slice(), FULL);
+    assert_eq!(page_commits(&store), [1, 1], "no page is fenced");
+    assert_eq!(kept, Some(bumped_and_admitted()), "what a keep needs");
 }
 
 /// The refusal names the lowest page still unfenced after its fence steps, here page 1 after page 0 fenced in the

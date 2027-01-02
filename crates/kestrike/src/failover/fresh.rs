@@ -32,7 +32,8 @@
 //!   refusals request nothing: a read that returned no value or shows another owner, another active volume or
 //!   `E > 0`; a bump that failed its version condition, after which the next start rereads the stored record; a
 //!   deposing or controller-event status on the activation command; a Confirm whose write or intervening reread ends
-//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a shard record superseded before
+//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a Confirm whose read returned a
+//!   record that is no successor of the bumped one (CONFIRM-JUDGED); a shard record superseded before
 //!   Confirm; every refusal of the
 //!   coverage fence, whose record and pages a replacement volume reads unchanged, and for the same reason a page cap
 //!   below the encoded empty page, which the record checks refuse ([`Check::PageCap`]) before the local record, the
@@ -72,6 +73,22 @@
 //!   [`Reconciler::record_standby`](crate::failover::reconcile::Reconciler::record_standby) and
 //!   [`enroll_standby`](crate::failover::reconcile::enroll_standby) check page 0 for a fence of the shard record's
 //!   generation, so a standby registers only after that Report.
+//! - CONFIRM-JUDGED: the acquisition confirms, and fences the pages of, only a record that
+//!   [`Record::succeeds`] admits as a successor of the record its own bump committed, with the committed standby
+//!   in the place of a standby that the read names (`restart::succeeds_own`): the reconciler's designation names
+//!   one under an unchanged `(g, owner, E)`. The Confirm's first write is conditioned on the bumped version and
+//!   writes the bumped value, so it holds by itself. Where that condition is lost the Confirm reads the record,
+//!   and behind its checks of the tenure, the active volume and the named checkpoint it holds the read record to
+//!   the bumped one. A record with another page count or page cap, or with a suffix beside no checkpoint, refuses
+//!   [`Check::Confirm`] of `StoreError::Successor`, and one at the own tenure with another reach, label or
+//!   binding refuses [`Check::Superseded`]. Neither requests a flip and neither writes a refusal marker: a flip
+//!   carries the record as it reads to the spare, whose first acquisition has that record as its first read and
+//!   sizes its coverage from it. No page is fenced. A shard record keeps its page count and its page cap from
+//!   creation, and a key's page follows from the count, so a coverage sized from another count leaves
+//!   acknowledged invalidations outside it (PAGE-COUNT in `storage::cache::coverage`). The resume shares the
+//!   Confirm. The comparison reaches one run: the next start is not held yet. It is a restart, which has the
+//!   refused record as its first read, finds its own pair holding from the Acquire, bumps and completes on that
+//!   record where its fence passes the count.
 
 use crate::failover::attachments::ControlPlane;
 use crate::failover::bounds::Bounds;
@@ -80,11 +97,13 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, Record, ShardRecord, VolumeId,
-    VolumeRecord,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, Record, ShardRecord,
+    SuccessorRule, VolumeId, VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
-use crate::failover::restart::{Failed, Local, bump_target, enrolled, exhausted, parse};
+use crate::failover::restart::{
+    Failed, Kept, Local, bump_target, enrolled, exhausted, parse, succeeds_own,
+};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
@@ -198,8 +217,14 @@ pub enum Check {
     ///
     /// [`Fault::Held`] carries what [`Device::look`] returned before the activation write.
     Activation(Fault),
+    /// A store answer of the Confirm or of the closing write. The Confirm's read also refuses so, with
+    /// `StoreError::Successor`, a record at the own tenure that breaks a successor rule other than the tenure's
+    /// against the record the bump committed (CONFIRM-JUDGED), and the resume's reread of the volume record a
+    /// record of another layout than its admission read (LAYOUT-ADMITTED in `failover::restart`). Neither requests
+    /// a flip, and neither fences a page.
     Confirm(StoreError),
-    /// The shard record names another `(g, owner, E)` or another active volume.
+    /// The shard record names another `(g, owner, E)` or another active volume, or at the Confirm's read the own
+    /// tenure with another reach, label or binding than the bump committed (CONFIRM-JUDGED).
     Superseded,
     /// The shard record names a checkpoint.
     Named,
@@ -403,7 +428,10 @@ pub(crate) struct Parts {
 }
 
 /// `Refusals` tracks fresh-activation refusals by the refusing check's phase, refusals that requested a flip, and
-/// the last refusal's check.
+/// the last refusal's check. Beside the last refusal it holds what that refusal hands the caller for a keep: the
+/// record the acquisition's bump committed and the layout its first read of the volume record admitted, where
+/// the Confirm turned the record it read down as no successor of the bumped one (CONFIRM-JUDGED) or the resume
+/// turned its reread of the volume record down for its layout, and `None` behind every other refusal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Refusals {
     pub before_commands: u64,
@@ -411,10 +439,11 @@ pub struct Refusals {
     pub after_fb: u64,
     pub flip_requests: u64,
     pub last: Option<Check>,
+    pub(crate) kept: Option<Kept>,
 }
 
 impl Refusals {
-    fn record(&mut self, refused: &Refused) {
+    fn record(&mut self, refused: &Refused, kept: Option<Kept>) {
         *match refused.check.phase() {
             Phase::BeforeCommands => &mut self.before_commands,
             Phase::BeforeFb => &mut self.before_fb,
@@ -422,6 +451,8 @@ impl Refusals {
         } += 1;
         self.flip_requests += u64::from(refused.flip.is_some());
         self.last = Some(refused.check.clone());
+        let turned = matches!(refused.check, Check::Confirm(StoreError::Successor(_)));
+        self.kept = kept.filter(|_| turned);
     }
 }
 
@@ -446,19 +477,23 @@ impl Fresh {
         device: &mut impl Device,
         refusals: &mut Refusals,
     ) -> Result<Activated, Refused> {
-        let result = self.attempt(client, plane, local, device);
+        let mut kept = None;
+        let result = self.attempt(client, plane, local, device, &mut kept);
         if let Err(refused) = &result {
-            refusals.record(refused);
+            refusals.record(refused, kept);
         }
         result
     }
 
+    /// The acquisition of [`Fresh::run`]. It leaves in `kept` the record the bump committed with the layout of
+    /// the enrollment's volume record, once the bump is acknowledged.
     fn attempt<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         plane: &mut impl ControlPlane,
         local: &mut impl LocalRecords,
         device: &mut impl Device,
+        kept: &mut Option<Kept>,
     ) -> Result<Activated, Refused> {
         let (shard, volume) = self.records(client, plane)?;
         let read = Target::of(shard.value());
@@ -510,6 +545,10 @@ impl Fresh {
             }
         };
         let bumped = self.bump_first(client, plane, local, &shard, &record)?;
+        *kept = Some(Kept {
+            record: *bumped.committed().value(),
+            layout: enrolled.value().layout,
+        });
         self.acquire_recorded(client, local, device, bumped, &record, &enrolled)
     }
 
@@ -836,6 +875,13 @@ impl Fresh {
 
     /// A commit conditioned on `bumped`'s version shows that the record still held the bumped value, so the Confirm
     /// reads the record only after that condition fails or when `bumped` names a checkpoint.
+    ///
+    /// CONFIRM-JUDGED: the record that read returns is confirmed, and its pages fenced, only as a successor of
+    /// `bumped`, the record the acquisition's own bump committed (`restart::succeeds_own`). The comparison stands
+    /// behind the checks of the tenure, the active volume and the named checkpoint. A break of the tenure's rule
+    /// refuses [`Check::Superseded`] and any other break `Check::Confirm` of `StoreError::Successor`, each with
+    /// no flip request and no write: a flip would carry the record as it reads to the spare, whose first
+    /// acquisition has it as its first read.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -850,6 +896,10 @@ impl Fresh {
             check: Check::Confirm(error),
             flip: confirm_flips(&error).then_some(own),
         };
+        let superseded = Refused {
+            check: Check::Superseded,
+            flip: None,
+        };
         if bumped.value().checkpoint.is_none() {
             match client.replace(bumped, *bumped.value()) {
                 Err(StoreError::Refused(Refusal::Condition)) => {}
@@ -861,13 +911,15 @@ impl Fresh {
             .map_err(store_refusal)?;
         let record = *read.value();
         if Target::of(&record) != own || record.active != self.holder.volume {
-            return Err(Refused {
-                check: Check::Superseded,
-                flip: None,
-            });
+            return Err(superseded);
         }
         if record.checkpoint.is_some() {
             return Err(refuse(Check::Named));
+        }
+        match succeeds_own(&record, bumped.value()) {
+            Ok(()) => {}
+            Err(SuccessorRule::Tenure) => return Err(superseded),
+            Err(rule) => return Err(store_refusal(StoreError::Successor(rule))),
         }
         client.replace(&read, record).map_err(store_refusal)
     }
@@ -921,13 +973,15 @@ fn uncommitted(error: &StoreError) -> bool {
     )
 }
 
+/// Whether a store answer of the Confirm requests the flip of the own tenure. A broken successor rule requests
+/// none: the Confirm's writes each write the value they read, so the store client refuses none of them by that
+/// rule, and the answer is the Confirm's own comparison of the read record with the bumped one (CONFIRM-JUDGED).
 fn confirm_flips(error: &StoreError) -> bool {
     matches!(
         error,
         StoreError::Throttled
             | StoreError::Absent
             | StoreError::Codec(_)
-            | StoreError::Successor(_)
             | StoreError::Flip(_)
             | StoreError::Stale(_)
             | StoreError::AttemptsExhausted

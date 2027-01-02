@@ -107,7 +107,8 @@
 //!   stays active through host-local faults.
 //! - LAYOUT-ADMITTED: a sequence completes only under the layout that its first read of the volume record admitted.
 //!   The restart reads the volume record again behind each Report (`admit`) and, in the lineage arm, ahead of its
-//!   preempt (`attached`), and the takeover reads it again behind each of its Reports. Each of those reads is held
+//!   preempt (`attached`), the takeover reads it again behind each of its Reports, and a resumed first
+//!   acquisition behind its fresh Report. Each of those reads is held
 //!   to the layout of the first one by one comparison
 //!   ([`keeps_layout`]), which stands directly behind the read, ahead of every other judgment of the record, of
 //!   every further store request and of every device command, and costs no store request of its own. A volume
@@ -1330,9 +1331,9 @@ pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
 }
 
 /// LAYOUT-ADMITTED: whether `read`, a volume record that a sequence read again behind its first read of it, carries
-/// `admitted`, the layout that first read admitted. The restart and the takeover each call it directly behind
-/// such a read and turn the sequence down with their own reason. It reads the two layouts alone and makes no
-/// store request.
+/// `admitted`, the layout that first read admitted. The restart, the takeover and the resumed first acquisition
+/// each call it directly behind such a read and turn the sequence down with their own reason. It reads the two
+/// layouts alone and makes no store request.
 ///
 /// # Errors
 ///
@@ -1347,7 +1348,9 @@ pub(crate) fn keeps_layout(read: &VolumeRecord, admitted: &Layout) -> Result<(),
 /// What a sequence hands its caller beside the turn-down of a volume record it read again under another layout
 /// (LAYOUT-ADMITTED), so that the caller can keep it for the starts that follow: the layout the sequence's first
 /// read of the volume record admitted, and the shard record the sequence's own acknowledged write committed, or
-/// ahead of that write the record step 1 read, which the store then still holds.
+/// ahead of that write the record step 1 read, which the store then still holds. A first acquisition hands it
+/// over as well where its Confirm turned a shard record down as no successor of the bumped one (CONFIRM-JUDGED
+/// in `failover::fresh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub(crate) record: ShardRecord,
