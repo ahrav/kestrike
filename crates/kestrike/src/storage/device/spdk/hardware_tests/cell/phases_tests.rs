@@ -4339,8 +4339,20 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_a_reply_timeout_cuts_the_wait_b
     }
 }
 
-/// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`. It enumerates `/proc/self/fd` once, then calls `fstat` directly on each listed descriptor. A descriptor can close after enumeration, so `held_on` skips listed descriptors on `EBADF` and panics on other `fstat` errors.
+/// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`, by [`open_files`].
 pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
+    let open = open_files();
+    let own = open.iter().find(|(fd, _)| *fd == end.as_raw_fd());
+    let (_, pipe) = *own.expect("an open pipe end");
+    let same = open.into_iter().filter(|(_, file)| *file == pipe);
+    same.map(|(fd, _)| fd).collect()
+}
+
+/// `open_files` returns the number of each descriptor of the calling process with the device and inode of its file. It
+/// enumerates `/proc/self/fd` once, then calls `fstat` directly on each listed descriptor. A descriptor can close after
+/// enumeration, as the enumeration's own does, so `open_files` skips listed descriptors on `EBADF` and panics on other
+/// `fstat` errors.
+pub(crate) fn open_files() -> Vec<(i32, (u64, u64))> {
     let placed = |fd: i32| {
         let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `found` provides aligned, writable storage for one `libc::stat`, which `fstat` uses as an output buffer.
@@ -4355,9 +4367,8 @@ pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
         }
         // SAFETY: a zero result means the kernel filled the whole record.
         let found = unsafe { found.assume_init() };
-        Some((found.st_dev, found.st_ino))
+        Some((fd, (found.st_dev, found.st_ino)))
     };
-    let pipe = placed(end.as_raw_fd()).expect("an open pipe end");
     let open = std::fs::read_dir("/proc/self/fd").unwrap();
     let open = open.map(|entry| {
         entry
@@ -4369,10 +4380,7 @@ pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
             .unwrap()
     });
     let listed: Vec<i32> = open.collect();
-    listed
-        .into_iter()
-        .filter(|&fd| placed(fd) == Some(pipe))
-        .collect()
+    listed.into_iter().filter_map(placed).collect()
 }
 
 #[test]

@@ -12111,8 +12111,8 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
 /// That failed sync leaves the final line in place. In the head's form the command confirms it, and in the start's form
 /// it takes the line for another writer's. It says which.
 ///
-/// The case runs in a child with no case beside it. The looks leave out the numbers of the descriptors that stand at the
-/// child's start. Those stay open, so none of them comes to name a file of the case.
+/// The case runs in a child with no case beside it. The looks leave out a file that stood at the start, by its number,
+/// device and inode together, so a record's file at the number of a closed one is seen.
 #[test]
 fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     const ID: &str = concat!(
@@ -12120,17 +12120,12 @@ fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
         "a_published_record_leaves_no_file_of_its_own_open_in_the_process",
     );
     super::tools_tests::in_a_child_this_process_reaps(ID, || {
-        let listed = std::fs::read_dir("/proc/self/fd").unwrap();
-        let mut standing: Vec<_> = listed.map(|entry| entry.unwrap().path()).collect();
-        // The listing's own descriptor is closed by now, and a file of the case can take its number.
-        standing.retain(|descriptor| std::fs::symlink_metadata(descriptor).is_ok());
-        published_records_leave_no_file_open(&standing);
+        published_records_leave_no_file_open(&super::phases_tests::open_files());
     });
 }
 
-fn published_records_leave_no_file_open(standing: &[std::path::PathBuf]) {
+fn published_records_leave_no_file_open(standing: &[(i32, (u64, u64))]) {
     use super::binding::{RecordStep, Scripted};
-    use std::os::unix::fs::MetadataExt;
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
     assert!(announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok());
@@ -12140,15 +12135,11 @@ fn published_records_leave_no_file_open(standing: &[std::path::PathBuf]) {
     let records = names.each_ref().map(|name| identity(name));
     // A record's file is opened with no name, so its descriptor is known by device and inode alone.
     let held = |records: &[(u64, u64)]| -> Vec<_> {
-        (std::fs::read_dir("/proc/self/fd").unwrap())
-            .map(|entry| entry.unwrap().path())
-            .filter(|descriptor| !standing.contains(descriptor))
-            .filter_map(|descriptor| match std::fs::metadata(descriptor) {
-                Ok(open) => Some((open.dev(), open.ino())),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => panic!("a descriptor of this process: {error}"),
-            })
-            .filter(|open| records.contains(open))
+        let later = super::phases_tests::open_files().into_iter();
+        let later = later.filter(|descriptor| !standing.contains(descriptor));
+        later
+            .map(|(_, file)| file)
+            .filter(|file| records.contains(file))
             .collect()
     };
     assert_eq!(held(&records), [], "{records:?}");
