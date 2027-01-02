@@ -1546,23 +1546,6 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
 /// that a run of the fixture's tape writes.
 const LIMIT: libc::rlim_t = 4096;
 
-/// Sets the soft limit of this process's file size to `bytes` and returns the one it replaced.
-fn file_size_limit(bytes: libc::rlim_t) -> libc::rlim_t {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `limit` is a valid place for the call to write the process's limit to.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
-    assert_eq!(read, 0, "the file size limit reads");
-    let replaced = limit.rlim_cur;
-    limit.rlim_cur = bytes;
-    // SAFETY: `limit` is a valid limit for the call to read.
-    let set = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
-    assert_eq!(set, 0, "the file size limit is set");
-    replaced
-}
-
 /// Sets `signal` to its default action for this process and opens it on the calling thread.
 fn at_its_default_and_open(signal: libc::c_int) {
     let mut open = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
@@ -1594,10 +1577,10 @@ fn a_samples_file_at_the_file_size_limit_stops_the_run_at_status_1_and_ends_no_p
         let dir = scratch("limit");
         let (words, samples) = (worded(&dir.0, "measure"), dir.0.join("samples"));
         let double = serving(&[Some(true)]);
-        // No core file of this child where the signal ends it.
-        let _ = kestrike::soak::core_bounded();
         at_its_default_and_open(libc::SIGXFSZ);
-        let replaced = file_size_limit(LIMIT);
+        // `limited` bounds the core file as well: no core file of this child where the signal
+        // ends it.
+        limited(Some(LIMIT));
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let ended = run(
             &words,
@@ -1609,7 +1592,7 @@ fn a_samples_file_at_the_file_size_limit_stops_the_run_at_status_1_and_ends_no_p
             &mut out,
             &mut err,
         );
-        file_size_limit(replaced);
+        limited(None);
         assert_eq!(ended, Behind::Ends(1));
         assert!(double.0.borrow().stopped, "the client is stopped");
         // The system's word for a write at the file size limit, EFBIG.
