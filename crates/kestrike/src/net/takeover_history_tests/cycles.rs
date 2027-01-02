@@ -2885,8 +2885,8 @@ struct Judgment {
     unjudged: bool,
     /// Whether some group's judgment ended before the checker's uncaptured-restore rules ran.
     uncontained: bool,
-    /// Whether some group with a damage row in its history failed by [`LIVE_ONLY`]. The failure withholds the group's
-    /// account, and with it the losses the oracle excused on a damaged unit.
+    /// Whether some group with a damage row in its history failed by [`UNSERVED`] or by [`LIVE_ONLY`]. Either failure
+    /// withholds the group's account, and with it the losses the oracle excused on a damaged unit.
     unexcused: bool,
     /// The tenures with a group whose judgment returned no account.
     partial: BTreeSet<Tenure>,
@@ -2900,8 +2900,8 @@ const LIVE_ONLY: &str = "a recovery restored a live-only entry";
 
 /// Why containment stays undecided where [`Judgment::unexcused`] holds: no account names the losses that
 /// [`Run::report`] holds to the units it injected a fault on.
-const UNEXCUSED: &str =
-    "a group of keys that a live-only restore failed gave no account of its losses under damage";
+const UNEXCUSED: &str = "a group of keys that a live-only restore or an unserved entry failed gave no account of \
+                         its losses under damage";
 
 /// The oracle's judgment of a run: the client acceptances over the whole history, then the positive-preservation
 /// judgment of every tenure and every key group of the world ([`World::key_groups`]), the groups the whole-history
@@ -2984,14 +2984,15 @@ fn judged(world: &World) -> Judgment {
                     let retention = violated.is_some_and(|(obligation, rule)| {
                         obligation == Obligation::Restart && !UNCAPTURED.contains(&rule)
                     });
-                    let contained = violated.is_some_and(|(obligation, rule)| {
-                        obligation == Obligation::Restart
-                            && ([UNSERVED, LIVE_ONLY].contains(&rule) || UNCAPTURED.contains(&rule))
-                    });
+                    let failed_by = |rules: &[&str]| {
+                        violated.is_some_and(|(obligation, rule)| {
+                            obligation == Obligation::Restart && rules.contains(&rule)
+                        })
+                    };
+                    let withheld = failed_by(&[UNSERVED, LIVE_ONLY]);
                     judgment.unjudged |= !retention;
-                    judgment.uncontained |= !contained;
-                    judgment.unexcused |= violated == Some((Obligation::Restart, LIVE_ONLY))
-                        && world.events[..window[1]].iter().any(row);
+                    judgment.uncontained |= !withheld && !failed_by(&UNCAPTURED);
+                    judgment.unexcused |= withheld && world.events[..window[1]].iter().any(row);
                     judgment.partial.extend(activated);
                     note(&mut judgment, verdict);
                 }

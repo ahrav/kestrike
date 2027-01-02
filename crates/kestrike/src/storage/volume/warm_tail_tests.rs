@@ -571,6 +571,71 @@ fn a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_pu
     }
 }
 
+/// The line that a host prints for a hold on every fill past the log's open names no failed unit where the load
+/// has none. Two loads of whole units set that hold: one whose conversion omitted two members, since a storage
+/// without the tables counts no place of theirs, and one that read a place which no member took, at the unit where
+/// the payload of nine units ends.
+#[test]
+fn a_hold_past_the_open_behind_a_load_of_whole_units_prints_a_line_that_names_no_failed_unit() {
+    use crate::storage::{FillHold, HeldCause};
+    let apart = || prefixed_storage_with(|_| {});
+    type Make = fn() -> Storage<TestPlatform>;
+    let print = |what: &'static str, make: Make, stray: Option<(u64, u64)>, members: (u64, u64)| {
+        let (store, mut entries, _) = written_in(sharing, 3);
+        let mut rows = plant(&mut entries, &[(1, 5), (2, 5)]);
+        rows.extend(stray);
+        reopen(
+            make,
+            &store,
+            (&entries, &rows),
+            |storage, volume, control| {
+                opened(storage, volume, control);
+                let warm = volume.recovery_report().warm;
+                assert_eq!((warm.installed, warm.omitted_places), members, "{what}");
+                let damage = (
+                    warm.failed_units,
+                    warm.unread_units,
+                    warm.failed_reads.count(),
+                );
+                assert_eq!(damage, (0, 0, 0), "{what}: premise: every unit is whole");
+                let held = volume.fills_held();
+                let Some(FillHold {
+                    cause: HeldCause::Unit,
+                    units,
+                }) = held
+                else {
+                    panic!("{what}: behind the log's open the volume holds {held:?}");
+                };
+                let wait = crate::host::serve::FillsWait {
+                    held,
+                    held_since: None,
+                    waiting: None,
+                    awaits_certified: false,
+                };
+                (what, units, wait.to_string())
+            },
+        )
+    };
+    // Both loads print ahead of the comparison, so a wrong sentence shows under each cause.
+    let printed = [
+        print("the conversion omitted places", apart, None, (1, 2)),
+        print(
+            "a place at the tail bound",
+            sharing,
+            Some((7 << 32 | 3, 9)),
+            (3, 0),
+        ),
+    ];
+    let expected = printed.each_ref().map(|(what, units, _)| {
+        let line = format!(
+            "fills: {units} units held until the first Publish, as the load left something its restored \
+             units do not cover, since the load"
+        );
+        (*what, *units, line)
+    });
+    assert_eq!(printed, expected);
+}
+
 #[test]
 fn a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them()
  {
