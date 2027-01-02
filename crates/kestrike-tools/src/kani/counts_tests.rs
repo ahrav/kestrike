@@ -181,9 +181,9 @@ fn compared(arms: &[(&str, &str, &str)], beside: &[&str]) -> Result<Counted, Err
     counts(&scratch.0, &evidence)
 }
 
-/// The run under the arguments stands alone, beside the whole run without them, which makes another number of
-/// checks, and beside the lane's build directory, which a comparison lays into its evidence where the two places
-/// are one. In the last row the run without the arguments failed and was cut short.
+/// The run under the arguments stands alone, beside the whole run without them, which may make the same or a
+/// different number of checks, and beside the lane's build directory, which a comparison lays into its evidence
+/// where the two places are one. In the last row the run without the arguments failed and was cut short.
 #[test]
 fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
     let other = COMPARED.replace("0 of 7 failed", "0 of 8 failed");
@@ -193,6 +193,7 @@ fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
         (&[with][..], &[][..]),
         (&[without, with], &[]),
         (&[without, with], &["kani-target/", "compare.json"]),
+        (&[("without", "0\n", COMPARED), with], &[]),
         (&[("without", "1\n", cut), with], &[]),
     ] {
         let counted = compared(arms, beside).expect("the comparison counts");
