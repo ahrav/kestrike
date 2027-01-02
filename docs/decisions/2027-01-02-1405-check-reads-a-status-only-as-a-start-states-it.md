@@ -6,9 +6,10 @@ that no right run gives and that the check read as good.
 
 1. **An endpoint.** `Publisher::read` gives `None` for an endpoint at or
    above `PEERS` of that file, which is 2, with a session beside it or
-   with none. `Start::read` of `crates/kestrike/src/native/hosted.rs`
+   with none. `parse` of `crates/kestrike/src/native/hosted.rs`, the
+   reader of a start's words,
    refuses a third `--endpoint` by the same constant, and a start
-   numbers its endpoints from 0, one for each `--peer`. The C program's
+   numbers its endpoints from 0, one for each `--endpoint`. The C program's
    reader holds `PEERS` of `crates/kestrike-c/native/c_words.h`, and the
    table `STATED` of `crates/kestrike-c/tests/c_client.rs` holds that
    line to the Rust one. `MAX_PEERS` of
