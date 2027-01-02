@@ -68,9 +68,10 @@ const FORWARDED: &str = "a started program's line: READY";
 /// `ready-held-out` writes a line of its own to standard error and then `READY` and the notice of
 /// one line to standard output; the four then sleep for 120 seconds as `ready` does.
 /// `made-forwarded` makes the file that [`READY_FILE`] names, with no byte in it, and then prints
-/// [`FORWARDED`]; `made-line` does the same and then appends the line `READY` to its file;
-/// `made-link` puts at that path a link to a file of its directory that holds the line `READY`
-/// and then prints `READY`; the three then sleep as `ready` does.
+/// [`FORWARDED`]; `made-line` makes the file, prints a line that does not hold `READY` and then
+/// appends the line `READY` to its file; `made-link` puts at that path a link to a file of its
+/// directory that holds the line `READY` and then prints `READY`; the three then sleep as `ready`
+/// does.
 #[test]
 fn role_of_the_supervised_cases() {
     let tester = std::os::unix::process::parent_id();
@@ -151,7 +152,7 @@ fn role_of_the_supervised_cases() {
         }
         "made-line" => {
             let file = made();
-            println!("{FORWARDED}");
+            println!("a line of the role's own");
             wrote(file, "READY\n");
         }
         "made-link" => {
@@ -2763,9 +2764,12 @@ fn a_file_that_a_turn_found_and_that_is_gone_again_keeps_the_streams_from_counti
     );
 }
 
-/// The same case with the line `READY` in its file is ready once: the event is appended on the
-/// turn that finds the line, a role under `after` starts behind it, and the `kill` is counted from
-/// it, two turns on, with no second event from those turns or from the stream's line.
+/// A case is ready by the line `READY` of the file it made, once. The role makes its file, prints
+/// a line that does not hold the string and appends `READY` to the file, so no stream holds the
+/// string. The event is appended on the turn that finds the file's line, a role under `after`
+/// starts behind it, and the `kill` is counted from it, two turns on, with no second event from
+/// those turns. A search that reads the streams of a case whose file holds a line, and one that
+/// reads no file, find no readiness and run the case to its deadline.
 #[test]
 fn a_line_in_the_file_a_case_made_gives_its_readiness_once() {
     let place = Place::new("run-ready-line");
