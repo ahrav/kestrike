@@ -128,6 +128,10 @@ fn crossed(change: Change, side: Side) -> Crossed {
                     stood = member_rows(storage);
                     stood.sort_by_key(CaptureEntry::slot);
                     if opened.is_empty() {
+                        assert!(
+                            !stood.is_empty(),
+                            "premise: {name}: the first reading of the tenure's opening holds rows"
+                        );
                         opened.clone_from(&stood);
                     }
                 }
@@ -491,7 +495,7 @@ fn control_a_load_that_keeps_an_evicted_member_beside_a_refill_is_refused_and_on
 /// which rows stand ahead of the first GET, and that the keys of both refills miss. It does not tell a miss by the
 /// comparison of `record::header::check_header` from one by a lookup that finds nothing.
 #[test]
-fn control_a_refill_s_read_that_meets_the_evicted_member_s_identity_gives_neither_object() {
+fn control_both_refill_keys_miss_over_restored_victim_units() {
     let cut = staged_cut(Change::Refilled);
     let (store, media) = (copied_store(&cut.volume.0), copied_media(&cut.volume.1));
     let (_, stood) = warm_volume_certified(0);
