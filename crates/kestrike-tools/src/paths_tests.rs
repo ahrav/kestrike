@@ -49,7 +49,8 @@ mod scratch;
 
 pub(crate) use scratch::{Scratch, private_dir};
 use scratch::{
-    exposed, exposed_by, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, root_id,
+    exposed, exposed_by, exposes, foreign, kernel_owner, made_private, mount_of, on_procfs,
+    one_user, root_id,
 };
 
 impl Scratch {
@@ -124,11 +125,41 @@ impl Scratch {
 
     /// `secluded` is [`Scratch::among`] over the temporary directory and the test executable's own.
     /// On a host that reports no mount id the check admits a directory inside a scratch made here
-    /// and refuses one inside a scratch made in `/tmp`.
+    /// and refuses one inside a scratch made in a sticky `/tmp` that group or others can write.
     pub(crate) fn secluded(label: &str) -> Self {
         let exe = std::env::current_exe().expect("the test executable has a path");
         let beside = exe.parent().expect("the test executable has a directory");
         Self::among([std::env::temp_dir(), beside.to_path_buf()], label)
+    }
+
+    /// `walkable` makes the outer directory of a case that has the check read a directory in it with
+    /// the kernel's own mount ids. The directory stays in the canonical temporary directory where
+    /// this user, the id 0 or the one [`root_id`] returns owns each directory above it, where each of
+    /// those that group or others can write is sticky, and where [`mount_of`] reads one id for each
+    /// such sticky directory and for the directory below it. Elsewhere a directory that was made
+    /// there goes again, and [`Scratch::secluded`] makes the one returned or panics. The placement
+    /// reads the statuses and the ids itself and does not ask [`exposed`], which the cases test.
+    pub(crate) fn walkable(label: &str) -> Self {
+        let temporary = || {
+            let parent = std::env::temp_dir().canonicalize().ok()?;
+            let trusted = [real_uid(), root_id(), 0];
+            let mut shared = Vec::new();
+            for above in parent.ancestors() {
+                let status = fs::symlink_metadata(above).ok()?;
+                let open = status.mode() & SHARED != 0;
+                if !trusted.contains(&status.uid()) || open && status.mode() & 0o1000 == 0 {
+                    return None;
+                }
+                shared.push(open);
+            }
+            let scratch = Self::made(&parent, label).ok()?;
+            let edges = scratch.0.ancestors().zip(parent.ancestors());
+            let stays = edges.zip(shared).all(|((level, above), shared)| {
+                !shared || mount_of(above).is_some_and(|id| mount_of(level) == Some(id))
+            });
+            stays.then_some(scratch)
+        };
+        temporary().unwrap_or_else(|| Self::secluded(label))
     }
 
     /// `among` makes the directory in the first of `candidates` for which [`shared_directories`]
@@ -1104,7 +1135,7 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
         (0o1777, false),
         (0o700, false),
     ] {
-        let scratch = Scratch::secluded("paths-parent");
+        let scratch = Scratch::walkable("paths-parent");
         let parent = scratch.0.join("tmp");
         DirBuilder::new()
             .mode(0o700)
@@ -1153,7 +1184,7 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
 
 #[test]
 fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_mkdir() {
-    let scratch = Scratch::new("paths-separator");
+    let scratch = Scratch::walkable("paths-separator");
     let parent = scratch.0.join("prefix:suffix");
     DirBuilder::new()
         .mode(0o500)
@@ -1195,7 +1226,7 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
 /// that claims no change of the lineage.
 #[test]
 fn a_parent_the_caller_names_is_checked_as_the_temporary_directory_is() {
-    let scratch = Scratch::secluded("paths-named");
+    let scratch = Scratch::walkable("paths-named");
     let private = scratch.0.join("private");
     DirBuilder::new()
         .mode(0o700)
@@ -1258,7 +1289,7 @@ fn a_parent_the_caller_names_is_checked_as_the_temporary_directory_is() {
 /// and keeps its modification time.
 #[test]
 fn a_label_that_holds_a_slash_is_refused_before_mkdir() {
-    let scratch = Scratch::new("paths-label");
+    let scratch = Scratch::walkable("paths-label");
     let below = scratch.0.join("kestrike-tools-first");
     private(&below);
     aged(&below);
@@ -1303,7 +1334,7 @@ fn a_relative_parent_is_refused_by_the_entries_that_check_no_lineage() {
 /// walk from the parent up panics.
 #[test]
 fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
-    let scratch = Scratch::secluded("paths-member");
+    let scratch = Scratch::walkable("paths-member");
     let (uid, root) = (real_uid(), root_id());
     let inner = scratch.0.join("private/inner");
     private(&scratch.0.join("private"));
@@ -1392,7 +1423,7 @@ fn a_relative_parent_is_refused_by_the_walk_before_any_read() {
 /// longer spelling reads the private directory behind the link, which the rule passes.
 #[test]
 fn a_last_member_that_is_a_link_is_refused_however_the_end_of_the_path_is_spelled() {
-    let scratch = Scratch::new("paths-spelled");
+    let scratch = Scratch::walkable("paths-spelled");
     let (uid, root) = (real_uid(), root_id());
     let link = scratch.0.join("link");
     private(&scratch.0.join("private"));
@@ -1533,7 +1564,7 @@ const TAKEN_WORDS: [&str; 3] = ["--exact", TAKEN_FILTER, "--test-threads=1"];
 /// with its file, and no other entry.
 #[test]
 fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
-    let scratch = Scratch::new("paths-taken");
+    let scratch = Scratch::walkable("paths-taken");
     let (passed, printed) = taken_role(&scratch.0);
     assert!(passed, "{printed}");
     let left = names_in(&scratch.0);
@@ -1568,7 +1599,7 @@ fn taken_role(parent: &Path) -> (bool, String) {
 /// time is the one the case set ahead of the start, so nothing was made in it and removed.
 #[test]
 fn the_role_that_meets_a_taken_name_makes_nothing_in_a_parent_that_others_can_write() {
-    let scratch = Scratch::new("paths-taken-open");
+    let scratch = Scratch::walkable("paths-taken-open");
     let open = scratch.0.join("open");
     private(&open);
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
@@ -1755,7 +1786,7 @@ fn a_mode_step_that_leaves_another_mode_is_refused_and_the_directory_removed() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_parent_that_resolves_to_a_path_that_is_no_utf_8_text_is_refused_before_mkdir() {
-    let scratch = Scratch::new("paths-bytes");
+    let scratch = Scratch::walkable("paths-bytes");
     let odd = scratch.0.join(OsStr::from_bytes(b"odd-\xff"));
     private(&odd);
     aged(&odd);
@@ -1840,10 +1871,10 @@ fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
 /// has no exposed member, so no member's mode is refused, and the simulated user's member is named
 /// for its owner. On a usual host that member is the first directory from the root that the id 0
 /// does not own: the scratch itself in a temporary directory of the root's, a directory of this
-/// user's above it where the temporary directory lies in one, or the first directory that reads as
-/// the overflow id in a user namespace that leaves the root unmapped. Which of them it is depends
-/// on the host's temporary directory and on its id map, so the case names the member by its place
-/// in the lineage and by its owner, and not by a path. A leaf, a directory of this user's made
+/// user's above it, or the first directory that reads as the overflow id in a user namespace that
+/// leaves the root unmapped. Which of them it is depends on where the scratch stands and on the
+/// host's id map, so the case names the member by its place in the lineage and by its owner, and
+/// not by a path. A leaf, a directory of this user's made
 /// inside the scratch, shows that the walk reads the members above the last one: on the leaf it
 /// names the same member as on the scratch, which is not the leaf and which the leaf's path
 /// starts with. Where this user is 0
@@ -1851,7 +1882,7 @@ fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
 /// another user.
 #[test]
 fn the_walk_names_a_member_that_another_account_owns() {
-    let scratch = Scratch::new("paths-walk-owner");
+    let scratch = Scratch::walkable("paths-walk-owner");
     let (uid, root) = (real_uid(), root_id());
     assert_eq!(exposed(&scratch.0, uid, root), None);
     if uid == 0 {
@@ -2107,7 +2138,7 @@ fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
 /// scratch.
 #[test]
 fn a_sticky_directory_of_another_account_is_refused() {
-    let scratch = Scratch::new("paths-owner");
+    let scratch = Scratch::walkable("paths-owner");
     let subject = scratch.0.join("subject");
     private(&subject);
     fs::set_permissions(&subject, fs::Permissions::from_mode(0o1777)).expect("the mode is set");

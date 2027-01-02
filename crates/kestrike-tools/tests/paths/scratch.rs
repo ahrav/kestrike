@@ -21,10 +21,12 @@
 //! bits with no sticky bit, and a member directly below a sticky directory that group or others can
 //! write unless the kernel reports one mount id for the two: an account can make an entry there, and
 //! a mount over it shows the walk the mount's root in its place. Off Linux the helper reads no id, so
-//! such a member is refused. What the check shows holds while the owners it trusts rename no member
-//! of the lineage, relax no mode and give no member to another owner. It reads nothing else of a
-//! member: it reads no uid map, and it reads no access list, which can give another account the
-//! right to add and delete entries in a directory whose owner and mode pass the rule. It trusts
+//! such a member is refused. What the check shows of owners and modes holds while the owners it trusts
+//! rename no member of the lineage, relax no mode and give no member to another owner. The mount ids
+//! are those reported when they were read, and the check does not show that the mounts stay. It reads
+//! nothing else of a member: it reads no uid map, and it reads no access list, which can give
+//! another account the right to add and delete entries in a directory whose owner and mode pass the
+//! rule. It trusts
 //! three owner ids: this user's, the one [`root_id`] returns, and 0, which in a user namespace is
 //! that namespace's root even where it does not denote the initial root. This user's id is the
 //! real user id, and the checking entries refuse, ahead of any `mkdir`, a process whose effective
@@ -243,12 +245,12 @@ pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<(PathBuf, &'
 /// a link. It reads each member's own status, following no link and passing over no member: it
 /// reads a member only behind every member above it, and it reads nothing below the member it
 /// returns or panics at. What it returns is a reading of each member's reported owner id, mode
-/// bits and mount id. It holds while the owners that [`exposes`] passes rename no member of the lineage,
-/// relax no mode and give no member to another owner, and it reads no access list on a member;
-/// the walk shows no more. A member above
-/// `parent` that is absent or no directory stands in a resolved path only where the lineage
-/// changed behind the resolution, and the account that changed it can put a directory of its own
-/// there next.
+/// bits and mount id. The reading of owners and modes holds while the owners that [`exposes`] passes
+/// rename no member of the lineage, relax no mode and give no member to another owner. The mount ids
+/// are those reported when they were read, and the walk does not show that the mounts stay. It reads no
+/// access list on a member; the walk shows no more. A member above `parent` that is absent or no
+/// directory stands in a resolved path only where the lineage changed behind the resolution, and the
+/// account that changed it can put a directory of its own there next.
 ///
 /// # Panics
 ///
