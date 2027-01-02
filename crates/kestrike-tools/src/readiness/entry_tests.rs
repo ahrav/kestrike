@@ -2794,6 +2794,22 @@ fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank(
 }
 
 #[test]
+fn a_mark_of_a_figure_above_the_header_leaves_its_status_row_compared() {
+    let planted = planted();
+    let page = HEADED.replace("| Status | x |", "| Status | VERIFIED |");
+    let marked = format!("<!-- figures: bound -->\n{page}");
+    page_refused(&planted, [HEADED, &marked], "VERIFIED", "DRAFT");
+    for other in ["<!-- figure: bound -->", "<!-- figures: bound --> so"] {
+        let page = format!("{other}\n{page}");
+        assert_eq!(
+            paged(&planted, [HEADED, &page], "DRAFT"),
+            Ok(None),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn each_status_row_of_the_header_is_compared_with_the_entry() {
     let planted = planted();
     let second = "| Status | DRAFT |\n| Status | VERIFIED |";

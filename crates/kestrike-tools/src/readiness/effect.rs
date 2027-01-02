@@ -1,6 +1,7 @@
 //! The module uses a runbook's highest effect and the procedure files a guide reaches for an alarm to
 //! identify which runbook index entries need a live rung and explain why.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
@@ -15,6 +16,7 @@ use crate::classes;
 use crate::hit_gate::Refusal;
 use crate::json::{Object, Value};
 use crate::text::{Text, text};
+use crate::tools::scan_document_figures::marks;
 
 macro_rules! effect {
     () => {
@@ -145,7 +147,28 @@ fn settled(content: &str) -> String {
     ANCHOR.replace_all(&ended, " ").into_owned()
 }
 
-/// `stated_effect` returns `Risky` when `RISKY` matches `content`, its [`decoded`] form, or the
+/// `judged` returns `content` with no line that is a mark of a figure by [`marks`]. Such a line names how the
+/// figure below it came about, and a page shows nothing of it. Where `numbered` is true a blank line stands in
+/// its place, so every line keeps its number. Where it is false the line goes, so a header below a mark stands
+/// on the third line, where its readers look for it. Every other comment stays.
+pub(super) fn judged(content: &str, numbered: bool) -> Cow<'_, str> {
+    let taken = marks(content);
+    if taken.is_empty() {
+        return content.into();
+    }
+    let lines = content.split_inclusive('\n').enumerate();
+    lines
+        .map(|(at, line)| match taken.contains(&at) {
+            true if numbered => &line[line.trim_end_matches(['\r', '\n']).len()..],
+            true => "",
+            false => line,
+        })
+        .collect()
+}
+
+/// `stated_effect` reads the [`judged`] form of `content`.
+///
+/// It returns `Risky` when `RISKY` matches `content`, its [`decoded`] form, or the
 /// [`decoded`] form of [`settled`]. The page reads a closed anchor and a line end as written and the
 /// name beside them decoded, and [`decoded`] reads neither as the page does: it turns a percent escape
 /// in the anchor's `id` into a character that closes no anchor, drops a backslash there and a tab
@@ -161,6 +184,7 @@ fn settled(content: &str) -> String {
 /// `stated_effect` returns the fault of [`decoded`] and of [`plainly`]; [`decoded`] runs only when
 /// `RISKY` misses `content`, and on [`settled`] only when it also misses the decoded form.
 pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
+    let content = &*judged(content, false);
     if RISKY.is_match(content)
         || RISKY.is_match(&decoded(content, false)?)
         || RISKY.is_match(&decoded(&settled(content), false)?)
@@ -397,7 +421,9 @@ pub fn read_lines(content: &str) -> Result<(Vec<&str>, Vec<Readings>, bool), Ref
     Ok((lines, read, plain))
 }
 
-/// `routed` returns all of `files` when [`plainly`] returns false for `content` or [`is_slug`] rejects
+/// `routed` reads the [`judged`] form of `content`.
+///
+/// It returns all of `files` when [`plainly`] returns false for `content` or [`is_slug`] rejects
 /// `alarm`. Otherwise it selects each line one of whose [`readings`] holds `alarm` as a whole run of
 /// ASCII letters, digits, `_` and `-`. If a selected line still holds `[` or `]` once every link
 /// `[text](destination)` of `INLINE` is removed, `routed` searches the [`readings`] of all of
@@ -417,6 +443,7 @@ pub fn routed<'f>(
     alarm: &Text,
     files: impl IntoIterator<Item = &'f Text>,
 ) -> Result<BTreeSet<Text>, Refusal> {
+    let content = &*judged(content, true);
     let (lines, read, plain) = read_lines(content)?;
     let Some(id) = alarm.to_str().filter(|_| plain && is_slug(alarm)) else {
         return Ok(files.into_iter().cloned().collect());

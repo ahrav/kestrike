@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::decode::{decoded, referenced, unescape, unquote, unseen};
+use super::effect::judged;
 use super::marks::{
     DESTINATION, bare, inset, joined_tagged, spans, tagged, unled, unlinked, unspanned,
     unspanned_beside,
@@ -1230,7 +1231,8 @@ fn built(
 /// gives no citation and no link, and its one-based number goes to `unread`. So does a row of a
 /// table that names a source file and on which one code span holds a cell separator and `](`
 /// preceded by an even number of backslashes ([`crossed`]).
-/// A fence run enables fence handling; `<!--` or an inset fence run disables it. On a visible line
+/// A fence run enables fence handling; `<!--` or an inset fence run disables it. A line that is a
+/// mark of a figure counts as blank ([`judged`]). On a visible line
 /// containing `<`, fence handling requires [`tagged`] to accept the text left after removing code
 /// spans. `source_citations` checks both the written and decoded forms of fenced lines. Every other
 /// line that names a source file holds citations only where it is ASCII, its text with the letter `x`
@@ -1273,6 +1275,8 @@ pub fn source_citations(
     Ok(reading)
 }
 
+/// `source_readings` reads the [`judged`] form of `content`.
+///
 /// `source_readings` returns the citations of `content` as [`source_citations`] reads them, and a
 /// second reading where the fence gate changed with the letter: the visible lines handle fences
 /// with each span's two sides joined ([`joined_tagged`]) and fence handling is off with the letter
@@ -1289,6 +1293,7 @@ pub fn source_readings(
     folder: &str,
     sources: &mut Sources,
 ) -> Result<(Citations, Option<Citations>), Refusal> {
+    let content = &*judged(content, true);
     let lines = lines(content);
     let gate = (content.contains("```") || content.contains("~~~"))
         && !content.contains("<!--")

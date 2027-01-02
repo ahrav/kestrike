@@ -671,15 +671,22 @@ fn a_start_whose_directory_holds_the_arena_alone_is_refused_ahead_of_its_registr
             .is_err_and(|error| error.starts_with("registration: Mode")),
         "premise: the registration refuses an environment that was never started: {own:?}"
     );
+    let refused = Err(format!(
+        "the native library made no file in {}, so its hugepage memory stands outside the start's files, \
+         where a kill gives it back while the controller may still write it; the run attaches nothing: \
+         escalate with this output to the owner of the host's bindings",
+        directory.display()
+    ));
     assert_eq!(
         asked(Some(&files)),
-        Err(format!(
-            "the native library made no file in {}, so its hugepage memory stands outside the start's files, \
-             where a kill gives it back while the controller may still write it; the run attaches nothing: \
-             escalate with this output to the owner of the host's bindings",
-            directory.display()
-        )),
+        refused,
         "a start that registers here gives the controller memory that no file holds"
+    );
+    fs::write(directory.join("held-pages"), "").unwrap();
+    assert_eq!(
+        asked(Some(&files)),
+        refused,
+        "the start's list of its pages is no file of the library"
     );
     fs::write(directory.join("library"), "").unwrap();
     assert_eq!(
