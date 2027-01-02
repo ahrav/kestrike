@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -547,7 +547,9 @@ named standby's live entry and that standby's host does not read lost, the entry
 - **Timeout:** two settle times and two ticks once the gate opens. On this tree no wait applies: escalate to
   `{escalation_owner}` with the record and the listing.
 - **Deviation:** EC2 lists the attachment `detaching` for longer than `{detach_wait}`: open a case with
-  `{escalation_provider}`. Force-detaching: `TBD - BLOCKS EXECUTION` (no production command sends it, O-13).
+  `{escalation_provider}`. Force-detaching: `TBD - BLOCKS EXECUTION` (no production command sends it, O-13). The
+  failover operations lead rules who may order a force-detach, and by which command, in a reviewed change of this
+  runbook, and the failover readiness lead takes it over.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the listings.

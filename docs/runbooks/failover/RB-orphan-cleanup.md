@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -388,7 +388,9 @@
   `failover/zone_loop/directory.rs`), since the loop admits no directory that leaves out a host of the one it last
   admitted, or that returns one from retirement (`Directory::succeeds`). Attached only to instances of hosts the
   directory lists `retired`: no deviation; the volume waits as the invariant states. A detach first:
-  `TBD - BLOCKS EXECUTION` (O-13; no production command sends a detach or a force-detach).
+  `TBD - BLOCKS EXECUTION` (O-13; no production command sends a detach or a force-detach). The failover operations
+  lead rules who may order a detach first, and by which command, in a reviewed change of this runbook, and the
+  failover readiness lead takes it over.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the attachments, and each fresh look with its exit status.
@@ -477,8 +479,9 @@
   reconciler's principal is not deleted by this runbook. Keep the audit record of each volume's
   `CreateVolume` in `{evidence_store}` within 90 days of the create: the provider's event history drops it
   then, and a flip can displace a volume later than that.
-- **Action:** `TBD - BLOCKS EXECUTION`. No cleanup command exists, and no owner ruling names the delete's authority
-  (O-13).
+- **Action:** `TBD - BLOCKS EXECUTION`. No cleanup command exists, and no reviewed change of this runbook names
+  the delete's authority yet. The failover operations lead rules it in such a change, and the failover readiness
+  lead takes it over (O-13).
 - **Expected invariant:** none until the command exists.
 - **Timeout:** none.
 - **Deviation:** a delete is requested before the step is defined: stop; this runbook blocks it.
