@@ -22,7 +22,7 @@ use super::super::reading_tests::By;
 use super::desk::{Armed, PATIENCE_US};
 use super::desk_tests::{Barrier, asked, standing, waits};
 use super::disk_tests::{OWN, own, roomy};
-use super::form::{EXTENTS, Form, shortened};
+use super::form::{EXTENTS, Form, UNIT, shortened};
 use super::form_tests::enters;
 use crate::storage::device::sim::{SimControl, Unwind};
 use crate::storage::owner_fixture::TestPlatform;
@@ -216,13 +216,21 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
                         left.lines
                     );
                 };
-                // A stream whose four writes the case held ahead of any end has no terminal at its own end.
-                let count =
+                // Each write that ended landed whole, which the simulated driver states as the kernel's count of one unit. So a
+                // record holds one row of that status, or none where the case held the stream's four writes ahead of any end.
+                // A row counts the writes that ended, so none states 0.
+                let landed =
                     |record: &Value| match &record["ended"]["terminals"].as_array().unwrap()[..] {
                         [] => 0,
-                        [first, ..] => first["count"].as_u64().unwrap(),
+                        [row] => {
+                            let count = row["count"].as_u64().unwrap();
+                            assert_eq!(*row, json!({"status": {"kernel": UNIT}, "count": count}));
+                            assert_ne!(count, 0, "a row of terminals with no write");
+                            count
+                        }
+                        rows => panic!("the terminals of one status: {rows:?}"),
                     };
-                assert_eq!(count(closing), count(ended) + 1);
+                assert_eq!(landed(closing), landed(ended) + 1);
                 let outstanding = |record: &Value| record["ended"]["outstanding"].clone();
                 assert_eq!(
                     (outstanding(ended), outstanding(closing)),

@@ -1344,19 +1344,36 @@ fn another_launch_of_the_former_is_another_start_by_its_end_and_by_its_open() {
     });
 }
 
-/// The bytes behind the ledger's last line feed are a row whose act the former may have acknowledged. `mark` and `probe`
+/// The bytes behind the ledger's last line feed are a row whose act the former may have acknowledged: here one more fill of
+/// the last row's key, at the version above that key's last and under the number behind the last row's. `mark` and `probe`
 /// give no result over them and leave them as they stood, so a second try meets them too; one that cut them would find a
-/// clean ledger there, and the cycle would pass. The appender's own open keeps its cut.
+/// clean ledger there, and the cycle would pass. A reader that refused only a row which repeats the one ahead of it would
+/// take these. The appender's own open keeps its cut.
 #[test]
 fn a_row_of_the_former_with_no_line_feed_gives_no_boundary_and_no_probe_and_stays() {
     let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
     let dir = crossing.former().dir();
     let ledger = dir.join(LEDGER);
     let whole = std::fs::read(&ledger).unwrap();
-    let row = whole[..whole.len() - 1]
-        .rsplit(|byte| *byte == b'\n')
-        .next();
-    let torn = [&whole, row.unwrap()].concat();
+    let rows = crossing.rows().lines;
+    let last = rows.last().expect("a row of the former");
+    let versions = rows.iter().filter(|row| row.key == last.key);
+    let version = versions.map(|row| row.version).max().unwrap() + 1;
+    let next = Line {
+        seq: last.seq + 1,
+        op: Op::Fill,
+        version,
+        ..*last
+    };
+    let torn = [&whole[..], serde_json::to_string(&next).unwrap().as_bytes()].concat();
+    let fed = String::from_utf8([&torn[..], b"\n"].concat()).unwrap();
+    let header = crossing.former().exercise.header();
+    let fed = Ledger::parse(&fed, Some(&header)).map(|ledger| ledger.lines.len());
+    assert_eq!(
+        fed,
+        Ok(rows.len() + 1),
+        "premise: with its line feed the row is the ledger's next"
+    );
     let twice = |command: &dyn Fn() -> Run, what: &str| {
         let stood = crossing.boundary();
         std::fs::write(&ledger, &torn).unwrap();
@@ -1371,7 +1388,6 @@ fn a_row_of_the_former_with_no_line_feed_gives_no_boundary_and_no_probe_and_stay
     twice(&|| crossing.marks(), "mark");
     twice(&|| crossing.probes(), "probe");
     std::fs::write(&ledger, &torn).unwrap();
-    let header = crossing.former().exercise.header();
     assert!(Book::open(dir, &header).unwrap().is_some());
     assert!(
         std::fs::read(&ledger).unwrap() == whole,

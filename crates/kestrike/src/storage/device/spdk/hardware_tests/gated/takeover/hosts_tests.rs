@@ -54,8 +54,8 @@ use crate::storage::owner_fixture::TestPlatform;
 /// between the second host's `overwrite` and `readback`, that its device takes the commands of the late record as it
 /// takes any other, or that the device ends its four waiting writes as a Preempt-and-Abort ends one. In the last a write
 /// of the former's cache is out beside the four at the preempt, the device refuses it with them, and no Report of the
-/// ends behind the preempt, so none can overtake that refusal. Or the second host's `successor` first asks beside records
-/// of a cold open ([`opened_cold`]), and the two commands behind it beside the records as they stood.
+/// former ends behind the preempt, so none can overtake that refusal. Or the second host's `successor` first asks beside
+/// records of a cold open ([`opened_cold`]), and the two commands behind it beside the records as they stood.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
     Nothing,
