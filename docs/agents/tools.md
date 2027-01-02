@@ -425,8 +425,9 @@ before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case
   (`crates/kestrike-tools/src/restart/watched.rs`): it leads a session of its own, is no child of
   the test process and holds a process descriptor of it. A start through `bounded`
   (`crates/kestrike-tools/tests/restart/bounded.rs`) hands the watcher a process descriptor of its
-  child, and once the test process has ended, by any exit, the watcher sends SIGKILL to each child
-  it still holds and, on Linux 6.9 or later, to the process group the child leads. The watcher
+  child and waits for the watcher's answer that it holds the child, and once the test process has
+  ended, by any exit, the watcher sends SIGKILL to each child it still holds and, on Linux 6.9 or
+  later, to the process group the child leads. The watcher
   runs under the name `ks-watcher` and ends behind its test process. A case's process that marked
   itself a subreaper adopts the watcher of each test executable it starts again, and reaps the
   ended ones by that name at one start through `bounded` in 64, so they do not stand as zombies
@@ -451,11 +452,14 @@ starts the child off that path:
 
 - `bounded` registers no hook. It stops its child at the limit, at a failure and where its thread
   unwinds, and the watcher stops the child once the test process has ended. A test process that
-  ends between the start's return and the handoff to the watcher leaves the child running: the
-  starting thread opens the child's descriptor and sends one record in between. Where no watcher
-  answered at the start of a process, each `bounded` start of that process stops its child and
-  fails its case. A command that carries a hook of its case, or that names its program with no
-  slash beside an environment of its own, still starts through a fork.
+  ends between the start's return and the send of the child's record to the watcher leaves the
+  child running: the starting thread opens the child's descriptor in between. The record carries
+  one end of a socket pair of its own, on which the watcher answers once it holds the child
+  (`passed` of `watched.rs`). Where no watcher answered at the start of a process, each `bounded`
+  start of that process stops its child and fails its case, and so does a start whose record
+  the watcher refuses, as a watcher with no free descriptor does, or leaves unanswered inside
+  the bound of the handoff. A command that carries a hook of its case, or that names its program
+  with no slash beside an environment of its own, still starts through a fork.
 - The fixture of the pre-push cases (`Fixture::command` of
   `crates/kestrike-tools/tests/pre_push_checks/push.rs`) names a program by the path of the first
   file its own `PATH` holds for the name, with the name as the child's first word, and registers
@@ -467,7 +471,9 @@ the allocator in a process of its own, since its readings count the whole proces
 resident memory. The cases `a_bounded_start_forks_this_process_as_a_start_with_no_hook_does` and
 `a_command_of_the_fixture_forks_this_process_only_for_a_umask_of_its_own` hold the two starts to
 the executable's count of forks, each in a process of its own,
-`a_child_gets_sigkill_when_its_starter_ends` holds the watcher's stop, and
+`a_child_gets_sigkill_when_its_starter_ends` holds the watcher's stop,
+`a_start_whose_record_the_watcher_cannot_take_is_refused_and_its_child_stopped` holds the
+refusal of a start whose record the watcher cannot take, and
 `a_subreaper_reaps_the_ended_watchers_it_adopted_and_no_other_child` holds the reaping.
 On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries no hook: its
 working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
@@ -513,7 +519,8 @@ A child of `bounded`, whose file this executable includes too, is handed to the 
 starter, as in `tools`: the start registers no hook, so the child goes through no fork handler
 where the standard library starts it through `posix_spawn`, and it requests no SIGKILL at the exit
 of its starting thread. Where no watcher answered at the start of the process, each `bounded`
-start of that process stops its child and fails its case.
+start of that process stops its child and fails its case, and so does a start whose record the
+watcher refuses or leaves unanswered.
 
 Ahead of a start through `Start::of` (`crates/kestrike-tools/src/restart/mod.rs`), the process the
 handlers were registered in also asks the allocator to return free memory to the system

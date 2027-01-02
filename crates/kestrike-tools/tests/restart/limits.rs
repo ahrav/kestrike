@@ -110,10 +110,17 @@ fn restarted(case: &str) -> Command {
 /// runs its body behind `alone` so that no other test thread forks while the body's child holds
 /// its pipes.
 fn alone(case: &str, at: &str) -> bool {
+    alone_as(case, at, |_| ())
+}
+
+/// `alone_as` is [`alone`] with `prepare` called on the command that starts this executable
+/// again, ahead of its start.
+fn alone_as(case: &str, at: &str, prepare: impl FnOnce(&mut Command)) -> bool {
     if started_again(at).is_some() {
         return true;
     }
     let mut command = restarted(case);
+    prepare(&mut command);
     let start = Start::of(&mut command, at);
     let output = bounded(command, WINDOW);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -663,7 +670,7 @@ const ORPHAN_AT: &str = "KESTRIKE_TOOLS_ORPHAN";
 /// The role's process exits while its sleeper runs, and the watcher of the role then sends the
 /// sleeper `SIGKILL`. The role exits once the case has seen the sleeper and the role's clock has
 /// given its first reading behind the start: `bounded_by` takes that reading once the handoff to
-/// the watcher has returned, so the watcher's socket holds the sleeper's record at the exit. The
+/// the watcher has returned, so the watcher holds the sleeper at the exit. The
 /// sleeper ignores every signal it can ignore, so SIGKILL alone ends it ahead of its own end.
 /// `env` sets the ignored signal dispositions before the shell publishes its PID. The case
 /// rejects a `bounded` that hands the watcher no descriptor of its child: that sleeper runs on
@@ -785,10 +792,107 @@ fn a_start_in_a_process_that_holds_no_watcher_is_refused_and_its_child_stopped()
         .expect("the panic carries a formatted message");
     let said = format!(
         " is not supervised: its process descriptor gave no watcher answered at the start of \
-         this process, so the watcher holds no descriptor of the child; {KILLED}"
+         this process, so the watcher answered for no descriptor of the child; {KILLED}"
     );
     assert!(message.ends_with(&said), "{message}");
     assert!(lasted < LIMIT / 2, "the refused run ended in {lasted:?}");
+}
+
+const FULL: &str = "restart::limits::\
+    a_start_whose_record_the_watcher_cannot_take_is_refused_and_its_child_stopped";
+const FULL_AT: &str = "KESTRIKE_TOOLS_FULL";
+
+/// The limit of open files, soft and hard, under which the process of the case below starts.
+/// Its watcher starts under the same limit and can raise none above it.
+const OPEN: libc::rlim_t = 32;
+
+/// A start whose record the watcher cannot take returns no output, and its child has ended when
+/// the start returns. The case runs in a process of its own that starts under a limit of
+/// [`OPEN`] open files, so its watcher, which starts ahead of `main` and holds descriptors of
+/// its own, can hold fewer than [`OPEN`] process descriptors. The process passes the watcher
+/// one sleeper after another until a handoff fails, [`OPEN`] sleepers at the most, and the
+/// watcher's table is full from then on. A `bounded` start is then refused with the watcher's
+/// refusal, and a descriptor that the case opened on that start's child reads the child ended
+/// and reaped at the start's return. The case rejects a handoff that returns `Ok` for a record
+/// the watcher refused, whose child no watcher holds; a handoff that reads the refusal as the
+/// silence of a watcher that gave no answer inside its bound; and a start that runs on with a
+/// child that no watcher holds.
+#[test]
+fn a_start_whose_record_the_watcher_cannot_take_is_refused_and_its_child_stopped() {
+    let limited = |role: &mut Command| {
+        let limit = libc::rlimit {
+            rlim_cur: OPEN,
+            rlim_max: OPEN,
+        };
+        // SAFETY: between fork and exec the hook calls `setrlimit` alone, which is
+        // async-signal-safe and reads the limit that the closure owns.
+        unsafe {
+            role.pre_exec(
+                move || match libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                },
+            );
+        }
+    };
+    if !alone_as(FULL, FULL_AT, limited) {
+        return;
+    }
+    let mut found = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes this process's limits into the local `found`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut found) };
+    assert_eq!(
+        (read, found.rlim_cur, found.rlim_max),
+        (0, OPEN, OPEN),
+        "premise: this process started under the case's limit of open files"
+    );
+    let most = usize::try_from(OPEN).expect("a count of files fits");
+    let mut sleepers = Vec::new();
+    let mut refusal = None;
+    while refusal.is_none() && sleepers.len() < most {
+        let sleeper = Decoy::start();
+        let pin = watch(sleeper.id()).expect("premise: a sleeper's process descriptor opens");
+        refusal = super::passed(&pin).err();
+        sleepers.push(sleeper);
+    }
+    let refusal = refusal.unwrap_or_else(|| {
+        panic!(
+            "`passed` returned `Ok` for each of {most} children, and a watcher under a limit \
+             of {most} open files holds fewer process descriptors than that: a child is held \
+             by nobody"
+        )
+    });
+    assert_eq!(
+        (refusal.kind(), refusal.to_string().as_str()),
+        (
+            io::ErrorKind::Other,
+            "the watcher took no descriptor from the record"
+        ),
+        "the handoff to a watcher whose table is full"
+    );
+    let child = RefCell::new(None);
+    let open = |id| {
+        child.replace(Some(Watched::of(id)));
+        watch(id)
+    };
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg(SLEEPS.to_string());
+    let message = refused_through(command, &Instant::now, &open);
+    let watched = child.take().expect("the run opened its child's descriptor");
+    let stopped = watched.ended_within(Duration::ZERO) && watched.reaped();
+    drop(sleepers);
+    assert!(
+        stopped,
+        "the child of the refused start stood ended and reaped at the start's return"
+    );
+    let said = format!(
+        " is not supervised: its process descriptor gave {refusal}, so the watcher answered \
+         for no descriptor of the child; {KILLED}"
+    );
+    assert!(message.ends_with(&said), "{message}");
 }
 
 const ADOPTED: &str =

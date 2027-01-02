@@ -12,9 +12,12 @@
 //! - A forked child sends [`HANDED`] for itself and starts its program once the watcher has
 //!   answered with [`ACK`].
 //! - The test process sends [`PASSED`] through [`passed`] for a child it started. The watcher sends
-//!   that child no signal for the record. Once the send has returned, the socket holds the record
-//!   with its descriptor, and the watcher reads it at its next turn or behind the end of the test
-//!   process.
+//!   that child no signal for the record. The record carries a second descriptor, one end of a
+//!   socket pair that [`passed`] makes for that one record, and the watcher sends [`TAKEN`] on it
+//!   once it holds the child. A record that the watcher cannot take gets no byte and that end is
+//!   closed, which [`passed`] reads as the watcher's refusal. Once the send has returned, the
+//!   socket holds the record with its descriptors, and the watcher reads it at its next turn or
+//!   behind the end of the test process.
 //!
 //! After the test process ends, by any exit, the watcher sends SIGKILL to each child it holds and
 //! to the process group that child leads (`PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9). The group
@@ -57,6 +60,9 @@ pub(super) const GROUPED: u8 = b'g';
 pub(super) const HANDED: u8 = b'h';
 /// The byte of a record by which the test process hands over a child it started ([`passed`]).
 pub(super) const PASSED: u8 = b'p';
+/// The watcher's answer to a [`PASSED`] record whose child it holds: one byte on the socket end
+/// that the record carried.
+pub(super) const TAKEN: u8 = b't';
 /// `raised` and `watched` place each descriptor copy at or above `FLOOR`, above the standard
 /// streams.
 pub(super) const FLOOR: RawFd = 3;
@@ -278,12 +284,16 @@ pub(super) const SLICE_MS: libc::c_int = 20;
 /// The child blocks the signal for the handoff and takes it with `sigtimedwait`.
 pub(super) const ACK: libc::c_int = libc::SIGURG;
 
-/// `ROOM` includes the control header and alignment padding for one `SCM_RIGHTS` message.
+/// The most descriptors that one record carries: the two of a [`PASSED`] record.
+pub(super) const CARRIED: usize = 2;
+
+/// `ROOM` includes the control header and alignment padding for one `SCM_RIGHTS` message of
+/// [`CARRIED`] descriptors.
 // SAFETY: `CMSG_SPACE` computes a size from its operand and reads no memory.
 pub(super) const ROOM: usize =
-    unsafe { libc::CMSG_SPACE(size_of::<RawFd>() as libc::c_uint) } as usize;
+    unsafe { libc::CMSG_SPACE(size_of::<[RawFd; CARRIED]>() as libc::c_uint) } as usize;
 
-/// The control buffer of one handoff record, aligned for a `cmsghdr`.
+/// The control buffer of one record, aligned for a `cmsghdr`.
 #[repr(C)]
 pub(super) union Control {
     header: libc::cmsghdr,
@@ -295,32 +305,41 @@ pub(super) fn again() -> bool {
     kind == io::ErrorKind::WouldBlock || kind == io::ErrorKind::Interrupted
 }
 
-/// `sent` retries after `EAGAIN`, `EINTR` and `ETOOMANYREFS`, one try of `left` each. For a
-/// sender without `CAP_SYS_RESOURCE`, Linux returns `ETOOMANYREFS` when the user's in-flight
-/// descriptor count exceeds the sender's `RLIMIT_NOFILE`.
-pub(super) fn sent(report: RawFd, text: &[u8], descriptor: RawFd, left: &mut libc::c_int) -> bool {
+/// `sent` sends `text` as one record that carries the descriptors of `carried`, in their order:
+/// one for a handoff, two for a [`PASSED`] record. It retries after `EAGAIN`, `EINTR` and
+/// `ETOOMANYREFS`, one try of `left` each. For a sender without `CAP_SYS_RESOURCE`, Linux returns
+/// `ETOOMANYREFS` when the user's in-flight descriptor count exceeds the sender's
+/// `RLIMIT_NOFILE`.
+pub(super) fn sent<const N: usize>(
+    report: RawFd,
+    text: &[u8],
+    carried: [RawFd; N],
+    left: &mut libc::c_int,
+) -> bool {
+    const { assert!(N >= 1 && N <= CARRIED) };
+    let width = size_of::<[RawFd; N]>() as libc::c_uint;
     let mut text = libc::iovec {
         iov_base: text.as_ptr().cast_mut().cast(),
         iov_len: text.len(),
     };
     let mut control = Control { room: [0; ROOM] };
     // SAFETY: all-zero bytes are a valid `msghdr`. `message` points at `text` and `control`,
-    // which outlive the calls. `control` holds `ROOM` bytes, the space of one header with one
-    // descriptor, so `header` and its data lie inside it. `poll` with a count of 0 reads no
-    // entry.
+    // which outlive the calls. `control` holds `ROOM` bytes, the space of one header with
+    // `CARRIED` descriptors, and `carried` holds `CARRIED` at the most, so `header` and its data
+    // lie inside it. `poll` with a count of 0 reads no entry.
     unsafe {
         let mut message: libc::msghdr = std::mem::zeroed();
         message.msg_iov = &raw mut text;
         message.msg_iovlen = 1;
         message.msg_control = (&raw mut control).cast();
-        message.msg_controllen = ROOM as _;
+        message.msg_controllen = libc::CMSG_SPACE(width) as _;
         let header = libc::CMSG_FIRSTHDR(&raw const message);
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(size_of::<RawFd>() as libc::c_uint) as _;
+        (*header).cmsg_len = libc::CMSG_LEN(width) as _;
         libc::CMSG_DATA(header)
-            .cast::<RawFd>()
-            .write_unaligned(descriptor);
+            .cast::<[RawFd; N]>()
+            .write_unaligned(carried);
         let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
         let whole = text.iov_len as isize;
         loop {
@@ -338,15 +357,26 @@ pub(super) fn sent(report: RawFd, text: &[u8], descriptor: RawFd, left: &mut lib
 }
 
 /// `passed` hands the watcher of this process a copy of `pin`, a process descriptor of a child this
-/// process started, in one [`PASSED`] record. Once `passed` has returned `Ok`, the watcher's socket
-/// holds the record, and the watcher sends the child SIGKILL behind the end of this process unless
-/// the child and the group it led have ended by then. The send retries as [`sent`] does, for up to
-/// [`ANSWER_MS`].
+/// process started, in one [`PASSED`] record, and returns `Ok` once the watcher has answered
+/// [`TAKEN`]: the watcher then holds the child and sends it SIGKILL behind the end of this
+/// process unless the child and the group it led have ended by then. The answer comes on a
+/// socket pair that the call makes for its one record, whose other end the record carries, so
+/// no other call of `passed` reads it. The send retries as [`sent`] does, and the wait for the
+/// answer takes what the send left of [`ANSWER_MS`], in tries of [`SLICE_MS`].
 ///
 /// # Errors
 ///
-/// `Unsupported` where no watcher answered at the start of this process, and the error of the
-/// last send where the socket took no record, as `EPIPE` behind the end of the watcher.
+/// - `Unsupported` where no watcher answered at the start of this process.
+/// - The error of the socket pair's making, and the error of the last send where the socket took
+///   no record, as `EPIPE` behind the end of the watcher.
+/// - [`REFUSED`], of kind `Other`, where the record's end of the pair was closed with no answer.
+///   The watcher closes it with each descriptor of a record it refuses, and the kernel closes a
+///   descriptor that the watcher has no free number for at the watcher's read, so a watcher
+///   whose descriptor table is full holds nothing of the record.
+/// - [`UNANSWERED`], of kind `TimedOut`, where no answer came inside the bound. A watcher that
+///   takes the record later holds the child all the same.
+///
+/// Behind each error the caller stops the child: no answer says that the watcher holds it.
 pub(super) fn passed(pin: &OwnedFd) -> io::Result<()> {
     /// One call of `passed` in this many makes a turn of [`swept`].
     const TURNS: usize = 64;
@@ -364,12 +394,30 @@ pub(super) fn passed(pin: &OwnedFd) -> io::Result<()> {
     {
         swept();
     }
+    let [answer, own] = pair()?;
     let mut left = ANSWER_MS / SLICE_MS;
-    if sent(report, &[PASSED], pin.as_raw_fd(), &mut left) {
-        return Ok(());
+    if !sent(
+        report,
+        &[PASSED],
+        [pin.as_raw_fd(), answer.as_raw_fd()],
+        &mut left,
+    ) {
+        return Err(io::Error::last_os_error());
     }
-    Err(io::Error::last_os_error())
+    // The record's copy of the answer's end is now the only one, so its close ends `own`'s
+    // stream.
+    drop(answer);
+    match answered(&own, left * SLICE_MS) {
+        Some(TAKEN) => Ok(()),
+        None if !hung_up(&own) => Err(io::Error::new(io::ErrorKind::TimedOut, UNANSWERED)),
+        _ => Err(io::Error::other(REFUSED)),
+    }
 }
+
+/// The words of [`passed`]'s error for a record that the watcher did not take.
+pub(super) const REFUSED: &str = "the watcher took no descriptor from the record";
+/// The words of [`passed`]'s error for a record that got no answer inside the bound.
+pub(super) const UNANSWERED: &str = "the watcher left the record unanswered inside its bound";
 
 /// The name the watcher gives its process, which the kernel keeps for the record of a process
 /// that has ended. No program of the test run takes this name.
@@ -652,16 +700,21 @@ pub(super) fn polled(looks: &mut [libc::pollfd], pause: libc::c_int) -> io::Resu
 }
 
 /// What one read of the record socket gave. `Handed` and `Passed` carry the process descriptor of a
-/// child. `record` returns them for an untruncated message containing exactly one byte, [`HANDED`]
-/// or [`PASSED`], and one descriptor for which [`names_a_process`] returns true. On a format
-/// mismatch, `record` closes the descriptors it receives and returns `Refused`. `Empty` is a
-/// socket with nothing queued, and `Closed` is the end of the socket or a failed read.
+/// child, and `Passed` carries the socket end on which the child's starter reads the watcher's
+/// answer as well. `record` returns them for an untruncated message containing exactly one byte:
+/// [`HANDED`] with one descriptor, or [`PASSED`] with two, the child's first.
+/// [`names_a_process`] returns true for the child's descriptor. On a format mismatch, which a
+/// message whose control data the kernel cut is, `record` closes the descriptors it receives
+/// and returns `Refused`. The kernel cuts the control data where the watcher has no free
+/// descriptor number for each descriptor of the record, and closes each one it did not deliver.
+/// `Empty` is a socket with nothing queued, and `Closed` is the end of the socket or a failed
+/// read.
 ///
 /// A zero-byte read can be an empty record, which may carry descriptors, or the end of the
 /// socket.
 pub(super) enum Record {
     Handed(OwnedFd),
-    Passed(OwnedFd),
+    Passed { pin: OwnedFd, answer: OwnedFd },
     Refused,
     Empty,
     Closed,
@@ -669,7 +722,10 @@ pub(super) enum Record {
 
 /// `received` returns whether the socket stays open. Only `Handed` qualifies for [`ACK`]: the
 /// child of a `Passed` record waits for none and may run its program, which takes no signal from
-/// the watcher while the test process stands.
+/// the watcher while the test process stands. The starter of a `Passed` record waits in the
+/// child's place: once the watcher holds the child, `received` sends [`TAKEN`] on the record's
+/// second descriptor and closes it. A `Refused` record gets no byte, and `record` has closed what
+/// it carried, so the starter of a refused `Passed` record reads the end of its socket.
 pub(super) fn received(reports: &OwnedFd, held: &mut Vec<Held>) -> bool {
     loop {
         match record(reports) {
@@ -677,7 +733,10 @@ pub(super) fn received(reports: &OwnedFd, held: &mut Vec<Held>) -> bool {
                 let _an_ended_child_takes_none = acknowledge(&pin);
                 held.push(Held { pin, ended: false });
             }
-            Record::Passed(pin) => held.push(Held { pin, ended: false }),
+            Record::Passed { pin, answer } => {
+                held.push(Held { pin, ended: false });
+                let _a_starter_that_gave_up_reads_none = said(&answer, TAKEN);
+            }
             Record::Refused => {}
             Record::Empty => return true,
             Record::Closed => return false,
@@ -732,9 +791,14 @@ pub(super) fn record(reports: &OwnedFd) -> Record {
         return Record::Closed;
     }
     let whole = got == 1 && !cut;
-    match <[OwnedFd; 1]>::try_from(carried) {
-        Ok([pin]) if whole && bytes[0] == HANDED && names_a_process(&pin) => Record::Handed(pin),
-        Ok([pin]) if whole && bytes[0] == PASSED && names_a_process(&pin) => Record::Passed(pin),
+    let mut carried = carried.into_iter();
+    match (carried.next(), carried.next(), carried.next()) {
+        (Some(pin), None, None) if whole && bytes[0] == HANDED && names_a_process(&pin) => {
+            Record::Handed(pin)
+        }
+        (Some(pin), Some(answer), None) if whole && bytes[0] == PASSED && names_a_process(&pin) => {
+            Record::Passed { pin, answer }
+        }
         _ => Record::Refused,
     }
 }

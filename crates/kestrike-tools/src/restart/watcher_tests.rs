@@ -20,9 +20,9 @@ use rustix::process::{
 
 use super::{
     ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, HANDLED, Held, Info, PASSED, Queued,
-    REPORT, Record, SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO,
-    acknowledge, answer, answered, arranged, exempt, followed, handed, look, own_child, pair,
-    polled, queued, received, record, said, sent, signalled, stands, told, turned, unwaited,
+    REPORT, Record, SPARE, Sender, TAKEN, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO,
+    acknowledge, answer, answered, arranged, exempt, followed, handed, hung_up, look, own_child,
+    pair, polled, queued, received, record, said, sent, signalled, stands, told, turned, unwaited,
 };
 use crate::chaos_harness::Stopper;
 use crate::chaos_harness::tests::{STARTED, UNHANDLED, UNWATCHED, alone};
@@ -32,7 +32,7 @@ use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, pidfd};
 use crate::process_support::{Pinned, marker};
 use crate::restart::bounded::bounded_started;
-use crate::restart::{Start, case_id, rerun, rerun_failed, started_again, started_alone};
+use crate::restart::{Start, case_id, passed, rerun, rerun_failed, started_again, started_alone};
 use crate::rust_tokens::{self, Bracket, Kind};
 use crate::stand_in::waitable;
 
@@ -868,7 +868,7 @@ fn an_empty_record_is_refused_with_its_descriptor_and_the_next_handoff_is_taken(
     let [far, near] = pair().expect("the record socket is made");
     let [kept, carried] = pair().expect("the carried socket is made");
     assert!(
-        sent(near.as_raw_fd(), &[], carried.as_raw_fd(), &mut 0),
+        sent(near.as_raw_fd(), &[], [carried.as_raw_fd()], &mut 0),
         "an empty record with a descriptor is sent"
     );
     drop(carried);
@@ -1072,7 +1072,7 @@ fn sending(near: RawFd, limit: libc::rlim_t, told: Option<RawFd>) -> libc::c_int
     if !lowered {
         return 3;
     }
-    if sent(near, &[HANDED], near, &mut 0) {
+    if sent(near, &[HANDED], [near], &mut 0) {
         return 0;
     }
     if io::Error::last_os_error().raw_os_error() != Some(libc::ETOOMANYREFS) {
@@ -1086,7 +1086,7 @@ fn sending(near: RawFd, limit: libc::rlim_t, told: Option<RawFd>) -> libc::c_int
     if unsafe { libc::send(told, (&raw const crowded).cast(), 1, libc::MSG_NOSIGNAL) } != 1 {
         return 5;
     }
-    libc::c_int::from(!sent(near, &[HANDED], near, &mut 250))
+    libc::c_int::from(!sent(near, &[HANDED], [near], &mut 250))
 }
 
 fn taken(limit: libc::rlim_t) -> bool {
@@ -1135,7 +1135,7 @@ fn a_send_waits() {
     let spare = crowding.as_raw_fd();
     for _ in 0..CROWD {
         assert!(
-            sent(spare, &[HANDED], spare, &mut 0),
+            sent(spare, &[HANDED], [spare], &mut 0),
             "a descriptor goes in flight"
         );
     }
@@ -1231,7 +1231,7 @@ fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
                 return 2;
             };
             let spare = others.as_raw_fd();
-            let crowded = (0..beside).all(|_| sent(spare, &[HANDED], spare, &mut 0));
+            let crowded = (0..beside).all(|_| sent(spare, &[HANDED], [spare], &mut 0));
             told_and_released(&gate, alone && crowded, HOLD_MS)
         });
         assert_eq!(
@@ -2495,7 +2495,7 @@ fn a_record_of_another_form_is_refused_and_what_it_carries_is_closed() {
                 .count()
         };
         let before = open();
-        let rows: [(&str, &[u8], &[RawFd]); 7] = [
+        let rows: [(&str, &[u8], &[RawFd]); 10] = [
             ("another byte", b"x", &[own]),
             ("two bytes", &[HANDED; 2], &[own]),
             ("three bytes", &[HANDED; 3], &[own]),
@@ -2503,6 +2503,21 @@ fn a_record_of_another_form_is_refused_and_what_it_carries_is_closed() {
             ("two descriptors", &[HANDED], &[own, own]),
             ("three descriptors", &[HANDED], &[own, own, own]),
             ("a descriptor of no process", &[HANDED], &[other]),
+            (
+                "a passed record with no second descriptor",
+                &[PASSED],
+                &[own],
+            ),
+            (
+                "a passed record with three descriptors",
+                &[PASSED],
+                &[own, other, own],
+            ),
+            (
+                "a passed record whose first descriptor names no process",
+                &[PASSED],
+                &[other, own],
+            ),
         ];
         for (name, text, carried) in rows {
             assert!(carrying(&near, text, carried), "{name} is sent");
@@ -2520,8 +2535,11 @@ fn a_record_of_another_form_is_refused_and_what_it_carries_is_closed() {
 
 /// The receiver holds the child of a record that the child's starter passed for it, and queues
 /// that child no acknowledgment: the child blocks the acknowledgment's signal ahead of the record
-/// and reads none pending behind its receipt. The case rejects a receiver that refuses the record
-/// and one that acknowledges it as it acknowledges a handoff.
+/// and reads none pending behind its receipt. The receiver answers the starter in the child's
+/// place: it sends [`TAKEN`] on the socket end that the record carried and closes that end. The
+/// case rejects a receiver that refuses the record, one that acknowledges it as it acknowledges
+/// a handoff, one that holds the child and tells its starter nothing, and one that keeps the
+/// answer's end open.
 #[test]
 fn a_passed_record_is_held_and_its_child_takes_no_acknowledgment() {
     let [far, near] = pair().expect("the record socket is made");
@@ -2548,20 +2566,186 @@ fn a_passed_record_is_held_and_its_child_takes_no_acknowledgment() {
     });
     assert_eq!(answered(&parent, ANSWER_MS), Some(GO), "the child blocks");
     let pin = pidfd(blocked.unsigned_abs()).expect("the child's process descriptor opens");
+    let [answer, starter] = pair().expect("the answer's socket is made");
+    let carried = [pin.as_raw_fd(), answer.as_raw_fd()];
     let mut left = ANSWER_MS;
     assert!(
-        sent(near.as_raw_fd(), &[PASSED], pin.as_raw_fd(), &mut left),
+        sent(near.as_raw_fd(), &[PASSED], carried, &mut left),
         "the record is sent"
     );
+    drop(answer);
     assert!(readable(&far), "the record arrives");
     let mut held = Vec::<Held>::new();
     assert!(received(&far, &mut held), "the socket stays open");
     let names: Vec<String> = held.iter().map(|child| named(&child.pin)).collect();
+    let told = (answered(&starter, ANSWER_MS), hung_up(&starter));
     assert!(said(&parent, GO), "the child is released");
     assert_eq!(
         (names, exit_of(blocked)),
         (vec![blocked.to_string()], Some(0)),
         "the receiver holds the child, which reads no acknowledgment pending"
+    );
+    assert_eq!(
+        told,
+        (Some(TAKEN), true),
+        "the receiver answers the starter and closes the answer's end"
+    );
+}
+
+/// A passed record that the receiver's descriptor table cannot take whole is refused whole,
+/// and its starter reads the close of the answer's end. Each row sends one record, fills the
+/// role's descriptor table and frees the row's count of numbers ahead of the read. With one
+/// number free the kernel delivers the child's descriptor and not the answer's end; with none
+/// it delivers neither. In both rows the receiver holds no child and keeps no descriptor of
+/// the record, and the starter's end, which got no byte, reads the end of its stream: the
+/// kernel closed each descriptor that it did not deliver. The case rejects a receiver that
+/// holds the child of a record whose answer's end it did not get, whose starter would wait out
+/// its bound, and a receiver that keeps the delivered descriptor open.
+#[test]
+fn a_passed_record_cut_at_a_full_table_is_refused_whole_and_its_starter_reads_the_close() {
+    const NAME: &str =
+        "a_passed_record_cut_at_a_full_table_is_refused_whole_and_its_starter_reads_the_close";
+    if started_again(START).is_none() {
+        return again(NAME, |_| ());
+    }
+    let own = pidfd(std::process::id()).expect("the role's process descriptor opens");
+    for free in [1, 0] {
+        let [far, near] = pair().expect("the record socket is made");
+        let [answer, starter] = pair().expect("the answer's socket is made");
+        let carried = [own.as_raw_fd(), answer.as_raw_fd()];
+        let went = sent(near.as_raw_fd(), &[PASSED], carried, &mut 0);
+        drop(answer);
+        let mut copies = filled(&far);
+        copies.truncate(copies.len() - free);
+        let mut held = Vec::<Held>::new();
+        let open = received(&far, &mut held);
+        let mut left = Vec::new();
+        while let Ok(copy) = fcntl_dupfd_cloexec(&far, FLOOR) {
+            left.push(copy);
+        }
+        let left = left.len();
+        drop(copies);
+        assert!(
+            went && open,
+            "premise: {free} free: the record is sent and read"
+        );
+        assert!(held.is_empty(), "{free} free: the receiver holds a child");
+        assert_eq!(left, free, "{free} free: the numbers free behind the read");
+        assert_eq!(
+            (answered(&starter, ANSWER_MS), hung_up(&starter)),
+            (None, true),
+            "{free} free: the starter reads the close of the answer's end"
+        );
+    }
+}
+
+/// `unread` returns whether `socket` comes to hold `records` unread records of one byte each
+/// within [`BOUND`]. The kernel counts the unread bytes of a sequenced-packet socket over all
+/// its records (`FIONREAD`).
+fn unread(socket: &OwnedFd, records: u64) -> bool {
+    let begun = Instant::now();
+    loop {
+        let bytes = rustix::io::ioctl_fionread(socket);
+        if bytes.is_err() || bytes == Ok(records) || begun.elapsed() > BOUND {
+            return bytes == Ok(records);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Two starters pass at once: one a process descriptor, which the receiver holds, and one a
+/// descriptor that names no process, which the receiver refuses. The receiver reads no record
+/// until the socket holds both, so the two starters wait for their answers together, and each
+/// reads the answer to its own record, whichever of the two was sent first. The role runs the
+/// handoff over a socket of the case, which stands in the place of its watcher's. The case
+/// rejects a handoff whose answers travel on a channel that the starters share, where one
+/// starter takes the other's answer, and a handoff that returns `Ok` with no answer read.
+#[test]
+fn two_starters_that_pass_at_once_each_read_the_answer_to_their_own_record() {
+    const NAME: &str = "two_starters_that_pass_at_once_each_read_the_answer_to_their_own_record";
+    /// Each round sends the two records in the order that the round before it did not.
+    const ROUNDS: usize = 16;
+    if started_again(START).is_none() {
+        return again(NAME, |_| ());
+    }
+    let [far, near] = pair().expect("the record socket is made");
+    let [_kept, other] = pair().expect("the other socket is made");
+    let own = pidfd(std::process::id()).expect("the role's process descriptor opens");
+    let told = |answer: std::thread::Result<io::Result<()>>| {
+        let answer = answer.expect("the starter's thread returns");
+        answer.map_err(|error| error.to_string())
+    };
+    let mut held = Vec::<Held>::new();
+    let watchers = REPORT.swap(near.as_raw_fd(), Ordering::SeqCst);
+    let rounds: Vec<_> = (0..ROUNDS)
+        .map(|round| {
+            let sends = match round % 2 {
+                0 => [&own, &other],
+                _ => [&other, &own],
+            };
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| passed(sends[0]));
+                let one = unread(&far, 1);
+                let second = scope.spawn(|| passed(sends[1]));
+                let stood = one && unread(&far, 2) && received(&far, &mut held);
+                (stood, [first, second].map(|starter| told(starter.join())))
+            })
+        })
+        .collect();
+    REPORT.store(watchers, Ordering::SeqCst);
+    let refused = || Err("the watcher took no descriptor from the record".to_owned());
+    for (round, (stood, answers)) in rounds.into_iter().enumerate() {
+        assert!(
+            stood,
+            "premise: round {round}: the socket held both records at the receiver's read"
+        );
+        let expected = match round % 2 {
+            0 => [Ok(()), refused()],
+            _ => [refused(), Ok(())],
+        };
+        assert_eq!(answers, expected, "round {round}");
+    }
+    let names: Vec<String> = held.iter().map(|child| named(&child.pin)).collect();
+    assert_eq!(
+        names,
+        vec![std::process::id().to_string(); ROUNDS],
+        "the receiver holds the process of each round and nothing else"
+    );
+}
+
+/// A handoff whose record gets no answer ends at its bound with an error of its own kind. The
+/// role runs the handoff over a socket of the case whose receiver reads nothing until the
+/// handoff has returned: the answer's end then stands unread inside the record, and the
+/// starter reads neither a byte nor a close. The case rejects a handoff that waits with no
+/// bound, which gives the case no answer inside three times [`ANSWER_MS`], one that returns
+/// `Ok` with no answer read, and one that reads silence as the watcher's refusal. A receiver
+/// that reads the record behind the bound holds its process all the same.
+#[test]
+fn a_handoff_that_gets_no_answer_ends_at_its_bound_as_unanswered() {
+    const NAME: &str = "a_handoff_that_gets_no_answer_ends_at_its_bound_as_unanswered";
+    if started_again(START).is_none() {
+        return again(NAME, |_| ());
+    }
+    let [far, near] = pair().expect("the record socket is made");
+    let own = pidfd(std::process::id()).expect("the role's process descriptor opens");
+    let watchers = REPORT.swap(near.as_raw_fd(), Ordering::SeqCst);
+    let (told, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let ended = passed(&own).map_err(|error| (error.kind(), error.to_string()));
+        told.send(ended)
+    });
+    let bound = Duration::from_millis(ANSWER_MS.unsigned_abs().into());
+    let ended = answer.recv_timeout(bound * 3).ok();
+    let mut held = Vec::<Held>::new();
+    let open = received(&far, &mut held);
+    REPORT.store(watchers, Ordering::SeqCst);
+    let unanswered = "the watcher left the record unanswered inside its bound".to_owned();
+    assert_eq!(ended, Some(Err((io::ErrorKind::TimedOut, unanswered))));
+    let names: Vec<String> = held.iter().map(|child| named(&child.pin)).collect();
+    assert_eq!(
+        (open, names),
+        (true, vec![std::process::id().to_string()]),
+        "the receiver takes the record behind the bound"
     );
 }
 

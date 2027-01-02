@@ -54,9 +54,9 @@ use rustix::process::{Signal, parent_process_death_signal, set_parent_process_de
 
 use super::watched::{
     ACK, ANSWER_MS, FLOOR, GO, GROUPED, HANDED, Held, Info, PASSED, Queued, REPORT, Record,
-    SLICE_MS, Sender, WATCHED, Word, ZERO, acknowledge, again, answer, answered, close_range,
-    followed, look, own_child, pair, polled, queued, received, record, said, sent, signalled,
-    stands, turned, watched,
+    SLICE_MS, Sender, TAKEN, WATCHED, Word, ZERO, acknowledge, again, answer, answered,
+    close_range, followed, hung_up, look, own_child, pair, polled, queued, received, record, said,
+    sent, signalled, stands, turned, watched,
 };
 
 /// The id of the process `arrange` ran in.
@@ -427,7 +427,7 @@ fn handed(report: RawFd, wait: libc::c_int) -> bool {
         // record after consuming an `ACK` that fails the `SI_QUEUE` or `HANDED` check.
         if own >= 0 {
             loop {
-                acknowledged = match sent(report, &[HANDED], own, &mut left) {
+                acknowledged = match sent(report, &[HANDED], [own], &mut left) {
                     true => self::acknowledged(&wake, &mut left),
                     false => None,
                 };

@@ -6,11 +6,12 @@
 //! The start registers no `pre_exec` hook, so the standard library starts the command through
 //! `posix_spawn` where the command and the C library allow it, and such a start forks no copy of
 //! this process. Behind the start, [`bounded`] hands the watcher of this process a descriptor of
-//! the child (`watched.rs` of `crates/kestrike-tools/src/restart/`), and the watcher sends the
-//! child and the group it leads `SIGKILL` once this process has ended, by any exit. A process
-//! that ends between the start's return and the handoff leaves a child that nothing of this
-//! module stops: the starting thread opens the child's descriptor and sends one record in
-//! between. While the process stands, the stop is the
+//! the child (`watched.rs` of `crates/kestrike-tools/src/restart/`) and waits for the watcher's
+//! answer that it holds the child, and the watcher sends the child and the group it leads
+//! `SIGKILL` once this process has ended, by any exit. A start that gets no such answer stops its
+//! child and returns no output. A process that ends between the start's return and the send of
+//! the child's record leaves a child that nothing of this module stops: the starting thread
+//! opens the child's descriptor in between. While the process stands, the stop is the
 //! calling thread's: at the limit, at a failure, and where the thread unwinds.
 //!
 //! The integration tests and the library's unit tests both include this file and `sigchld.rs`.
@@ -55,8 +56,9 @@ pub(super) const KEPT: usize = 256 << 20;
 /// panics when a stream read fails, waiting for the child fails, the run exceeds its time limit, or
 /// the bytes read from both streams exceed [`KEPT`].
 /// It panics where the child's process descriptor cannot be opened, a full descriptor table
-/// (`EMFILE`, `ENFILE`) included, where the watcher takes no descriptor of the child, as in a
-/// process whose watcher did not answer, and where a look through the descriptor fails with an
+/// (`EMFILE`, `ENFILE`) included, where the watcher answers for no descriptor of the child, as in
+/// a process whose watcher did not answer at its start and where the watcher refuses the child's
+/// record or leaves it unanswered, and where a look through the descriptor fails with an
 /// error other than
 /// `ECHILD`: it then stops the child and its group by the child's id. Each of these panics says
 /// what [`Held::kill`] and [`Held::reaped_within`] did.
@@ -306,9 +308,10 @@ impl Held {
     /// reads as a child of this process: the watcher sends `SIGKILL` to whatever process a
     /// descriptor it holds names. Where the look fails, as it does with `ECHILD` for a process
     /// that is no child of this process, nothing is sent and `watch` keeps the pidfd, so the run
-    /// ends at its own first look through it. A handoff that fails leaves its error in `watch`,
-    /// so the run ends as one whose pidfd could not be opened: the child is stopped by its id and
-    /// no output is returned.
+    /// ends at its own first look through it. The handoff returns once the watcher has answered
+    /// that it holds the child. A handoff that fails, as where the watcher refuses the record,
+    /// leaves its error in `watch`, so the run ends as one whose pidfd could not be opened: the
+    /// child is stopped by its id and no output is returned.
     ///
     /// # Panics
     ///
@@ -336,7 +339,7 @@ impl Held {
         {
             held.watch = Err(io::Error::new(
                 error.kind(),
-                format!("{error}, so the watcher holds no descriptor of the child"),
+                format!("{error}, so the watcher answered for no descriptor of the child"),
             ));
         }
         (held, streams)

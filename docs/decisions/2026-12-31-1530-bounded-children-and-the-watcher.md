@@ -8,7 +8,8 @@ as before, through `arrange` of `crates/kestrike-tools/src/restart/watcher.rs`,
 and the executable `tools` through `arranged` of
 `crates/kestrike-tools/tests/tools.rs`. Behind each start, `bounded` hands
 the watcher a process descriptor of the child in one record, for which the
-watcher sends the child no signal. The fixture of the pre-push cases
+watcher sends the child no signal, and waits for the watcher's answer that
+it holds the child. The fixture of the pre-push cases
 (`Fixture::command` of `crates/kestrike-tools/tests/pre_push_checks/push.rs`)
 names a program by the path its own `PATH` gives and registers its umask
 hook only where its umask is another than the calling thread's.
@@ -39,13 +40,35 @@ SIGKILL when the thread that started it ended. Now:
   unwinds.
 - Once the test process has ended, by any exit, the watcher sends SIGKILL
   to the child and, on Linux 6.9 or later, to the group the child leads.
-- A test process that ends between the start's return and the handoff
-  leaves the child running, and nothing of the test support stops it. In
-  that span the starting thread opens the child's process descriptor and
-  sends one record.
+- A test process that ends between the start's return and the send of the
+  child's record leaves the child running, and nothing of the test support
+  stops it. In that span the starting thread opens the child's process
+  descriptor and makes the socket pair of the answer. A test process that
+  ends behind the send and ahead of the answer leaves the child running
+  only where the watcher cannot take the record.
+- A start returns its child's output only behind the watcher's answer that
+  it holds the child. Where the watcher refuses the record, as a watcher
+  with no free descriptor does, or gives no answer inside the bound of the
+  handoff (`ANSWER_MS` of `watched.rs`), the start stops its child and
+  fails its case.
 - A process whose watcher did not answer at its start runs no bounded
   child: each start stops its child and fails its case. The watcher needs
   `close_range` (Linux 5.9) beside the calls `bounded` already needed.
+
+The answer to a handoff travels on a socket pair that the starting thread
+makes for that one record (`passed` of `watched.rs`). The record carries
+one end of the pair beside the child's process descriptor. The watcher
+sends one byte on that end once it holds the child, and closes the end
+with no byte for a record it refuses. Where the watcher has no free
+descriptor number for both, the kernel closes each descriptor that it
+could not deliver at the watcher's read and the watcher closes the one it
+got: the watcher then holds nothing of the record, and the starting thread
+reads the end of its socket, which is the refusal. Reason: the threads of
+a test process share the record socket, so an answer sent back on it could
+be read by another starting thread, and a pair of the record's own has one
+reader. The answer is no signal: the child of such a record may run its
+program, and the test process has many threads. The handoff that a forked
+child makes for itself keeps its record and its signal.
 
 Each process of `tools` now has a watcher, a test executable that a case
 starts again included. A watcher ends behind its test process, and the
@@ -72,6 +95,11 @@ Forms not taken:
   second implementation, and the library's executable would keep the hook.
 - The hook as a fallback where no watcher answers. That is a switch
   between two forms of one mechanism.
+- An answer on the record socket. The starting threads of a process share
+  that socket, so one thread can take the answer to another's record, and
+  the answer to a thread that gave up stays queued for the next reader.
+- One lock around the send and the answer. Each start of the process then
+  waits behind the answers of the starts ahead of it.
 
 The starts of other fixtures that still fork, by a hook of their case or
 by a program named with no slash beside an environment of their own, stay
