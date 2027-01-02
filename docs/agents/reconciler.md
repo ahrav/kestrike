@@ -4031,6 +4031,100 @@ and binds it there under the volume ID that the entry names. Two more rules
 for that person, on a disk's size and on how long it stays listed, stand with
 [the edit rules](../runbooks/failover/README.md#editing-the-directory-file).
 
+### The zone word of a lab host
+
+A lab build holds one more condition for a service that carries out its
+zone's plan, since such a plan takes disks away from hosts: every host the
+directory lists has said, itself, that it is a lab host of this zone. A host
+says so in a zone word, and one function judges the words of a zone. The
+word, its maker and the judgment compile for tests and under the lab cfg
+alone (`crates/kestrike/src/failover/report/zone_word.rs`), so no shipped
+build holds them. No command of `kestrike-reconciler` reads a word. A lab
+build of a service calls the judgment ahead of an act on its plan, beside
+the lab gate and never in its place: the judgment constructs no gate.
+
+A word holds the host's number in the directory and the instance, the volume
+and the zone name of the host's own assignment, under a seal that verifies
+with the report key the directory lists for that number. It holds no key, no
+assignment, no time and no sequence, so a service that starts again takes
+the word it took before.
+
+<!-- figures: bound -->
+| Place | Length | Field |
+| --- | --- | --- |
+| 0 | 4 | the magic `ZWRD` |
+| 4 | 2 | the version, 1, big-endian |
+| 6 | 8 | the host's number in the directory, big-endian and nonzero |
+| 14 | 64 | the assignment's instance, ASCII, with zero bytes to the field's end |
+| 78 | 64 | the assignment's volume, in the same form |
+| 142 | 64 | the assignment's zone name, in the same form |
+| 206 | 32 | the seal: HMAC-SHA256 under the host's report key over the label `ebs-zone-word-01` and the bytes ahead of it |
+
+A report carries another magic and another label, so no report verifies as
+a word and no word as a report.
+
+On the host, as the owner's user, a lab build of the owner program makes the
+word:
+
+```sh
+kestrike-owner zone-word --config FILE --host N --out PATH
+```
+
+The command takes the state directory's owner lock, asks the host whether it
+built the binary, verifies the assignment under the host key beside it and
+writes the word to `PATH` as one new file. It puts nothing in the place of
+an entry that stands at `PATH`. It ends at status 1 for a held lock, for a
+binary that another host built, for an assignment that does not verify and
+for a file it did not write, and at status 2 for another command line and
+for a configuration it refuses. The host key and the assignment leave the
+host in no form. `N` is the number under which the zone's directory lists
+this host. A word under another host's number reads as a seal that does not
+hold for that host and as no word for this one, so no harm comes of a wrong
+number and no act either. A host with several volumes gives one word for
+each, from each owner's state directory.
+
+The operator carries the file to the place where the zone's service reads
+its words, where the service's own rule of owner and mode holds. The
+service's user cannot read an owner's state directory and needs nothing of
+it: it checks each word with the report key that its directory file holds.
+
+The judgment, `judge(words, listed, zone)` of that module, takes the bytes
+of each word, the hosts of the zone's directory with their number, instance
+and report key, and the `name` of the configuration. It answers for each
+listed host that its word holds, or why it does not:
+
+| Reason | What the judgment found for the host |
+| --- | --- |
+| `None` | no word names it |
+| `Seal` | a word that names it does not verify under its report key |
+| `Instance` | a word of it states another instance than the directory lists |
+| `Zone` | a word of it states another zone than the configuration's `name` |
+| `Bytes` | bytes that name it are no word: another version, another length or a text outside its rule |
+
+The zone's answer is yes only where the directory lists a host and every
+listed host has a word that holds. Every word that names a host has to hold,
+and the first that fails, in the order given, is the host's reason: a word
+of another version is a word that does not hold, and never an absent one. A
+word of a host the directory does not list gives nothing and breaks nothing,
+and neither do bytes that name no host. Behind a yes, `names(volume)` says
+whether a word states the volume, and a plan that holds a volume no word
+names is not carried out. Behind a no it names no volume.
+
+A word has no age, and no age would be right. The directory takes a word
+back: the host's entry goes out of the directory file first, ahead of any
+change on the host. A running loop refuses that file by succession
+(`Departed`) and reads no store record from then on, and the next start
+admits it as its first directory. From that directory on the word names no
+listed host, gives no volume and opens nothing. A number that a directory
+gives to another instance turns the earlier instance's word into `Instance`.
+
+The judgment cannot see that a host gave a volume up: a word for that volume
+holds while the directory lists the host under its instance. So a person
+takes the word of a volume that the host no longer has out of the service's
+place, ahead of the new word. Where that was the host's one word, the host
+has no word until the new one stands there: the zone's answer is no, and the
+acts on that host's disks are held.
+
 ## Status key file
 
 64 lowercase hexadecimal digits, optionally followed by a newline: the
