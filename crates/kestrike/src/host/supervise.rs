@@ -44,10 +44,8 @@
 //! - NEXT-INCARNATION: a start carries [`Incarnation::next`] of the last incarnation the core assigned and the
 //!   tick's time. The last incarnation lives in memory alone; a core built with none still orders its starts after
 //!   an earlier supervisor's of the same boot, as [`Incarnation::next`] states.
-//! - BACKOFF-FIRST: each restart follows a backoff: zero after a planned end of a child that ran
-//!   [`ROLL_LEAST_US`] or longer, where the tick at that end's reading starts the next incarnation, and at least
-//!   [`Terms::backoff_us`], which a policy holds above zero, after any other end. The backoff counts from the
-//!   reading the child's end carries, or from the tick that started the child
+//! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
+//!   holds above zero, counted from the reading the child's end carries, or from the tick that started the child
 //!   where that reading is earlier; the core corrects no other reading. No count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
@@ -292,8 +290,7 @@ pub enum State {
     Backoff {
         /// The time the backoff ends: the child's end, or the tick that started the child where the end reads
         /// earlier, plus [`Policy::backoff_us`], and `None` where that passes `u64::MAX`, a backoff no reading of
-        /// the clock ends. A planned end incurs the first backoff only if the child ran for less than
-        /// [`ROLL_LEAST_US`].
+        /// the clock ends.
         until_us: Option<u64>,
     },
     /// A stop was requested while `incarnation` runs, and was forwarded to it.
@@ -506,7 +503,7 @@ enum Arm {
     Note,
     /// An end while the state holds a child. The end that names that child takes the exit behind a forwarded
     /// stop request, and otherwise the hand-over of its final status or the backoff. A planned end uses the
-    /// first backoff only if the child ran for less than [`ROLL_LEAST_US`], and an end that names
+    /// first backoff, and an end that names
     /// another incarnation changes nothing.
     End,
     /// The answer to a publish try: close the hand-over, or try again.
@@ -762,8 +759,7 @@ impl Core {
                 return None;
             }
         };
-        let ran_us = now_us.saturating_sub(started_us);
-        let held = ran_us > RESTART_GRACE_US;
+        let held = now_us.saturating_sub(started_us) > RESTART_GRACE_US;
         let moved = label == Some(Ended::RoleChanged) && self.ended != Some(Ended::RoleChanged);
         self.streak = if served || planned || held {
             0
@@ -782,12 +778,9 @@ impl Core {
             (Carry::Takeover, None | Some(Ended::Rerun)) => Some(Ended::Takeover),
             _ => label,
         };
-        let backoff_us = if planned && ran_us >= ROLL_LEAST_US {
-            0
-        } else {
-            self.policy.backoff_us(self.streak)
-        };
-        let until_us = now_us.max(started_us).checked_add(backoff_us);
+        let until_us = now_us
+            .max(started_us)
+            .checked_add(self.policy.backoff_us(self.streak));
         if unpublished != Some(incarnation) {
             return self.back_off(until_us);
         }
