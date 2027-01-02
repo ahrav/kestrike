@@ -1402,7 +1402,7 @@ fn bind_slip(
         BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
         BindError::Lock(held) if contended(held) => {
             let lock = arguments.state_dir.join(LOCK_NAME);
-            let lock = lock.display();
+            let lock = escaped_path(&lock);
             let kept = format!(
                 "leave {lock} in place: behind a removed lock file the next command locks a new \
                  file while the holder keeps the old one"
@@ -1910,7 +1910,8 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
 }
 
 /// `read_formats` returns each of `records` whose first line states another format, with that format, in
-/// input order. `read_formats` reads each distinct path once. It reads behind the refusal, with no lock held,
+/// input order, each by its path as every line that names a record prints it, with the bytes outside
+/// printable ASCII escaped. `read_formats` reads each distinct path once. It reads behind the refusal, with no lock held,
 /// so a record can hold other bytes by then than the read that refused it found: the cause's clause says
 /// that it is a later read.
 fn read_formats(records: impl IntoIterator<Item = PathBuf>) -> Vec<(String, u32)> {
@@ -1921,7 +1922,7 @@ fn read_formats(records: impl IntoIterator<Item = PathBuf>) -> Vec<(String, u32)
             continue;
         }
         if let Some(format) = Mappings::other_format(&record) {
-            stated.push((record.display().to_string(), format));
+            stated.push((escaped_path(&record).to_string(), format));
         }
         seen.push(record);
     }
@@ -6128,20 +6129,28 @@ mod tests {
              an install, a reset and another state directory: {bare:#?}"
         );
         let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let state = base.join(format!(
+        let above = base.join(format!(
             "kestrike-bind-named-release-{}",
             std::process::id()
         ));
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-            .create(&state)
-            .expect("premise: a fresh directory of this case");
+        // A name with a byte outside printable ASCII: each mention of the record prints it escaped.
+        let state = above.join("kb \u{a0}");
+        for made in [&above, &state] {
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(made)
+                .expect("premise: a fresh directory of this case");
+        }
         let record = state.join("mappings");
         std::fs::write(&record, "format=3\ninstance=i-0\n").unwrap();
-        let state_dir = state.to_str().unwrap();
-        let named = request(&["--release", "--volume", VOLUME, "--state-dir", state_dir]);
+        let words = ["--release", "--volume", VOLUME, "--state-dir"];
+        let named = devices(
+            (words.into_iter().map(OsString::from)).chain([state.clone().into_os_string()]),
+        )
+        .expect("premise: a valid request");
         let lines = bind_lines(&other, &named, None);
-        std::fs::remove_dir_all(&state).unwrap();
-        let record = record.display();
+        std::fs::remove_dir_all(&above).unwrap();
+        let record = escaped_path(&record).to_string();
+        assert!(record.ends_with("/kb \\xc2\\xa0/mappings"), "{record}");
         assert_eq!(
             lines[1],
             format!(
@@ -8018,6 +8027,18 @@ mod tests {
         ] {
             assert!(!released[2].contains(retry), "{retry}: {released:#?}");
         }
+        // The lock file's path names the state directory, so its lines print the directory's
+        // bytes outside printable ASCII escaped, as the record's path beside it.
+        let spaced = bind_lines(&held(), &asked_at(Path::new("/run/kb \u{a0}"), true), None);
+        assert_slip(
+            &spaced,
+            first,
+            &["the lock file /run/kb \\xc2\\xa0/bind.lock of the state directory"],
+            &[
+                "leave /run/kb \\xc2\\xa0/bind.lock in place",
+                "leave the record /run/kb \\xc2\\xa0/mappings in place",
+            ],
+        );
         let raw = BindError::Lock(io::Error::from_raw_os_error(libc::EWOULDBLOCK));
         for request in [bind_request(&[]), release_request(&[])] {
             let lines = bind_lines(&raw, &request, None);
@@ -8775,7 +8796,7 @@ mod tests {
     /// `stderr`, and returns the child's exit status and standard output within 60 seconds.
     fn child(
         id: &str,
-        scenario: &str,
+        scenario: impl AsRef<std::ffi::OsStr>,
         stderr: impl Into<std::process::Stdio>,
     ) -> (std::process::ExitStatus, String) {
         let piped = std::process::Stdio::piped();
@@ -8791,7 +8812,7 @@ mod tests {
     )]
     fn child_onto(
         id: &str,
-        scenario: &str,
+        scenario: impl AsRef<std::ffi::OsStr>,
         stdout: impl Into<std::process::Stdio>,
         stderr: impl Into<std::process::Stdio>,
     ) -> (
@@ -9938,13 +9959,18 @@ mod tests {
     fn a_named_release_of_a_directory_that_holds_no_record_is_refused_at_1_and_says_nothing_to_release_nowhere()
      {
         if let Some(dir) = std::env::var_os(REPORT_CHILD) {
-            let state_dir = dir.to_str().unwrap();
-            let named = match state_dir.ends_with("record") {
+            let state = PathBuf::from(dir);
+            let named = match state
+                .parent()
+                .is_some_and(|above| above.ends_with("record"))
+            {
                 true => ["--record", WHOLE],
                 false => ["--volume", VOLUME],
             };
-            let release = [&["--release", "--state-dir", state_dir][..], &named].concat();
-            let arguments = request(&release);
+            let words = ["--release", named[0], named[1], "--state-dir"];
+            let arguments =
+                devices((words.into_iter().map(OsString::from)).chain([state.into_os_string()]))
+                    .expect("premise: a valid request");
             let binder = Binder {
                 host: Host::system(),
                 kernel: SysfsKernel,
@@ -9965,12 +9991,15 @@ mod tests {
         let id = "tests::a_named_release_of_a_directory_that_holds_no_record_is_refused_at_1_and_says_nothing_to_release_nowhere";
         let dir = state_scratch("named-nothing");
         for named in ["volume", "record"] {
-            let state = dir.join(named);
-            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-                .create(&state)
-                .expect("premise: a fresh state directory");
+            // A name with a byte outside printable ASCII: the cause prints it escaped.
+            let state = dir.join(named).join("kb \u{a0}");
+            for made in [dir.join(named), state.clone()] {
+                std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                    .create(made)
+                    .expect("premise: a fresh state directory");
+            }
             let (reader, writer) = pipe();
-            let (status, stdout) = child(id, state.to_str().unwrap(), writer);
+            let (status, stdout) = child(id, &state, writer);
             let mut errors = String::new();
             std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
             let left = entries(&state);
@@ -9987,12 +10016,13 @@ mod tests {
                     && lines[0].contains("NotFound"),
                 "the refusal's first line names the record's read: {lines:#?}"
             );
+            let shown = escaped_path(&state).to_string();
+            assert!(shown.ends_with("/kb \\xc2\\xa0"), "{shown}");
             assert_eq!(
                 lines[1..],
                 [
                     format!(
-                        "kestrike-bind: cause: the state directory {} holds no record named mappings",
-                        state.display()
+                        "kestrike-bind: cause: the state directory {shown} holds no record named mappings"
                     ),
                     "kestrike-bind: remedy: give --state-dir the directory the bind was made with"
                         .to_owned(),
