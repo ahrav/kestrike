@@ -1144,6 +1144,34 @@ fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdic
     }
 }
 
+/// The kill's verdict takes what a lane with no observer log stores of a kill behind a leader
+/// that had ended, an object that holds `ended` alone, as it takes the `killed` event that
+/// holds the member. Each row calls `after_case` for a role with a `kill`, an exit of -9 and two
+/// transcripts that read. The entry whose `killed` is that object fails the role by the words
+/// of a case that was not killed at its declared point, and the entry whose `killed` is the
+/// null that such a lane stores of a leader it found running fails nothing. A verdict that
+/// reads the member only in a `killed` event credits the first row.
+#[test]
+fn a_kill_stored_with_no_log_behind_a_leader_that_had_ended_fails_the_role() {
+    let killing = r#"{"ready":"READY","kill":0}"#;
+    let unkilled = "the::case was not killed at its declared point; exit -9";
+    for (killed, failure) in [(r#"{"ended":-9}"#, Some(unkilled)), ("null", None)] {
+        let bench = Bench::new("kill-unlogged-verdict", profile(killing, "{}"));
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let case = object(&cases(execution.role())[0]).clone();
+        let mut entry = parsed(&format!(r#"{{"id":"the::case","killed":{killed}}}"#));
+        let id = Text::from("the::case");
+        let (out, err) = (bench.at("out"), bench.at("err"));
+        handed(&mut execution, &out, &err);
+        let status = Some(-libc::SIGKILL);
+        let ended = execution.after_case(&case, &id, &mut entry, status, &out, &err, false);
+        assert!(ended.is_ok(), "{killed}");
+        let first = execution.first_failure().map(ToString::to_string);
+        assert_eq!(first.as_deref(), failure, "{killed}");
+    }
+}
+
 #[test]
 fn a_declared_input_whose_name_is_no_utf_8_is_read_and_forwarded_by_its_os_form() {
     let bench = Bench::new(

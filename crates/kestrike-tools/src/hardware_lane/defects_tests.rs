@@ -1089,6 +1089,16 @@ fn a_killed_role_without_its_kill_is_the_defect() {
             r#"[[["section", "cases", 0, "killed", "ended"], -9]]"#,
             "-9",
         ),
+        // What a lane with no observer log stores of a kill behind a leader that had ended, and
+        // what a lane stores of such a kill that it could not record.
+        (
+            r#"[[["section", "cases", 0, "killed"], {"ended": -9}]]"#,
+            "-9",
+        ),
+        (
+            r#"[[["section", "cases", 0, "killed"], {"unrecorded": "no room", "ended": -9}]]"#,
+            "-9",
+        ),
     ] {
         assert_eq!(
             alone("killed", edits),
