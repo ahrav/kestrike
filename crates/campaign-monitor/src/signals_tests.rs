@@ -23,7 +23,8 @@ fn space_facts(free_bytes: u64) -> Value {
 
 fn job(id: &str, profile: &str, run: u64, class: &str, cause: Option<&str>) -> Value {
     json!({
-        "id": id, "profile": profile, "campaign": "c", "run": run, "build": "b1", "variant": "v1",
+        "id": id, "profile": profile, "campaign": "c", "run": run, "seed": 70 + run,
+        "build": "b1", "variant": "v1",
         "state": "settled",
         "result": {"attempt": 1, "class": class},
         "attempts": [{
@@ -493,6 +494,155 @@ fn seed_sensitivity_compares_one_build() {
     fixed["build"] = json!("b2");
     let shown = snapshot(json!({"jobs": [old, fixed]}));
     assert!(!detectors(&detect(&shown, &[])).contains(&"seed-sensitive"));
+}
+
+/// Runs 1, 2 and so on of one workload, each with its seed and its end. The
+/// title speaks of a change with the seed only where two outcomes stand under
+/// two seeds. A seed that has two outcomes comes ahead of that: the title names
+/// it with its runs, also where a third outcome stands under another seed. A row
+/// without a seed has none, so it stands for neither; a seed of 0 is one. Rejects
+/// run numbers that are taken for seeds, a missing seed that is read as 0 or as
+/// one more seed, a title by the seeds of the workload where each seed has one
+/// outcome in two runs, and another grade for a title of other words.
+#[test]
+fn two_outcomes_of_one_seed_are_no_change_with_the_seed() {
+    let (changes, lacks) = (
+        "get changes outcome with the seed",
+        "get has 2 outcomes, and a run lacks its seed",
+    );
+    let repeated = |seed: u64, ends: &str| {
+        format!(
+            ". Seed {seed}: {ends}. The seed is the same, so the run does not repeat, or its host \
+             or the form of its fork made the difference."
+        )
+    };
+    let unknown = ". A run without a seed does not tell whether the seed made the difference.";
+    let (service, simulator) = (Severity::Warning, Severity::Info);
+    for (runs, severity, title, ends, beside) in [
+        (
+            vec![(Some(7), "pass"), (Some(8), "violation")],
+            service,
+            changes,
+            "pass in runs 1; violation in runs 2",
+            String::new(),
+        ),
+        (
+            vec![(Some(7), "pass"), (Some(7), "pass"), (Some(8), "violation")],
+            service,
+            changes,
+            "pass in runs 1, 2; violation in runs 3",
+            String::new(),
+        ),
+        (
+            vec![(Some(7), "pass"), (Some(7), "violation")],
+            service,
+            "get: seed 7 has 2 outcomes in runs 1, 2",
+            "pass in runs 1; violation in runs 2",
+            repeated(7, "pass in runs 1; violation in runs 2"),
+        ),
+        (
+            vec![(Some(0), "pass"), (Some(0), "engine-failure")],
+            simulator,
+            "get: seed 0 has 2 outcomes in runs 1, 2",
+            "engine-failure in runs 2; pass in runs 1",
+            repeated(0, "engine-failure in runs 2; pass in runs 1"),
+        ),
+        (
+            vec![(Some(7), "oom"), (Some(8), "pass"), (Some(8), "violation")],
+            service,
+            "get: seed 8 has 2 outcomes in runs 2, 3",
+            "oom in runs 1; pass in runs 2; violation in runs 3",
+            repeated(8, "pass in runs 2; violation in runs 3"),
+        ),
+        (
+            vec![
+                (Some(9), "pass"),
+                (Some(7), "violation"),
+                (Some(9), "violation"),
+                (Some(7), "pass"),
+            ],
+            service,
+            "get: seed 7 has 2 outcomes in runs 2, 4",
+            "pass in runs 1, 4; violation in runs 2, 3",
+            repeated(7, "pass in runs 4; violation in runs 2")
+                + " More than one outcome also under seed(s) 9.",
+        ),
+        (
+            vec![(None, "pass"), (None, "violation")],
+            service,
+            lacks,
+            "pass in runs 1; violation in runs 2",
+            unknown.to_owned(),
+        ),
+        (
+            vec![(Some(0), "pass"), (None, "violation")],
+            service,
+            lacks,
+            "pass in runs 1; violation in runs 2",
+            unknown.to_owned(),
+        ),
+        (
+            vec![(None, "oom"), (Some(7), "pass"), (Some(8), "violation")],
+            service,
+            changes,
+            "oom in runs 1; pass in runs 2; violation in runs 3",
+            String::new(),
+        ),
+        (
+            vec![(None, "oom"), (Some(7), "pass"), (Some(7), "violation")],
+            service,
+            "get: seed 7 has 2 outcomes in runs 2, 3",
+            "oom in runs 1; pass in runs 2; violation in runs 3",
+            repeated(7, "pass in runs 2; violation in runs 3"),
+        ),
+    ] {
+        let jobs: Vec<Value> = (1..)
+            .zip(&runs)
+            .map(|(run, (seed, end))| {
+                let mut row = job(&format!("j{run}"), "get", run, end, None);
+                match seed {
+                    Some(seed) => row["seed"] = json!(seed),
+                    None => drop(row.as_object_mut().unwrap().remove("seed")),
+                }
+                row
+            })
+            .collect();
+        let signals = detect(&snapshot(json!({"jobs": jobs})), &[]);
+        let compared: Vec<_> = of(&signals, "seed-sensitive")
+            .into_iter()
+            .map(|signal| {
+                (
+                    signal.severity,
+                    signal.title.as_str(),
+                    signal.detail.clone(),
+                )
+            })
+            .collect();
+        let detail = format!("campaign c, build b1, variant v1: {ends}{beside}");
+        assert_eq!(compared, [(severity, title, detail)], "{runs:?}");
+    }
+}
+
+/// A control that passes in one run and is caught in another keeps its own title
+/// where both runs have one seed, and its detail names that seed. Rejects the
+/// title of a workload that is none, and a detail that is silent on the seed.
+#[test]
+fn a_control_with_two_outcomes_of_one_seed_keeps_its_title() {
+    let jobs = [(1, "pass"), (2, "violation")].map(|(run, end)| {
+        let mut row = control_run(&format!("j{run}"), "cluster-wrong-owner", run, end);
+        row["seed"] = json!(7);
+        row
+    });
+    let signals = detect(&snapshot(json!({"jobs": jobs})), &[]);
+    let [signal] = of(&signals, "seed-sensitive")[..] else {
+        panic!("{signals:?}");
+    };
+    assert_eq!(
+        signal.title,
+        "control cluster-wrong-owner passed in one run and failed in another"
+    );
+    let seed = "Seed 7: pass in runs 1; violation in runs 2. ";
+    assert!(signal.detail.contains(seed), "{}", signal.detail);
 }
 
 #[test]

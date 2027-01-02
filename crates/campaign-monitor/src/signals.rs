@@ -539,15 +539,80 @@ fn planted(job: &Job, outcome: &Outcome) -> bool {
         )
 }
 
+/// The runs of each outcome.
+type Ends<'a> = BTreeMap<&'a Outcome, BTreeSet<u64>>;
+
+/// A run that has a seed: the seed, the outcome and the run's number.
+type Seeded<'a> = (u64, &'a Outcome, u64);
+
+fn ends(outcomes: &Ends) -> String {
+    let ends = (outcomes.iter())
+        .map(|(outcome, runs)| format!("{} in runs {}", outcome.label, list(runs)))
+        .collect::<Vec<_>>();
+    ends.join("; ")
+}
+
+/// What `seeded`, the runs with a seed of a workload that has `outcomes`
+/// outcomes, say of the seed: the title behind the profile's name, and a
+/// sentence for the detail. A seed that has two outcomes comes first, the
+/// lowest one of several: it shows that something else than the seed made a
+/// difference, which an outcome under another seed does not take back. Else two
+/// outcomes under two seeds are a change with the seed. Where fewer than two
+/// outcomes have a run with a seed, no seed tells them apart.
+fn by_seed(outcomes: usize, mut seeded: Vec<Seeded>) -> (String, String) {
+    seeded.sort_unstable();
+    let mut repeated = seeded
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|runs| runs[0].1 != runs[runs.len() - 1].1);
+    if let Some(runs) = repeated.next() {
+        let seed = runs[0].0;
+        let mut under = Ends::new();
+        for &(_, outcome, run) in runs {
+            under.entry(outcome).or_default().insert(run);
+        }
+        let numbers: BTreeSet<u64> = runs.iter().map(|&(_, _, run)| run).collect();
+        let others: Vec<u64> = repeated.map(|runs| runs[0].0).collect();
+        let others = if others.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " More than one outcome also under seed(s) {}.",
+                list(others)
+            )
+        };
+        return (
+            format!(
+                ": seed {seed} has {} outcomes in runs {}",
+                under.len(),
+                list(numbers)
+            ),
+            format!(
+                ". Seed {seed}: {}. The seed is the same, so the run does not repeat, or its host \
+                 or the form of its fork made the difference.{others}",
+                ends(&under)
+            ),
+        );
+    }
+    let told = seeded.iter().map(|&(_, outcome, _)| outcome);
+    if told.collect::<BTreeSet<_>>().len() > 1 {
+        return (" changes outcome with the seed".to_owned(), String::new());
+    }
+    (
+        format!(" has {outcomes} outcomes, and a run lacks its seed"),
+        ". A run without a seed does not tell whether the seed made the difference.".to_owned(),
+    )
+}
+
 /// Emits a signal for each workload whose settled runs end in more than one
-/// outcome. A control has to fail and can fail in two ways in two runs, so two
-/// failures of one raise nothing. An inconclusive run shows no failure, so it
-/// keeps the signal. Where one of its runs passed, the signal is a warning of
-/// that pass, which no other one reports. A workload is a control here where
-/// each of the runs compared is one.
+/// outcome, with what [`by_seed`] reads from their seeds. A control has to fail
+/// and can fail in two ways in two runs, so two failures of one raise nothing.
+/// An inconclusive run shows no failure, so it keeps the signal. Where one of
+/// its runs passed, the signal is a warning of that pass, which no other one
+/// reports. A workload is a control here where each of the runs compared is
+/// one, and its title then names its ends and no seed.
 fn seed_sensitive(context: &Context) -> Vec<Signal> {
     type Workload<'a> = (&'a str, &'a str, &'a str, &'a str);
-    type Runs<'a> = (bool, BTreeMap<&'a Outcome, BTreeSet<u64>>);
+    type Runs<'a> = (bool, Ends<'a>, Vec<Seeded<'a>>);
     let mut by_workload: BTreeMap<Workload, Runs> = BTreeMap::new();
     for (job, outcome) in settled(context) {
         let Some(run) = job.run else {
@@ -559,14 +624,15 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
         {
             continue;
         }
-        let (control, outcomes) = by_workload
+        let (control, outcomes, seeded) = by_workload
             .entry((&job.campaign, &job.profile, &job.build, &job.variant))
-            .or_insert((true, BTreeMap::new()));
+            .or_insert((true, Ends::new(), Vec::new()));
         *control &= is_control(job);
         outcomes.entry(outcome).or_default().insert(run);
+        seeded.extend(job.seed.map(|seed| (seed, outcome, run)));
     }
     let mut signals = Vec::new();
-    for ((campaign, profile, build, variant), (control, outcomes)) in by_workload {
+    for ((campaign, profile, build, variant), (control, outcomes, seeded)) in by_workload {
         let passed = outcomes.keys().any(|outcome| outcome.is_pass());
         let inconclusive = outcomes.keys().any(|outcome| outcome.is_inconclusive());
         if outcomes.len() < 2 || control && !passed && !inconclusive {
@@ -582,11 +648,7 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
         } else {
             Severity::Info
         };
-        let detail = outcomes
-            .iter()
-            .map(|(outcome, runs)| format!("{} in runs {}", outcome.label, list(runs)))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let (told, seeds) = by_seed(outcomes.len(), seeded);
         let (title, meant) = if control {
             let failed = outcomes
                 .keys()
@@ -604,14 +666,17 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
             };
             (format!("control {profile} {seen}"), meant)
         } else {
-            (format!("{profile} changes outcome with the seed"), "")
+            (format!("{profile}{told}"), "")
         };
         signals.push(signal(
             severity,
             domain,
             "seed-sensitive",
             title,
-            format!("{meant}campaign {campaign}, build {build}, variant {variant}: {detail}"),
+            format!(
+                "{meant}campaign {campaign}, build {build}, variant {variant}: {}{seeds}",
+                ends(&outcomes)
+            ),
             vec![serde_json::json!([campaign, profile, build, variant]).to_string()],
         ));
     }

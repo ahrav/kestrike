@@ -462,6 +462,23 @@ fn an_attempt_s_printed_path_names_the_shard_of_its_job() {
     std::fs::remove_dir_all(&state).unwrap();
 }
 
+/// A queued row with a seed of 0, and the same row without one. Rejects a
+/// missing seed that reads as the seed 0.
+#[test]
+fn a_job_without_a_seed_shows_none() {
+    let mut row = json!({"id": "a", "profile": "get", "campaign": "c", "run": 0, "seed": 0,
+                         "variant": "v1", "state": "queued"});
+    let mut app = app(Vec::new(), json!({}));
+    app.filter = JobFilter::All;
+    app.tab = Tab::Jobs;
+    for said in ["run 0 · seed 0 · variant v1", "run 0 · seed - · variant v1"] {
+        app.feed(parsed(json!({"jobs": [row]})), Duration::ZERO);
+        let shown = screen(&app, 120, 40);
+        assert!(shown.contains(said), "lacks {said:?}: {shown}");
+        row.as_object_mut().unwrap().remove("seed");
+    }
+}
+
 /// A queued job has run no attempt. The same job with a settlement that names
 /// attempt 1 and a history that is held can have run, and one whose history has
 /// a gap has run more than the two attempts listed. Rejects `no attempts yet`

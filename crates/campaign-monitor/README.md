@@ -139,6 +139,17 @@ interruption or an admitted count ended and those that are held. Silence here
 is no verdict of a calibration, also where a control passed in each of its
 runs: `calibrate` alone gives it.
 
+A profile whose settled runs in one campaign, on one build and with equal
+counts end in more than one outcome has a signal, and the title says what the
+seeds tell of it. It reads `changes outcome with the seed` only where two
+outcomes lie under two seeds. A seed that has two outcomes comes ahead of
+that, also where a third outcome lies under another seed: the title names that
+seed with its runs, since the run does not repeat, or its host or the form of
+its fork made the difference. A run whose row holds no seed counts for
+neither, and where the other runs have a seed for fewer than two outcomes the
+title says that a run lacks its seed. A control keeps its own titles, and a
+seed of two outcomes stands in the detail.
+
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`
 stopped, where a new start ends at once. The monitor does not tell the two

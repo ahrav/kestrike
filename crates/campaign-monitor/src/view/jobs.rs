@@ -122,7 +122,7 @@ impl JobColumn {
             }
             Self::Profile => Cell::from(clip(&job.profile, room.profile)),
             Self::CampaignRun => {
-                let run = format!("/{}", run_text(job));
+                let run = format!("/{}", or_dash(job.run));
                 let room = usize::from(CAMPAIGN_RUN_WIDTH).saturating_sub(run.len());
                 Cell::from(clip(&job.campaign, room) + &run)
             }
@@ -153,9 +153,8 @@ impl JobColumn {
     }
 }
 
-fn run_text(job: &Job) -> String {
-    job.run
-        .map_or_else(|| "-".to_owned(), |run| run.to_string())
+fn or_dash(number: Option<u64>) -> String {
+    number.map_or_else(|| "-".to_owned(), |number| number.to_string())
 }
 
 /// How many attempts `job` has. Where its history is held, those listed are not
@@ -323,8 +322,8 @@ pub(super) fn job_detail<'a>(
             "{} · {} run {} · seed {} · variant {} · class {}",
             job.profile,
             job.campaign,
-            run_text(job),
-            job.seed,
+            or_dash(job.run),
+            or_dash(job.seed),
             job.variant,
             job.class.as_deref().unwrap_or("-")
         ))

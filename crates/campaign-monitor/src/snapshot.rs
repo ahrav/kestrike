@@ -241,8 +241,10 @@ pub struct Job {
     pub campaign: String,
     #[serde(default)]
     pub run: Option<u64>,
-    #[serde(default)]
-    pub seed: u64,
+    /// `None` where the row has no such member, and no seed then stands for
+    /// it. A null is refused, as a value of any other type is.
+    #[serde(default, deserialize_with = "present")]
+    pub seed: Option<u64>,
     #[serde(default)]
     pub class: Option<String>,
     /// What the job was admitted for, as its row holds it; `None` where the row
@@ -438,8 +440,12 @@ pub struct FindingRow {
     pub dispositions: Vec<Value>,
 }
 
-fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 const STATUSES: [&str; 6] = [
@@ -669,6 +675,13 @@ mod tests {
         assert!(error.contains("format 2 is unsupported"), "{error}");
         let error = Snapshot::parse("[").unwrap_err();
         assert!(error.contains("not a format-1 snapshot"), "{error}");
+        let mut unseeded = complete();
+        unseeded["jobs"] = serde_json::json!([{"id": "j"}]);
+        let parsed = Snapshot::parse(&unseeded.to_string()).unwrap();
+        assert_eq!(parsed.jobs[0].seed, None);
+        unseeded["jobs"][0]["seed"] = Value::Null;
+        let error = Snapshot::parse(&unseeded.to_string()).unwrap_err();
+        assert!(error.contains("invalid type: null"), "{error}");
     }
 
     #[test]
