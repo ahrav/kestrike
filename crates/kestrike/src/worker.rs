@@ -5108,53 +5108,97 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         // bounded draws behind it, ahead of the first scheduler's draw among
         // several whose turn draws a decision, which stands at records 12 to
         // 15 of these, counted from 0: its identity, its two candidates and
-        // its selection, record 15.
+        // its selection, record 15. The choices are written as the
+        // recorder writes them: an identity record holds its site's
+        // canonical identity with the site's next occurrence, the
+        // decision's kind, 1 for an index and 2 for a bounded value, and
+        // its size, the candidate count of an index and zero for a bounded
+        // value; the candidates of one decision differ; and a selection
+        // holds its value below its bound, which for an index is the
+        // candidate count.
         let drawn_apart = {
-            let choice = |tag: u8, site: (u8, u16, u16), drawn: (u64, u64)| {
+            use crate::sim::choice::{Identity, Site};
+            use crate::sim::trace::Tag;
+            let choice = |tag: u8| {
                 let mut record = [0; RECORD];
-                (record[0], record[4]) = (crate::sim::trace::Tag::Choice as u8, tag);
-                if tag == 1 {
-                    record[7] = site.0;
-                    record[8..10].copy_from_slice(&site.1.to_le_bytes());
-                    record[14..16].copy_from_slice(&site.2.to_le_bytes());
-                } else if tag == 3 {
-                    record[5..13].copy_from_slice(&drawn.0.to_le_bytes());
-                    record[13..21].copy_from_slice(&drawn.1.to_le_bytes());
-                }
+                (record[0], record[4]) = (Tag::Choice as u8, tag);
                 record
             };
-            let scheduler = (
-                cluster::SITE.domain as u8,
-                cluster::SITE.actor,
-                cluster::SITE.site,
-            );
-            let link = (crate::sim::choice::Domain::Link as u8, 7, 2);
-            let (identity, candidate, selection) = (1, 2, 3);
+            let identity = |site: Site, occurrence: u32, (kind, size): (u8, u32)| {
+                let mut record = choice(1);
+                let named = Identity {
+                    site,
+                    incarnation: 0,
+                    occurrence,
+                };
+                record[5..20].copy_from_slice(&named.canonical());
+                record[20] = kind;
+                record[21..25].copy_from_slice(&size.to_le_bytes());
+                record
+            };
+            let candidate = |named: u8| {
+                let mut record = choice(2);
+                record[5] = named;
+                record
+            };
+            let selection = |value: u64, bound: u64| {
+                let mut record = choice(3);
+                record[5..13].copy_from_slice(&value.to_le_bytes());
+                record[13..21].copy_from_slice(&bound.to_le_bytes());
+                record
+            };
+            let scheduler = cluster::SITE;
+            let link = Site {
+                domain: crate::sim::choice::Domain::Link,
+                actor: 7,
+                site: 2,
+            };
+            let (index, bounded) = (1, 2);
             let mut turn = [0; RECORD];
-            turn[0] = crate::sim::trace::Tag::Turn as u8;
-            let none = (0, 0);
+            turn[0] = Tag::Turn as u8;
             [
-                choice(identity, scheduler, none),
-                choice(candidate, scheduler, none),
-                choice(selection, scheduler, (0, 1)),
-                choice(identity, link, none),
-                choice(candidate, link, none),
-                choice(candidate, link, none),
-                choice(selection, link, (1, 2)),
-                choice(identity, link, none),
-                choice(selection, link, (3, 8)),
-                choice(identity, link, none),
-                choice(selection, link, (1, 4)),
+                identity(scheduler, 0, (index, 1)),
+                candidate(0),
+                selection(0, 1),
+                identity(link, 0, (index, 2)),
+                candidate(0),
+                candidate(1),
+                selection(1, 2),
+                identity(link, 1, (bounded, 0)),
+                selection(3, 8),
+                identity(link, 2, (bounded, 0)),
+                selection(1, 4),
                 turn,
-                choice(identity, scheduler, none),
-                choice(candidate, scheduler, none),
-                choice(candidate, scheduler, none),
-                choice(selection, scheduler, (0, 2)),
-                choice(identity, link, none),
-                choice(selection, link, (0, 2)),
+                identity(scheduler, 1, (index, 2)),
+                candidate(0),
+                candidate(1),
+                selection(0, 2),
+                identity(link, 3, (bounded, 0)),
+                selection(0, 2),
                 turn,
             ]
         };
+        // The premise of the fixture: the tape's own reader takes its
+        // choice records as six decisions, and no decision holds one
+        // candidate twice. A fixture whose identities name no kind and no
+        // count is no tape a recorder wrote, and a rule that passed it
+        // would be held on no draw of a run.
+        {
+            let choice = crate::sim::trace::Tag::Choice as u8;
+            let candidate = |record: &[u8; RECORD]| record[0] == choice && record[4] == 2;
+            let tape: Vec<u8> = (drawn_apart.iter())
+                .filter(|record| record[0] == choice)
+                .flat_map(|record| record[4..4 + crate::sim::choice::RECORD_LEN].to_vec())
+                .collect();
+            let decisions = crate::sim::choice::draws(&tape).map(|draws| draws.len());
+            let twice = (drawn_apart.windows(2))
+                .any(|pair| candidate(&pair[0]) && candidate(&pair[1]) && pair[0] == pair[1]);
+            if decisions != Some(6) || twice {
+                return Err(format!(
+                    "the premise: the nineteen records hold six decisions as the tape's reader takes them, with candidates that differ, and the reader took {decisions:?}"
+                ));
+            }
+        }
         if scheduled_selection(&drawn_apart) != Some(15) {
             passed.push(format!(
                 "an edit that changes record {:?} of nineteen whose first scheduler's draw among several is record 15",
