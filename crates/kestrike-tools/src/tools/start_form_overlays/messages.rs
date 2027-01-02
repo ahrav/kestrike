@@ -13,9 +13,8 @@
 //! the compiler read and not the road a file came by: a file that a source takes in as text, by
 //! `include_str!`, stands there as a module's file does.
 //!
-//! A file is known by its path's text and not by a read of the disk: each path a span, an
-//! artifact line or a record names is brought to one form ([`formed`]) ahead of every match with
-//! the row's paths, and a row's line prints that form. The limit holds in both directions: a name
+//! A file is known by its path's text and not by a read of the disk. The limit holds in both
+//! directions: a name
 //! that reaches a laid file through a link is not known as that file, and a name whose `link/..`
 //! cancels in the text can read as a laid file that the file system does not reach.
 
@@ -269,10 +268,8 @@ pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, S
 
 /// `sources` returns what the dependency file `record` names: the outputs of its rules, in the
 /// order of those rules, and its files in the order of its per-file rules, each in its one form
-/// inside the start tree at `tree` ([`formed`]); a file outside that tree is left out. The
-/// compiler names a file by its path from the directory it ran in, which is the start tree for a
-/// package of the tree's workspace. An output stands as its rule writes it: the compiler escapes
-/// a blank of a file's name and writes an output's name as it is.
+/// inside the start tree at `tree` ([`formed`]); a file outside that tree is left out. An output
+/// stands as its rule writes it.
 ///
 /// # Errors
 ///

@@ -61,11 +61,7 @@ of the tree over its start commit". That entry says of a configured
 `build.target` that "where it names another platform than the host's own,
 or no platform, the row gets no verdict ahead of its build, since such a
 build compiles neither overlay and would pass". The refusal stands where
-it stood, ahead of the build, and names its cause. Its ground changes:
-such a build would no longer pass. A build that compiles no unit prints no
-artifact line of the row's unit, and one whose target compiles none of the
-overlay's module writes a record that does not name the exchanged file, so
-each would end with no verdict.
+it stood, ahead of the build, and names its cause.
 
 Reason: the arm that read a pass asked for a good exit and no error, and
 two builds met it without compiling what the row states.
@@ -75,17 +71,14 @@ two builds met it without compiling what the row states.
   operator's Cargo configuration for the package itself stands above that
   value. Under such a setting the second pass compiled the unit with the
   assertions on, so a laid line that names an item compiled under debug
-  assertions alone passed both passes, where the measured release build
-  fails on it. Cargo's artifact line states the debug assertions of the
+  assertions alone passed both passes. Cargo's artifact line states the
+  debug assertions of the
   unit's profile, and the third of the four compares that value and no
-  more: it does not measure the mode the compiler ran in, and a compiler
-  flag in a Cargo configuration that the tool accepts can ask for debug
-  assertions apart from the profile.
+  more: it does not measure the mode the compiler ran in.
 - A build compiles a laid module only where the start tree's line for it
   is compiled. With that line behind a condition that is false for the
   build's target, the compiler takes no file of the module as a module's
-  file and the build ends well; it still reads one that a source outside
-  the module takes in as text.
+  file and the build ends well.
 
 Three limits stand. The tool's module comment and guide state the first
 two, and the guide and `messages.rs` the third. The
@@ -103,24 +96,19 @@ shows that the compiler read it, and does not show that it was compiled
 as a module.
 
 And a laid source file that the compiler reads in no build of the start
-form stands in no record: it cannot break the build, and the build shows
+form stands in no record: the build shows
 nothing about it. A row states each such file by name, in `unread` of the
 table, and the tool holds that list as a set of the row's laid source
 files. An entry that names no laid source file or that stands twice, a
 laid source file off the list that the record does not name, and a file
-on the list that the record names each give the row no verdict, so the
-list ends with its ground. The row `io2` states none. The row `cell` states fifteen, the
+on the list that the record names each give the row no verdict. The row
+`io2` states none. The row `cell` states fifteen, the
 files below `cell/binding/` of the modules that `binding.rs` of `HEAD`
 declares and of the modules below those, but for `binding/kinds.rs`: the
 start form that lies at `binding.rs` in the start tree holds no `mod`
-line. A source file that a later change adds below a laid directory, with
-its `mod` line in a file that a start form is exchanged for, gives its row
-no verdict by that file's name until the row states it. That stop is
-wanted: the list was made from what the check found, and a file joins it
-only with the `mod` line that is its ground.
+line.
 
-Names are compared as text. The tool brings each path that a message, an
-artifact line's library root or a record names to one form, with no read
+Names are compared as text, with no read
 of the disk, and that limit holds in both directions: a name that reaches
 a laid file through a link is not known as that file, and a name whose
 `link/..` cancels in the text can read as a laid file that the file system
@@ -129,12 +117,12 @@ does not reach.
 The cases of `tools::start_form_overlays::tests`: the stand-in for Cargo
 answers a check with the good answer of a build, the closing line, the
 artifact line for the pass that was asked and a record under the target
-directory that names each laid source file, and each case that asks for a
-row that compiles uses it. It names the two passes' files apart, writes a
+directory that names each laid source file. It names the two passes'
+files apart, writes a
 blank of a record's file name escaped and prints an artifact line's paths
-as JSON strings, as Cargo and the compiler do. One
-case gives the row each answer that ends well and lacks one of the four,
-nineteen answers, and requires `no verdict` with that one's words; two
+as JSON strings. One
+case gives the row
+nineteen answers, and requires `no verdict`; two
 answers pass there, a record that names each laid source file behind `./`
 or by its whole path, but for one that stands plain, and an artifact line
 of another unit beside the row's own. Two cases build a package
@@ -146,9 +134,7 @@ verdict by the assertions the artifact line states, and is an error of the
 second pass without that setting; and a module whose line stands behind a
 condition false on the host gets no verdict by its record, and compiles
 with the condition true, where the row states the start form under its
-own name as the one laid file that no build reads. Over the arm as it stood, each of the three cases
-fails with `compiles over` where it requires `no verdict`, one run on an
-aarch64 Linux host under Cargo 1.99.0.
+own name as the one laid file that no build reads.
 
 Limits of this entry: the four were read on the messages and records of
 that Cargo alone. No run shows the line of a real row that compiles: at
@@ -159,10 +145,7 @@ unresolved import of `crate::net` in `cell/ahead.rs` first, and the row
 good road is shown by one row of the cases that a real Cargo builds, the
 module whose condition is true, and the form of
 the kernel crate's artifact line and the place of its record by one build
-of that unit in the tree of that commit itself. The fifteen files of the
-row `cell` were read from the record that the compiler left behind the
-first pass that failed, and from the `mod` lines of `binding.rs` and of
-its start form. One case holds the second direction of the list: over a
+of that unit in the tree of that commit itself. One case holds the second direction of the list: over a
 row that states a file which the record names, it requires `no verdict`,
 and it fails with `compiles over` on a tool that takes the list as given.
 The one row of those cases that compiles holds the edge just outside the

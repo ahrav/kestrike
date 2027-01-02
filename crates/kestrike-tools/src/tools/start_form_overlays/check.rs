@@ -54,8 +54,7 @@
 //! The check takes no refusal of a Cargo configuration file outside the start tree: it publishes
 //! no executable, so it holds no flag of one, and it reads the operator's own configuration as it
 //! stands, but for one value: a `build.target` that names another platform than the host's own
-//! gives the row no verdict, since the two overlays stand in modules that compile on 64-bit Linux
-//! alone and a build for another platform reads neither. Three settings it makes itself, as the
+//! gives the row no verdict. Three settings it makes itself, as the
 //! cell's recipe does for its builds: the target directory, the intermediate build directory and
 //! the lock's path of each Cargo start of a row
 //! name places inside the row's start tree, so no configuration moves the build's files out of the
@@ -455,9 +454,7 @@ struct Pass {
 }
 
 /// The two passes of a row's build, in their order. The first states the test profile's debug
-/// assertions as on, so that the test profile of the caller's Cargo configuration does not turn
-/// them off. A profile setting for the package itself still can, and the check of the artifact
-/// line ([`shown`]) is what finds it. The second states them as off, as the measured release
+/// assertions as on. The second states them as off, as the measured release
 /// build compiles.
 const PASSES: [Pass; 2] = [
     Pass {
@@ -476,10 +473,9 @@ const PASSES: [Pass; 2] = [
 /// row's outcome: the row compiles where both passes do, each by what its build shows
 /// ([`shown`]), and the first pass that does not gives the row its lines. The second pass starts
 /// only behind a first one that compiled, and behind a
-/// read of the record of signals: a signal recorded by then ends the row. A line that names an
-/// item compiled under debug assertions alone passes the first and fails the second, as it fails
-/// the release build. Both passes are held to `files`, the one set of the row's laid source files
-/// that [`built`] listed behind the lay. `stop` is the one [`pass`] takes.
+/// read of the record of signals: a signal recorded by then ends the row. Both passes are held to
+/// `files`, the one set of the row's laid source files that [`built`] listed behind the lay.
+/// `stop` is the one [`pass`] takes.
 fn compiled(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -519,7 +515,7 @@ fn listed(row: &Row<'_>, tree: &Path, children: &Environ) -> Result<Vec<String>,
 
 /// `shown` holds a pass whose build ended well with no error to what shows that it compiled the
 /// row's overlay, under a profile that states the debug assertions `which` asked for. A build can
-/// end well and show less: one that compiles no unit, one whose target compiles none of the
+/// end well and show less: one whose target compiles none of the
 /// overlay's module, and one whose profile a Cargo configuration gave other debug assertions than
 /// the pass stated, as a profile setting for the package itself does, which stands above the one
 /// the pass gives. The pass counts where Cargo's `messages` hold the closing line of a build that
@@ -527,8 +523,7 @@ fn listed(row: &Row<'_>, tree: &Path, children: &Environ) -> Result<Vec<String>,
 /// package (`messages::unit`), where that line's profile states the debug assertions of `which`,
 /// and where the unit's record shows the overlay. The check of the debug assertions compares
 /// that one value, the profile's `debug_assertions` as Cargo reports it for the unit, and not the
-/// mode the compiler ran in: a compiler flag in a Cargo configuration that the tool accepts can
-/// ask for debug assertions apart from the profile.
+/// mode the compiler ran in.
 ///
 /// The record is the dependency file the compiler wrote beside the unit's `.rmeta` file, and it
 /// is read as the record of that file where two things hold. The `.rmeta` file that the line
@@ -885,10 +880,7 @@ fn host(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<String, S
 /// environment `cargo` of the row's Cargo starts, and passes where it sets no `build.target` or
 /// one that names the host's own platform alone: a text that is the host's triple, as [`host`]
 /// returns it, or `host-tuple`, or a list that holds a member and whose members are each such a
-/// text. The build names no target itself, so under a configured target of another platform it
-/// would compile neither overlay, whose modules compile on 64-bit Linux alone, and under an empty
-/// list no unit at all: the refusal names that cause ahead of a build that [`shown`] would give
-/// no verdict for what it lacks. The JSON form of the configuration leaves
+/// text. The build names no target itself. The JSON form of the configuration leaves
 /// out the environment; the tool refuses a `CARGO_BUILD_TARGET` of its caller ahead of every row
 /// and sets none. The host is asked for only where a target is configured, and the tool reads no
 /// target file: a path is another text than the host's triple. Both reads stand under the tool's
@@ -954,6 +946,9 @@ fn built(
     let ends = || no_verdict("a signal ended the row");
     if let Err(words) = laid(row.overlay, run.top, head, &place.tree, children) {
         return no_verdict(format!("the lay failed: {words}"));
+    }
+    if signalled() {
+        return ends();
     }
     let files = match listed(row, &place.tree, children) {
         Ok(files) => files,
