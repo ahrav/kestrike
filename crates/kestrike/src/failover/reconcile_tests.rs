@@ -17391,6 +17391,8 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
     let (third, marked) = (host(SPARE), host(SPARE + 1));
     // The volume that the other shard's record names active: `active`, until the last row names another.
     let elsewhere = std::cell::Cell::new(active);
+    // The other shard's standby: the asking shard's owner, until the rows that tell the two hosts apart.
+    let named_standby = std::cell::Cell::new(OWNER);
     let world = |named: Option<Shard>| {
         let store = standby_world(&[SPARE, SPARE + 1], &[SPARE + 1]);
         let seq = latest_seq(&store, SPARE);
@@ -17401,13 +17403,27 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
             next.push(EventKind::Detach, marked, ERA).unwrap();
             next
         });
+        // A standby apart from the asking shard's owner attaches and enrolls behind the two ended entries,
+        // which leave the record room for its live attach.
+        let apart = Some(named_standby.get()).filter(|&standby| standby != OWNER);
+        if let Some(apart) = apart {
+            let standby = host(apart);
+            let binding = crate::failover::sim::binding(standby);
+            reconciler(&store)
+                .record_standby(gate, sid(), active, standby, ERA, &wide(), &binding)
+                .unwrap();
+            edit_volume(&store, active, |held| {
+                let pair = attach_pair(held, apart);
+                held.enroll(standby, pair, &wide()).unwrap().unwrap()
+            });
+        }
         let own = entry_of(&store, SPARE).unwrap();
         let census = crate::failover::standbys::tests::listing(ZONE, sid(), own);
         client(&store).create(Key::Standbys(ZONE), census).unwrap();
         let other = ShardRecord {
             shard: another_shard().unwrap(),
             owner: marked,
-            standby: Some(host(OWNER)),
+            standby: Some(host(named_standby.get())),
             spare: None,
             active: elsewhere.get(),
             ..shard_held(&store)
@@ -17549,6 +17565,19 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
         let wrote = commits(&store, Key::Volume(active)) - before;
         assert_eq!((released, listed, wrote), (expected, 0, 0), "{row}");
     }
+    // The named shard's standby apart from the asking shard's owner: a last listing that shows the owner's
+    // instance alone omits the standby's row and holds the write back, and the write goes once the listing
+    // shows the standby's instance as well. A wait that asks the asking shard's owner in the standby's place
+    // writes under the first listing.
+    named_standby.set(SPARE + 2);
+    let store = world(another_shard());
+    let released = release(&store, &clean, Ok(clean.clone()));
+    let row = "the asking shard's owner listed last, the named shard's standby omitted";
+    assert_eq!(released, (Err(ReconcileError::Stale), 1, 0, false), "{row}");
+    let both = beside(instance_of_host(host(SPARE + 2)).as_str());
+    let released = release(&store, &clean, Ok(both));
+    let row = "the named shard's standby listed last beside the asking shard's owner";
+    assert_eq!(released, (Ok(()), 1, 1, false), "{row}");
 }
 
 #[test]

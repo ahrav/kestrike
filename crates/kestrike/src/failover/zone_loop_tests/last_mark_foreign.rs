@@ -26,10 +26,18 @@ struct Crossed {
     marked: Host,
     standby: Host,
     last: Host,
+    /// Shard 2's owner where it is another host than shard 1's standby.
+    apart: Option<Host>,
 }
 
 impl Crossed {
     fn due() -> Self {
+        Self::stood(false)
+    }
+
+    /// The scene of `due`. With `apart`, shard 2 keeps its own owner, which holds a live attach of the volume
+    /// whose row is listed, and shard 1's steps on that host stay out of the plan.
+    fn stood(apart: bool) -> Self {
         let mut cell = Cell::with(6, LATER, true, super::super::config::bounds());
         cell.fixture.waiting = true;
         cell.run_until(80, |cell| {
@@ -39,7 +47,9 @@ impl Crossed {
         });
         let named = cell.shard(1);
         let (marked, standby) = (named.owner, named.standby.unwrap());
-        let last = free_host(&cell, &[cell.shard(LATER).owner]);
+        let own = cell.shard(LATER).owner;
+        let last = free_host(&cell, &[own]);
+        let apart = apart.then_some(own);
         let mut census = reconciler_client(cell.store());
         let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
         let moved = rehosted(read.value(), shard(LATER), last).unwrap();
@@ -53,18 +63,26 @@ impl Crossed {
             held.push(EventKind::Attach, last, ERA).unwrap();
             let entry = held.events.last_mut().unwrap();
             (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(last.get())));
+            if let Some(owner) = apart {
+                held.push(EventKind::Attach, owner, ERA).unwrap();
+                held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+            }
             held.shard = Some(shard(1));
         });
         plant_shard_at(&cell, LATER, |record| {
-            (record.active, record.owner) = (volume(1), standby);
+            (record.active, record.owner) = (volume(1), apart.unwrap_or(standby));
             record.standby = None;
         });
         unlist(&mut cell, marked);
+        if let Some(owner) = apart {
+            list(&mut cell, owner);
+        }
         let mut crossed = Self {
             cell,
             marked,
             standby,
             last,
+            apart,
         };
         assert!(crossed.cell.volume(1).live(standby).is_some());
         let seq = crossed.cell.volume(1).latest_entry(last).unwrap().0;
@@ -83,12 +101,21 @@ impl Crossed {
         self.cell.volume(1).fenced_beside(self.standby).is_ok()
     }
 
-    /// `surveyed` leaves shard 2's release the one step of the plan that can close `last`.
+    /// `surveyed` leaves shard 2's release the one step of the plan that can close `last`, and holds no step
+    /// of shard 1 on shard 2's owner where that host stands apart.
     fn surveyed(&mut self) -> Survey {
         let entries = nominating(&self.cell, self.standby);
         let mut survey = self.cell.survey_of(entries);
         let own = releases(self.last);
-        (survey.edit().plan.steps).retain(|step| *step != own);
+        let apart = self.apart;
+        let displaces = |step: &Step| {
+            let host = match *step {
+                Step::End { host, .. } | Step::Detach { host, .. } => Some(host),
+                _ => None,
+            };
+            step.shard() == shard(1) && host.is_some() && host == apart
+        };
+        (survey.edit().plan.steps).retain(|step| *step != own && !displaces(step));
         survey
     }
 
@@ -205,13 +232,16 @@ fn a_gone_write_of_another_shard_than_the_volume_names_lands_behind_its_last_lis
 /// The fence that shard 2's gone write can complete is shard 1's, so the write waits for the row of shard 1's
 /// standby, which reads live here, where a listing omits that row alone: the survey's, or else the one that
 /// `Reconciler::release_attach` takes last. The write lands once the row is listed again, which the loop's own
-/// attach request brings about behind the survey.
-fn waits_for_the_named_shard_s_standby_row(surveyed: bool, refusal: Verdict) {
+/// attach request brings about behind the survey. With `apart`, shard 2's owner is another host than that
+/// standby and its row stands in every listing, so the listing that omits the standby's row is not empty, and
+/// a wait that asks for the row of shard 2's owner in the standby's place finds it and writes.
+fn waits_for_the_named_shard_s_standby_row(surveyed: bool, apart: bool, refusal: Verdict) {
     use crate::failover::zone_loop::evidence::HostEvidence;
-    let mut crossed = Crossed::due();
+    let mut crossed = Crossed::stood(apart);
     let standby = crossed.standby;
     let clean = attachments(&mut crossed.cell).clone();
-    assert_eq!(clean, [row(standby)], "the standby's row alone");
+    let beside: Vec<String> = crossed.apart.into_iter().map(row).collect();
+    assert_eq!(clean, [&[row(standby)][..], &beside].concat());
     if surveyed {
         let attached = instance(standby.get());
         crossed.cell.fixture.world.detach(volume(1), attached);
@@ -220,32 +250,41 @@ fn waits_for_the_named_shard_s_standby_row(surveyed: bool, refusal: Verdict) {
     let view = survey.observation().zone.as_ref().unwrap();
     let read = view.hosts.iter().find(|host| host.entry.host == standby);
     assert_eq!(read.unwrap().verdict, HostEvidence::Live, "the standby");
-    assert_eq!(view.listing(volume(1)).unwrap().is_empty(), surveyed);
+    let shown = if surveyed { &beside } else { &clean };
+    assert_eq!(view.listing(volume(1)).unwrap(), shown, "the survey's rows");
     if !surveyed {
         let answers = &mut crossed.cell.fixture.world.faults.answers;
-        answers.insert(volume(1), [Ok(clean), Ok(Vec::new())].into());
+        answers.insert(volume(1), [Ok(clean), Ok(beside)].into());
     }
     let key = Key::Volume(volume(1));
     let commits = |cell: &Cell| cell.store().0.borrow().commit_count(&key);
     let before = commits(&crossed.cell);
     let (_, outcomes) = crossed.actuated(&survey);
-    assert_eq!(commits(&crossed.cell), before, "a write of the record");
-    assert!(!crossed.complete(), "the fence reads complete");
-    assert_eq!(crossed.released(&outcomes), refusal);
+    let wrote = commits(&crossed.cell) - before;
+    assert_eq!(wrote, 0, "apart {apart}: a write of the record");
+    assert!(
+        !crossed.complete(),
+        "apart {apart}: the fence reads complete"
+    );
+    assert_eq!(crossed.released(&outcomes), refusal, "apart {apart}");
     let last = crossed.last;
     crossed.until(|cell| cell.volume(1).fenced(last));
-    assert!(crossed.complete(), "no write behind the row");
+    assert_eq!(crossed.complete(), !apart, "the fence behind the row");
     crossed.cell.clean();
 }
 
 #[test]
 fn another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby() {
-    waits_for_the_named_shard_s_standby_row(true, Verdict::Wait(Reason::Unlisted));
+    for apart in [false, true] {
+        waits_for_the_named_shard_s_standby_row(true, apart, Verdict::Wait(Reason::Unlisted));
+    }
 }
 
 #[test]
 fn another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby() {
-    waits_for_the_named_shard_s_standby_row(false, Verdict::Wait(Reason::Moved));
+    for apart in [false, true] {
+        waits_for_the_named_shard_s_standby_row(false, apart, Verdict::Wait(Reason::Moved));
+    }
 }
 
 /// A lost standby of the named shard ends no wait under the asking shard. Shard 1's standby reads lost, its row
