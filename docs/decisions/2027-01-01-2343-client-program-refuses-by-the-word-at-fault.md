@@ -15,13 +15,20 @@ and the usage, ahead of every lock, record and count.
   alike.
 - **Every missing word in one refusal.** A line that lacks required
   words is refused once, for every such word, in the usage's order: one
-  word `is required`, several as `--page, --node and --reserve are
-  required`. The parse asks this of each step that takes more than one
-  required word: a start, a request word and `check requests`, whose
-  `--arm` may be left out. Before, each missing word took a run of its
-  own. A line that lacks a word and also holds a word outside its
-  grammar is refused for the missing word; before, the first of the two
-  in the reader's order was named.
+  word `is required`, two as `--seed and --limit-ms are required` and
+  more as `--mappings, --pool and --no-iommu are required`. The parse
+  asks this of each step that takes more than one required word: a
+  start, a request word and `check requests`, whose `--arm` may be left
+  out. Before, each missing word took a run of its own. A line that
+  lacks a word and also holds a word given twice or outside its grammar
+  is refused for the missing word; before, the first of the two in the
+  reader's order was named. The reader's own refusals still stand ahead
+  of the missing words: it cuts the line into words and refuses a word
+  that is no word of the step, that is no text, or that has no value or
+  a word of the step in its value's place. So does the refusal of words
+  behind `--` in a start's line and in a `check requests`'s. A request
+  word that gives `--state` names its missing words ahead of its
+  refusal of `--`.
 - **The arena's validator at the parse.** The parse calls
   `BufferConfig::validate` on the buffer configuration a start's words
   give, the one function the bring-up and the hosted configuration call,
@@ -48,7 +55,7 @@ Which word each refusal of the validator names:
 
 A length that does not divide the page size names `--pool` and not
 `--page`: the error carries the pool's kind and length, and its sentence
-names the page size.
+names the page size's field, `dataplane.page`, and no size.
 
 The invariant: the arena's bounds are stated once, in its validator.
 
@@ -64,21 +71,23 @@ are none of these and no word either. The texts offer no other spelling
 for a directory of such a name, since each directory word takes an
 absolute path and the hosted configuration refuses a relative hugepage
 directory. A start whose pools the validator refuses writes no `end`
-record. No runbook, no word table and no case outside the client
-program read the `end` record of such a start.
+record and removes none: the `ready` and `end` records of the start
+before it stand byte for byte.
 
-Not shown: the cases run the parse and, for one line of each kind, the
-built program where no mappings file stands. No start was run on a
-device for this decision. The rows of the two largest refusals hold on
-a host whose `usize` is 64 bits wide.
+Not shown: the cases run the parse and, for four lines, the built
+program where no mappings file stands. No start was run on a device for
+this decision. The rows of the two largest refusals hold on a host
+whose `usize` is 64 bits wide.
 
 Rejected:
 
 - A test of a pool's length at the parse. It would state the bound a
   second time, and it would know one page size.
 - `--page` as the word of a length that does not divide the page size.
-  Either word cures such a line, and the validator's error names the
-  pool.
+  The validator's one error for a pool's length carries the pool's kind
+  and its length, and its sentence is the same for a length that is no
+  power of two, for one below 4,096 bytes and for one that does not
+  divide the page size.
 - `--` as a word of every step for the reader's test of a value. `stop
   --state -- <words>` still reads the word behind `--` as no word of the
   step, as before: `--` stands in no step's list of words.

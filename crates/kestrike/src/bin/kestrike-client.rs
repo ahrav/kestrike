@@ -259,8 +259,12 @@
 //! words. Such a value is refused the same way, by the name of the word that takes it, as
 //! `--page takes a value, not the word --node`: a word whose value was left out is named itself.
 //! A line that lacks words its step requires is refused once, by one sentence that names every
-//! such word in the usage line's order, as `--page and --node are required`, and ahead of a
-//! word the line holds outside its grammar.
+//! such word in the usage line's order, as `--seed and --limit-ms are required` for a `fill`
+//! that gives `--state` alone. The refusal of a word that is no word of the step, that is no
+//! text, or that has no value or a word of the step in its value's place stands ahead of that
+//! sentence, and so does the refusal of words behind `--` in a start's line and in a
+//! `check requests`'s. The sentence stands ahead of the refusal of a word that is given twice or
+//! is outside its grammar, and ahead of a request word's refusal of `--`.
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!

@@ -54,7 +54,13 @@
 //!   where the word behind it would else be read as its value and the
 //!   refusal would name a rightly given value. A line that lacks words
 //!   its step requires is refused once, for every such word, in the
-//!   usage's order, and ahead of a word it holds outside its grammar.
+//!   usage's order. The reader's refusals stand ahead of that one: it
+//!   cuts the line into words and refuses a word that is no word of the
+//!   step, that is no text, or that has no value or a word of the step
+//!   in its value's place. So does the refusal of words behind `--` in
+//!   a start's line and in a `check requests`'s. Behind it stand the
+//!   refusal of a word that is given twice or is outside its grammar
+//!   and a request word's refusal of `--`.
 //!   A pool's buffer length is a power of two of at least 4,096 bytes
 //!   that divides the page size. That rule and every other bound of the
 //!   arena are stated once, in the arena's validator, which the bring-up
