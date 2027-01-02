@@ -88,8 +88,10 @@ as the `--endpoint` of its `--peer`'s place. A `--peer` with no
 next hop in the mappings fails the start at its stations stage, and a client
 under an identifier that is not its owner's opens no session there, which no
 outcome tells from an owner that does not answer. The runbooks' steps that
-read a unit's `--peer` are written for a unit that names one owner, and no
-runbook covers a unit that names two.
+read a unit's `--peer` are written for a unit that names one owner. For a
+unit that names two, RB-client-key says what its steps 1, 4 and 5 show, and
+its step 5 reads its proof `not shown`; step C1 of RB-handoff is written for
+a unit that names one.
 
 A unit that names one owner stays with it. Where the former owner is gone or
 has closed its endpoint, the unit's
