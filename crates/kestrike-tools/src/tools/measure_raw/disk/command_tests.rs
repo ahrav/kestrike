@@ -123,6 +123,24 @@ fn twenty_seconds(begun: Instant, _: Duration) -> Duration {
     begun.elapsed().max(Duration::from_secs(20))
 }
 
+thread_local! {
+    /// The end of the job before on this thread, and the time that `asked_seconds` gave it.
+    static JOB_BEFORE: std::cell::Cell<Option<(Instant, Duration)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The clock of a cell: a job takes the seconds it asked for, and one second where it asked for
+/// none, however long the host takes to start the stand-in, which states those seconds and runs
+/// none of them. A job that began ahead of the end of the job before it takes that job's time as
+/// well, so a caller that hands the clock the command's start reads every job since that start.
+fn asked_seconds(begun: Instant, asked: Duration) -> Duration {
+    let before = JOB_BEFORE.get().filter(|(ended, _)| begun < *ended);
+    let before = before.map_or(Duration::ZERO, |(_, took)| took);
+    let took = before + asked.max(Duration::from_secs(1));
+    JOB_BEFORE.set(Some((Instant::now(), took)));
+    took
+}
+
 impl Cell {
     pub(in crate::tools) fn new(label: &str) -> Cell {
         let scratch = Scratch::new(label);
@@ -141,7 +159,7 @@ impl Cell {
                 runs_least: 6,
                 most: Duration::from_secs(5_400),
             },
-            clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
+            clock: asked_seconds,
             now_us,
             pause: std::thread::sleep,
             file_size: || Ok(u64::MAX),
@@ -1109,19 +1127,24 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
     assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
 }
 
+/// The point asks 39 s, the longest that ends inside the limit, so its own bound of 30 s more
+/// stands at the window's end: a run that its own bound ends, and not the limit, takes 69 s.
 #[test]
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     let cell = Cell::new("measure-raw-limit");
     cell.write("behavior", "exec sleep 600\n");
-    let line = format!("{} --cpus 0 --limit-s 11 {POINT}", cell.drive(0));
+    let line = format!(
+        "{} --cpus 0 --limit-s 40 --seconds 39 {POINT}",
+        cell.drive(0)
+    );
     let begun = Instant::now();
     let refusal = cell
         .run(Word::Point, &line)
         .expect_err("a run past the limit");
     let took = begun.elapsed();
-    let within = Duration::from_secs(11)..Duration::from_secs(40);
+    let within = Duration::from_secs(40)..Duration::from_secs(69);
     assert!(within.contains(&took), "{took:?}");
-    assert_eq!(refusal, "the command reached its 11 s and killed fio");
+    assert_eq!(refusal, "the command reached its 40 s and killed fio");
     let id = kept(&cell, "fio.pid");
     assert!(
         !Path::new("/proc").join(id.trim()).exists(),
@@ -2081,6 +2104,51 @@ fn a_doubling_that_adds_no_device_queue_ends_no_climb() {
     assert_eq!(*of(&climb, "ran_out"), text("processors"));
     assert_eq!(*of(&climb, "rungs.6.queues"), Value::Integer(8));
     assert_eq!(*of(&climb, "rungs.6.requests_per_s"), Value::Integer(8_000));
+}
+
+/// The cell's clock gets the command's start where the command hands it each job's own. The
+/// sweep's first job of two threads is its seventh: a discard and a fill of one second each and
+/// four rungs of one thread, each 2 s of warming and 10 s of load, stand ahead of it. So it reads
+/// 1 + 1 + 5 x 12 = 62 s, and the rule on threads that ran together refuses it.
+#[test]
+fn a_job_timed_from_the_command_s_start_is_refused_for_threads_that_ran_apart() {
+    thread_local! {
+        static COMMAND_BEGUN: std::cell::Cell<Option<Instant>> =
+            const { std::cell::Cell::new(None) };
+    }
+    let mut cell = Cell::new("measure-raw-from-the-start");
+    cell.host.clock = |_, asked| {
+        let begun = COMMAND_BEGUN.get().expect("the command's start");
+        asked_seconds(begun, asked)
+    };
+    let line = format!(
+        "{} --condition fresh --cpus 0-1 --limit-s {SWEEP_LIMIT_S}",
+        cell.drive(0)
+    );
+    COMMAND_BEGUN.set(Some(Instant::now()));
+    let refusal = cell
+        .run(Word::Sweep, &line)
+        .expect_err("a start ahead of the jobs before");
+    assert_eq!(
+        refusal,
+        "fio took 62000 ms, so its threads need not have run half of the 10 s together"
+    );
+    assert_eq!(cell.starts(), 7);
+}
+
+/// The stand-in sleeps 18 s ahead of its answer, as on a host that is slow to start it, and
+/// states 10 s of load for each of its two threads. By the host's clock the job took 18 s and
+/// more, 16 s of them behind the 2 s of warming, which leaves under half of the 10 s of the
+/// threads' 2 x 10 s, so the rule on threads that ran together would refuse the job. The cell's
+/// clock gives the job the 12 s it asked for, and the point is taken.
+#[test]
+fn a_job_that_the_host_starts_slowly_takes_the_seconds_it_asked_for() {
+    let cell = Cell::new("measure-raw-slow-start");
+    cell.write("behavior", "sleep 18\n");
+    let shape = "--load random-read --size 4096 --depth 4 --queues 2";
+    let line = format!("{} --cpus 0-1 --limit-s 600 {shape}", cell.drive(0));
+    cell.run(Word::Point, &line).expect("the point is taken");
+    assert_eq!(items(of(&cell.record(), "rungs")).len(), 1);
 }
 
 #[test]

@@ -6,7 +6,7 @@ use super::super::super::drive::Drive;
 use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
 use super::*;
 use crate::process::Interrupt;
-use crate::restart::{Start, case_id, started_again};
+use crate::restart::{rerun, started_again};
 
 const BINDER: &str = r##"#!/bin/bash
 dir=${0%/*}
@@ -207,9 +207,28 @@ fn ran_within(
 
 /// `case` returns `false` when the bound expires before the event. `bounded` doubles the bound on each retry and panics if `case` returns `false` at 320 s.
 fn bounded(case: impl FnMut(u64) -> bool) {
-    let mut bounds = std::iter::successors(Some(10), |bound| Some(bound * 2)).take(6);
-    assert!(bounds.any(case), "no bound of 10 s to 320 s held the event");
+    bounded_from(10, case);
 }
+
+/// `bounded_from` is [`bounded`] with `first` seconds as its first bound.
+fn bounded_from(first: u64, case: impl FnMut(u64) -> bool) {
+    let bounds = std::iter::successors(Some(first), |bound| Some(bound * 2));
+    let mut bounds = bounds.take_while(|bound| *bound <= 320);
+    assert!(
+        bounds.any(case),
+        "no bound of {first} s to 320 s held the event"
+    );
+}
+
+/// The first bound of a case whose limit sends fio its one SIGINT. The limit counts from the
+/// command's start, so it holds the command's steps ahead of fio's start as well. A SIGINT ahead
+/// of that start ends a child that has the default action, and the case goes on to its next
+/// bound. A test program that began with SIGINT ignored hands that on to the child until `env`
+/// gives the signal its default action: the child loses a SIGINT that comes earlier, writes
+/// `ready` all the same, and the case holds a run whose one signal is gone. 40 s is the longest
+/// bound of the doubling under the 42 s of a run's own bound, which ends fio in the limit's place
+/// where the limit stands behind it.
+const SIGNALED_FROM_S: u64 = 40;
 
 fn lines(cell: &Cell, name: &str) -> Vec<String> {
     let text = match fs::read_to_string(cell.at(name)) {
@@ -646,7 +665,7 @@ impl Drop for Deaf {
 
 #[test]
 fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
-    bounded(|limit| {
+    bounded_from(SIGNALED_FROM_S, |limit| {
         let cell = seated("measure-raw-obeys");
         cell.write("spdk-behavior", OBEYING);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
@@ -669,7 +688,7 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
 
 #[test]
 fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
-    bounded(|limit| {
+    bounded_from(SIGNALED_FROM_S, |limit| {
         let cell = seated("measure-raw-overstays");
         cell.write("spdk-behavior", DEAF);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
@@ -779,13 +798,8 @@ fn a_sigterm_of_the_command_sends_fio_one_sigint_through_the_command_s_own_handl
         assert!(items(of(&record, "rungs")).is_empty());
         return;
     }
-    let mut role = std::process::Command::new(std::env::current_exe().expect("this program"));
-    role.args([&case_id(module_path!(), name), "--exact", "--nocapture"]);
-    let start = Start::of(&mut role, SIGNALED);
-    let output = role.output().expect("the role runs");
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{:?}: {said}", output.status);
-    start.expect_taken();
+    let role = std::process::Command::new(std::env::current_exe().expect("this program"));
+    rerun(role, module_path!(), name, SIGNALED);
 }
 
 #[test]
@@ -966,7 +980,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
     ] {
         left_bound((&behavior, &cause, &line), 600, false);
     }
-    bounded(|limit| {
+    bounded_from(SIGNALED_FROM_S, |limit| {
         let cause = format!("the command reached its {limit} s, and SIGINT ended fio");
         left_bound((stopped, &cause, "did not shutdown within"), limit, true)
     });
@@ -1015,7 +1029,7 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         true
     };
     killed("kill -KILL $$\n", "fio ended", 600, false);
-    bounded(|limit| {
+    bounded_from(SIGNALED_FROM_S, |limit| {
         let cause = format!("the command reached its {limit} s, and fio ended");
         killed(within, &cause, limit, true)
     });
