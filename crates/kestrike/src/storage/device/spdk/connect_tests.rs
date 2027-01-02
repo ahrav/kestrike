@@ -1516,9 +1516,14 @@ fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
 /// the count, so no arm passes on a count that could not have risen.
 ///
 /// The case is built for glibc, whose `mallinfo2` it reads, and without the address sanitizer. Under the thread
-/// sanitizer it prints a line that opens `not run:` and returns at once. Each sanitizer's allocator stands in the C
-/// library's place, so `mallinfo2` counts none of the blocks the case compares.
+/// sanitizer it is listed as ignored with its reason, so such a build reports no pass of a case that asserts
+/// nothing there. Each sanitizer's allocator stands in the C library's place, so `mallinfo2` counts none of the
+/// blocks the case compares.
 #[cfg(all(target_env = "gnu", not(kestrike_asan)))]
+#[cfg_attr(
+    kestrike_tsan,
+    ignore = "ThreadSanitizer's allocator stands in the C library's place, so mallinfo2 counts none of the blocks the case compares"
+)]
 #[test]
 fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle() {
     use std::os::unix::fs::FileExt;
@@ -1587,13 +1592,6 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
         if road == 0 { hold_once(WHY) } else { hold(WHY) }
     }
 
-    if cfg!(kestrike_tsan) {
-        eprintln!(
-            "not run: ThreadSanitizer's allocator stands in the C library's place, so `mallinfo2` counts none of \
-             the blocks the case compares"
-        );
-        return;
-    }
     exact_child::run(
         "storage::device::spdk::connect_tests::a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle",
         DEADLINE,

@@ -3844,9 +3844,9 @@ the runtime's allocator stands in the C library's place, so `mallinfo2`
 counts none of a thread's blocks. Under `cfg(kestrike_tsan)` the case
 `a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`
 of `storage::device::spdk::connect_tests`, which compares two readings of
-`mallinfo2`, prints `not run` and returns ahead of its child. The test
-harness keeps the output of a passing case, so the step's `run.txt` shows
-the case as `ok` with no line of its skip.
+`mallinfo2`, carries an ignore attribute with that reason. The step's
+`run.txt` shows the case as `ignored`, so the step reports no pass of a
+case that asserts nothing there.
 
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
