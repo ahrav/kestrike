@@ -3906,7 +3906,7 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
 - **Target proof:** five reads of one host, all made right before the act.
   1. One read of the host shows the shard's owner out of service: the owner's supervisor has no child, as beside an
      owner that ends at each start, and it is shown that nothing else starts an owner for the volume, since a run
-     started by hand has no supervisor. Where either is not shown, and beside a child that runs, the owner is unproven
+     started by hand has no supervisor. The read that shows that nothing else starts one: `TBD - BLOCKS EXECUTION`. Where either is not shown, and beside a child that runs, the owner is unproven
      on this tree: make no change. The
      phase that the word `status` of the owner's program prints for that child is the last one recorded, of unknown age.
      The entry of a report names no process, and an entry of phase `held` or `parked` can be an ended child's, which the

@@ -1,9 +1,9 @@
 {
   "id": "contract-change-suffix-closed-admission-model-drained-entry-in-the-result-of-a-replay",
   "kind": "contract-change",
-  "changed": "One clause of the invariant of suffix-closed-admission-model changes, and no other clause changes with this row. It read: \"a recovery loads each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses that Retained admits (DrainedEntryRetained)\". It reads: \"the result of a replay holds each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses that Retained admits (DrainedEntryRetained), which says nothing of the load behind that replay: a load that is refused there installs nothing\". The model, its comments, its checks, its bounds and its controls are unchanged, and no code and no test changes.",
+  "changed": "A mark is added and no word goes out. The invariant of suffix-closed-admission-model says that a recovery loads each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses that Retained admits (DrainedEntryRetained). Behind those words now stands: \"(not kept where the load behind the replay is refused: the result of the replay holds each of them, and the load installs nothing; the correction of five catalog sentences carries it)\". The model, its comments, its checks, its bounds and its controls are unchanged, and no code and no test changes.",
   "property_action": {
     "action": "none",
-    "reason": "The property DrainedEntryRetained reads the result of the replay, also where the load behind it is refused, so the earlier words said more than the check holds. Of a refused load the model's own safety holds that it installs nothing."
+    "reason": "The property DrainedEntryRetained reads the result of the replay, also where the load behind it is refused. Of a refused load the model's own safety holds that it installs nothing."
   }
 }
