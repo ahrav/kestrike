@@ -875,7 +875,7 @@ A recording whose header holds `again` took the rows it names over a later tree:
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
 document that holds its text. In `quint_check/join_recorded.json`, `quint_check/join_cli_recorded.json`,
-`quint_check/traces_recorded.json`, `quint_check/binder_cli_recorded.json`,
+`quint_check/traces_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
 `quint_check/standbys/writer_recorded.json`, `tests/quint_tenure_replay_recorded.json` and
 `tests/quint_check_command_recorded.json` the header's
@@ -933,13 +933,15 @@ more over the text whose two joins of the prefix model keep `reuses` and `loose`
 `join_recorded.json` the seven case rows of the join of prefix with saturation took the digest of their
 `case.qnt` over it.
 The binder's third replay trace, `boot_change`, was laid this way over a model that stands as it was,
-under two recordings. In `traces_recorded.json`: the trace's blob, its entry of the declaration and the
-third step count of `binder-replay`. In `binder_cli_recorded.json`: the log and the result of
-`binder-replay` and that case's six refusal rows, each of which states the count of traces and of steps,
-with the digest of that recording's refusal stimuli in `tests/quint_family_refusals.json`. Every other
-part of each row stands as recorded. These seven rows of `binder_cli_recorded.json` state this
-project's own expectation for its declaration of three traces: the frozen runner declares two traces
-and gave none of them. Each other row of that recording stands as the frozen runner gave it.
+under one recording. In `traces_recorded.json`: the trace's blob, its entry of the declaration and the
+third step count of `binder-replay`. Every other part of each row stands as recorded.
+`binder_cli_recorded.json` keeps each row as the frozen runner gave it. The runner declared two traces
+and 232 actions for `binder-replay`, and the family declares three and 294, so the recorded log that the
+runner passed is turned away today: the case plays the row and asks for the tool's refusal by its words.
+The seven rows of three traces, the log and the result of `binder-replay` and that case's six refusal
+rows, stand in `quint_check/binder_cli_three_traces.json`. They are this project's own expectation for
+its declaration of three traces and no record of the frozen runner, which gave none of them, and a case
+of their own plays them.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure_fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

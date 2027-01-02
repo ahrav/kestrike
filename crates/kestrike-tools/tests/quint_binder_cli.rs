@@ -1,8 +1,15 @@
 //! Each run has a pinned record of its result and process exit.
 #![cfg(target_os = "linux")]
 
-use crate::quint_family_cli::{Refusal, Sources, check_with};
+use crate::quint_family_cli::{Refusal, Sources, check_own, check_turned};
 
+/// The sentence with which the tool turns a replay log away.
+const NO_AGREEMENT: &str = "binder-replay: core replay failed or reported no agreement";
+
+/// Each row of the frozen runner is played as it was recorded. The runner declared two traces and 232
+/// actions, and the family declares three and 294 today. So the recorded log of `run-binder-replay`, which
+/// the runner passed, is turned away by its words, and so are the recorded refusal rows of three traces and
+/// 232, of two traces and 233 and of each other log of two traces, each by that same sentence, as recorded.
 #[test]
 fn the_native_cli_gives_the_recorded_binder_results() {
     let refusals = [
@@ -31,7 +38,7 @@ fn the_native_cli_gives_the_recorded_binder_results() {
         exit,
         python_exception: (exit == 1).then_some("RuntimeError"),
     });
-    check_with(
+    check_turned(
         "binder",
         67,
         Sources {
@@ -42,5 +49,19 @@ fn the_native_cli_gives_the_recorded_binder_results() {
         },
         &refusals,
         include_str!("../src/quint_check/binder_cli_recorded.json"),
+        &[("binder-replay", NO_AGREEMENT)],
+    );
+}
+
+/// The seven rows of the family's declaration of three traces and 294 actions are this project's own
+/// expectation and no record of the frozen runner: the log of three traces and 294 passes, and the logs of
+/// four traces, of 295 actions, of no agreement, of a failed test, of a child's error and of an interrupted
+/// child are refused.
+#[test]
+fn the_native_cli_gives_this_project_s_rows_of_three_binder_traces() {
+    check_own(
+        "binder",
+        7,
+        include_str!("../src/quint_check/binder_cli_three_traces.json"),
     );
 }

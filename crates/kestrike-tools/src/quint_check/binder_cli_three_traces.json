@@ -1,0 +1,336 @@
+{
+  "family": "binder",
+  "expectation": "These seven rows are this project's own expectation of the native quint-check for the binder family's declaration of three traces and 294 actions, which crates/kestrike-tools/src/quint_check/binder.rs holds since the commit under declared. The frozen runner quint/binder_check.py declares two traces and gave none of them: no row here is a record of that runner, and binder_cli_recorded.json holds the rows that it gave, as it gave them. The stand-in for git prints the commit under declared.",
+  "declared": {
+    "commit": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+    "blobs": {
+      "crates/kestrike-tools/src/quint_check/binder.rs": "f940cbcb935d4b69b6d4b3fbe2d9a5917782356e"
+    }
+  },
+  "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "git": "#!/bin/sh\nif [ \"$3\" = rev-parse ]; then printf '%s\\n' 'a8d837e6f448732a83521ce5bf9501bfae2ed1fa'; fi\n",
+  "logs": {
+    "binder-replay": [
+      0,
+      "core replay: traces=3 actions=294 agreement=all\ntest result: ok. 1 passed;\n"
+    ]
+  },
+  "rows": [
+    {
+      "id": "run-binder-replay",
+      "names": [
+        "binder-replay"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  binder-replay\nPASS binder-replay\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "binder-replay",
+            "command": [
+              "test",
+              "-p",
+              "kestrike",
+              "--lib",
+              "--",
+              "--ignored",
+              "--exact",
+              "bind::replay_tests::generated_traces_replay",
+              "--nocapture"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "LOCK_GAP": "false",
+              "COOPERATING": "Set((0, 1), (1, 0))"
+            },
+            "traces": 3,
+            "actions": 294,
+            "inputs": {
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+              "case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "binder-replay/": "",
+        "binder-replay/bin/": "",
+        "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+        "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
+        "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=294 agreement=all\ntest result: ok. 1 passed;\n",
+        "binder-replay/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "refuse-binder-replay-wrong-traces",
+      "names": [
+        "binder-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  binder-replay\n",
+      "stderr": "quint-check: binder-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "binder-replay",
+          "reason": "binder-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "binder-replay/": "",
+        "binder-replay/bin/": "",
+        "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+        "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
+        "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=4 actions=294 agreement=all\ntest result: ok. 1 passed;\n",
+        "binder-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=4 actions=294 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-binder-replay-wrong-actions",
+      "names": [
+        "binder-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  binder-replay\n",
+      "stderr": "quint-check: binder-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "binder-replay",
+          "reason": "binder-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "binder-replay/": "",
+        "binder-replay/bin/": "",
+        "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+        "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
+        "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=295 agreement=all\ntest result: ok. 1 passed;\n",
+        "binder-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=3 actions=295 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-binder-replay-no-agreement",
+      "names": [
+        "binder-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  binder-replay\n",
+      "stderr": "quint-check: binder-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "binder-replay",
+          "reason": "binder-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "binder-replay/": "",
+        "binder-replay/bin/": "",
+        "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+        "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
+        "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=294 agreement=none\ntest result: ok. 1 passed;\n",
+        "binder-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=3 actions=294 agreement=none\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-binder-replay-no-test-pass",
+      "names": [
+        "binder-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  binder-replay\n",
+      "stderr": "quint-check: binder-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "binder-replay",
+          "reason": "binder-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "binder-replay/": "",
+        "binder-replay/bin/": "",
+        "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+        "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
+        "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=294 agreement=all\ntest result: FAILED. 0 passed;\n",
+        "binder-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=3 actions=294 agreement=all\ntest result: FAILED. 0 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-binder-replay-child-error",
+      "names": [
+        "binder-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  binder-replay\n",
+      "stderr": "quint-check: binder-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "binder-replay",
+          "reason": "binder-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "binder-replay/": "",
+        "binder-replay/bin/": "",
+        "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+        "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
+        "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=294 agreement=all\ntest result: ok. 1 passed;\n",
+        "binder-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "core replay: traces=3 actions=294 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-binder-replay-interrupted",
+      "names": [
+        "binder-replay"
+      ],
+      "code": 124,
+      "stdout": "Evidence: {dir}/out\nRUN  binder-replay\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "a8d837e6f448732a83521ce5bf9501bfae2ed1fa",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "binder-replay",
+          "reason": "binder-replay: incomplete command exit 124"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "binder-replay/": "",
+        "binder-replay/bin/": "",
+        "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+        "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
+        "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=294 agreement=all\ntest result: ok. 1 passed;\n",
+        "binder-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        124,
+        "core replay: traces=3 actions=294 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    }
+  ]
+}

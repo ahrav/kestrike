@@ -3,6 +3,7 @@
 //! For non-null `port`, `canonical` requires `--server-endpoint` to equal
 //! `127.0.0.1:<port>` before masking the port number in both fields.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -631,7 +632,75 @@ pub(crate) fn check_with(
     refusals: &[Refusal<'_>],
     document: &str,
 ) {
-    check_at(&tree(), family, count, sources, refusals, document);
+    check_at(&tree(), family, count, sources, refusals, document, &[]);
+}
+
+/// [`check_with`] for a recording that holds run rows which today's declaration of the family turns away:
+/// `turned` names each such case with the sentence of the tool's refusal. The recording keeps the row as the
+/// frozen runner gave it, the row is played, and its end has to be that refusal by its words and no longer
+/// the recorded one.
+pub(crate) fn check_turned(
+    family: &str,
+    count: usize,
+    sources: Sources<'_>,
+    refusals: &[Refusal<'_>],
+    document: &str,
+    turned: &[(&str, &str)],
+) {
+    check_at(&tree(), family, count, sources, refusals, document, turned);
+}
+
+/// The end that the tool gives the recorded run row `row` of the case `name` where today's declaration turns
+/// the row's log away with `reason`: the refusal of that case, over the row's own files.
+fn turned_away(row: &Object, name: &str, reason: &str) -> Object {
+    let mut turned = row.clone();
+    let one = json::parse_unique("1").expect("a number parses");
+    turned.insert("code", one);
+    let stdout = format!("Evidence: {{dir}}/out\nRUN  {name}\n");
+    turned.insert("stdout", Value::String(stdout.as_str().into()));
+    let stderr = format!("quint-check: {reason}\n");
+    turned.insert("stderr", Value::String(stderr.as_str().into()));
+    let Some(Value::Object(record)) = turned.get_mut("results") else {
+        panic!("a row holds its results")
+    };
+    let mut failure = Object::new();
+    failure.insert("case", Value::String(name.into()));
+    failure.insert("reason", Value::String(reason.into()));
+    record.insert("results", Value::Array(Vec::new()));
+    record.insert("complete", Value::Bool(false));
+    record.insert("failure", Value::Object(failure));
+    turned
+}
+
+/// Plays each row of `document`, which holds this project's own expectation of the native tool for `family`
+/// and no recording of the frozen runner. The file says whose expectation its rows are and names neither the
+/// frozen commit nor a recording's sources; each of its `count` rows is run and its end compared whole, as a
+/// recorded row's is.
+pub(crate) fn check_own(family: &str, count: usize, document: &str) {
+    let top = tree();
+    let parsed = json::parse_unique(document).expect("the file has unique JSON keys");
+    assert!(
+        !names_worker_path(&parsed),
+        "{family}: the file contains a worker path"
+    );
+    let record = object(&parsed);
+    assert_eq!(text(member(record, "family")), family);
+    assert!(
+        record.get("recorded").is_none() && !document.contains(FROZEN),
+        "{family}: the file claims the frozen runner"
+    );
+    assert!(
+        text(member(record, "expectation")).contains("this project's own expectation"),
+        "{family}: the file says whose expectation its rows are"
+    );
+    let completed = array(member(record, "rows")).iter().map(|value| {
+        let row = object(value);
+        let selected = names(row);
+        assert_eq!(selected.len(), 1);
+        (Cow::Borrowed(row), run(&top, record, row, &selected))
+    });
+    verify_executions(family, count, cargo_script(record).is_some(), completed)
+        .unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 fn check_at(
@@ -641,6 +710,7 @@ fn check_at(
     sources: Sources<'_>,
     refusals: &[Refusal<'_>],
     document: &str,
+    turned: &[(&str, &str)],
 ) {
     assert!(source_path(sources.module_path, "py"));
     assert!(source_path(sources.model_path, "qnt"));
@@ -721,6 +791,13 @@ fn check_at(
     let short = departed(top, family, record).unwrap_or_else(|reason| panic!("{reason}"));
     let note = record.get("note").map(text);
     note_names(note, &short).unwrap_or_else(|reason| panic!("{family}: {reason}"));
+    assert!(
+        turned
+            .iter()
+            .all(|(name, _)| distinct.contains(name) && !short.contains_key(*name)),
+        "{family}: each case that today's declaration turns away has its recorded run row"
+    );
+    let cargo = cargo_script(record).is_some();
     let completed = rows.iter().map(|value| {
         let row = object(value);
         let id = text(member(row, "id"));
@@ -751,12 +828,25 @@ fn check_at(
                 "{id}: recorded exit, stderr or exception differs from the pinned refusal"
             );
         }
-        (row, run(top, record, row, &selected))
+        let found = run(top, record, row, &selected);
+        let turned = id
+            .strip_prefix("run-")
+            .and_then(|name| turned.iter().find(|(case, _)| *case == name));
+        let Some((name, reason)) = turned else {
+            return (Cow::Borrowed(row), found);
+        };
+        // The recorded end no longer stands: the tool's exit differs from the row's.
+        assert_eq!(
+            comparison(row, &found, cargo),
+            Err("exit"),
+            "{id}: today's declaration gives the recorded end"
+        );
+        (Cow::Owned(turned_away(row, name, reason)), found)
     });
     let expected = count
         .checked_add(refusals.len())
         .expect("the row count fits");
-    verify_executions(family, expected, cargo_script(record).is_some(), completed)
+    verify_executions(family, expected, cargo, completed)
         .unwrap_or_else(|reason| panic!("{reason}"));
 }
 
@@ -764,10 +854,11 @@ fn verify_executions<'a>(
     family: &str,
     expected: usize,
     cargo: bool,
-    completed: impl Iterator<Item = (&'a Object, Outcome)>,
+    completed: impl Iterator<Item = (Cow<'a, Object>, Outcome)>,
 ) -> Result<(), String> {
     let mut checked = 0usize;
     for (row, found) in completed {
+        let row: &Object = &row;
         let id = text(member(row, "id"));
         comparison(row, &found, cargo)
             .map_err(|reason| format!("{family} {id}: {reason}, stderr {:?}", found.err))?;
@@ -817,6 +908,7 @@ fn a_family_replay_reads_its_supplied_checkout() {
             },
             REFUSALS,
             include_str!("quint_fill_cli_recorded.json"),
+            &[],
         );
     })
     .expect_err("the supplied model differs from its recording");
@@ -893,7 +985,7 @@ fn stand_in_family_requires_the_recorded_exit_streams_and_files() {
             "stand-in",
             1,
             false,
-            std::iter::once((object(&fixture), found))
+            std::iter::once((Cow::Borrowed(object(&fixture)), found))
         ),
         Ok(())
     );

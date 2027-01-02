@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-binder-s-replayed-campaign-takes-no-republish-reboot-or-depart",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/replay_tests.rs",
+    "function": "replay_all"
+  },
+  "defect": "The run of the 225 actions takes 31 of the 34 actions of quint/binder.qnt and reaches 13 of its 16 outcomes beside a refused guard: it takes no republish, no reboot and no depart and reaches no clear-refused, no earlier-cleared and no left-passed.",
+  "property": {
+    "text": "the 225-action campaign runs every action, reaches every outcome but a refused guard and confirms six kills, with the controller on its kernel driver, driverless and on vfio-pci",
+    "place": "obligation",
+    "pointer": "binder-trace-correspondence"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The clause would be kept by one history over one tree that takes all 34 actions, reaches each outcome but a refused guard and confirms the six kills with the controller on its kernel driver, driverless and on vfio-pci. bind::replay_tests::committed_traces_replay plays the 225 actions and holds them to the 31 actions and the 13 outcomes that they take. The trace boot_change takes the other three actions and reaches the other three outcomes on a fixture tree of its own, under the record binder-boot-change-trace-correspondence, and is no part of that history."
+}

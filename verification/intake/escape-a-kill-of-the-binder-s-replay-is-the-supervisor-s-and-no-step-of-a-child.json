@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-kill-of-the-binder-s-replay-is-the-supervisor-s-and-no-step-of-a-child",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/replay_tests.rs",
+    "function": "Replay::kill"
+  },
+  "defect": "Of the 225 actions six are a crash, which the replay's supervisor takes as a SIGKILL of the binder's child: a crash is no step of that child.",
+  "property": {
+    "text": "each recorded action is the declared recipe action and the next step of that binder's child, on the action's device, with each network command the next of the restore's four",
+    "place": "obligation",
+    "pointer": "binder-trace-correspondence"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The clause would be kept by a run in which the binder's child takes each recorded action as its own next step. In the replay a binder's child takes each action but crash, and in the trace boot_change each but crash, reboot and depart, which the supervisor does. bind::replay_tests::committed_traces_replay plays those runs."
+}
