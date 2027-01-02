@@ -1052,9 +1052,13 @@ fn closing() -> Object {
 /// read of that transcript behind the case gives no text, for the superuser as well, and the case
 /// fails by a sentence that names the transcript. Its entry holds its exit and its exit event and
 /// none of `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed`. A lane that
-/// takes the unread stream as an empty one records `closed` as null and fails nothing here.
+/// takes the unread stream as an empty one records `closed` as null and fails nothing here. The
+/// entry's `transcripts` holds the passing line under the stream the lane read and a null under
+/// the other: what one stream says is stored, and it is no summary of the case.
 #[test]
 fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_none_of_the_five_members() {
+    let passing = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+                   finished in 0.00s";
     for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
         let ran = went(&format!("unread-{stream}"), closing(), &[], |bench| {
             let run = format!("{}/artifacts/ci-7-1-hardware-host-pair-owner", bench.root());
@@ -1085,8 +1089,22 @@ fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_none_of_
             "restoration",
             "seconds",
             "start",
+            "transcripts",
         ];
         assert_eq!(ran.names(), members, "{stream}");
+        let mut transcripts = Object::new();
+        for name in ["stdout", "stderr"] {
+            let lines = match name == stream {
+                true => Value::Null,
+                false => Value::Array(vec![text(passing)]),
+            };
+            transcripts.insert(name, lines);
+        }
+        assert_eq!(
+            ran.get("transcripts"),
+            Value::Object(transcripts),
+            "{stream}"
+        );
         assert_eq!(ran.get("exit"), integer(0), "{stream}");
         let Value::Object(end) = ran.get("end") else {
             panic!("{stream}: the entry records its exit event");
@@ -1101,25 +1119,27 @@ fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_none_of_
 /// `after_case` with a directory in the place of standard error's transcript: for a role with a
 /// `kill` whose entry holds no `killed`, and for an entry with a `stop` and no exit status. The
 /// role's failure is the transcript's sentence, and the entry keeps what it held, gains its
-/// `exit` and its `end`, and holds no `summary`, `executed`, `witness_counts`,
+/// `exit`, its `end` and the `transcripts` of a case read by half, and holds no `summary`,
+/// `executed`, `witness_counts`,
 /// `missing_witnesses` or `closed`. A lane that gives the kill's or the stop's verdict first
 /// fails the first row's role by `was not killed at its declared point` and the second's by
 /// `stopped by deadline`.
 #[test]
 fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdicts() {
     let killing = r#"{"ready":"READY","kill":0}"#;
+    let half = r#""transcripts":{"stdout":["test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"],"stderr":null}"#;
     for (role, status, before, after) in [
         (
             killing,
             Some(0),
             r#"{"id":"the::case"}"#,
-            r#"{"id":"the::case","exit":0}"#,
+            format!(r#"{{"id":"the::case","exit":0,{half}}}"#),
         ),
         (
             "{}",
             None,
             r#"{"id":"the::case","stop":"deadline"}"#,
-            r#"{"id":"the::case","stop":"deadline","exit":null}"#,
+            format!(r#"{{"id":"the::case","stop":"deadline","exit":null,{half}}}"#),
         ),
     ] {
         let bench = Bench::new("unread-ahead", profile(role, "{}"));
@@ -1140,8 +1160,74 @@ fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdic
         );
         assert_eq!(failure, Some(unread), "{role}");
         assert!(entry.remove("end").is_some(), "{role}");
-        assert_eq!(entry, parsed(after), "{role}");
+        assert_eq!(entry, parsed(&after), "{role}");
     }
+}
+
+/// The summary of a failed test, as libtest prints it.
+const FAILED: &str = "running 1 test\ntest the::case ... FAILED\n\ntest result: FAILED. 0 passed; \
+                      1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+
+/// Runs a case whose stand-in prints a failed summary on the stream `read`, puts a directory in
+/// the place of the other stream's transcript and exits 101, and holds the entry to what the
+/// lane stores of a case it read by half: the role fails by the sentence that names the unread
+/// transcript, the entry's `transcripts` holds the failed line under `read` and a null under
+/// the other stream, and the entry holds none of the five members of a whole read.
+fn half_read(read: &str) {
+    let line = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
+                finished in 0.00s";
+    let (printed, unread, silent) = match read {
+        "stdout" => ("out", "stderr", "err"),
+        _ => ("err", "stdout", "out"),
+    };
+    let ran = went(&format!("half-read-{read}"), plain(), &[], |bench| {
+        let run = format!("{}/artifacts/ci-7-1-hardware-host-pair-owner", bench.root());
+        let transcript = format!("{run}/the-case.{unread}");
+        bench.set(printed, FAILED);
+        bench.set(silent, "");
+        let replace =
+            format!("/usr/bin/unlink '{transcript}' && /usr/bin/mkdir '{transcript}'\nexit 101\n");
+        bench.set("then", &replace);
+    });
+    ran.failed(&format!(
+        "the::case has a transcript at \
+         '{{root}}/artifacts/ci-7-1-hardware-host-pair-owner/the-case.{unread}' that cannot be read"
+    ));
+    assert_eq!(ran.get("exit"), integer(101));
+    let lines = |stream: &str| match stream == read {
+        true => Value::Array(vec![text(line)]),
+        false => Value::Null,
+    };
+    let mut transcripts = Object::new();
+    for stream in ["stdout", "stderr"] {
+        transcripts.insert(stream, lines(stream));
+    }
+    assert_eq!(ran.get("transcripts"), Value::Object(transcripts));
+    for whole in [
+        "summary",
+        "executed",
+        "witness_counts",
+        "missing_witnesses",
+        "closed",
+    ] {
+        assert!(ran.entry.get(whole).is_none(), "{whole}");
+    }
+}
+
+/// A transcript of standard error that the lane cannot read hides nothing of standard output:
+/// the failed summary line that the lane read there stands in the entry, as [`half_read`] holds
+/// it. A lane that returns at the stream it cannot read has read that line and drops it.
+#[test]
+fn a_failed_line_on_standard_output_is_stored_where_standard_error_cannot_be_read() {
+    half_read("stdout");
+}
+
+/// A transcript of standard output that the lane cannot read hides nothing of standard error:
+/// the failed summary line of that stream stands in the entry, as [`half_read`] holds it. A lane
+/// that returns at the first stream it cannot read never opens the stream that holds the line.
+#[test]
+fn a_failed_line_on_standard_error_is_stored_where_standard_output_cannot_be_read() {
+    half_read("stderr");
 }
 
 /// The kill's verdict takes what a lane with no observer log stores of a kill behind a leader

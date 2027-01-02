@@ -54,7 +54,10 @@
 //! The failure's sentence names the transcript's path and is the
 //! role's first failure only where no earlier failure stands. In either case the entry shows
 //! it: one that holds `end` and no `summary` is of a case whose transcript the lane did not
-//! read.
+//! read. The two transcripts are read each for itself, so what the lane read of one stands
+//! beside the other's failure: the entry of such a case holds `transcripts`, with the
+//! `test result:` lines of each stream the lane read and a null for each it did not, and the
+//! fault controller reads a failed test there.
 //!
 //! The abrupt-death evidence is opened only at the path the environment holds under the name of
 //! the profile's `evidence`. With that variable unset or empty the case is unrun, as where the path
@@ -550,7 +553,10 @@ impl Execution<'_> {
     /// role ahead of
     /// every verdict, by a sentence with its path that is the role's first failure where no
     /// earlier one stands, and the entry then holds none of `summary`, `executed`,
-    /// `witness_counts`, `missing_witnesses` and `closed`. A role that declares a kill fails, by
+    /// `witness_counts`, `missing_witnesses` and `closed`. Each transcript is read for itself,
+    /// so one that is not read hides nothing of the other: such an entry holds `transcripts`,
+    /// an object with `stdout` and `stderr`, each the `test result:` lines of that stream where
+    /// the lane read it and a null where it did not. A role that declares a kill fails, by
     /// the words of a case that was not killed at its declared point, where the entry holds no
     /// `killed`, where the case's status is not -9, and where what the lane stored of its kill
     /// holds `ended`: the leader had then ended ahead of the lane's send, as by a SIGKILL of its
@@ -611,10 +617,12 @@ impl Execution<'_> {
             Ok(event) => entry.insert("end", event.map_or(Value::Null, Value::Object)),
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         }
-        let mut output = Text::new();
-        for ((path, between), made) in [(stdout, ""), (stderr, "\n")].into_iter().zip(&made) {
-            let transcript = match hh::read_made(path, made, hh::TRANSCRIPT_BYTES) {
-                Ok(Some(transcript)) => transcript,
+        // Each transcript is read for itself, so one that the lane cannot read hides nothing of
+        // the other: every unread one fails the role, by its own path.
+        let mut read = [None, None];
+        for ((path, made), slot) in [stdout, stderr].into_iter().zip(&made).zip(&mut read) {
+            match hh::read_made(path, made, hh::TRANSCRIPT_BYTES) {
+                Ok(Some(transcript)) => *slot = Some(transcript),
                 unread => {
                     let why = match unread {
                         Err(hh::Refused::Replaced) => {
@@ -627,18 +635,30 @@ impl Execution<'_> {
                     };
                     let at = Text::from_os(path.as_os_str()).repr();
                     self.fail(text!(id, " has a transcript at ", at, why));
-                    return Ok(());
                 }
-            };
-            output.push_str(between);
-            output.push_text(&transcript);
+            }
         }
         let prefix = Text::from("test result:");
-        let summary: Vec<Text> = output
-            .splitlines()
-            .into_iter()
-            .filter(|line| line.starts_with(&prefix))
-            .collect();
+        let results = |transcript: &Text| -> Vec<Text> {
+            let lines = transcript.splitlines().into_iter();
+            lines.filter(|line| line.starts_with(&prefix)).collect()
+        };
+        let [Some(out), Some(err)] = &read else {
+            let mut transcripts = Object::new();
+            for (stream, transcript) in ["stdout", "stderr"].into_iter().zip(&read) {
+                let lines = transcript
+                    .as_ref()
+                    .map(|transcript| names(&results(transcript)));
+                transcripts.insert(stream, lines.unwrap_or(Value::Null));
+            }
+            entry.insert("transcripts", Value::Object(transcripts));
+            return Ok(());
+        };
+        let mut output = Text::new();
+        output.push_text(out);
+        output.push_str("\n");
+        output.push_text(err);
+        let summary = results(&output);
         entry.insert("summary", names(&summary));
         let parsed = match parse_summaries(&Text::join("\n", &summary)) {
             Ok(parsed) => parsed,

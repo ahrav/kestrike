@@ -744,6 +744,139 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
     }
 }
 
+/// A failed summary line that the lane read of one transcript disproves, whatever it could not
+/// read of the other. Each receipt is uncredited by the lane's sentence on the unread
+/// transcript, and its entry holds no `summary` and, under `transcripts`, what the lane read of
+/// each stream, a null for the unread one. With a failed line under either stream the verdict
+/// is DISPROVEN by a failed test: a controller that reads `summary` alone calls both
+/// INCONCLUSIVE, as a result that was not read. A passing line beside the unread stream, and two
+/// unread streams, stay INCONCLUSIVE in the words of a result that was not read: the unread
+/// stream can hold the failed line, and a controller that takes the read stream's lines for the
+/// case's summary says that the test passed. The failed line of a receipt that names another
+/// episode than the launch's disproves nothing. A `transcripts` that the lane does not write
+/// makes the receipt unreadable: one that is no object, a member under another name than a
+/// stream's, lines that are a text, and a line that is no text. So does the member in a
+/// receipt that claims credit, beside a passing summary, under a supervisor that exited 0 and a
+/// judge that would credit: the lane stores the member only in the entry of a role it fails,
+/// and the verdict is INCONCLUSIVE with no call of the judge and no digest of a credit. A
+/// controller that passes the member of a credited receipt by gives that one HELD.
+#[test]
+fn a_failed_line_read_beside_an_unread_transcript_disproves() {
+    let failed = "the case's lane receipt is uncredited and its test failed";
+    let unread = "the case's lane receipt is uncredited and its test's result was not read: case \
+                  has a transcript at '/run/case.stderr' that cannot be read";
+    let unreadable = "the case wrote no readable lane receipt";
+    // The entry of a case that exited 101 and holds `$transcripts` as what the lane read.
+    macro_rules! entry {
+        ($transcripts:literal) => {
+            concat!(
+                r#"[{"id": "case", "exit": 101, "end": {"kind": "exit", "status": 101}, "#,
+                r#""transcripts": "#,
+                $transcripts,
+                "}]"
+            )
+        };
+    }
+    let rows = [
+        (
+            "a failed line on standard output",
+            entry!(r#"{"stdout": ["test result: FAILED. 0 passed; 1 failed"], "stderr": null}"#),
+            "DISPROVEN",
+            failed,
+        ),
+        (
+            "a failed line on standard error",
+            entry!(r#"{"stdout": null, "stderr": ["test result: FAILED. 0 passed; 1 failed"]}"#),
+            "DISPROVEN",
+            failed,
+        ),
+        (
+            "a passing line beside the unread stream",
+            entry!(r#"{"stdout": ["test result: ok. 1 passed; 0 failed"], "stderr": null}"#),
+            "INCONCLUSIVE",
+            unread,
+        ),
+        (
+            "two unread streams",
+            entry!(r#"{"stdout": null, "stderr": null}"#),
+            "INCONCLUSIVE",
+            unread,
+        ),
+        (
+            "an array in the object's place",
+            entry!(r#"["test result: FAILED. 0 passed; 1 failed"]"#),
+            "INCONCLUSIVE",
+            unreadable,
+        ),
+        (
+            "a member that names no stream",
+            entry!(r#"{"stdout": null, "other": ["test result: FAILED. 0 passed; 1 failed"]}"#),
+            "INCONCLUSIVE",
+            unreadable,
+        ),
+        (
+            "lines that are a text",
+            entry!(r#"{"stdout": "test result: FAILED. 0 passed; 1 failed", "stderr": null}"#),
+            "INCONCLUSIVE",
+            unreadable,
+        ),
+        (
+            "a line that is no text",
+            entry!(r#"{"stdout": [7, "test result: FAILED. 0 passed; 1 failed"], "stderr": null}"#),
+            "INCONCLUSIVE",
+            unreadable,
+        ),
+    ];
+    let judged = |cases: &'static str, episode: Option<&'static str>| {
+        let close = |closing: &mut Closing| {
+            closing.credited = "false";
+            closing.first_failure =
+                r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
+            closing.cases = Some(cases);
+            closing.exit = 1;
+            if let Some(episode) = episode {
+                closing.episode = episode;
+            }
+        };
+        let lane = LanePlan::default();
+        let plan = Plan::default();
+        let told = told("end-half-read", LATENCY, &[], plan, lane, close, vec![]);
+        (told.ended.verdict(), told.ended.failure())
+    };
+    let wrong: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(what, cases, verdict, reason)| {
+            let told = judged(cases, None);
+            (told != (verdict.to_owned(), reason.to_owned())).then_some((what, told))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let (verdict, reason) = judged(rows[0].1, Some("e9"));
+    assert_eq!(verdict, "INCONCLUSIVE", "{reason}");
+    assert!(
+        reason.starts_with("the case's lane receipt names episode 'e9', not the launched "),
+        "{reason}"
+    );
+    let credited = r#"[{"id": "case", "exit": 0, "end": {"kind": "exit", "status": 0},
+        "summary": ["test result: ok. 1 passed; 0 failed"],
+        "transcripts": {"stdout": ["test result: ok. 1 passed; 0 failed"], "stderr": null}}]"#;
+    let close = |closing: &mut Closing| closing.cases = Some(credited);
+    let lane = LanePlan::default();
+    let plan = Plan::default();
+    let told = told(
+        "end-half-read-credited",
+        LATENCY,
+        &[],
+        plan,
+        lane,
+        close,
+        credit(),
+    );
+    let found = (told.ended.verdict(), told.ended.failure());
+    assert_eq!(found, ("INCONCLUSIVE".to_owned(), unreadable.to_owned()));
+    told.uncredited(0);
+}
+
 /// A receipt whose `cases` hold an entry the lane does not write is unreadable, and the verdict
 /// is INCONCLUSIVE: an entry that is no object and a summary line that is no text, and then the
 /// entries whose fields say other than the lane writes them. An exit of -6 beside an exit event

@@ -26,6 +26,11 @@
 //! the section, which keeps a failure that stands, of whatever verdict. A
 //! credited receipt goes to the judge, which compares the four itself.
 //!
+//! A failed summary line of an uncredited receipt of this launch disproves wherever the lane
+//! stored it: in an entry's `summary`, or in its `transcripts`, where the lane keeps what it
+//! read of one transcript of a case whose other transcript it could not read, so one unread
+//! stream hides no failed test on the other.
+//!
 //! A credited receipt is judged against the hardware manifest under one name. The finish
 //! resolves the path the invocation gives once, ahead of the judgment, and strictly, through
 //! [`bound`]: the kernel looks up the path's pure spelling, every name of it; the seam resolves
@@ -84,12 +89,16 @@ struct Reading {
     /// The section's [`NAMED`] members in that order, null for one the section lacks.
     names: [Value; 4],
     credited: bool,
+    /// A summary line of a failed test stands in an entry: in its `summary`, or under a stream
+    /// of its `transcripts`, where the lane stores what it read of one transcript of a case
+    /// whose other transcript it could not read.
     failed: bool,
     /// An entry holds `exit` and no `summary`. The lane records a case's exit, then appends its
     /// exit event and records it as `end`, then reads the two transcripts for the summary. So
     /// such an entry is of a case whose transcript the lane could not read, or whose exit event
-    /// it could not append, which ends the case ahead of that read: no summary line says
-    /// whether that case's test failed, and the lane's declared kill of such a case keeps the
+    /// it could not append, which ends the case ahead of that read: no summary says whether
+    /// that case's test passed, also where the entry's `transcripts` holds a passing line of
+    /// the one stream the lane read, and the lane's declared kill of such a case keeps the
     /// words of an unread result.
     unread: bool,
     /// The receipt holds an entry, and every entry holds a summary with a line: the one
@@ -581,7 +590,12 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 /// no observer log writes it, and one with a null `exit` beside a null `status`. A summary of
 /// no line is an array and reads, apart from an entry with no `summary`. The scan for a failed
 /// test still ends at the first failed summary line, so a
-/// summary line that is no text makes the receipt unreadable only ahead of that line.
+/// summary line that is no text makes the receipt unreadable only ahead of that line. An
+/// entry's `transcripts`, which the lane stores of a case it read by half, is held to the
+/// lane's form in every entry as well: an object whose members are `stdout` and `stderr`
+/// alone, each a null or an array of texts, in a receipt that claims no credit. The lane
+/// stores the member only in an entry of a role it fails, so a receipt that claims credit and
+/// holds it is unreadable.
 fn read_receipt(
     receipt: Option<&Text>,
     close: impl FnOnce(File) -> io::Result<()>,
@@ -626,7 +640,31 @@ fn read_receipt(
             _ => None,
         };
         let ended = end.is_none() || exit.is_some();
-        if !(lines && code && ended) || status.is_some_and(|status| Some(status) != exit) {
+        // What the lane stores of a case it read by half: the lines of each stream it read and
+        // a null for each it did not. The lane writes it only into an entry of a role it
+        // fails, so a receipt that claims credit and holds it is none of the lane's.
+        let halved = match entry.get("transcripts") {
+            None => true,
+            Some(Value::Object(streams)) => {
+                !credited
+                    && streams.iter().all(|(stream, lines)| {
+                        let named = *stream == "stdout" || *stream == "stderr";
+                        let texts = |lines: &[Value]| {
+                            let mut lines = lines.iter();
+                            lines.all(|line| matches!(line, Value::String(_)))
+                        };
+                        named
+                            && match lines {
+                                Value::Null => true,
+                                Value::Array(lines) => texts(lines),
+                                _ => false,
+                            }
+                    })
+            }
+            Some(_) => false,
+        };
+        let written = lines && code && ended && halved;
+        if !written || status.is_some_and(|status| Some(status) != exit) {
             return None;
         }
     }
@@ -650,6 +688,20 @@ fn read_receipt(
                 }
             }
             Some(_) => return None,
+        }
+        // A failed line that the lane read of one transcript stands, whatever it could not
+        // read of the other.
+        if let Some(Value::Object(streams)) = entry.get("transcripts") {
+            let mut read = streams.iter().filter_map(|(_, lines)| match lines {
+                Value::Array(lines) => Some(lines),
+                _ => None,
+            });
+            let failing =
+                |line: &Value| matches!(line, Value::String(line) if line.starts_with(&prefix));
+            if read.any(|lines| lines.iter().any(failing)) {
+                failed = true;
+                break 'cases;
+            }
         }
     }
     let zero = Integer::from(0u64);
