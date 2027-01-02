@@ -4056,21 +4056,12 @@ the word it took before.
 | 4 | 2 | the version, 1, big-endian |
 | 6 | 8 | the host's number in the directory, big-endian and nonzero |
 | 14 | 64 | the assignment's instance, ASCII, with zero bytes to the field's end |
-| 78 | 64 | the assignment's volume, in the same form, or zero bytes throughout for a host that holds no volume |
+| 78 | 64 | the assignment's volume, in the same form |
 | 142 | 64 | the assignment's zone name, in the same form |
 | 206 | 32 | the seal: HMAC-SHA256 under the host's report key over the label `ebs-zone-word-01` and the bytes ahead of it |
 
 A report carries another magic and another label, so no report verifies as
 a word and no word as a report.
-
-A word whose volume field is zero throughout says that its host holds no
-volume, as a host does that only probes. It is worth this much: the host is
-in this zone. It holds for its host under the same rules as a full word, it
-names no volume and it opens nothing. The judgment does not see whether such
-a host holds a volume after all: nobody then names that volume, and a plan
-that holds it is not carried out. No command of this tree makes that word.
-`zone-word` makes the full word of a host whose assignment verifies, or no
-word.
 
 On the host, as the owner's user, a lab build of the owner program makes the
 word:
