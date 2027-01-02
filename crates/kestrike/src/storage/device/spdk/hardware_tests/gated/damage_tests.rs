@@ -28,7 +28,7 @@ use super::super::cell::ledger::{Book, LEDGER};
 use super::super::cell::measure::{Steps, clock_us};
 use super::super::cell::medium::Medium;
 use super::super::cell::ops::{Class, Op, Request, key_bytes};
-use super::super::cell::owner::{Opened, Shape};
+use super::super::cell::owner::{CellRig, Opened, Shape};
 use super::super::cell::pattern::{Act, Pattern as Acts};
 use super::super::cell::record::IDENTITY;
 use super::super::cell::rules::{Clock, Event, Opening};
@@ -55,7 +55,7 @@ use crate::host::link::Status;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::device::BlockWrite;
 use crate::storage::device::sim::QuiesceMode;
-use crate::storage::{BufferArena, IO_UNIT};
+use crate::storage::{BufferArena, Disk, IO_UNIT, PoolKind};
 
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
@@ -819,6 +819,32 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
             );
         }
     }
+}
+
+/// The step runs over a driver that states the reservation limits of the cell's rig, as each driver of that rig does,
+/// for the word `none` and for a word of a damage, and leaves the arena's reservation pool as it found it. The
+/// driver's queue grants one command beside those of the limits.
+///
+/// Rejects a step whose table has a depth that the commands of the limits reach, which the table's own check refuses
+/// as `ReservationReserve`, one with a wider depth of its own, which the queue refuses, and one that ends with a
+/// buffer of the pool still out, behind which the cell's rig cannot release its arena.
+#[test]
+fn the_step_runs_under_the_reservation_limits_that_the_cell_s_rig_states() {
+    let _memory = crate::host::plan::tests::holding_mib(340);
+    let arena = Left::Slot.arena();
+    let mut cell = Cell::filled(&arena, Left::Slot);
+    let limits = super::super::cell::device::limits().unwrap();
+    (cell.rig.limits, cell.rig.grant) = (Some(limits), Some(limits.commands() + 1));
+    let disk = cell.rig.driver().unwrap();
+    assert_eq!(disk.reservation_limits(), Some(limits), "the rig's driver");
+    cell.rig.stop_driver(disk).unwrap();
+    let reserve = || arena.report(PoolKind::Reservation).free;
+    let whole = reserve();
+    let struck = [Word::None, Word::CheckpointUnit].map(|word| {
+        let found = cell.struck(word).map(|found| found.damage.is_some());
+        (found.map_err(|why| format!("{why:?}")), reserve())
+    });
+    assert_eq!(struck, [(Ok(false), whole), (Ok(true), whole)]);
 }
 
 /// The step reads what each record of the journal does to the pattern. What fills a key of a damaged unit again
