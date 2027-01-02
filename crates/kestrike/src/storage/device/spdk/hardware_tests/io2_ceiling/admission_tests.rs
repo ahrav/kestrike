@@ -843,7 +843,9 @@ fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
 #[test]
 fn a_path_that_the_walk_cannot_follow_is_refused_as_fio_s() {
     let dir = Dir::new();
-    let at = |name: &str| dir.path().join(name);
+    // The links of the case are the only ones on its paths.
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let at = |name: &str| root.join(name);
     std::fs::write(at("link0"), "").unwrap();
     for link in 1..=41 {
         let to = format!("link{}", link - 1);
