@@ -1265,10 +1265,12 @@ mod tests {
     /// stands in another namespace than the constant `NAME`, and `*const r#NAME` declares
     /// nothing. Read as a declaration of the name behind it, the pointee counts as a second
     /// constant and the table's entry loses its case. So does a pointee behind a mark of the
-    /// lexer's white space and one in another spelling of its normal form. An actual second
-    /// declaration under the raw name, with its colon, is one. A plain name behind the
-    /// keyword and spaces counts without the colon as well, as it did before a name was read
-    /// as a token: the refusal of a constant beside a plain pointee of its name stands.
+    /// lexer's white space and one in another spelling of its normal form. Read the same
+    /// way, the table's own name as such a pointee is a second table, and the text has no one
+    /// table. An actual second declaration under the raw name, with its colon, is one. A
+    /// plain name behind the keyword and spaces counts without the colon as well, as it did
+    /// before a name was read as a token: the refusal of a constant beside a plain pointee of
+    /// its name stands.
     #[test]
     fn a_pointer_s_const_ahead_of_a_raw_name_declares_no_constant() {
         let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
@@ -1291,6 +1293,10 @@ mod tests {
             "{keyed}{spelled}const CASES: [Case; 1] = [(KEY, run)];\n"
         ));
         assert_eq!(read.unwrap(), ["plain::case"]);
+        let literal = "const CASES: [Case; 1] = [(\"the::first\", run)];\n";
+        let pointed = format!("{literal}type CASES = u8;\ntype Ptr = *const r#CASES;\n");
+        assert_eq!(table_cases(&pointed).unwrap(), ["the::first"]);
+        assert_eq!(modules(&pointed), Ok(Vec::new()));
         let second = "type Ptr = *const r#NAME;\nstatic r#NAME: u8 = 0;\n";
         let read = table_cases(&format!("{plain}{second}{table}"));
         let unbound = |words: &String| words.contains("by `NAME`");
