@@ -138,8 +138,8 @@ use super::native::{Native, Spdk};
 use crate::bind::{Host, Mappings, MappingsError, OwnerLock, SerialRule, identity_row};
 #[cfg(test)]
 use crate::native::{
-    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationStep,
-    Reserved, Watchdog, registration_tests,
+    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationError,
+    RegistrationStep, Reserved, Watchdog, registration_tests,
 };
 use crate::native::{PciAddress, Supervisor};
 use crate::storage::TickConfig;
@@ -408,6 +408,16 @@ impl Unready {
         Self { words, kept: false }
     }
 
+    /// The failure of a registration that was refused, in the words `register: ` and the error's own. A
+    /// refusal whose rollback failed too keeps the arena held and the environment's count raised: the failure
+    /// is kept by the error's own `retained`, and by nothing else.
+    fn unregistered(error: RegistrationError) -> Self {
+        Self {
+            words: format!("register: {error:?}"),
+            kept: error.retained,
+        }
+    }
+
     /// The failure `reason` of an attach that was refused and left no controller attached. `registration` is
     /// the one the attach was to lease from: it still holds the arena and counts in the environment, and a
     /// drop of it would keep both for the process's life, so it is undone here, under the teardown's own
@@ -624,6 +634,22 @@ fn volume_of<'a, V, N: Native>(
     }
 }
 
+/// The cases' one registration step: the registration of `arena` with `env` under `policy`, unmapped. Each case
+/// that registers takes it from here, whether a bring-up of these fixtures follows or the case's own attach.
+///
+/// # Errors
+///
+/// The registration's refusal ([`Unready::unregistered`]): a refusal whose rollback failed too is kept, and a
+/// case that ends on it aborts, so nothing of the case runs over the arena it left registered.
+#[cfg(test)]
+fn registered<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    policy: DmaPolicy,
+) -> Result<ArenaRegistration<'a>, Unready> {
+    ArenaRegistration::register(env, arena, policy).map_err(Unready::unregistered)
+}
+
 /// Registers the arena, attaches a driver under `config` as the pair `own`, maps and verifies, and enables the
 /// driver's reservation commands. It issues no medium command: a caller reads the canary or passes a gate value
 /// before its first read or write.
@@ -646,11 +672,7 @@ fn attach_as<'a, 'l>(
     ),
     refused: Refused,
 ) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l>), Unready> {
-    let registration =
-        ArenaRegistration::register(env, arena, policy).map_err(|error| Unready {
-            words: format!("register: {error:?}"),
-            kept: error.retained,
-        })?;
+    let registration = registered(env, arena, policy)?;
     let host = crate::bind::Host::system();
     let attach = |registration: &mut ArenaRegistration<'_>| {
         SpdkDisk::attach_without_authority(&host, lock, registration, config, own, limits)
@@ -4297,14 +4319,11 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let registration = ArenaRegistration::register(
-        &env,
-        &arena,
-        DmaPolicy {
-            allow_no_iommu: true,
-        },
-    )
-    .unwrap();
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let registration = registered(&env, &arena, policy)
+        .unwrap_or_else(|unready| unready.end("the production attach's registration failed"));
     let metadata = crate::bind::Imds::connect(60).unwrap();
     let attach = |registration: &mut ArenaRegistration<'_>| {
         SpdkDisk::<Spdk>::attach(&host, &lock, &metadata, registration, CONFIG, limits)
@@ -4409,7 +4428,8 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
     let policy = DmaPolicy {
         allow_no_iommu: true,
     };
-    let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
+    let mut registration = registered(&env, &arena, policy)
+        .unwrap_or_else(|unready| unready.end("the restart's registration failed"));
     let clock = crate::storage::BootClock::default();
     let (restarted, released, _) =
         restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, &enrolled);

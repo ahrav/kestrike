@@ -844,7 +844,9 @@ fn ended<N: Native>(
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
     use super::super::fence_premise::start_behind;
-    use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, locked, recorded_as};
+    use super::super::{
+        AbortOnUnwind, CONFIG, Unreachable, arena_on, locked, recorded_as, registered,
+    };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
     use crate::bind::{Host, Imds};
@@ -864,7 +866,8 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
     let policy = DmaPolicy {
         allow_no_iommu: true,
     };
-    let registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
+    let registration = registered(&env, &arena, policy)
+        .unwrap_or_else(|unready| unready.end("the holder's registration failed"));
     // Declared behind the registration, so an unwind aborts before the arena unmaps under a controller that may
     // still be attached.
     let guard = AbortOnUnwind;

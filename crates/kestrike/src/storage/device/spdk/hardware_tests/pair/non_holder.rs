@@ -525,7 +525,7 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     use super::super::super::native::Spdk;
     use super::super::fence_premise::start_behind;
     use super::super::{
-        AbortOnUnwind, CONFIG, arena_on, locked, locked_as_read, mapped, recorded_as,
+        AbortOnUnwind, CONFIG, arena_on, locked, locked_as_read, mapped, recorded_as, registered,
     };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
@@ -554,7 +554,8 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     let behind = start_behind(check, || super::super::started(&mappings));
     let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let registration = ArenaRegistration::register(&env, &arena, dma(run)).unwrap();
+    let registration = registered(&env, &arena, dma(run))
+        .unwrap_or_else(|unready| unready.end("the non-holder's registration failed"));
     // Declared behind the registration, so an unwind aborts before the arena unmaps under a controller that may
     // still be attached.
     let guard = AbortOnUnwind;

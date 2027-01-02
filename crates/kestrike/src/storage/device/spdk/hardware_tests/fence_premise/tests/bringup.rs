@@ -422,6 +422,74 @@ fn a_failure_of_the_stop_behind_its_proven_disable_is_named_beside_the_step() {
     );
 }
 
+/// The variable that tells a child of the case below what became of its refused registration's rollback:
+/// `failed` or `taken`. Each child is given one of the two, so neither takes a value from the case's own
+/// environment.
+const ROLLBACK: &str = "KESTRIKE_FENCE_BRING_UP_ROLLBACK";
+
+/// A case ends on a refused registration by that refusal's own `retained`. Each child's registration is
+/// refused over the scripted port, and the child ends as the cases' one registration step ends a case. Where
+/// the rollback failed too, the arena stays held and the environment's count raised: the failure is kept, and
+/// the child ends by the abort with the failure on its standard error, whole, as its one line of that kind.
+/// The control's rollback is taken: its failure kept nothing, and the child ends by its unwind. A step that
+/// unwrapped the registration would end both children by an unwind, the first over an arena it left held.
+#[test]
+fn a_registration_whose_rollback_failed_ends_its_case_by_the_abort() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::bringup";
+    let name = "a_registration_whose_rollback_failed_ends_its_case_by_the_abort";
+    let id = format!("{tests}::{name}");
+    let refused = |retained: bool| {
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        registration_tests::refused(&env, &arena, retained)
+    };
+    if is_child(&id) {
+        crate::exact_child::child_only();
+        report(&entered(&id));
+        let failed = std::env::var_os(ROLLBACK).as_deref() == Some(OsStr::new("failed"));
+        let unready = Unready::unregistered(refused(failed));
+        report(&format!("kept {}", unready.kept));
+        unready.end("the child's registration failed")
+    }
+    let ended = |rollback: &str| {
+        let child = ExactChild::spawn(&id, &[(ROLLBACK, OsStr::new(rollback))]);
+        child
+            .expect("the child starts")
+            .finish(Instant::now() + DEADLINE)
+    };
+    let said = |lines: &[String], words: &str| lines.iter().any(|line| line.ends_with(words));
+    let failure = |retained: bool| {
+        let refused = refused(retained);
+        assert_eq!(
+            refused.retained, retained,
+            "the premise: the script's refusal"
+        );
+        format!("the child's registration failed: register: {refused:?}")
+    };
+    let failed = ended("failed");
+    let Outcome::Crashed {
+        signal,
+        stdout,
+        stderr,
+    } = &failed
+    else {
+        panic!("a registration that kept the arena ends its case by a signal: {failed:?}");
+    };
+    assert_eq!(*signal, libc::SIGABRT, "{failed:?}");
+    assert!(
+        said(stdout, "kept true") && stderr.contains(&failure(true)),
+        "{failed:?}"
+    );
+    let taken = ended("taken");
+    let Outcome::Failed { stdout, stderr, .. } = &taken else {
+        panic!("a registration that kept nothing ends its case by its unwind: {taken:?}");
+    };
+    assert!(
+        said(stdout, "kept false") && said(stderr, &failure(false)),
+        "{taken:?}"
+    );
+}
+
 /// The variable that tells a child of the case below what its script answers the stop's detach: `refused` or
 /// `taken`. Each child is given one of the two, so neither takes a value from the case's own environment.
 const DETACH: &str = "KESTRIKE_FENCE_BRING_UP_DETACH";
