@@ -522,7 +522,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         let storage = self.storage();
         let fingerprint = self.fingerprint();
         // From here on the record is plain data with no destructor, so a claim that unwinds under the pool gate leaves it occupied, a refused claim departs it through the explicit step below, and a later refusal departs it only after the extent's disposal, whose panic leaves it occupied.
-        let record = self.into_record();
+        let mut record = self.into_record();
         let claimed = claim(
             storage,
             admitted,
@@ -533,7 +533,14 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         );
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
         let (reservation, promise) = match claimed {
-            Ok((reservation, promise)) => (ManuallyDrop::new(reservation), promise),
+            Ok((reservation, promise)) => {
+                if record.waited {
+                    let kept = storage.pool().telemetry().kept_run();
+                    let units = reservation.layout().units() as u64;
+                    storage.maintain.take_share(kept, units);
+                }
+                (ManuallyDrop::new(reservation), promise)
+            }
             Err(
                 refusal @ (FillReserveError::PayloadFull
                 | FillReserveError::CleanReserve
@@ -541,6 +548,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
                 | FillReserveError::ObjectSlotsFull
                 | FillReserveError::Contended),
             ) => {
+                record.waited |= refusal == FillReserveError::PayloadFull;
                 let kept = Self::from_record(storage, record);
                 return Err((refusal, Some(kept)));
             }

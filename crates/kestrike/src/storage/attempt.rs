@@ -229,6 +229,8 @@ pub(super) struct AttemptRecord<'s> {
     /// `KeyHasher::installed` as `begin_fill` read it ahead of the route's
     /// hash pass.
     pub(super) installed: bool,
+    /// Whether a claim of this attempt found no free run, so that its body waits for one.
+    pub(super) waited: bool,
 }
 
 /// The position of `state` in `states`, the table's state words.
@@ -443,6 +445,7 @@ impl<P: Platform> Storage<P> {
                         version,
                         fingerprint: route.fingerprint(),
                         installed,
+                        waited: false,
                     },
                 })
             }

@@ -1,5 +1,6 @@
 //! Among candidate windows, the kept run favors the fewest residents and breaks ties by favoring the fewest read residents.
 
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -31,7 +32,11 @@ use super::tables::{SlotIndex, SlotState, release_extent};
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
 use super::word;
-use super::{AllocationId, Maintained, VolumeWatermarks};
+use super::writable_tests::admit;
+use super::{
+    AllocationId, ExtentReservation, FillAttempt, FillReserveError, Maintained, VolumeWatermarks,
+    WritableFill,
+};
 use crate::index::{IndexConfig, KeyHasher, ShardIndex};
 
 const UNITS: usize = 32;
@@ -2486,5 +2491,264 @@ fn runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_s
          leaves behind the four runs, and the four stand free once the slots are back. A reading that \
          lands a run on the certified end alone finds no run free for those calls and evicts 24 more \
          residents: {back:?}"
+    );
+}
+
+fn journal_at(storage: &Storage<TestPlatform>, block: u64) {
+    let live = storage.live_pool().unwrap();
+    let tail = (block << LSN_SHIFT) + 1;
+    live.suffix_tail.store(tail, Ordering::Release);
+    live.journal_words().prefix.store(block, Ordering::Release);
+    storage.returns.certain.store(block, Ordering::Release);
+}
+
+fn keeping_63_units() -> Storage<TestPlatform> {
+    let (keys, payload) = (8_192, 8 * 8_192);
+    let storage = full_volume(payload + 1, keys);
+    drawn_apart(&storage, keys, 8, 95);
+    journal_at(&storage, 5);
+    refuse_the_largest(&storage);
+    storage
+}
+
+fn claimed(
+    storage: &Storage<TestPlatform>,
+    units: usize,
+) -> Result<ExtentReservation<'_, TestPlatform>, ReserveError> {
+    storage.reserve(Some(0), Some(units * IO_UNIT - 2048), &mut generous())
+}
+
+fn maintained(storage: &Storage<TestPlatform>, waiting: &[usize], calls: Range<u64>) {
+    let least = storage.maintain_minimum();
+    for call in calls {
+        let runs = storage.runs_for(waiting.iter().map(|units| *units as u64));
+        storage.await_runs(runs, 0, 1_000 + 100 * call);
+        let maintained = storage.maintain(&mut WorkBudget::new(least));
+        assert!(matches!(maintained, Ok(Maintained::Open(_))));
+    }
+}
+
+/// Uploads of these units wait on a full volume that keeps a run of 63 units, and the journal takes one block with
+/// the removals made for them. Returns the runs that the volume wanted, and the uploads that found their room once
+/// that block was certified beside those that wait on.
+fn granted_behind_one_block(waiting: &[usize]) -> (u64, usize, usize) {
+    let storage = keeping_63_units();
+    for &units in waiting {
+        assert_eq!(
+            claimed(&storage, units).map(drop),
+            Err(ReserveError::PayloadFull),
+            "premise: no hole of the volume holds {units} units"
+        );
+    }
+    journal_at(&storage, 6);
+    maintained(&storage, waiting, 0..100);
+    let wanted = storage.domain_report().unwrap().runs_wanted;
+    journal_at(&storage, 7);
+    maintained(&storage, waiting, 100..300);
+    let claims = waiting.iter().map(|units| claimed(&storage, *units));
+    let granted = claims.filter_map(Result::ok).collect::<Vec<_>>().len();
+    (wanted, granted, waiting.len() - granted)
+}
+
+#[test]
+fn six_uploads_of_half_the_kept_run_find_their_room_behind_one_block_as_six_of_over_half_do() {
+    assert_eq!(
+        [[32; 6], [31; 6]].map(|waiting| granted_behind_one_block(&waiting)),
+        [(6, 6, 0), (3, 6, 0)],
+        "a run of 63 units holds one body of 32 units and two of 31, so six bodies of 31 want three runs"
+    );
+}
+
+/// Each of the two long bodies leaves 23 units of its run, and no body of 31 fits there. The three short ones take a
+/// run of 31+31 and a run of 31. So the count is two runs and two more.
+#[test]
+fn two_long_and_three_short_uploads_want_four_runs_and_find_their_room_behind_one_block() {
+    assert_eq!(granted_behind_one_block(&[40, 31, 40, 31, 31]), (4, 5, 0));
+}
+
+/// What eight blocks of the journal do for uploads of one length that come at each of them.
+struct Waves {
+    /// The runs that the volume wanted at the end of each block.
+    wanted: Vec<u64>,
+    /// The uploads of each block that found their room within it, and those that waited on at its end.
+    uploads: Vec<(usize, usize)>,
+    /// The residents that the eight blocks evicted.
+    evicted: u64,
+}
+
+/// Each upload claims its room once it stands. Where one finds no run, those behind it wait too, and a short one counts
+/// as [`FillAttempt::reserve_or_keep`] counts an upload that waited.
+fn behind_eight_waves(wave: &[usize]) -> Waves {
+    let storage = keeping_63_units();
+    let (mut held, mut wanted, mut uploads) = (Vec::new(), Vec::new(), Vec::new());
+    for block in 6..14 {
+        journal_at(&storage, block);
+        let (mut left, mut waited) = (wave.to_vec(), false);
+        for call in 100 * block..100 * (block + 1) {
+            maintained(&storage, &left, call..call + 1);
+            while let Some(&units) = left.last() {
+                let Ok(claim) = claimed(&storage, units) else {
+                    waited = true;
+                    break;
+                };
+                if waited {
+                    storage.maintain.take_share(63, units as u64);
+                }
+                held.push(claim);
+                left.pop();
+            }
+        }
+        wanted.push(storage.domain_report().unwrap().runs_wanted);
+        uploads.push((wave.len() - left.len(), left.len()));
+    }
+    let evicted = storage.maintain_totals().evicted;
+    Waves {
+        wanted,
+        uploads,
+        evicted,
+    }
+}
+
+/// No run is back in the first block, so its `wave` uploads wait on. Each later block gives all of its uploads room.
+fn from_the_second_block(wave: usize) -> Vec<(usize, usize)> {
+    [&[(0, wave)][..], &[(wave, 0); 7]].concat()
+}
+
+/// The volume makes up one run a block for the short waves, from residents of 8 units. The first run takes 7 of them
+/// beside a hole of 8 units. The body of 31 that goes there leaves 17 units, and the next run takes 6 residents more.
+/// Behind it 34 units are left and a hole of 8 stands near, so 3 are enough. Then 35, 36, 37, 38 and 39 units are left,
+/// and a run of 63 lacks 4, 4, 4, 4 and 3 residents. That is 35 in all.
+#[test]
+fn waves_of_one_or_two_short_uploads_evict_for_one_run_at_a_time_and_waves_of_a_long_one_for_more()
+{
+    let waves = [&[31][..], &[31, 31], &[40]].map(behind_eight_waves);
+    assert_eq!(
+        waves.each_ref().map(|waves| &waves.uploads),
+        [
+            &from_the_second_block(1),
+            &[&[(0, 2), (1, 1), (2, 0)][..], &[(1, 1); 5]].concat(),
+            &from_the_second_block(1),
+        ],
+        "two short uploads want one run. In the second block the first claim comes while the run is still coming back, \
+         and leaves 17 units on one side and 16 on the other. From the fourth block on a block brings back 32 units or \
+         less. So one of the two waits on"
+    );
+    assert_eq!(
+        waves.map(|waves| waves.evicted),
+        [35, 35, 77],
+        "a long upload that waits with no run free doubles the wanted runs. A short one that counted as a run would do \
+         so too"
+    );
+}
+
+#[test]
+fn waves_of_six_short_uploads_double_the_wanted_runs_by_the_three_runs_that_each_wave_takes() {
+    let waves = behind_eight_waves(&[31; 6]);
+    assert_eq!(waves.uploads, from_the_second_block(6));
+    assert_eq!(
+        waves.wanted[..5],
+        [3, 3, 3, 6, 6],
+        "each wave waits with no run free and takes three runs, so the goal of three doubles"
+    );
+}
+
+/// Claims the room of an upload of `units` units as an owner does, which keeps the attempt of an upload that found no
+/// run and claims with it again.
+fn taken<'s>(
+    storage: &'s Storage<TestPlatform>,
+    attempt: FillAttempt<'s, TestPlatform>,
+    units: usize,
+) -> Result<WritableFill<'s, 's, TestPlatform>, FillAttempt<'s, TestPlatform>> {
+    let body = units * IO_UNIT - 2048;
+    let admitted = admit(storage, 0, body);
+    match attempt.reserve_or_keep(admitted, Some(0), Some(body), TRIES, &mut generous()) {
+        Ok(fill) => Ok(fill),
+        Err((FillReserveError::PayloadFull, Some(attempt))) => Err(attempt),
+        Err((refusal, _)) => panic!("premise: a claim lacks nothing but a run: {refusal:?}"),
+    }
+}
+
+/// A long upload waits in blocks 6 and 7 while no run is free, and takes the run that comes back with the certified end
+/// of block 6. A second one waits through the rest of block 7, and leaves in block 8 as its run comes back. Uploads of
+/// the units in `short` then claim their room, ahead of the next count of the waiters. Where `waited` holds, they
+/// waited beside the second long one. Returns the runs that the volume wanted ahead of those claims and behind the round
+/// that took them in, which ends with no upload waiting, and the runs that the uploads took.
+fn wanted_around_short_claims(short: &[usize], waited: bool) -> (u64, u64, u64) {
+    let storage = keeping_63_units();
+    let wanted = || storage.domain_report().unwrap().runs_wanted;
+    journal_at(&storage, 6);
+    maintained(&storage, &[40], 600..700);
+    journal_at(&storage, 7);
+    maintained(&storage, &[40], 700..720);
+    let first = claimed(&storage, 40).expect("premise: the first run is back");
+    let keys = (0..short.len()).map(|n| numbered(100_000 + n));
+    let uploads = keys.zip(short).map(|(key, &units)| {
+        let attempt = begin(&storage, &key).unwrap();
+        match waited {
+            true => taken(&storage, attempt, units).expect_err("premise: no run is free"),
+            false => attempt,
+        }
+    });
+    let uploads: Vec<_> = uploads.collect();
+    let beside = if waited { short } else { &[] };
+    let waiting = [&[40], beside].concat();
+    maintained(&storage, &waiting, 720..800);
+    journal_at(&storage, 8);
+    maintained(&storage, &waiting, 800..820);
+    let ahead = wanted();
+    let claims = uploads.into_iter().zip(short);
+    let held: Vec<_> = claims
+        .filter_map(|(attempt, units)| taken(&storage, attempt, *units).ok())
+        .collect();
+    assert_eq!(
+        held.len(),
+        short.len(),
+        "premise: each short upload finds room"
+    );
+    maintained(&storage, &[], 820..830);
+    journal_at(&storage, 9);
+    maintained(&storage, &[], 830..840);
+    drop((first, held));
+    let taken = storage.maintain.runs.taken.load(Ordering::Relaxed);
+    (ahead, wanted(), taken)
+}
+
+#[test]
+fn short_uploads_raise_the_wanted_runs_where_they_waited_and_not_behind_a_long_waiter_that_has_gone()
+ {
+    assert_eq!(
+        (
+            wanted_around_short_claims(&[31, 31, 8], false),
+            wanted_around_short_claims(&[31, 31], true),
+        ),
+        ((1, 1, 1), (1, 2, 2)),
+        "three short uploads that waited for nothing leave the goal of one run as it was, and the long one's run is the \
+         one that counts as taken. Two that waited share a second run, so the round took two and the goal doubles"
+    );
+}
+
+#[test]
+fn the_wanted_runs_fall_to_one_behind_the_last_short_waiter_while_short_uploads_find_room() {
+    let storage = keeping_63_units();
+    let wanted = (6..12).map(|block| {
+        journal_at(&storage, block);
+        let waiting: &[usize] = if block < 8 { &[31; 12] } else { &[] };
+        for call in 100 * block..100 * (block + 1) {
+            maintained(&storage, waiting, call..call + 1);
+            if waiting.is_empty() {
+                let claim = claimed(&storage, 31);
+                claim
+                    .expect("a run stands for a short upload")
+                    .cancel()
+                    .unwrap();
+            }
+        }
+        storage.domain_report().unwrap().runs_wanted
+    });
+    assert_eq!(
+        wanted.collect::<Vec<_>>(),
+        [6, 6, 6, 3, 1, 1],
+        "twelve bodies of 31 units want six runs, and each block that ends with no waiter and a free run throughout \
+         halves them"
     );
 }

@@ -447,7 +447,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SBegin",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
+        {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "f958679b90ac8bdd9b3a34f7709ef3734fe90756563239776bf9439886b1fa00"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "26ef04ca63467bdebf57d18c61caec33bf0fe2515a8db8614dd545c03f5ae3b6"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "2a5b287ebc0c8513966015cb17c9091fe16eca59ed1b442b3578d7bb75c67f71"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "dd406129f4c08bb776b6905455e7b668c6b086882b46a78fa1df6938619d72af"},
@@ -838,7 +838,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Fill",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Submission => \"accepted-submission\","},
-        {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
+        {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "f958679b90ac8bdd9b3a34f7709ef3734fe90756563239776bf9439886b1fa00"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "293ab54f0a858e4fcf60f6fb4b005a241fde3f7e418e61ffec37dfcba4245b25"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "395ae8ac7b49f2ce00db2e0b669dd07a2b8db0c0864729f42ff25316ddb26cb2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "125452b8df0fa9a07c70b93622dc1e5a4b644e69093cbf339c3cdee3765a4788"},

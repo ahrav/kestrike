@@ -1,7 +1,11 @@
+use super::geometry::DIRECT_UNITS;
 use super::recovery::LSN_SHIFT;
-use super::runs::{Ahead, BLOCKS, Flying, Reading};
+use super::runs::{Ahead, BLOCKS, Flying, Reading, needed, takes};
 
 const ROUND_US: u64 = 40_000;
+
+/// The most units that one extent spans. A kept run is as long as some extent, so none is longer.
+const LONGEST: u64 = DIRECT_UNITS as u64;
 
 fn position(block: u64) -> u64 {
     (block << LSN_SHIFT) + 1
@@ -47,6 +51,130 @@ impl Rounds {
         self.at.now_us += ROUND_US;
         self.at.under = self.block + 1;
         self.ahead.read(&self.at).1
+    }
+}
+
+#[test]
+fn waiting_bodies_of_one_length_need_their_count_over_the_places_of_a_run_and_none_where_one_run_holds_them()
+ {
+    for kept in 1..=LONGEST {
+        for units in 1..=kept / 2 {
+            let places = kept / units;
+            for bodies in 0..=3 * places + 1 {
+                let runs = bodies.div_ceil(places) as u32;
+                assert_eq!(
+                    needed(kept, std::iter::repeat_n(units, bodies as usize)),
+                    if runs > 1 { runs } else { 0 },
+                    "{bodies} bodies of {units} units in runs of {kept}"
+                );
+            }
+        }
+    }
+    let whole = [32, 63, 64].map(|units| needed(63, std::iter::repeat_n(units, 5)));
+    assert_eq!(
+        whole, [5; 3],
+        "each body of more than half of 63 units counts as one run, also the body of 64, which no run of 63 holds"
+    );
+}
+
+/// The case adds up the units of each set by itself. As many bodies of `units` as `first` leaves room for fill the run,
+/// and one more passes it.
+#[test]
+fn short_bodies_of_two_lengths_need_no_run_up_to_the_units_of_one_and_two_runs_with_one_body_more()
+{
+    for kept in 2..=LONGEST {
+        let pairs = (1..=kept / 2).flat_map(|a| (1..=kept / 2).map(move |b| (a, b)));
+        for (a, units) in pairs {
+            for first in 0..=kept / a {
+                let others = (kept - first * a) / units;
+                let set = |others: u64| {
+                    let first = std::iter::repeat_n(a, first as usize);
+                    first.chain(std::iter::repeat_n(units, others as usize))
+                };
+                let sums = [others, others + 1].map(|others| set(others).sum::<u64>());
+                assert!(sums[0] <= kept && kept < sums[1], "premise: {sums:?}");
+                assert_eq!(
+                    [others, others + 1].map(|others| needed(kept, set(others))),
+                    [0, 2],
+                    "{first} bodies of {a} units, then {others} of {units} and one more, in runs of {kept}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn short_bodies_count_the_runs_that_they_share_where_one_run_does_not_hold_them_beside_long_ones_too()
+ {
+    // `|` stands between two runs. The last row leaves 12 units of its first run and 11 of its second, and 15 fit in
+    // neither.
+    let rows: [(u64, &[u64], u32); 9] = [
+        (63, &[31, 21], 0),                 // 31+21, in the run that the volume keeps
+        (50, &[50, 24], 1),                 // 50, and 24 in the run that the volume keeps
+        (63, &[40, 31], 1),                 // 40, and 31 in the run that the volume keeps
+        (63, &[31, 40, 31], 1),             // 40, and 31+31 in the run that the volume keeps
+        (63, &[40, 31, 40, 31, 31], 4),     // 40 | 40 | 31+31 | 31
+        (63, &[31, 31, 21], 2),             // 31+31 | 21
+        (63, &[31; 6], 3),                  // 31+31 | 31+31 | 31+31
+        (63, &[22; 9], 5), // 22+22 | 22+22 | 22+22 | 22+22 | 22, though 9 * 22 < 4 * 63
+        (63, &[15, 15, 21, 31, 21, 15], 3), // 15+15+21 | 31+21 | 15
+    ];
+    for (kept, waiting, runs) in rows {
+        assert_eq!(
+            needed(kept, waiting.iter().copied()),
+            runs,
+            "{waiting:?} in runs of {kept}"
+        );
+    }
+}
+
+#[test]
+fn a_body_takes_a_run_where_one_run_does_not_hold_two_of_it_at_every_length() {
+    for kept in 0..=2 * LONGEST {
+        for units in 0..=2 * LONGEST {
+            assert_eq!(
+                takes(kept, units),
+                kept != 0 && 2 * units > kept,
+                "{units} units in a run of {kept}"
+            );
+        }
+    }
+    let half = u64::MAX / 2;
+    let rows = [
+        (63, half + 1, true),
+        (1, u64::MAX, true),
+        (u64::MAX, half, false), // twice 2^63 - 1 is one less than the run
+        (u64::MAX, half + 1, true),
+        (0, u64::MAX, false),
+    ];
+    for (kept, units, taken) in rows {
+        assert_eq!(
+            takes(kept, units),
+            taken,
+            "{units} units in a run of {kept}"
+        );
+    }
+}
+
+#[test]
+fn a_body_of_no_units_and_a_run_of_no_units_count_none_and_the_longest_lengths_count_as_any_other()
+{
+    let half = u64::MAX / 2;
+    let rows: [(u64, &[u64], u32); 7] = [
+        (0, &[0, 1, 31, u64::MAX], 0),
+        (1, &[0, 1, 0], 1),
+        (63, &[0; 5], 0),
+        (63, &[0, 31, 0, 31, 0], 0),
+        (63, &[31, 0, 31, 0, 31], 2),   // 31+31 | 31
+        (63, &[half + 1, u64::MAX], 2), // each longer than half of the run
+        (u64::MAX, &[half; 5], 3),      // two of 2^63 - 1 leave one unit of the run
+    ];
+    for (kept, waiting, runs) in rows {
+        assert_eq!(
+            needed(kept, waiting.iter().copied()),
+            runs,
+            "{waiting:?} in runs of {kept}"
+        );
     }
 }
 

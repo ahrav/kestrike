@@ -150,7 +150,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
-use super::runs::{Reading, RunWords, takes};
+use super::runs::{Reading, RunWords, needed, opens_run, takes};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -312,6 +312,20 @@ impl MaintainCursor {
         if takes(kept, units) {
             self.runs.taken.fetch_add(extents, Ordering::Relaxed);
         }
+    }
+
+    /// Counts the run that a short body opens, where the body found no free run before this claim and waited for one.
+    /// The caller knows that of its own body, so a short body that finds room at its first claim raises no goal,
+    /// whoever waits. A round's first short bodies can share the last run of the round before, so the runs that a
+    /// round's bodies open are those that they need alone, or one less. `left` and `taken` move apart from each other,
+    /// so claims of two threads at once can count one body wrong; the goal is an estimate and bears that.
+    pub(super) fn take_share(&self, kept: u64, units: u64) {
+        let runs = &self.runs;
+        let mut left = runs.left.load(Ordering::Relaxed);
+        if !takes(kept, units) && opens_run(kept, &mut left, units) {
+            runs.taken.fetch_add(1, Ordering::Relaxed);
+        }
+        runs.left.store(left, Ordering::Relaxed);
     }
 
     pub(super) fn window(&self) -> std::sync::MutexGuard<'_, Window> {
@@ -1053,6 +1067,7 @@ impl<P: Platform> Storage<P> {
         (self.maintain.runs.slots_most).store(most as u64, Ordering::Relaxed);
     }
 
+    /// `waiting` counts the runs that the waiting uploads need, as [`runs_for`](Self::runs_for) does.
     pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
         self.maintain
             .runs
@@ -1065,17 +1080,22 @@ impl<P: Platform> Storage<P> {
         self.maintain.runs.waiters.store(waiting, Ordering::Relaxed);
     }
 
-    /// A waiter waits for a run when the kept run has at least one unit and the body needs more than half its
-    /// units; otherwise the waiter waits for units.
-    pub fn takes_run(&self, units: u64) -> bool {
-        takes(self.pool.telemetry().kept_run(), units)
+    /// The runs that uploads waiting with bodies of these units need: one for each body of more than half the kept run,
+    /// and the runs that the shorter bodies share, where those are more than one. A body of no units needs none, and
+    /// neither does any body while the volume keeps no run.
+    ///
+    /// The count is an estimate by which maintenance evicts, and no promise of a turn. It packs the shorter bodies in
+    /// the order of `waiters`, which for the owner is that of their request slots. The uploads claim in the order of
+    /// their admission, and the same bodies in another order can share fewer runs or more.
+    pub fn runs_for(&self, waiters: impl Iterator<Item = u64>) -> u32 {
+        needed(self.pool.telemetry().kept_run(), waiters)
     }
 
     pub(crate) fn names_runs(&self, names: bool) {
         self.maintain.window().names_runs(names);
     }
 
-    /// Asks the suffix log to seal early the block of the run that the last of `waiting` uploads waits for
+    /// Asks the suffix log to seal early the block of the last of the `waiting` runs that the uploads need
     /// ([`Ahead::awaited`](super::runs::Ahead::awaited)), once for each block. A call that finds the capture mutex held
     /// asks nothing, and the next call asks again.
     pub(crate) fn hasten_returns(&self, waiting: u32) {
