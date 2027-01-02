@@ -2536,9 +2536,28 @@ impl Mappings {
         pin: &File,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<(Self, String), MappingsError> {
+        Self::decoded_held(Self::bytes_pinned(name, pin, accept)?)
+    }
+
+    /// `read_kept_pinned` returns the record and the exact bytes it decoded, for a caller that puts them back.
+    pub(crate) fn read_kept_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Self, Vec<u8>), MappingsError> {
+        let bytes = Self::bytes_pinned(name, pin, accept)?;
+        let (record, _) = Self::decoded_held(bytes.clone())?;
+        Ok((record, bytes))
+    }
+
+    fn bytes_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Vec<u8>, MappingsError> {
         let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
         let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
-        Self::decoded_held(bytes.map_err(MappingsError::Io)?)
+        bytes.map_err(MappingsError::Io)
     }
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,

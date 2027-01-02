@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
@@ -20,15 +21,17 @@ use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
     record_at,
 };
-use super::identity::IdentityError;
+use super::identity::{IdentityError, UNUSED_TRIES};
 use super::kind::{DeviceKind, DeviceRequest};
 use super::kind_tests::admitted;
 use super::lock::DeviceLock;
 use super::mappings::{Mappings, MappingsError};
-use super::metadata::Metadata;
+use super::metadata::{Answered, Metadata};
 use super::record_step::{RecordStep, SCRIPT, Scripted, scripted_run};
 use super::replay_control;
-use super::unused_again_tests::{second_readings, under};
+use super::unused_again_tests::{
+    Listing, RINGS, Step, WALK, listing_tries, second_readings, under,
+};
 use super::wc::WcManifest;
 
 const THIRD_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000003";
@@ -550,7 +553,7 @@ fn a_failed_step_of_the_publication_leaves_a_record_of_the_earlier_boot_and_the_
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         rebooted(&fixture, &binder, (true, false));
-        recorded_at(&binder, EMPTY_BDF);
+        let stale = recorded_at(&binder, EMPTY_BDF);
         let manifest = Fixture::manifest_of(&binder.host);
         let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
         let first = nth(step, 1, libc::ENOSPC);
@@ -564,9 +567,9 @@ fn a_failed_step_of_the_publication_leaves_a_record_of_the_earlier_boot_and_the_
             "{step:?}"
         );
         assert_eq!(
-            (recorded(&binder), drivers(&fixture)),
-            (standing(BOOT, BDF), kernel_drivers()),
-            "{step:?}: the record names the earlier boot and the address this run resolved"
+            (record(&binder), drivers(&fixture)),
+            (Some(stale), kernel_drivers()),
+            "{step:?}: the record byte for byte, with the address that the earlier boot recorded"
         );
         let (cleared, _) = earlier(&binder, &request).expect("the next call binds");
         assert_eq!(cleared, BOOT, "{step:?}");
@@ -1259,16 +1262,13 @@ fn one_failed_request_ahead_of_every_driver_write_leaves_the_earlier_record_and_
             );
             assert_eq!(
                 (
-                    recorded_boot(&binder).as_deref(),
+                    record(&binder),
                     binder.kernel.writes.borrow().len(),
                     drivers(&fixture)
                 ),
-                (Some(BOOT), writes, kernel_drivers()),
-                "{case}: the earlier boot's record, and no driver write"
+                (Some(stale), writes, kernel_drivers()),
+                "{case}: the record byte for byte, and no driver write"
             );
-            if path == LISTING {
-                assert_eq!(record(&binder), Some(stale), "{case}: byte for byte");
-            }
             let (cleared, _) = earlier(&binder, &request).expect(&case);
             assert_eq!(
                 (cleared.as_str(), drivers(&fixture)),
@@ -1277,6 +1277,168 @@ fn one_failed_request_ahead_of_every_driver_write_leaves_the_earlier_record_and_
             );
         }
     }
+}
+
+/// The earlier record's lines in the reverse of the writer's order. A reader takes them in any order, so a run that
+/// encodes the record it read puts other bytes in its place.
+fn reordered(binder: &Binder<FakeKernel>) -> Vec<u8> {
+    let path = mappings_path(&binder.state_dir);
+    let read = Mappings::read(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let lines: String = text.lines().rev().map(|line| format!("{line}\n")).collect();
+    put_back(binder, lines.as_bytes());
+    assert_eq!(Mappings::read(&path).ok(), Some(read), "premise");
+    lines.into_bytes()
+}
+
+/// What a run meets: the steps at which the fixture changes, the outcomes of its record writes, its metadata
+/// service, and a device's lock that another holder has.
+struct Met {
+    steps: VecDeque<Step>,
+    writes: Vec<(RecordStep, Scripted)>,
+    metadata: Failing,
+    lock: Option<DeviceLock>,
+}
+
+impl Met {
+    fn nothing() -> Self {
+        Self {
+            steps: VecDeque::new(),
+            writes: Vec::new(),
+            metadata: Failing {
+                inner: FakeMetadata::new(),
+                fault: Mutex::new(None),
+            },
+            lock: None,
+        }
+    }
+
+    /// `act` on the fixture, ahead of the run or, for `second`, between the run's record and its second check.
+    fn changed(fixture: &Rc<Fixture>, second: bool, act: fn(&Fixture)) -> Self {
+        let mut met = Self::nothing();
+        if second {
+            let fixture = Rc::clone(fixture);
+            let step: Step = ("secondCapture", Box::new(move || act(&fixture)));
+            met.steps.push_back(step);
+        } else {
+            act(fixture);
+        }
+        met
+    }
+
+    fn listing(fixture: &Rc<Fixture>, second: bool, listing: Listing) -> Self {
+        let mut met = Self::changed(fixture, second, |_| ());
+        (met.steps).extend(listing_tries(fixture, listing, UNUSED_TRIES).0);
+        met
+    }
+}
+
+/// Every refusal of the binder behind which `kestrike-bind --earlier-boot` ends at status 75, where its unit makes
+/// the same run again by itself.
+#[test]
+fn each_refusal_that_the_unit_runs_again_leaves_the_record_byte_for_byte_and_the_next_run_names_the_same_peer()
+ {
+    type Meets = Box<dyn Fn(&Rc<Fixture>) -> Met>;
+    let mut rows: Vec<(String, bool, Meets)> = Vec::new();
+    let answered = |status| io::Error::new(io::ErrorKind::InvalidData, Answered(status));
+    for (path, volume) in [(LISTING, true), (TOKEN, true), (TOKEN, false)] {
+        for fault in 0..4 {
+            let error = move || match fault {
+                0 => io::ErrorKind::TimedOut.into(),
+                1 => io::Error::from_raw_os_error(libc::ECONNRESET),
+                2 => answered(500),
+                _ => answered(503),
+            };
+            let cause = [
+                "NoAnswer(timed out)",
+                "NoAnswer(Connection reset by peer (os error 104))",
+                "Status(500)",
+                "Status(503)",
+            ][fault];
+            let meets = move |_: &Rc<Fixture>| Met {
+                metadata: Failing::new(path, 0, error()),
+                ..Met::nothing()
+            };
+            let refusal = format!("Eni(Metadata(\"{path}\", {cause}))");
+            rows.push((refusal, volume, Box::new(meets)));
+        }
+    }
+    let hop = |fixture: &Rc<Fixture>| {
+        stale_gateway(fixture);
+        Met::nothing()
+    };
+    rows.push(("Eni(NextHop(10.0.1.1))".to_owned(), true, Box::new(hop)));
+    let gone: fn(&Fixture) = |fixture| {
+        fs::remove_dir_all(fixture.host.sys.join("class/nvme/nvme1")).unwrap();
+    };
+    let bare: fn(&Fixture) = |fixture| {
+        fs::remove_dir_all(fixture.host.sys.join("class/nvme/nvme1/nvme1n1")).unwrap();
+    };
+    for second in [false, true] {
+        for (code, act) in [("not-found", gone), ("namespaces count=0", bare)] {
+            let meets = move |fixture: &Rc<Fixture>| Met::changed(fixture, second, act);
+            rows.push((format!("identity: {code}"), true, Box::new(meets)));
+        }
+        for (cause, listing) in [("rings-listing", RINGS), ("processes-listing", WALK)] {
+            let meets = move |fixture: &Rc<Fixture>| Met::listing(fixture, second, listing);
+            let refusal = format!("identity: unverifiable what={cause}");
+            rows.push((refusal, true, Box::new(meets)));
+        }
+    }
+    for errno in [libc::ENOSPC, libc::EDQUOT, libc::EROFS] {
+        let cause = io::Error::from_raw_os_error(errno);
+        let again = "in the write of the earlier boot's record behind";
+        let one = format!("mappings failed: {cause}; ");
+        let two = format!("mappings failed: {cause}, {again}: {cause}; ");
+        let both = vec![(RecordStep::Create, Scripted::Errno(errno)); 2];
+        let first = WRITE.map(|step| (one.clone(), nth(step, 1, errno)));
+        for (refusal, writes) in first.into_iter().chain([(two, both)]) {
+            let meets = move |_: &Rc<Fixture>| Met {
+                writes: writes.clone(),
+                ..Met::nothing()
+            };
+            rows.push((refusal, true, Box::new(meets)));
+        }
+    }
+    let held = |fixture: &Rc<Fixture>| Met {
+        lock: Some(DeviceLock::acquire(&fixture.device_locks(), BDF).unwrap()),
+        ..Met::nothing()
+    };
+    rows.push(("Lock(Kind(WouldBlock))".to_owned(), true, Box::new(held)));
+
+    let mut wrong = Vec::new();
+    for (row, (refusal, volume, meets)) in rows.into_iter().enumerate() {
+        let fixture = Rc::new(Fixture::new(4096));
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, (volume, true));
+        let stale = reordered(&binder);
+        let met = meets(&fixture);
+        let manifest = Fixture::manifest_of(&binder.host);
+        let request = toward(volume, &PEERS[1..], &met.metadata, &manifest);
+        let writes = binder.kernel.writes.borrow().len();
+        let run = || {
+            let (bound, .., left_out) = binder.bind_earlier(&request);
+            let answer = bound.map_or_else(|refusal| refusal.to_string(), |_| "bound".to_owned());
+            (answer, left_out)
+        };
+        let ((answer, first), _) = scripted_run(&met.writes, |_| {}, || under(met.steps, run));
+        drop(met.lock);
+        let left = record(&binder);
+        let untouched = binder.kernel.writes.borrow().len() == writes;
+        let (_, second) = run();
+        let as_refused = answer.starts_with(&refusal);
+        let seen = (as_refused, untouched, left == Some(stale), first, second);
+        if seen != (true, true, true, vec![PEERS[0]], vec![PEERS[0]]) {
+            wrong.push(format!(
+                "{row} {refusal}, volume: {volume}: {answer}: {seen:?}"
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the refusal, no driver write, the record byte for byte, the peers that the run names, those that the \
+         next run names): {wrong:#?}"
+    );
 }
 
 #[test]

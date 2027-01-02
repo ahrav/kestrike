@@ -665,17 +665,17 @@ fn the_retries_of_both_checks_of_a_bind_add_up() {
 
 /// The steps of one try that ends on a listing: `(phase, rounds)` in the
 /// order the try reaches them.
-type Listing = &'static [(&'static str, u32)];
+pub(super) type Listing = &'static [(&'static str, u32)];
 
 /// A try's two ring readings each end on a listing.
-const RINGS: Listing = &[(RING_ROUND, 2 * ROUNDS)];
+pub(super) const RINGS: Listing = &[(RING_ROUND, 2 * ROUNDS)];
 /// A try's walk ends on a listing.
-const WALK: Listing = &[(WALK_ROUND, ROUNDS)];
+pub(super) const WALK: Listing = &[(WALK_ROUND, ROUNDS)];
 /// A try's second ring reading alone ends on a listing: the walk's first
 /// round lists one new process and its later rounds none.
 const SECOND_RINGS: Listing = &[(WALK_ROUND, 1), (RING_ROUND, ROUNDS)];
 
-fn listing_tries(
+pub(super) fn listing_tries(
     fixture: &Rc<Fixture>,
     listing: Listing,
     tries: u32,

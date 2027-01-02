@@ -349,6 +349,17 @@ pub type Rebound = (String, Mappings);
 /// bind's own record replaces that record, so behind the bind no file names these peers.
 pub type LeftOut = Vec<Ipv4Addr>;
 
+/// The record of an earlier boot that a bind goes over, as the bind's one read of it returned it.
+///
+/// AS-FOUND: a bind over it that refuses ahead of its first driver write leaves `bytes` at the record's name or answers
+/// the `mappings` step. Each refusal that `kestrike-bind` ends at its status of a retry stands ahead of that write, so
+/// the retry finds the record that the run before it found and names the same left-out peers. The bytes are kept as
+/// read: a record that is decoded and encoded again can come out in another format or order of its lines.
+struct Earlier {
+    record: Mappings,
+    bytes: Vec<u8>,
+}
+
 /// [`Binder::bind_earlier`] returns `EarlierRecord` when the record holds the running boot's ID or its
 /// devices differ from `request`, and preserves the record byte for byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,6 +532,8 @@ pub enum BindError {
         error: Option<io::Error>,
         state: DeviceState,
     },
+    /// The earlier boot's record stands at the record's name byte for byte as the bind read it. `error` is that of the
+    /// write of the bind's own record or of the write that put the earlier record back.
     EarlierKept {
         error: io::Error,
         state: DeviceState,
@@ -2015,26 +2028,41 @@ impl<K: Kernel> Binder<K> {
         left_out: &mut LeftOut,
     ) -> Result<Rebound, BindError> {
         let earlier = self.earlier_record(request, lock)?;
-        *left_out = peers_left_out(&earlier, request);
+        *left_out = peers_left_out(&earlier.record, request);
         let mappings = self.bound(request, lock, Some(&earlier), read, asked)?;
-        Ok((earlier.boot, mappings))
+        Ok((earlier.record.boot, mappings))
     }
 
     fn own_record(&self, lock: &OwnerLock) -> Result<(Mappings, String), MappingsError> {
+        self.own_read(lock, |pin, rule| OwnerLock::mappings_digested_of(pin, rule))
+    }
+
+    fn own_bytes(&self, lock: &OwnerLock) -> Result<(Mappings, Vec<u8>), MappingsError> {
+        let name = OsStr::new(MAPPINGS_NAME);
+        self.own_read(lock, |pin, rule| {
+            Mappings::read_kept_pinned(name, pin, rule)
+        })
+    }
+
+    fn own_read<T>(
+        &self,
+        lock: &OwnerLock,
+        read: impl FnOnce(&File, &dyn Fn(&fs::Metadata) -> bool) -> Result<T, MappingsError>,
+    ) -> Result<T, MappingsError> {
         let directory = lock.directory();
         let pin = directory.pinned(OsStr::new(MAPPINGS_NAME));
         let pin = pin.map_err(MappingsError::Io)?;
         let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let named = mappings_path(&self.state_dir);
-        trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule))
+        trusted.ruled(&named, |rule| read(&pin, rule))
     }
 
     fn earlier_record(
         &self,
         request: &BindRequest<'_>,
         lock: &OwnerLock,
-    ) -> Result<Mappings, BindError> {
-        let (record, _) = checkpoint::step("readRecord", "", || self.own_record(lock))
+    ) -> Result<Earlier, BindError> {
+        let (record, bytes) = checkpoint::step("readRecord", "", || self.own_bytes(lock))
             .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         match record.check_current(&instance, &boot) {
@@ -2048,7 +2076,7 @@ impl<K: Kernel> Binder<K> {
         if !(formed_boot_id(&record.boot) && formed_boot_id(&boot)) {
             return Err(BindError::EarlierBoot(EarlierBoot::BootId));
         }
-        Ok(record)
+        Ok(Earlier { record, bytes })
     }
 
     /// When `over` is `Some`, the caller must supply the earlier boot's record read under `lock`.
@@ -2056,7 +2084,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
         lock: &OwnerLock,
-        over: Option<&Mappings>,
+        over: Option<&Earlier>,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<Mappings, BindError> {
@@ -2086,7 +2114,7 @@ impl<K: Kernel> Binder<K> {
             {
                 return Err(BindError::Request);
             }
-            owners_root::check(&self.host, lock, request, over)?;
+            owners_root::check(&self.host, lock, request, over.map(|over| &over.record))?;
             let checks = || -> Result<_, BindError> {
                 let controller = request
                     .device
@@ -2154,8 +2182,8 @@ impl<K: Kernel> Binder<K> {
             .collect();
         checkpoint::step("consultRecords", "", || {
             self.check_unrecorded(lock, &consulted, request.others, Consult::Bind)?;
-            over.map_or(Ok(()), |earlier| {
-                self.check_above(lock, &consulted, earlier)
+            over.map_or(Ok(()), |over| {
+                self.check_above(lock, &consulted, &over.record)
             })
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
@@ -2223,13 +2251,19 @@ impl<K: Kernel> Binder<K> {
             error: Some(error),
             state: self.state(mappings.first_bdf()),
         };
-        let earlier = over.map(|earlier| Mappings {
-            boot: earlier.boot.clone(),
-            ..mappings.clone()
-        });
-        let earlier_again = |earlier: &Mappings, cause: &dyn fmt::Display| {
+        // Where no device moved, the record goes back as the bind read it (AS-FOUND). Behind a device that moved and
+        // came back, the earlier boot's record names each device at the address whose lock this bind holds, and a
+        // release finds it there.
+        let earlier_again = |over: &Earlier, moved: bool, cause: &dyn fmt::Display| {
             checkpoint::step("republish", "", || {
-                earlier.write_in(lock.directory(), record)
+                if !moved {
+                    return Mappings::write_bytes_in(lock.directory(), record, &over.bytes);
+                }
+                let resolved = Mappings {
+                    boot: over.record.boot.clone(),
+                    ..mappings.clone()
+                };
+                resolved.write_in(lock.directory(), record)
             })
             .map_err(|failed| {
                 let text =
@@ -2240,11 +2274,11 @@ impl<K: Kernel> Binder<K> {
         if let Err(error) = checkpoint::step("publish", "", || {
             mappings.write_in(lock.directory(), record)
         }) {
-            let Some(earlier) = &earlier else {
+            let Some(over) = over else {
                 return Err(unkept(error));
             };
-            let error = earlier_again(earlier, &error).err().unwrap_or(error);
-            let kept = (self.own_record(lock)).is_ok_and(|(kept, _)| kept.boot == earlier.boot);
+            let error = earlier_again(over, false, &error).err().unwrap_or(error);
+            let kept = (self.own_bytes(lock)).is_ok_and(|(_, kept)| kept == over.bytes);
             return Err(match kept {
                 true => BindError::EarlierKept {
                     error,
@@ -2264,11 +2298,13 @@ impl<K: Kernel> Binder<K> {
             .move_recorded(request, controller, eni, &mut moved, read, asked)
             .and_then(|()| exchanged())
         {
-            let error = match (self.restore_moved(&mappings, &moved), &earlier) {
-                (Ok(()), Some(earlier)) => match earlier_again(earlier, &error.refusal()) {
-                    Ok(()) => error,
-                    Err(both) => unkept(both),
-                },
+            let error = match (self.restore_moved(&mappings, &moved), over) {
+                (Ok(()), Some(over)) => {
+                    match earlier_again(over, !moved.is_empty(), &error.refusal()) {
+                        Ok(()) => error,
+                        Err(both) => unkept(both),
+                    }
+                }
                 (Ok(()), None) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
                 }) {
