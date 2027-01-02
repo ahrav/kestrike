@@ -24,9 +24,9 @@ Read a specification or ticket, and then its comments:
 The second command keeps the comments of all `Bot` accounts, and of accounts
 reported as OWNER, MEMBER or COLLABORATOR; this does not verify installation.
 A comment of another account is no part of the ticket. Do not read a ticket
-with `--comments`: into a pipe, that option prints the comments of every
-account without the ticket's title and body, and nothing where the ticket has
-no comment.
+with `--comments` and without `--json`: into a pipe, that option prints the
+comments of every account without the ticket's title and body, and nothing
+where the ticket has no comment.
 
 Find an issue by its work-item marker, including closed issues:
 
@@ -38,7 +38,8 @@ Every created body ends with:
 
 `Work item: <spec-or-ticket-slug>-<UUIDv4>`
 
-Generate one UUID per item with `uuidgen --random`. Show every marker in the
+Generate one UUID per item with `uuidgen --random`, the `uuidgen` of
+util-linux: a marker wants a UUID of version 4. Show every marker in the
 mutation preview. Before applying a preview, search for each marker and require
 zero hits. Never reuse a marker across items or previews; the one exception is
 the recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps
@@ -204,9 +205,9 @@ Resolve each unknown item by its exact marker:
    read the highest number again and fetch each number above the range's end
    the same way. A number that cannot be read, in the range or above it, one
    that names no issue or pull request included, keeps the outcome unknown.
-   The read shows that no issue held the marker when it ended. A create that
-   commits behind it leaves a second issue with the marker, and a run whose
-   recreate prints its URL does not search the marker again. State this limit
+   The read shows that no fetched body contained the marker at its own read. A
+   create that commits behind it leaves a second issue with the marker, and a
+   run whose recreate prints its URL does not search the marker again. State this limit
    in the report of the run, with the marker as one a later run searches: the
    recreated issue's URL stays the item's, and the close of the copy is
    previewed as a mutation of its own under the Mutation Gate. Report the
