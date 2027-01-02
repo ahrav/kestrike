@@ -7,7 +7,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::VolumeEntry;
 use crate::failover::serving::Cause;
-use crate::failover::zone_loop::tests::world::{AttachFault, Event, World as ZoneDouble};
+use crate::failover::zone_loop::tests::world::{Event, World as ZoneDouble};
 use crate::host::link::Status;
 use crate::storage::Readiness;
 
@@ -438,8 +438,7 @@ impl Fleet<'_> {
                 "the drop takes the attachment off the listing"
             );
             if with(|case| case.unlanded) == Some(true) {
-                let unlanded = [AttachFault::Unlanded; 1024];
-                double.faults.attach.extend(unlanded);
+                double.faults.unlanded.insert((volume, of.instance));
             }
         }
         if with(|case| case.owner_gone && case.event.is_some()) == Some(true) {

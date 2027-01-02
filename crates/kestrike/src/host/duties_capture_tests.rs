@@ -1890,8 +1890,7 @@ fn stopped_behind_its_publication(
     })
 }
 
-#[test]
-fn a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region() {
+fn late_tail_behind_a_publication_over_a_full_region(whole: bool) {
     let _never = caller_never_maintains(
         "the third start's FILL reuses object 10's units before any retired run returns",
     );
@@ -1906,7 +1905,9 @@ fn a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region(
         }
     });
     let before = shard_record(store);
-    let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+    let block = block_unit(tail) as usize * IO_UNIT..(block_unit(tail) as usize + 1) * IO_UNIT;
+    let at = block.start + IO_UNIT / 2;
+    let mut image = media.borrow()[block.clone()].to_vec();
     media.borrow_mut()[at] ^= 0xff;
     let (left, refused, units) = stopped_behind_its_publication(&second.left);
     assert_eq!(
@@ -1932,13 +1933,30 @@ fn a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region(
         "its cut lies at the end of session {}'s suffix, and the record keeps the tenure's own alone",
         last.session
     );
-    media.borrow_mut()[at] ^= 0xff;
+    if whole {
+        media.borrow_mut()[at] ^= 0xff;
+    } else {
+        image[IO_UNIT / 2] ^= 0xff;
+    }
+    assert!(
+        media.borrow()[block] == image,
+        "premise: no later write took object 10's block, whole {whole}"
+    );
     let fourth = opened(&left, TRUSTED, &[Step::Get(10), Step::Get(11)]);
     assert_eq!(
         (fourth.resident, fourth.ran.served),
         (0, vec![missing(10), missing(11)]),
-        "object 10's block is whole again and the load behind the Publish does not read it"
+        "the load behind the Publish takes nothing from object 10's block, whole {whole}"
     );
+}
+
+/// Behind the Publish the record keeps no suffix that holds object 10's record, so a later start answers the same over
+/// its block whole again and over the block still damaged.
+#[test]
+fn a_late_tail_block_changes_no_load_behind_a_publication_over_a_full_region() {
+    for whole in [true, false] {
+        late_tail_behind_a_publication_over_a_full_region(whole);
+    }
 }
 
 #[test]
@@ -7053,7 +7071,19 @@ fn capture_turn_under(at: AtPlacement, owed: bool) -> (Placed, bool) {
                     asked: roll.capture == Some(Asked::Start),
                     counted: capture.refused != refused,
                 };
-                *placed.borrow_mut() = Some((left, duties.capture_due(now) == Some(true)));
+                let due = duties.capture_due(now) == Some(true);
+                if at == AtPlacement::Busy && !owed {
+                    let looks = |duties: &CaptureDuties<'_>| duties.capture.as_ref().unwrap().looks;
+                    let before = looks(&duties);
+                    assert_eq!(duties.capture(owner, now), None);
+                    assert_eq!(
+                        (looks(&duties) - before, duties.capture_due(now)),
+                        (1, Some(false)),
+                        "the next turn, with the mutex free, reads the log and spends the ceiling over the \
+                         current checkpoint"
+                    );
+                }
+                *placed.borrow_mut() = Some((left, due));
                 None
             },
         );
@@ -7129,7 +7159,7 @@ fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
 }
 
 /// Retryable: a time ceiling's read of the log that finds the capture mutex held leaves the policy due, keeps the
-/// kept unit buffers, and raises the pool's count of lost tries by one.
+/// kept unit buffers, and raises the pool's count of lost tries by one. The next turn at the same time reads the log.
 #[test]
 fn a_busy_capture_at_a_ceiling_s_read_of_the_log_keeps_the_ceiling_due() {
     let (left, due) = capture_turn_under(AtPlacement::Busy, false);
@@ -7143,7 +7173,7 @@ fn a_busy_capture_at_a_ceiling_s_read_of_the_log_keeps_the_ceiling_due() {
             counted: false,
         }
     );
-    assert!(due, "the next turn reads the log again");
+    assert!(due, "the ceiling stays due behind the lost try");
 }
 
 /// Terminal: a time ceiling's read of the log under a poisoned capture mutex goes on to the start, which refuses

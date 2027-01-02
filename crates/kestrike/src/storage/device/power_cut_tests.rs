@@ -3480,3 +3480,38 @@ fn a_run_refuses_a_token_used_again_with_no_rebase_between() {
     assert_eq!(run.delivered, tokens(&[1]));
     run.write(1, block(1));
 }
+
+/// The device takes a write from its queue behind the doorbell's ring alone, so a cut lands no byte of a write that stands unrung. The same write behind its ring is one the device holds, and a cut may land it.
+#[test]
+fn a_cut_lands_no_byte_of_a_write_whose_doorbell_never_rang() {
+    let arena = arena();
+    let seeded = seeded();
+    for kind in [Kind::Bare, Kind::Qualified] {
+        let mut landed = 0;
+        for seed in 0..SEEDS {
+            for rung in [false, true] {
+                let mut run = Run::new(&arena, kind, 0, 0);
+                run.write(1, block(1));
+                run.disk.leave_unrung(token(1));
+                if rung {
+                    assert_eq!(run.disk.ring(false), 1, "the ring releases the write");
+                }
+                let cut = run.control.cut(seed);
+                let changed = run.control.device(0, CAPACITY as usize) != seeded;
+                if rung {
+                    landed += usize::from(changed);
+                } else {
+                    assert!(
+                        !changed && cut.sectors.is_empty(),
+                        "{kind:?}, seed {seed}: the cut changed the range of a write the device never took: {:?}",
+                        cut.sectors
+                    );
+                }
+            }
+        }
+        assert!(
+            landed > 0,
+            "{kind:?}: a cut lands the write once its doorbell rang"
+        );
+    }
+}

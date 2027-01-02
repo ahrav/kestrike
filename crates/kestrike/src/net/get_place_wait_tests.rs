@@ -6,9 +6,9 @@ use crate::storage::seeded::SplitMix64;
 use super::datagram::PeerId;
 use super::frame::{Header, Kind, Status};
 use super::requests::{RequestId, RequestTable};
-use super::serve::{GetOutcome, Manifest, ReadEnd, ServeCore};
+use super::serve::{GetOutcome, Manifest, ReadEnd, ServeCore, take_wait_visits};
 use super::serve_tests::{CONFIG, Core, ack, get, payload, session};
-use super::served::Requests;
+use super::served::{Request, Requests};
 use super::session::Admitted;
 
 type Chunk = Box<[u8]>;
@@ -136,6 +136,35 @@ fn a_get_whose_places_are_full_of_reading_gets_waits_and_enters_when_one_of_them
             (1, 1, 0),
             "end {end}"
         );
+        core.check_indexes();
+    }
+}
+
+/// A CANCEL that names another key leaves the GET that waits under its wire ID waiting, and the next free place goes to that GET. The GET's own CANCEL takes it out.
+#[test]
+fn a_cancel_of_another_key_leaves_a_waiting_get_waiting() {
+    let third = Header {
+        key: [7; 32],
+        ..get(2, 0, 1)
+    };
+    for (key, waits) in [([9; 32], 1), ([7; 32], 0)] {
+        let mut core = placed(2, 0);
+        let first = reading(&mut core, session(1), 0);
+        reading(&mut core, session(1), 1);
+        assert_eq!(core.take_get(session(1), &third, 7), GetOutcome::Waiting);
+        let cancel = Header {
+            kind: Kind::Cancel,
+            status: Status::Cancelled as u16,
+            key,
+            ..third
+        };
+        core.cancel(session(1), &cancel, 8);
+        assert_eq!(core.serve.waiting(), waits, "a CANCEL of {key:?}");
+        cancelled(&mut core, session(1), 0, 9);
+        assert_eq!(core.release_at(10, |id| id == first), 1);
+        let woken = core.take_woken().map(|(_, peer, key, _)| (peer, key));
+        let expected = (waits == 1).then_some((PeerId(0), [7; 32]));
+        assert_eq!(woken, expected, "a CANCEL of {key:?}");
         core.check_indexes();
     }
 }
@@ -497,6 +526,99 @@ fn a_release_is_due_once_behind_each_end_that_owes_no_error_and_each_tick() {
     assert_eq!(due(&mut core), [true, false], "a CANCEL ends the GET");
     core.tick(4);
     assert_eq!(due(&mut core), [true, false], "a later turn");
+}
+
+/// A GET whose time ran out in the wait ends there as an admitted one does at its deadline: with the ERROR `TimedOut`, which each repeat of it draws again for the linger time of 5 ms, and with no read: a repeat behind that time is dropped. A place that comes free 1 us behind the deadline takes it out of the wait in the first row, and another GET that asks to wait in the second.
+#[test]
+fn a_get_whose_time_ran_out_in_the_wait_ends_timed_out_and_its_repeat_starts_no_read() {
+    for by_release in [true, false] {
+        let mut core = placed(1, 0);
+        let first = reading(&mut core, session(1), 0);
+        let short = Header {
+            remaining_ms: 1,
+            ..get(1, 0, 1)
+        };
+        assert_eq!(core.take_get(session(1), &short, 7), GetOutcome::Waiting);
+        if by_release {
+            cancelled(&mut core, session(1), 0, 1_008);
+            assert_eq!(core.release_at(1_008, |id| id == first), 1);
+        } else {
+            let next = core.take_get(session(1), &get(2, 0, 1), 1_008);
+            assert_eq!(next, GetOutcome::Waiting, "the wait is free again");
+        }
+        let ended = [(Kind::Error, Status::TimedOut as u16)];
+        assert_eq!(poll(&mut core, 1_008), ended, "{by_release}");
+        for now_us in [1_009, 1_010] {
+            let repeat = core.take_get(session(1), &short, now_us);
+            assert_eq!(repeat, GetOutcome::Replayed, "{by_release}");
+            assert_eq!(poll(&mut core, now_us), ended, "{by_release}");
+        }
+        let late = core.take_get(session(1), &short, 6_008);
+        assert_eq!(late, GetOutcome::Dropped, "{by_release}");
+        assert!(poll(&mut core, 6_008).is_empty(), "{by_release}");
+        assert_eq!(core.take_woken(), None, "{by_release}");
+        assert_eq!(core.report().requests, 1, "one read: {by_release}");
+        core.check_indexes();
+    }
+}
+
+/// A release reads each waiting GET that ran out once, and the one that it admits once, whatever the order of their wire slots. Three of a client's four waiting GETs run out ahead of one release, in slots 7, 5 and 6, and the fourth, in slot 4, enters. A release that looked for the earliest deadline over the client's eight slots would read eight cells for each.
+#[test]
+fn a_release_behind_a_group_that_ran_out_reads_each_waiting_get_once() {
+    let mut core = placed(4, 0);
+    let first = [0, 1, 2, 3].map(|slot| reading(&mut core, session(1), slot))[0];
+    for (slot, remaining_ms) in [(4, 100), (7, 1), (5, 2), (6, 3)] {
+        let ask = Header {
+            remaining_ms,
+            ..get(slot, 0, 1)
+        };
+        assert_eq!(core.take_get(session(1), &ask, 7), GetOutcome::Waiting);
+    }
+    cancelled(&mut core, session(1), 0, 3_007);
+    take_wait_visits();
+    assert_eq!(core.release_at(3_007, |id| id == first), 1);
+    assert_eq!(take_wait_visits(), 4, "three that ran out and the next");
+    assert_eq!(woken_slot(&mut core), Some((0, 4)));
+    assert_eq!(core.serve.waiting(), 0);
+}
+
+/// A GET of an older generation starts no read on a wire slot where a newer one waits. The table is full of two PUTs and one GET, so the newer GET waits with a place free. A PUT's end frees its table slot and hands no GET over, so the late older GET finds room there. It is dropped, as one behind an admitted newer GET is, and the next release hands the slot to the newer one.
+#[test]
+fn a_late_older_get_takes_no_slot_from_the_newer_one_that_waits_on_it() {
+    let mut budget = EngineBudget::new(1 << 20);
+    let table = RequestTable::<Request<Chunk, ()>>::new(3, 2, 3);
+    let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
+    let reads = (4, 0, 3, (3, 0));
+    let mut serve = ServeCore::new(CONFIG, &requests, 128, 0, reads, &mut budget).unwrap();
+    let GetOutcome::Read { id: first, .. } = serve.get(&mut requests, session(1), &get(0, 0, 1), 1)
+    else {
+        panic!("premise: a free table");
+    };
+    serve.read_started(&mut requests, first);
+    let wire = |slot: u64| RequestId::from_wire(slot << 48);
+    let puts = [0, 1].map(|slot| {
+        let put = || Request::Put(());
+        requests.admit(PeerId(1), wire(slot), put).unwrap()
+    });
+    let older = get(2, 1, 1);
+    let newer = Header {
+        key: [7; 32],
+        ..get(2, 2, 1)
+    };
+    let asked = serve.get(&mut requests, session(1), &newer, 7);
+    assert_eq!(asked, GetOutcome::Waiting, "premise: the table is full");
+    requests.begin_drain(puts[0]);
+    assert!(requests.release(puts[0], PeerId(1), 0));
+    let late = serve.get(&mut requests, session(1), &older, 8);
+    assert_eq!(late, GetOutcome::Dropped, "a newer one waits on the slot");
+    assert_eq!((serve.waiting(), serve.live_gets()), (1, 1));
+    serve.read_done(&mut requests, first, ReadEnd::Failed(Status::Missing), 9);
+    serve.poll(&mut requests, 9, 64, |frames| frames.count());
+    assert_eq!(serve.release_drained(&mut requests, 10, |_| true), 1);
+    let woken = serve
+        .take_woken(&requests)
+        .map(|(_, peer, key, _)| (peer, key));
+    assert_eq!(woken, Some((PeerId(0), newer.key)), "the newer GET");
 }
 
 #[test]

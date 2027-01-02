@@ -33,14 +33,14 @@ use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, SHARED_ID, mappings
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
-    ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELD_CONTAINED, HELPERS,
+    ACCEPTS, Counts, Credential, Failure, Free, GRADED, Given, HANDOFF, HELD_CONTAINED, HELPERS,
     KeyFunction, Kind, Locked, PrincipalKey, START_WORDS, Slot, Start, StartError, Step, Stream,
     Streams, Supervision, UNBLOCKED, Unserved, answered, check, credential as credential_of,
     free_hugepages, native, native_stages, notified, parse, printed, run_client, served_run,
-    within,
+    within, word_asked,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
-use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as StepEnd};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
@@ -68,6 +68,7 @@ const HUNG_UP: &str = "native::hosted_tests::a_sighup_behind_ready_stops_a_serve
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
+const LOADED: &str = "native::hosted_tests::a_loaded_stop_s_reply_waits_for_the_end_record_s_last_sync_and_is_formed_with_its_verdict";
 const UNGUARDED: &str =
     "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
 const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
@@ -4666,6 +4667,16 @@ fn a_start_refuses_a_staging_entry_it_did_not_leave_and_removes_an_earlier_start
         Some(std::io::ErrorKind::NotFound),
         "the staging directory went"
     );
+    // A start makes the directory at mode 0700, and a creation mask only takes from it. So one that others can enter is another program's, and its socket still answers.
+    private.create(&staging).unwrap();
+    let open = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&staging, open).unwrap();
+    let held = std::fs::File::open(&staging).unwrap();
+    let through = format!("/proc/self/fd/{}/requests", held.as_raw_fd());
+    let _listener = std::os::unix::net::UnixListener::bind(&through).unwrap();
+    refused("a directory that others can enter, with a live socket");
+    let reached = std::os::unix::net::UnixStream::connect(&through);
+    assert!(reached.is_ok(), "the socket answers: {reached:?}");
 }
 
 /// The four starts the lock's cases run: each step, with a mappings'
@@ -5405,6 +5416,109 @@ fn a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_o
             "the end record stood where each line was written: {said:?}"
         );
         let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// What a served start that a `loaded-stop` ended showed: its status, the
+/// reply's line, whether the start ended by its rule for 0 as the reply was
+/// formed, and at each directory sync of the starter whether the end record
+/// stood at its name and whether the asker had its reply by then.
+struct Replied {
+    status: u8,
+    reply: String,
+    ended: Option<bool>,
+    syncs: Vec<(bool, bool)>,
+}
+
+/// Serves a start in the directory `name` until a `loaded-stop` asks it to
+/// end. No owner answers the load, so its reply names the put ahead of it.
+/// The outcomes of the starter's directory syncs are `outcomes`, in their
+/// order. The sync behind an end record is held for [`UNRETURNED`], in
+/// which a reply that did not wait for it would reach the asker.
+fn replied_behind(name: &str, outcomes: Vec<StepEnd>) -> Replied {
+    let state = scratch(name);
+    let socket = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
+    let manager = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&socket).unwrap());
+    let manager = manager.unwrap();
+    manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
+    let replied = Arc::new(AtomicBool::new(false));
+    let (served, answered) = (state.clone(), Arc::clone(&replied));
+    let asker = std::thread::spawn(move || {
+        manager.recv(&mut [0; 64]).expect("the unit reports ready");
+        let line = "loaded-stop --seed 7 --gets 1 --limit-ms 100";
+        let rule = super::hosted::trust::trust().expect("the rule of owner");
+        let reply = word_asked(&held(&served), &served, rule, line, DEADLINE / 2);
+        answered.store(true, Ordering::SeqCst);
+        reply.expect("the loaded stop is answered")
+    });
+    let syncs = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, end) = (Rc::clone(&syncs), state.join("end"));
+    SCRIPT.set(Some(Script {
+        outcomes: (outcomes.into_iter())
+            .map(|outcome| (RecordStep::DirectorySync, outcome))
+            .collect(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::DirectorySync {
+                let stood = end.exists();
+                if stood {
+                    std::thread::sleep(UNRETURNED);
+                }
+                let replied = replied.load(Ordering::SeqCst);
+                seen.borrow_mut().push((stood, replied));
+            }
+        }),
+    }));
+    let graded = Rc::new(std::cell::Cell::new(None));
+    let told = Rc::clone(&graded);
+    GRADED.set(Some(Box::new(move |ended| told.set(Some(ended)))));
+    let read = scripted(&served_counts());
+    let served = serve_guarded(&state, read, Some(&format!("@{socket}")));
+    SCRIPT.set(None);
+    let reply = asker.join().expect("the asker has its reply");
+    let _ = std::fs::remove_dir_all(&state);
+    Replied {
+        status: served.status,
+        reply,
+        ended: graded.get(),
+        syncs: syncs.take(),
+    }
+}
+
+/// A LOADED STOP REPLIES BEHIND THE END RECORD, in a process of its own:
+/// the reply of a served start's loaded stop reaches its asker behind the
+/// last sync of the end record's directory, and it is formed with what that
+/// attempt left. Where the sync fails, the start ends at 1 and the reply is
+/// formed over an end that missed the rule; where it succeeds, over one that
+/// met it. The load finds no owner, so both replies name the put ahead of
+/// the load, and the verdict is read where the reply is formed.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_loaded_stop_s_reply_waits_for_the_end_record_s_last_sync_and_is_formed_with_its_verdict() {
+    crate::exact_child::run(LOADED, DEADLINE, || {
+        let whole = replied_behind("loaded", Vec::new());
+        assert_eq!((whole.status, whole.ended), (0, Some(true)));
+        let at = (whole.syncs.iter()).position(|(stood, _)| *stood);
+        let at = at.expect("premise: a sync stands behind the end record's place");
+        let mut outcomes = vec![StepEnd::Pass; at];
+        outcomes.push(StepEnd::Errno(libc::EIO));
+        let unsynced = replied_behind("unsynced", outcomes);
+        assert_eq!((unsynced.status, unsynced.ended), (1, Some(false)));
+        for replied in [&whole, &unsynced] {
+            assert!(
+                replied.syncs.iter().all(|(_, replied)| !replied),
+                "the reply waits for each sync: {:?}",
+                replied.syncs
+            );
+            assert!(
+                replied.reply.contains("code=check:prepared"),
+                "premise: no owner answered: {}",
+                replied.reply
+            );
+        }
     });
 }
 

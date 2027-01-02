@@ -213,8 +213,8 @@ impl Store for Probe {
             return Written::Unknown;
         }
         drop(faults);
-        let due = matches!(&*self.hook.borrow(), Some((at, _)) if at == key);
-        if due && let Some((_, hook)) = self.hook.borrow_mut().take() {
+        let armed = self.hook.borrow_mut().take_if(|(at, _)| at == key);
+        if let Some((_, hook)) = armed {
             hook();
         }
         let early = match *key {
@@ -923,7 +923,8 @@ pub(super) fn fence(store: &Shared, number: u32) {
 }
 
 /// The breaks of the plan-shape checks over `survey`: an `End`, `Detach` or `ReleaseAttach` step naming a host its
-/// shard record names owner or standby, and an `Attach` or `Detach` step after a `ReleaseAttach` step.
+/// shard record names owner or standby, but for the steps behind the end of the standby's own entry, and an `Attach`
+/// or `Detach` step after a `ReleaseAttach` step.
 pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
     if let Ok(view) = &survey.observation().zone {
@@ -947,7 +948,12 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
                 host == record.owner && record.standby.and_then(enrolled).is_some()
             });
             let named = |record: ShardRecord| record.owner == host || record.standby == Some(host);
-            if !fenced && record.is_some_and(named) {
+            let ended = records.is_some_and(|records| {
+                let entry = records.active.latest_entry(host);
+                let closed = entry.is_some_and(|(_, entry)| entry.kind != EventKind::Attach);
+                closed && records.record.standby == Some(host) && !matches!(step, Step::End { .. })
+            });
+            if !fenced && !ended && record.is_some_and(named) {
                 breaks.push(format!("{shard:?}: {step:?} names role host {host:?}"));
             }
         }
@@ -4179,6 +4185,60 @@ fn a_reservation_at_a_later_attempt_takes_no_write_from_another_shard_s_enrollme
     let (tight, brought) = named_beside_a_renewing_shard(1);
     assert!(!brought, "one write a tick covers no plan of two steps");
     assert_eq!(tight, unhurried);
+}
+
+#[test]
+fn each_of_several_shards_whose_e_rises_ahead_of_each_survey_gets_a_standby_at_two_writes_a_tick() {
+    for shards in [2, 3] {
+        let mut cell = Cell::new(8, shards);
+        cell.zone.bounds = cell.bounds.clone().with_writes(2);
+        let named = |cell: &Cell| (1..=shards).all(|n| cell.shard(n).standby.is_some());
+        let mut ticks = 0;
+        while !named(&cell) {
+            ticks += 1;
+            assert!(ticks <= 40 * shards, "{shards}: a shard names no standby");
+            (1..=shards).for_each(|n| plant_shard(&cell, n, |record| record.attempts += 1));
+            cell.tick();
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn an_attach_request_of_another_shard_takes_no_write_from_the_step_behind_a_reservation() {
+    let mut cell = Cell::new(6, 2);
+    let refusals = [AttachFault::Refuse; 64];
+    cell.fixture.world.faults.attach.extend(refusals);
+    let attaches = |survey: &Survey| {
+        let steps = survey.plan().steps.iter();
+        let other: Vec<&Step> = steps.filter(|step| step.shard() == shard(2)).collect();
+        matches!(other[..], [Step::Attach { .. }])
+    };
+    let reserved = |cell: &Cell| census_of(cell.store()).is_some_and(|census| census.len() == 2);
+    cell.run_until(20, reserved);
+    cell.zone.bounds = cell.bounds.clone().with_writes(1);
+    let mut survey = None;
+    for _ in 0..40 {
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        let held = cell.survey();
+        if attaches(&held) {
+            survey = Some(held);
+            break;
+        }
+        cell.actuate(&held);
+        cell.after_actuate();
+    }
+    let held = survey.expect("premise: shard 2 waits on its attach request alone");
+    let recorded = hosts_of(&cell.volume(1)).len();
+    assert_eq!(recorded, 1, "premise: shard 1 holds no attach record");
+    cell.actuate(&held);
+    cell.after_actuate();
+    cell.zone.bounds = cell.bounds.clone().with_writes(2);
+    plant_shard(&cell, 1, |record| record.attempts += 1);
+    let survey = cell.survey();
+    assert!(attaches(&survey), "premise: {:?}", survey.plan().steps);
+    cell.actuate(&survey);
+    assert_eq!(hosts_of(&cell.volume(1)).len(), recorded + 1);
 }
 
 #[test]

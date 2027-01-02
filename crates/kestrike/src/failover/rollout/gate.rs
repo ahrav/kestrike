@@ -172,7 +172,8 @@ use sha2::{Digest, Sha256};
 
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::{
-    ATTEMPTS_MAX, Host, SHARD_VERSION, SINGLE_REACH_VERSION, ShardRecord, VolumeId, VolumeState,
+    ATTEMPTS_MAX, Host, PACKED_SHARD_VERSION, PACKED_SINGLE_REACH_VERSION, SHARD_VERSION,
+    SINGLE_REACH_VERSION, ShardRecord, VolumeId, VolumeState, WIDE_SHARD_VERSION,
 };
 use crate::failover::report::status::positions;
 use crate::failover::report::{
@@ -631,7 +632,8 @@ pub enum Reason {
     /// A reported digest has no format set in the release.
     Digest,
     /// A reported build or the target fails to read a format version the other writes. An owned shard's stored
-    /// record version falls outside the write range of the restart target or of the shard's named standby build.
+    /// record version falls outside the write range of the restart target or of the shard's named standby build, and
+    /// is no marked version that the build keeps.
     Incompatible,
     /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The planner's
     /// device hold and the grade read the final entry of a hold on a `collided` or `metadata-failed` load
@@ -6048,14 +6050,33 @@ fn standby_ready(
     Ok(())
 }
 
-/// Whether the write range of `digest`'s build holds `record`'s stored version. A digest `release` leaves unlisted
-/// uses the inclusive write range `SHARD_VERSION..=SINGLE_REACH_VERSION`.
+/// Whether `digest`'s build can store `record` as it stands: its write range holds the stored version, or it keeps the
+/// record's marks ([`keeps`]). A digest `release` leaves unlisted uses the inclusive write range
+/// `SHARD_VERSION..=SINGLE_REACH_VERSION` and keeps none.
 fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRecord) -> bool {
     let listed = release.zip(digest.as_ref());
     let listed = listed.and_then(|(release, digest)| release.formats(digest));
     let narrow = (SHARD_VERSION.into(), SINGLE_REACH_VERSION.into());
     let (low, high) = listed.map_or(narrow, |set| set.versions(Family::ShardRecord).writes);
     (low..=high).contains(&u32::from(record.version()))
+        || listed.is_some_and(|set| keeps(set, record))
+}
+
+/// Whether `record` is stored in a marked version that a build of set `set` stores again.
+///
+/// A build that reads a marked version carries each mark into every record it writes (`Ancestry::carried`). It declares
+/// no write of the version while it marks no suffix of its own: a declared write is one that a build can bring into a
+/// store, and `compatible` refuses it beside each build that does not read it. A marked record can hold a wide end, so
+/// the build has to write the wide version of the same length too. And it has to take what the mark stands for, the
+/// blocks of runs and their charge ([`FormatSet::takes_runs`]): no pair of sets shows that, since the build that wrote
+/// the blocks can have left every host.
+fn keeps(set: &FormatSet, record: &ShardRecord) -> bool {
+    let stored = record.version();
+    let marked = (PACKED_SHARD_VERSION..=PACKED_SINGLE_REACH_VERSION).contains(&stored);
+    let row = set.versions(Family::ShardRecord);
+    let holds = |(low, high): (u32, u32), version: u16| (low..=high).contains(&version.into());
+    let wide = || stored - (PACKED_SHARD_VERSION - WIDE_SHARD_VERSION);
+    marked && set.takes_runs() && holds(row.reads, stored) && holds(row.writes, wide())
 }
 
 fn takes(

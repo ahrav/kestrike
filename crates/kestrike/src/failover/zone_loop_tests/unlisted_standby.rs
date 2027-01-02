@@ -954,6 +954,130 @@ fn a_designation_that_waited_on_a_doubt_commits_on_the_tick_whose_write_back_com
     designation_behind_doubted_end(true);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lands {
+    AtTheNextShardWrite,
+    BehindTheNextActuation,
+    BehindAFailedWriteBack,
+}
+
+#[test]
+fn an_end_leaves_no_ended_attach_to_a_designation_whose_reply_never_came() {
+    use super::takeover_fence::{nomination, verdict_of};
+    use crate::storage::store::sim::Arm;
+    for lands in [
+        Lands::AtTheNextShardWrite,
+        Lands::BehindTheNextActuation,
+        Lands::BehindAFailedWriteBack,
+    ] {
+        let (mut cell, standby, successor) = stead();
+        let owner = cell.shard(1).owner;
+        let designates =
+            |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
+        let ends = |step: &Step| matches!(step, Step::End { host, fenced: true, .. } if *host == successor);
+        end_planned(&mut cell, standby, successor);
+        let attach = cell.volume(1).live(successor);
+        assert!(attach.is_some(), "premise: the attach is live");
+        let surveyed = |cell: &mut Cell, wanted: &dyn Fn(&Step) -> bool| {
+            cell.now_us += 10 * S;
+            let entry = nomination(cell, None);
+            let mut survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            survey.edit().plan.steps.retain(wanted);
+            survey
+        };
+        cell.silent.retain(|&number| number != owner.get());
+        let naming = surveyed(&mut cell, &designates);
+        assert_eq!(verdict_of(&naming, owner), HostEvidence::Live);
+        assert_eq!(naming.plan().steps.len(), 1, "premise: a designation");
+        let key = Key::Shard(shard(1));
+        let at_the_write = |cell: &Cell, act: Box<dyn FnOnce()>| {
+            *cell.hook.borrow_mut() = Some((key, act));
+        };
+        let store = cell.store().clone();
+        at_the_write(&cell, Box::new(move || store.schedule(Arm::Hold)));
+        let named = cell.actuate(&naming);
+        assert_eq!(verdicts(&named), [Verdict::Wait(Reason::Unknown)]);
+        cell.silent.push(owner.get());
+        let ending = (0..240)
+            .map(|_| surveyed(&mut cell, &ends))
+            .find(|survey| !survey.plan().steps.is_empty())
+            .expect("premise: a survey plans the end");
+        let store = cell.store().clone();
+        let act: Option<Box<dyn FnOnce()>> = match lands {
+            Lands::AtTheNextShardWrite => Some(Box::new(move || drop(store.release()))),
+            Lands::BehindAFailedWriteBack => {
+                Some(Box::new(move || store.schedule(Arm::Unavailable)))
+            }
+            Lands::BehindTheNextActuation => None,
+        };
+        act.into_iter().for_each(|act| at_the_write(&cell, act));
+        let ended = cell.actuate(&ending);
+        assert!(
+            cell.hook.borrow().is_none(),
+            "{lands:?}: no shard write ran"
+        );
+        cell.store().release();
+        let (live, named) = (cell.volume(1).live(successor), cell.shard(1).standby);
+        let expected = match lands {
+            Lands::BehindTheNextActuation => (Verdict::Advance, None, standby),
+            Lands::BehindAFailedWriteBack => (Verdict::Wait(Reason::Unknown), attach, successor),
+            Lands::AtTheNextShardWrite => (Verdict::Wait(Reason::Moved), attach, successor),
+        };
+        assert_eq!(
+            (&verdicts(&ended)[..], live, named),
+            (&[expected.0][..], expected.1, Some(expected.2)),
+            "{lands:?}"
+        );
+    }
+}
+
+/// The end that a drain asks for is no fenced one, and it waits as that does: the designation of the drained host can
+/// still commit.
+#[test]
+fn an_end_of_a_drained_host_waits_while_its_designation_can_still_commit() {
+    use crate::storage::store::sim::Arm;
+    let mut cell = Cell::new(6, 1);
+    let designates = |step: &Step| matches!(step, Step::Designate { .. });
+    let mut naming = cell.planned(designates);
+    naming.edit().plan.steps.retain(designates);
+    let [Step::Designate { host: named, .. }] = naming.plan().steps[..] else {
+        panic!("premise: one designation, of {:?}", naming.plan().steps);
+    };
+    let attach = cell.volume(1).live(named);
+    assert!(attach.is_some(), "premise: the attach is live");
+    let at_the_write = |cell: &Cell, arm: Arm| {
+        let store = cell.store().clone();
+        let act = Box::new(move || store.schedule(arm));
+        *cell.hook.borrow_mut() = Some((Key::Shard(shard(1)), act));
+    };
+    at_the_write(&cell, Arm::Hold);
+    let outcomes = cell.actuate(&naming);
+    assert_eq!(verdicts(&outcomes), [Verdict::Wait(Reason::Unknown)]);
+    cell.drain(named);
+    let ends =
+        |step: &Step| matches!(step, Step::End { host, fenced: false, .. } if *host == named);
+    let mut surveyed = || {
+        cell.now_us += 10 * S;
+        let mut survey = cell.survey();
+        survey.edit().plan.steps.retain(ends);
+        survey
+    };
+    let ending = (0..60)
+        .map(|_| surveyed())
+        .find(|survey| !survey.plan().steps.is_empty())
+        .expect("premise: a survey plans the end");
+    at_the_write(&cell, Arm::Unavailable);
+    let ended = cell.actuate(&ending);
+    assert!(cell.hook.borrow().is_none(), "no shard write ran");
+    cell.store().release();
+    assert_eq!(verdicts(&ended), [Verdict::Wait(Reason::Unknown)]);
+    let (live, standby) = (cell.volume(1).live(named), cell.shard(1).standby);
+    assert_eq!((live, standby), (attach, Some(named)));
+}
+
 #[test]
 fn a_designation_goes_on_beside_a_doubt_on_another_volume() {
     use super::takeover_fence::{nomination, verdict_of};
@@ -980,10 +1104,10 @@ fn a_designation_goes_on_beside_a_doubt_on_another_volume() {
     );
     let other = super::observe::volume(2);
     assert_ne!(other, active);
-    cell.zone.doubts.volumes.insert(other);
+    cell.zone.doubts.volumes.insert(other, shard(1));
     let designated = cell.actuate(&naming);
     assert!(
-        cell.zone.doubts.volumes.contains(&other),
+        cell.zone.doubts.volumes.contains_key(&other),
         "the other volume stays in doubt"
     );
     assert_eq!(verdicts(&designated), [Verdict::Advance]);

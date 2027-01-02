@@ -77,8 +77,8 @@ use crate::failover::records::{
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::FormatId;
 use crate::storage::checkpoint::suffix_spent;
+use crate::storage::{FormatId, LossWord};
 
 mod volume_memo;
 
@@ -980,7 +980,8 @@ pub struct Client<S, L> {
     /// `beside` holds page writes during [`Client::replace_beside`] and is `None` otherwise.
     beside: Option<Beside>,
     asking: bool,
-    again: Option<(u64, u64)>,
+    /// The holds of [`Client::again`], with the loss word of [`Client::again_until_lost`].
+    again: Option<((u64, u64), Option<LossWord>)>,
     patient: bool,
     silent: u64,
 }
@@ -1094,7 +1095,18 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     pub(crate) fn again<T>(&mut self, holds: (u64, u64), step: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.again.replace(holds);
+        self.again_until_lost(holds, None, step)
+    }
+
+    /// [`Client::again`] for a write over the device of `loss`: once the word reads lost, a throttled write is
+    /// asked no further and returns [`StoreError::Unknown`], since each ask that went out may have committed.
+    pub(crate) fn again_until_lost<T>(
+        &mut self,
+        holds: (u64, u64),
+        loss: Option<LossWord>,
+        step: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outer = self.again.replace((holds, loss));
         let stepped = panic::catch_unwind(AssertUnwindSafe(|| step(&mut *self)));
         self.again = outer;
         stepped.unwrap_or_else(|payload| panic::resume_unwind(payload))
@@ -1195,8 +1207,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.read_groups(keys, width, resends, |_| false)
     }
 
-    /// `read_until` reads records of at most `bytes` bytes by key and passes each result to `refuses` in key order
-    /// before the log write. The first
+    /// `read_until` reads records by key, as many in a store call as `bytes` bytes a record allow, and passes each
+    /// result to `refuses` in key order before the log write. `bytes` is what the caller accepts of a record: one
+    /// stored longer returns whole all the same, up to the store's own limits, and `refuses` is where it ends. The first
     /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
     /// those reads durable, including the refused result's mark,
     /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
@@ -2280,7 +2293,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn first_ask(&self) -> Option<Ask> {
-        self.ask().or(self.again.map(|_| Ask::Full))
+        self.ask().or(self.again.as_ref().map(|_| Ask::Full))
     }
 
     fn judge_first(
@@ -2290,8 +2303,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         (outcome, pace): (Outcome, Pace),
         ask: Ask,
     ) -> Result<Version, StoreError> {
-        match (outcome, self.again) {
-            (Outcome::Throttled, Some(holds)) => self.asked_again(key, write, holds),
+        match (outcome, &self.again) {
+            (Outcome::Throttled, Some(again)) => self.asked_again(key, write, again.clone()),
             _ if self.asking => self.judge_asked(key, write, (outcome, pace), ask),
             _ => self.judge_one(key, write, outcome),
         }
@@ -2329,13 +2342,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         key: &Key,
         write: &Write,
-        (first, longest): (u64, u64),
+        ((first, longest), loss): ((u64, u64), Option<LossWord>),
     ) -> Result<Version, StoreError> {
         let mut hold = first.max(1);
         loop {
             self.tally.add(key, Tallied::Unknown);
             self.admit().map_err(|_| StoreError::Unknown)?;
-            if self.store.pause(hold).is_none() {
+            if self.store.pause(hold).is_none() || loss.as_ref().is_some_and(LossWord::is_lost) {
                 return Err(StoreError::Unknown);
             }
             let again = [(*key, write.clone())];

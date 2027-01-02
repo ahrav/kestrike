@@ -402,30 +402,53 @@ pub(super) struct ReadRecord<'a> {
     pub(super) lent: Option<Lent<ReadDone<'a>>>,
 }
 
-/// `extent` and `offset` identify the failed command. `crc` is `Some` for a header or chunk mismatch and `None` for a device error or short read.
+/// `extent` and `offset` identify the failed command. `read` is `Some` for a header or chunk mismatch and `None` for a device error or short read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Failed {
     pub(super) extent: u32,
     pub(super) offset: u64,
-    pub(super) crc: Option<u32>,
+    pub(super) read: Option<Folded>,
 }
 
-impl Failed {
-    pub(super) fn of(command: &Command, crc: Option<u32>) -> Self {
+/// The crc32c of the first `len` bytes of a failed command's buffer. A second read of the command repeats the
+/// failure when its first `len` bytes have the same crc32c.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Folded {
+    len: usize,
+    crc: u32,
+}
+
+impl Folded {
+    pub(super) fn of(crc: Crc32c, bytes: &[u8]) -> Self {
         Self {
-            extent: command.extent,
-            offset: command.offset,
-            crc,
+            len: bytes.len(),
+            crc: crc.checksum(bytes),
         }
     }
 
-    /// `ends` matches the recorded command and failure class. When `first` is true, `ends` returns `false` for `HeaderMismatch::Key` even if the command matches and `crc` is `Some`.
+    pub(super) fn repeats(&self, crc: Crc32c, bytes: &[u8]) -> bool {
+        bytes
+            .get(..self.len)
+            .is_some_and(|bytes| crc.checksum(bytes) == self.crc)
+    }
+}
+
+impl Failed {
+    pub(super) fn of(command: &Command, read: Option<Folded>) -> Self {
+        Self {
+            extent: command.extent,
+            offset: command.offset,
+            read,
+        }
+    }
+
+    /// `ends` matches the recorded command and failure class. When `first` is true, `ends` returns `false` for `HeaderMismatch::Key` even if the command matches and `read` is `Some`.
     pub(super) fn ends(&self, command: &Command, status: ReadStatus, first: bool) -> bool {
         let named = self.extent == command.extent && self.offset == command.offset;
         let class = match status {
-            ReadStatus::DeviceError | ReadStatus::Short => self.crc.is_none(),
+            ReadStatus::DeviceError | ReadStatus::Short => self.read.is_none(),
             ReadStatus::HeaderMismatch(HeaderMismatch::Key) if first => false,
-            ReadStatus::HeaderMismatch(_) | ReadStatus::ChunkMismatch { .. } => self.crc.is_some(),
+            ReadStatus::HeaderMismatch(_) | ReadStatus::ChunkMismatch { .. } => self.read.is_some(),
             _ => false,
         };
         named && class

@@ -101,6 +101,8 @@ pub(crate) struct Pool {
     stack: Vec<Cell<u32>>,
     free: Cell<u32>,
     retired: Cell<u32>,
+    /// Buffers in `{NIC}`: their handles ended while a device still reads them.
+    nic_held: Cell<u32>,
     /// Device reference returns that named no live reference of the buffer's current incarnation.
     mismatched: Cell<u64>,
     /// Returns that took a buffer's device reference count to zero, wrapping; every end of a device's reads of a buffer increments it.
@@ -300,6 +302,7 @@ impl Pools {
                 stack: Vec::with_capacity(spec.count as usize),
                 free: Cell::new(0),
                 retired: Cell::new(0),
+                nic_held: Cell::new(0),
                 mismatched: Cell::new(0),
                 holds_ended: Cell::new(0),
                 free_low: Cell::new(spec.count),
@@ -800,16 +803,21 @@ impl Pool {
         self.retired.get()
     }
 
-    /// `report` returns this pool's counts by obligation set, counted over its records, with `free` and `retired` from the pool's counts, plus its mismatched returns, held bytes and high water.
+    /// Buffers whose handles ended while a device still reads them.
+    #[inline]
+    pub(crate) fn nic_held(&self) -> u32 {
+        self.nic_held.get()
+    }
+
+    /// `report` returns this pool's counts by obligation set, counted over its records, with `free`, `nic_held` and `retired` from the pool's counts, plus its mismatched returns, held bytes and high water.
     pub(crate) fn report(&self) -> BufferPoolReport {
         let (free, retired) = (self.free.get(), self.retired.get());
-        let (mut storage, mut quarantined, mut posted, mut nic_held) = (0, 0, 0, 0);
+        let (nic_held, mut storage, mut quarantined, mut posted) = (self.nic_held.get(), 0, 0, 0);
         for record in &self.records {
             match record.set() {
                 STORAGE => storage += 1,
                 set if set == STORAGE | DETACHED => quarantined += 1,
                 RECEIVE => posted += 1,
-                NIC => nic_held += 1,
                 _ => {}
             }
         }
@@ -932,7 +940,10 @@ impl Pool {
             custody::after(set, nic, Event::Drop)
         };
         match next {
-            Next::Set(to) => record.state.set(state(to, nic)),
+            Next::Set(to) => {
+                record.state.set(state(to, nic));
+                self.nic_held.set(self.nic_held.get() + 1);
+            }
             Next::Free => self.free(index),
         }
     }
@@ -974,6 +985,9 @@ impl Pool {
             return;
         }
         self.holds_ended.set(self.holds_ended.get().wrapping_add(1));
+        if set_of(rest) == NIC {
+            self.nic_held.set(self.nic_held.get() - 1);
+        }
         self.step(record, index, rest, Event::LastReturn);
     }
 
@@ -1162,7 +1176,10 @@ impl<'a> Buffer<'a> {
             "illegal obligation transition"
         );
         match custody::after(set, nic, Event::Drop) {
-            Next::Set(to) => record.state.set(state(to, nic)),
+            Next::Set(to) => {
+                record.state.set(state(to, nic));
+                pool.nic_held.set(pool.nic_held.get() + 1);
+            }
             // A positive count keeps every set the drop can reach, so this arm is unreachable.
             Next::Free => unreachable!("a held buffer survives its handle's end"),
         }

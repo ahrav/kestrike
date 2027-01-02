@@ -261,7 +261,7 @@ coded!(GateRefusal:
 );
 coded!(MetadataOutcome:
     Bootstrapping, Unformatted, Open, SlotUnreadable { slot }, Unsupported { slot, version }, FormatMismatch,
-    TiedRoots, StaleSession, EntropyUnavailable, MetadataFailed, Collided, ForeignFormat { slot, version },
+    TiedRoots, StaleSession, RecordBehind, EntropyUnavailable, MetadataFailed, Collided, ForeignFormat { slot, version },
     OtherDevice, BlankDevice;
     wraps Unfenced, Unloadable
 );
@@ -332,6 +332,12 @@ impl OpenReason {
     }
 }
 
+/// What an operator reads behind the code of a start that the volume's roots held.
+const HELD: &str = "the volume's highest root lies above every session that this shard's record names; this start \
+                    cannot tell a store that went back from another volume under this name or from another shard's \
+                    root; leave this shard as it is, with no start, no stop and no write for it, while the \
+                    escalation owner compares the shard's record, the volume and the table's history";
+
 impl fmt::Display for OpenReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -345,7 +351,13 @@ impl fmt::Display for OpenReason {
             Self::Derive(refusal) => refusal.write_code(f),
             Self::Supply(refusal) => refusal.write_code(f),
             Self::Gate(refusal) => refusal.write_code(f),
-            Self::Metadata(outcome) => outcome.write_code(f),
+            Self::Metadata(outcome) => {
+                outcome.write_code(f)?;
+                match outcome {
+                    MetadataOutcome::RecordBehind => write!(f, " {HELD}"),
+                    _ => Ok(()),
+                }
+            }
             Self::Load(refusal) => refusal.write_code(f),
             Self::OwnerLock(kind) => write!(f, "OpenReason::OwnerLock error={kind:?}"),
             Self::SingleReach(check) => check.write_code(f),

@@ -3069,7 +3069,10 @@ when the step's test selection or the nightly pin changes.
   more cases passes the deadline on that host by the same reckoning.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
-  128-core AMD EPYC 9R14 workstation. Cases added since are outside that
+  128-core AMD EPYC 9R14 workstation.
+
+  <!-- figures: tool-time -->
+  Cases added since are outside that
   measurement, among them the 24 join cases, which took 544 seconds at eight
   workers on a shared development workstation, the 53 binder cases, which
   took 365 seconds at eight workers on a shared 128-core development host,
@@ -3117,21 +3120,13 @@ when the step's test selection or the nightly pin changes.
   their state counts with that exit and took 985 case-seconds in that run,
   the cold fallback's cases, which those runs do not hold: 22 suffix cases,
   13 preserve cases and 2 join cases, which bring those families to 120, 95
-  and 26 cases and have no measurement here, and the watermark family at its
-  133 recorded cases, which took 1,279 case-seconds at four workers six cases at a
-  time on a 32-vCPU Graviton4 (Neoverse V2) host of its own under Quint
-  0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
-  Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
-  there for 3,659,341 distinct states, where the entries behind this one
-  name the 16-vCPU host again as that host, and 17 of the 18 watermark cases of
-  `added_cases.json`, which that run does not hold and which took 97
-  case-seconds, 5 to 9 each, in one run of 150 of the family's cases at eight
-  workers one case at a time on such a 32-vCPU host under those builds,
-  beside other work on the host, a run whose 1,075 case-seconds are the 97
-  and the 978 that the 133 recorded cases took in it, each a sum of
-  case-seconds on a development host and no shard's elapsed time, and the
-  eighteenth, which took 5 case-seconds in one run of eight of the family's
-  cases on such a host under those builds,
+  and 26 cases and have no measurement here, and the watermark family's 169
+  cases, which took 1,603 case-seconds at eight workers three cases at a time
+  beside builds on a 32-vCPU share of a Graviton4 (Neoverse V2) host under Quint
+  0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
+  Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 64 seconds
+  there for 6,803,295 distinct states, where the entries behind this one
+  name the 16-vCPU host again as that host,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -3226,13 +3221,13 @@ when the step's test selection or the nightly pin changes.
   journal command to two blocks, both of which a load can leave late, which took
   8,996 case-seconds at eight workers beside other runs on that host under the same
   versions, the two searches that share `safety` 740 and 755 seconds for 5,805,108
-  distinct states each. The family has 280 cases since. The 26 of
+  distinct states each. The family has 292 cases since. The 26 of
   `quint/attempt.qnt` took 967 seconds in a run with nothing beside it, 76 of them in
   the nine of a joined write. An earlier run, whose load left one block late at most,
   took 1,943 seconds for the twelve cases of the close of admission, 753 and 746 for
   the two searches that share `closedSafety`, at 21,132,893 distinct states each, and
   473 for `suffix-attempt-safety`, at 8,605,150. Beside them stand
-  the 103 cases of the family `displaced` beside its replay, which took 3,973
+  the 104 cases of the family `displaced` beside its replay, 103 of which took 3,973
   case-seconds at eight workers one case at a time on eight CPUs of that host
   under the same versions, beside other searches there,
   `displaced-cleared-no-end` 2,109 seconds for 57,392,069 distinct states and
@@ -3267,12 +3262,11 @@ when the step's test selection or the nightly pin changes.
   and `rewrite-broad-both-keys-safety` 220 for 13,295,532, and the 40 of a record in
   two commands and of the hit that asked took 631 there, four cases at a time,
   `rewrite-two-commands-fill-safety` 130 for 6,232,836,
-  the 118 tail cases, which took 4,116 case-seconds at eight workers on eight CPUs,
-  one case at a time beside three such runs on the other CPUs of a 32-vCPU share
-  of a Graviton4 host under the same versions,
-  `tail-broad-any-role-two-fills-safety` 429 seconds for 8,304,519 distinct states
-  and `tail-broad-answered-first-later-version-third-tenure-safety`
-  379 for 7,555,557,
+  the 123 tail cases, which took 4,138 case-seconds at eight workers, three cases at
+  a time beside builds, on a 32-vCPU share of a Graviton4 host under the same
+  versions, `tail-broad-any-role-two-fills-safety` 439 seconds for 8,304,519
+  distinct states and `tail-broad-answered-first-later-version-third-tenure-safety`
+  363 for 7,458,789,
   the `tenure-replay` case, whose test regenerated its then 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -3331,9 +3325,9 @@ when the step's test selection or the nightly pin changes.
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
   `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark
-  family's measurements above cover all 133 of its recorded cases, those among the
-  407 and among the four included, so the 1,279 and the 978 are two
-  measurements of the same cases and overlap both figures.
+  family's measurement above covers its cases among the 407 and among the four as
+  well, so it overlaps both figures.
+
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's
   inventory entry declares its `arch` and the `/proc/cpuinfo` features its

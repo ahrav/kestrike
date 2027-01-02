@@ -2864,16 +2864,28 @@ fn a_single_reach_shard_whose_owner_the_directory_retires_reads_owner_retired_in
         (1, ShardState::Protected, ShardState::LossUnconfirmed),
         (0, ShardState::Initial, ShardState::LossUnconfirmed),
     ];
-    for reach in [Reach::Instance, Reach::Attached] {
+    for (reach, away) in [
+        (Reach::Instance, false),
+        (Reach::Attached, false),
+        (Reach::Instance, true),
+        (Reach::Attached, true),
+    ] {
         for (attempts, warm, settled) in rows {
             let mut cell = cut_off(reach, attempts, (InstanceState::Running, StatusCheck::Ok));
             cell.list(owner, DirectoryState::Retired);
+            if away {
+                let listing = cell.fixture.listing.as_mut().unwrap();
+                let mut listed = listing.hosts.iter_mut();
+                let row = listed.find(|row| row.host == owner).unwrap();
+                row.placement.zone = crate::failover::standbys::Zone(2);
+                cell.restart();
+            }
             let mut sides = (0, 0);
             for tick in 0..TICKS {
                 let ran = super::slot_host::part_tick(&mut cell);
                 cell.actuate(&ran.survey);
                 cell.after_actuate();
-                let context = format!("{reach:?} attempts {attempts} tick {tick}");
+                let context = format!("{reach:?} away {away} attempts {attempts} tick {tick}");
                 let warming = ran.survey.plan().holds.warm_up;
                 let state = if warming { warm } else { settled };
                 let row = super::survey::state_of(ran.survey.plan(), 1);
@@ -2883,6 +2895,10 @@ fn a_single_reach_shard_whose_owner_the_directory_retires_reads_owner_retired_in
                 sides = (sides.0 + u32::from(warming), sides.1 + u32::from(!warming));
             }
             assert!(sides.0 > 0 && sides.1 > 0, "{reach:?}: {sides:?}");
+            if away {
+                cell.clean();
+                continue;
+            }
             cell.silent.clear();
             let answering = run(&mut cell).0.pop().unwrap();
             let row = super::survey::state_of(answering.plan(), 1);

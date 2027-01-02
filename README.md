@@ -41,6 +41,20 @@ Run the same way, `kestrike-client`, `kestrike-end-to-end`, `kestrike-inspect`,
 `kestrike-measure` and
 `kestrike-owner` each print one line or their usage and exit 2.
 
+## Before you choose it
+
+No default build starts an owner, the process that serves a cache.
+[What production use still needs](docs/agents/hosted-client.md#what-production-use-still-needs)
+lists the gates. The answers below hold for the three kinds of device, `ebs`,
+`nvme` and `hdd`.
+
+| Question | Answer |
+| --- | --- |
+| How fast is a hit or an upload, alone and while the other runs? | This repository states no speed. The first part of [docs/sizing.md](docs/sizing.md) names the command that measures your own drives and the cache on them; it writes over the drives that it is given. [Under a stated rate](docs/sizing.md#under-a-stated-rate) says how an owner on `ebs` is planned for the two rates that you state. |
+| How long is it from a crash of the owner to the first hit? | No time is stated, since none is stated for the start that ends it. [When a host or a volume is lost](docs/sizing.md#when-a-host-or-a-volume-is-lost) names the spans ahead of that start, with a figure for each that the code fixes. |
+| Which object leaves when the volume is full? | On `hdd` the oldest object leaves first, and a read does not keep it. On `ebs` and `nvme` an object that was read is passed over once before it leaves, unless it is far older than the objects that reads still reach. |
+| What does a cache cost? | No price is stated. [A worked example](docs/sizing.md#a-worked-example) counts the owners, standbys, hosts and volumes of one workload, which are what a provider bills, beside the requests to the table that holds the records. |
+
 ## Build
 
 A build needs Linux on x86-64 or AArch64 and, on the host:

@@ -434,7 +434,8 @@ impl Journal {
             AttachShape::suffix_queue(kind),
             AttachShape::suffix_gathered(kind),
         );
-        let pressed = AttachShape::pressed_share(kind, None);
+        let length = facts.map_or(0, |facts| facts.identity.capacity);
+        let pressed = AttachShape::pressed_share(kind, None, length);
         let capture = capture(storage.pool().records().len(), (paced, pressed));
         Some((layout, suffix_bounds(aged, kept, region), capture))
     }

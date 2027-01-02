@@ -16,7 +16,7 @@ use super::super::super::seeded::SplitMix64;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::word::{self, INCARNATION, MARKER, VISITED};
 use super::super::{ByReading, Naming, SlotState, Tables};
-use super::{Folded, lane_len};
+use super::{Folded, Ordered, REGIONS_A_MEMBER, Walk, lane_len};
 
 const SLOTS: usize = 1024;
 const WRITER: u64 = (1 << 32) | 4;
@@ -516,6 +516,45 @@ fn a_fold_raises_the_kept_run_to_the_longest_extent_its_lanes_installed() {
             "a fold of extents of {units:?} units"
         );
     }
+}
+
+/// The lists by place cover every slot of the volume, the free ones too, so a step reads a part of them and gives the
+/// pool gate back, however few members the load installed. A region whose members lie in several steps has one list.
+#[test]
+fn each_step_of_the_order_by_place_reads_a_bounded_count_of_slots_while_it_builds_the_lists() {
+    const RUN: usize = 2;
+    const STEP: usize = RUN * REGIONS_A_MEMBER;
+    use super::super::super::place::PlaceLists;
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let restored = bindings(&mut SplitMix64::new(11), 300, SLOTS);
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    parallel(&mut tables, live, &restored, 4, (Plant::None, None));
+    let mut walk = Walk::default();
+    for step in 1..=SLOTS.div_ceil(STEP) {
+        assert_eq!(
+            tables.order_by_place(live, &mut walk, RUN),
+            Ordered::Paused,
+            "step {step}"
+        );
+        assert_eq!(live.place.cursor(), (step * STEP).min(SLOTS), "step {step}");
+    }
+    assert!(live.place.built());
+    let listed = live.place.listed();
+    assert_eq!(listed, PlaceLists::scanned(live.records(), SLOTS));
+    assert_eq!(
+        listed.iter().map(|(_, slots)| slots.len()).sum::<usize>(),
+        300
+    );
+    let steps = |slots: &[usize]| {
+        slots.first().map(|slot| slot / STEP) != slots.last().map(|slot| slot / STEP)
+    };
+    assert!(
+        listed.iter().any(|(_, slots)| steps(slots)),
+        "premise: a region's members lie in several steps"
+    );
+    access.release();
 }
 
 #[test]

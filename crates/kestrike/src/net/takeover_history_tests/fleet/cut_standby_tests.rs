@@ -2,7 +2,7 @@ use super::ended::Case;
 use super::ended_tests::{Row, armed};
 use super::unlisted_standby_tests::owner_changes;
 use super::*;
-use crate::failover::takeover::tests::Unfenced;
+use crate::failover::takeover::tests::{NoListing, Unfenced};
 
 const OBSERVE: u64 = 400;
 const LEAD: u64 = 40;
@@ -74,22 +74,30 @@ fn a_standby_host_cut_off_behind_the_owner_s_loss_ends_its_tenures_with_no_flip_
     }
 }
 
+/// The takeover asks the fence's marks and its own listing. Each one alone stops the flip requests of the early cuts,
+/// and they come back with both away.
 #[test]
-fn control_with_the_takeover_s_fence_check_planted_off_the_early_cuts_end_tenures_with_flip_requests()
- {
-    let _unfenced = Unfenced::set();
-    for after in CUTS {
-        let name = format!("unfenced cut root 1 after {after}");
-        let row = cut(1, after);
-        assert_eq!(
-            owner_changes(&row.case),
-            MOVED,
-            "{name}: {:?}",
-            row.case.trace
-        );
-        match after <= LAST_FLIPPING_CUT {
-            true => requests(&name, &row, [1, 1, 0, 0, 0, 0]),
-            false => requests_no_flip(&name, &row),
+fn control_with_the_takeover_s_marks_and_its_listing_both_away_the_early_cuts_request_flips() {
+    for (marks, listing) in [(true, false), (false, true), (false, false)] {
+        let _unfenced = (!marks).then(Unfenced::set);
+        let _unlisted = (!listing).then(NoListing::set);
+        for after in CUTS {
+            let name = format!("marks {marks}, listing {listing}, cut root 1 after {after}");
+            let row = cut(1, after);
+            if marks || listing {
+                requests_no_flip(&name, &row);
+                continue;
+            }
+            assert_eq!(
+                owner_changes(&row.case),
+                MOVED,
+                "{name}: {:?}",
+                row.case.trace
+            );
+            match after <= LAST_FLIPPING_CUT {
+                true => requests(&name, &row, [1, 1, 0, 0, 0, 0]),
+                false => requests_no_flip(&name, &row),
+            }
         }
     }
 }

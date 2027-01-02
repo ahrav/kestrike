@@ -591,7 +591,10 @@ fn a_fifo_at_the_segment_s_path_is_refused_and_holds_no_look() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the look returns with no writer at the FIFO")
         .expect_err("a FIFO is no segment");
-    assert!(sentence.contains("is not read"), "{sentence}");
+    assert!(
+        sentence.contains("is not read: the file is of another type than its reader takes"),
+        "{sentence}"
+    );
 }
 
 #[test]

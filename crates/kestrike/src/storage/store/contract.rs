@@ -247,12 +247,15 @@ pub trait Store {
         None
     }
 
-    /// [`Store::at_once`] returns the concurrency limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    /// [`Store::at_once`] returns the concurrency limit for each [`Store::read_all`] or [`Store::write_all`] call. A
+    /// class states at least [`AT_ONCE`]: the client puts up to [`AT_ONCE`] records in a call under any limit.
     fn at_once(&self) -> usize {
         AT_ONCE
     }
 
-    /// [`Store::call_bytes`] returns the byte limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    /// [`Store::call_bytes`] returns the byte limit for each [`Store::read_all`] or [`Store::write_all`] call. A class
+    /// states at least [`AT_ONCE`] times its largest [`Store::limit`]: the client puts up to [`AT_ONCE`] records in a
+    /// call under any limit, and reads the limit for a call of more.
     fn call_bytes(&self) -> usize {
         usize::MAX
     }

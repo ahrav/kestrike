@@ -913,7 +913,6 @@ fn a_queue_that_grants_fewer_commands_than_configured_still_carries_the_run() {
         1,
         |_| {
             SCRIPT.with_borrow_mut(|script| {
-                script.entries = Some(8);
                 script.facts = Some(NamespaceFacts {
                     max_queue_size: 8,
                     ..facts()

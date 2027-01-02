@@ -2299,6 +2299,10 @@ fn a_successor_whose_agent_stops_behind_one_wait_entry_yields_its_slot_past_the_
             failed = failed.or(Some(at));
         }
         let steps = kinds(&survey);
+        if at == 5 {
+            assert!(steps.iter().all(|step| step.0 != "designate"));
+            cell.faults.borrow_mut().unwritten.clear();
+        }
         let other = steps
             .iter()
             .find(|step| step.0 == "reserve" && step.1 != first);
@@ -2321,7 +2325,6 @@ fn a_successor_whose_agent_stops_behind_one_wait_entry_yields_its_slot_past_the_
         "one survey ends the failed host's attach"
     );
     assert!(second != first && second != silent);
-    cell.faults.borrow_mut().unwritten.clear();
     for at in 0..20 {
         let (survey, named, _) = tick(&mut cell);
         let steps = kinds(&survey);

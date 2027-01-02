@@ -145,6 +145,8 @@ thread_local! {
     /// [`HeldDirectory::mounts`] alone, or the entry's alone.
     pub(crate) static UNPLACED: std::cell::Cell<Option<(bool, i32)>> =
         const { std::cell::Cell::new(None) };
+    pub(crate) static UNALIASED: std::cell::Cell<Option<(bool, i32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -894,7 +896,15 @@ pub(crate) enum Alias {
 }
 
 pub(crate) fn alias(one: &File, other: &File) -> io::Result<Alias> {
-    let (first, second) = (one.metadata()?, other.metadata()?);
+    #[cfg(test)]
+    let failed = UNALIASED.take();
+    #[cfg(not(test))]
+    let failed: Option<(bool, i32)> = None;
+    let examined = |file: &File, first: bool| match failed {
+        Some((at, errno)) if at == first => Err(io::Error::from_raw_os_error(errno)),
+        _ => file.metadata(),
+    };
+    let (first, second) = (examined(one, true)?, examined(other, false)?);
     if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
         return Ok(Alias::Other);
     }

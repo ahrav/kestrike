@@ -1889,6 +1889,34 @@ fn a_submit_reusing_an_injected_token_breaks_the_precondition() {
     let _ = submit(&mut disk, Operation::Read, 1, block(0), &a);
 }
 
+/// A command that the device takes in parts names its token as any other does, so a completion that is posted under
+/// that token refuses it ahead of its first part.
+#[test]
+fn a_command_in_parts_reusing_an_injected_token_breaks_the_precondition_ahead_of_its_parts() {
+    for op in [Operation::Read, Operation::Write] {
+        let arena = arena();
+        let (mut disk, control) = modeled(43);
+        control.set_long_read(8 * LEN);
+        control.set_part(4096);
+        let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+        control.inject(
+            Completion {
+                token: token(1),
+                status: DeviceStatus::Kernel(LEN as i32),
+            },
+            Injection::Foreign,
+        );
+        let sent = std::panic::AssertUnwindSafe(|| submit(&mut disk, op, 1, block(0), &a));
+        let told = std::panic::catch_unwind(sent).expect_err("the token is outstanding");
+        let told = told.downcast_ref::<String>().expect("a formatted panic");
+        assert!(
+            told.contains("breaks the Disk precondition"),
+            "{op:?}: {told}"
+        );
+        assert_eq!(control.pending(), 0, "{op:?}: no part was issued");
+    }
+}
+
 /// A length that is no multiple of the device's block breaks the
 /// precondition.
 #[test]

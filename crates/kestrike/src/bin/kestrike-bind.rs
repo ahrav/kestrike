@@ -632,7 +632,9 @@ fn manifest_file_slip(
             "run the bind again; where the line stays, escalate with this output to the owner of \
              the host's bindings",
         ),
-        (_, io::ErrorKind::NotFound) => Slip::of(format!("no file stands at {file}"), named),
+        (ManifestStep::Open, io::ErrorKind::NotFound) => {
+            Slip::of(format!("no file stands at {file}"), named)
+        }
         (ManifestStep::Open, kind) if kind == link_loop() => Slip::of(
             format!(
                 "{file} is a symbolic link, which the open with O_NOFOLLOW refuses, or its path \
@@ -3004,7 +3006,9 @@ fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 
         Err(BindError::Identity(
             IdentityError::NotFound
             | IdentityError::Namespaces(0)
-            | IdentityError::Unverifiable("rings-listing" | "processes-listing"),
+            | IdentityError::Unverifiable(
+                "rings-listing" | "processes-listing" | "rings-moving" | "processes-moving",
+            ),
         )) if arguments.earlier_boot => AGAIN,
         Err(BindError::EarlierKept { error, .. } | BindError::Lock(error))
             if arguments.earlier_boot && unwritable(error) =>
@@ -4535,8 +4539,14 @@ mod tests {
             os_error: failed.raw_os_error(),
         };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
+        let absent = io::Error::from_raw_os_error(libc::ENOENT);
+        let untyped = WcError::ManifestFile {
+            step: ManifestStep::Fstatfs,
+            kind: absent.kind(),
+            os_error: absent.raw_os_error(),
+        };
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 14] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 15] = [
             (
                 file(ManifestStep::Read, io::ErrorKind::FileTooLarge),
                 "file",
@@ -4577,6 +4587,14 @@ mod tests {
                 "file",
                 &["no file stands at /etc/kestrike/wc.manifest"],
                 &[named],
+            ),
+            (
+                untyped,
+                "file",
+                &[
+                    "the fstatfs of /etc/kestrike/wc.manifest answered No such file or directory (os error 2)",
+                ],
+                &[named, "where it names that file, escalate with this output"],
             ),
             (
                 file(ManifestStep::Identity, io::ErrorKind::NotFound),
@@ -4644,6 +4662,18 @@ mod tests {
             let first =
                 format!("kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"{code}\")");
             assert_slip(&manifest_lines(&error), &first, cause, remedy);
+        }
+        for step in [
+            ManifestStep::Fstatfs,
+            ManifestStep::Fstat,
+            ManifestStep::Read,
+        ] {
+            let lines = manifest_lines(&file(step, io::ErrorKind::NotFound)).join("\n");
+            assert!(
+                lines.contains(&format!("the {step} of {MANIFEST} answered"))
+                    && !lines.contains("no file stands"),
+                "the {step} runs on the opened file, so its failure names the step: {lines}"
+            );
         }
         let unread = manifest_lines(&file(ManifestStep::Identity, link)).join("\n");
         for other in [
@@ -9923,11 +9953,12 @@ mod tests {
             identity(IdentityError::Namespaces(0)),
             identity(IdentityError::Unverifiable("rings-listing")),
             identity(IdentityError::Unverifiable("processes-listing")),
+            identity(IdentityError::Unverifiable("rings-moving")),
+            identity(IdentityError::Unverifiable("processes-moving")),
         ];
         let stopped = [
             identity(IdentityError::Duplicate),
             identity(IdentityError::Namespaces(2)),
-            identity(IdentityError::Unverifiable("rings-moving")),
             identity(IdentityError::Unverifiable("loops")),
             identity(IdentityError::InUse("nvme1n1".to_owned())),
             Err(BindError::Eni(EniError::NotFound)),

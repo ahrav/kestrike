@@ -427,7 +427,11 @@ fn the_charge_is_at_most_the_region_s_and_rises_with_the_blocks_the_levels_and_t
             let region = bytes(blocks, extents).expect("the region's charge fits");
             assert!(charges[2] <= region, "{what}: {charges:?} within {region}");
             assert!(charges[0] <= bound(blocks + 1, 1, slots, extents), "{what}");
-            assert!(charges[0] <= bound(blocks, 1, slots + 1, extents), "{what}");
+            // The removal that one more slot admits can take the payload of the last publication, 300 bytes of memory.
+            assert!(
+                charges[0] <= bound(blocks, 1, slots + 1, extents) + 300,
+                "{what}"
+            );
         }
     }
     let none = Bound {
@@ -444,6 +448,36 @@ fn the_charge_is_at_most_the_region_s_and_rises_with_the_blocks_the_levels_and_t
         ..none
     };
     assert_eq!(past.bytes(READ_LEN), None);
+}
+
+/// The charge of four suffixes by the arithmetic of `docs/sizing.md`, whose figures `host::plan_sizing_tests` counts
+/// with the same numbers: 56 bytes a record twice over and 48 a waiting name for the 436 records of a block, 160 for
+/// each of 1,024 entries of a chunk, and 32 reads of 262,144 bytes.
+#[test]
+fn the_charge_of_four_suffixes_is_the_sum_that_the_sizing_page_states() {
+    let fixed = (2 * 56 + 255 * 48) * 436 + 1_024 * (96 + 64) + 32 * 262_144;
+    assert_eq!(fixed, 13_937_920);
+    for blocks in [16_387_u64, 65_539, 262_147] {
+        for slots in [487_080, 1_005_000, 1_842_024] {
+            let (mut left, mut sum) = (blocks as usize * 3_980, 192 * blocks as usize + fixed);
+            for (held, payload, most) in [
+                (56, 8, slots),
+                (48, 8, 1 << 18),
+                (300, 65, slots),
+                (212, 65, 3 * slots),
+                (80, 49, slots),
+            ] {
+                let count = left.div_ceil(payload).min(most);
+                sum += count * held;
+                left = left.saturating_sub(count * payload);
+            }
+            assert_eq!(
+                bound(blocks, 4, slots, 1),
+                sum,
+                "{blocks} blocks, {slots} slots"
+            );
+        }
+    }
 }
 
 fn owned(slots: usize, tenures: u64, changes: usize, removes: bool) -> (Vec<Suffix>, Vec<Image>) {
@@ -1017,8 +1051,8 @@ const DEAREST: [(Mix, &[Short]); 6] = [
     ),
     (
         Mix {
-            slots: 580_000,
-            extents: 3,
+            slots: 180_000,
+            extents: 32,
             ..FILL
         },
         &[NO_LIVE, ONE_EXTENT],

@@ -15,7 +15,7 @@
 //!   - BOUNDED: buffers, table slots, read operations, write sets, quarantine, the allocator's work and each tick's work have validated finite limits; reaching one is a typed refusal, except an admitted read whose command finds the read share, the table or the device queue full, which waits under a kept grant with no buffer and no table slot until a tick submits the command or the read's deadline ends it. Every claim leaves the validated clean reserve `R` of free units: a claim of `C` charged units needs `free_units >= C + R + U` under the pool gate, where `U` is the escrow of units promised to multi-extent builders, and otherwise refuses `CleanReserve` with no slot, free-set, extent or ledger change.
 //!   - NO-HIT-ALLOC: lookup, lease reads, the tick, table submits and buffer acquires allocate nothing after construction; the exceptions are the warm bootstrap, whose ticks allocate its held bitmap and lane batches and start and join scoped workers, and a suffix log's delta writer, for an open log and for a closed one whose sealed blocks still drain, whose stage encodes and checksums one sealed block into the write's buffer and whose sealed and written blocks grow the log's two block queues and its spare-payload list, each when its occupancy passes the capacity it holds, within the queue bound (the `volume` module's Tick bounds).
 //!   - NO-UNINIT-SEND: payload bytes leave only as verified chunks of device-read data; the fill zeroes padding before its submit, and a failed, short or quiesced buffer returns uninspected.
-//!   - COLD-START: a new storage's allocator starts with every payload unit free and its index starts empty; every attach makes its tenure's session durable on both root slots before its first payload write, through a RESET, except that the warm bootstrap writes no root and opens over the guarded slot load under the tenure's acknowledged session, and every read checks the record's session against the slot's record generation, which `bind` sets to that session.
+//!   - COLD-START: a new storage's allocator starts with every payload unit free and its index starts empty; every attach makes its tenure's session durable on both root slots before its first payload write, through a RESET, except that the warm bootstrap writes no root and opens over the guarded slot load under the tenure's acknowledged session, whose own root the tenure writes ahead of its first suffix block (`volume::floor`), and every read checks the record's session against the slot's record generation, which `bind` sets to that session.
 //!   - ONE-WRITER: a [`Storage`] attaches at most one [`Volume`] over its life; that volume owns the command table and stays on the thread that attached it, which submits every device command, every metadata command included.
 //!   - ONE-QUALIFIED-WRITE-PER-BLOCK: the metadata prefix splits into blocks of the attach-time persistence profile's unit, every one of them qualifying, and each metadata block reaches the device as one write of its whole range; a checkpoint-unit run writes consecutive units of one reserved slot with one command, which under `Atomic` past the atomic unit is an unqualified write (the `recovery` module).
 //!   - EVIDENCE-ORDER: a metadata write that depends on a block is submitted only after that block's `Persisted`, the evidence a successful write terminal of its qualifying range gives (the `recovery` module).
@@ -855,6 +855,8 @@ test_module! { mod lost_capacity_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod maintain;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+test_module! { mod maintain_carried_tests; }
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod maintain_closed_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod maintain_minimum_tests; }
@@ -1310,6 +1312,8 @@ pub use maintain::{
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use mapping::{Region, RetainedMapping};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use os::clock_ticks;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use os::serialize_after_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use os::serialize_before_sample;
@@ -1392,6 +1396,8 @@ pub(crate) use recovery::delta::room as delta_room;
 pub(crate) use recovery::delta_replay::BOUNDS_CHARGED as SUFFIX_BOUNDS_CHARGED;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::held::uploads_in;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1502,6 +1508,8 @@ pub(crate) use volume::{ReadShape, ReadSpan};
 pub(crate) use volume::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use window::PASS as WINDOW_PASS;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use writable::LENT;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use writable::{FillReserveError, Part, PlacingFill, ReceiveError, WritableFill};
 

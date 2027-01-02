@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, DeviceRange, Disk, Failure, FewWrites, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold,
+    Buffer, DeviceRange, Disk, FewWrites, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold,
     PoolExhausted, PoolKind, Pools, PutClass, ReadShare, Refusal, RefusalReason, Rejected,
     SMALL_EXTENT, SubmitRefusal, Terminal,
 };
@@ -603,10 +603,7 @@ impl Ending {
     pub(super) fn of(terminal: &Terminal<'_>) -> Self {
         match terminal {
             Terminal::Written { .. } => Self::Written,
-            Terminal::Failed {
-                failure: Failure::Device | Failure::Short { .. },
-                ..
-            } => Self::Device,
+            Terminal::Failed { failure, .. } if failure.posted() => Self::Device,
             _ => Self::Failed,
         }
     }

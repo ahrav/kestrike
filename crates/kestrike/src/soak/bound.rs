@@ -1981,8 +1981,15 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         Ok(None) if shared => format!("{error}; ahead of this stop {REMOVED}"),
         Ok(None) => error,
     })?;
-    let drained = drain(storage);
-    Ok((conclude(outcome, drained), watchdog))
+    let removed = shared && matches!(outcome, Ok(None));
+    let drained = drain(storage).map_err(|error| match removed {
+        true => format!("{error}; ahead of this drain {REMOVED}"),
+        false => error,
+    });
+    let outcome = closed(outcome, drained);
+    // The caller's teardown still runs under the watchdog, whose park prints the lines set last.
+    parks_behind(&outcome, shared, park_act(arena));
+    Ok((outcome, watchdog))
 }
 
 /// A failure the soak recorded is the run's result; a later teardown
@@ -2220,6 +2227,19 @@ fn parked(failure: Option<SoakFailure>, why: &str, act: &str) -> ! {
     hold(why)
 }
 
+/// Whether a stop signal asked for the close. Where one did, its notice goes to standard error.
+fn close_asked(started: Instant) -> bool {
+    let asked = Serving::requested();
+    if asked {
+        notice(format_args!(
+            "close requested by {} after {:?}",
+            Serving::asked(),
+            started.elapsed()
+        ));
+    }
+    asked
+}
+
 /// Each step takes `records` when the handle holds the tenure's shard record.
 pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
     mut soak: Soak<'s, 'a, P, D, W>,
@@ -2227,21 +2247,22 @@ pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
     mut records: Option<&mut Renewal<'_>>,
 ) -> Ended<'s, 'a, P, D, W> {
     // The first step runs before the deadline is read, so every accepted
-    // run exercises the workload; the signal is read once per step, inside
-    // the loop, so one that lands after the deadline ended the run leaves
-    // the timed completion standing.
+    // run exercises the workload. The signal is read ahead of that step,
+    // since one can stand from the wait for the clock on, and then once per
+    // step, inside the loop, so one that lands after the deadline ended the
+    // run leaves the timed completion standing.
     let started = Instant::now();
+    if soak.failure().is_none() && close_asked(started) {
+        // The volume closes ahead of its gate, so the run sends its device no reservation command.
+        let _ = soak.volume.close();
+        soak.interrupt();
+    }
     while soak.failure().is_none() {
         let _ = soak.step_with(records.as_deref_mut());
         if soak.failure().is_some() {
             break;
         }
-        if Serving::requested() {
-            notice(format_args!(
-                "close requested by {} after {:?}",
-                Serving::asked(),
-                started.elapsed()
-            ));
+        if close_asked(started) {
             soak.interrupt();
             break;
         }

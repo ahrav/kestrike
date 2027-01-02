@@ -1515,9 +1515,11 @@ fn started_over(wide: Wide, record: &ShardRecord, start: u32) -> Run {
     }
 }
 
+/// A class that states fewer than sixteen requests at once, as the first row's, gets calls of sixteen.
 #[test]
 fn a_fence_reaches_its_store_class_in_calls_of_the_requests_the_class_holds_in_flight() {
-    let rows: [(u16, usize, Vec<usize>, u64); 5] = [
+    let rows: [(u16, usize, Vec<usize>, u64); 6] = [
+        (64, 1, vec![16; 4], 80_000),
         (64, 16, vec![16; 4], 80_000),
         (64, 64, vec![64], 20_000),
         (100, 64, vec![64, 36], 40_000),
