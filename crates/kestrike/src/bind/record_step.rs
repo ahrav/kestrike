@@ -255,10 +255,12 @@ pub(crate) fn sync_entries(directory: &File) -> io::Result<()> {
 /// the sync of `file` was seen to fail on ext4, and the setting of the time
 /// on XFS, where the sync behind it could succeed again. So the answer of
 /// each call counts, and a caller takes an error of this function as it
-/// takes one of the directory's sync. Where all three calls answer with
-/// success, the change stands behind the next boot as far as the device and
-/// its file system report a lost write. `Ok` says nothing of a loss that
-/// none of them reports.
+/// takes one of the directory's sync.
+///
+/// The rule for each caller: all three calls must succeed on the indicated
+/// object. This confirms what stands now on a stack that reports loss
+/// through those calls. It does not prove survival of a silent loss or
+/// recover a previously lost rename.
 ///
 /// The time can equal the one that stood, or lie ahead of it, as under a
 /// clock that was set back. No caller relies on a newer one.

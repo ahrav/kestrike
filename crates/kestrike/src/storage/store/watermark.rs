@@ -53,8 +53,9 @@
 //! and those 52 bytes, with no place for a presence. One decoder reads both, dispatched on the header's version,
 //! and loads a format 2 file's marks with no presence. [`FileLog`]'s reload replaces a format 2 file whole with
 //! its marks in format 3, each presence not observed, in a table of the source's slot count, so a conversion drops
-//! no mark and refuses no file the other format's limit admits: both formats hold at most `MAX_SLOTS` slots. This
-//! build encodes no new record of format 2: a build that reads both formats and writes format 2 records a format 3 file
+//! no mark and refuses no file the other format's limit admits: both formats hold at most `MAX_SLOTS` slots. Shipped
+//! log writers neither encode new format 2 records nor copy format 2 bytes to a log; conversion reads the source
+//! without rewriting it and writes format 3. A build that reads both formats and writes format 2 records a format 3 file
 //! in that format at its open and drops each presence it held.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,7 +102,8 @@ pub(crate) const FORMAT: u16 = 3;
 /// The format versions this build reads, low to high: format 2 and the one it writes. [`width`] gives each its
 /// layout and no layout to a version outside them.
 pub(crate) const READS: (u16, u16) = (2, 3);
-/// The bytes in format 2's header and in each of its slots. This build reads that format and encodes no record in it.
+/// The bytes in format 2's header and in each of its slots. This build reads that format and neither encodes a record
+/// in it nor copies its bytes to a log.
 const SLOT: usize = 64;
 /// The bytes in format 3's header and in each of its slots.
 const WIDE: usize = 2 * SLOT;

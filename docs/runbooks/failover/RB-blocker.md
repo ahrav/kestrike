@@ -4868,10 +4868,12 @@ its write and its sync, so the file can be empty or partial. A file under the na
 hold does not read the file and loads such a name warm, as before.
 
 The hold places a requirement on the owner's state directory, on the stack as mounted (its file system, its
-mount and the storage under it): behind a failed metadata commit it must not report success for all three of a
-sync of the directory on a fresh descriptor, the setting of a modification time and a further sync, unless the
-change is durable. The owner asks the three in that order and takes an error of any of them as the sync's. The
-first sync alone does not establish it: a source trace of Linux 6.18 shows journaled ext4 behind an aborted
+mount and the storage under it). The owner asks three calls in a row: a sync of the directory on a fresh
+descriptor, the setting of a modification time and a further sync. It takes an error of any of them as the
+sync's. For this mounted stack, require that every change that is not durable makes at least one of these three
+calls fail. If that property is not established, do not rely on the hold; retain it and escalate to
+`{escalation_owner}`. A build that makes one sync still needs the former property of that one call: no success
+behind a failed metadata commit unless the change is durable. The first sync alone does not establish it: a source trace of Linux 6.18 shows journaled ext4 behind an aborted
 journal, with no running and no committing transaction, returning success for such a sync, and XFS can answer so
 behind its shutdown. In one count over ext4 and XFS on one kernel each, on a disk in memory whose writes failed,
 none of the tries that lost a name passed all three. That count covers no real drive, and no file system is

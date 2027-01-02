@@ -1391,17 +1391,24 @@ static size_t lined(char *pairs)
  * program's own, an entry removed and then made anew so that no entry another
  * left there is written through, synced and renamed, and the directory
  * synced. A directory's sync can succeed over an entry that a failed device
- * lost, so behind it the file's times are set and the file synced once more.
- * Returns whether each of these calls succeeded. Behind a failure it tries to
- * unlink the staged entry, or the record where the rename went through, and a
- * record whose unlink fails too can stand.
+ * lost, so behind it the file's times are set and the file synced once more,
+ * through a duplicate of the descriptor that wrote it. The first descriptor
+ * is closed ahead of the rename, so a close that reports a lost write keeps
+ * the name from standing at all.
+ *
+ * Returns whether each of these calls succeeded, the duplicate's close among
+ * them. A close that fails behind the rename is unconfirmed; the final name
+ * may be visible. Its presence is not a readiness acknowledgment. Behind a
+ * failure it tries to unlink the staged entry, or the record where the rename
+ * went through, and an unlink that fails too says on standard error which
+ * name may stand.
  */
 static int recorded(int state, const char *name, const char *pairs)
 {
 	static const char staged[] = "c_client.tmp";
 	char text[RECORD + 1];
 	size_t length;
-	int file, stood, written;
+	int file, kept, stood, written;
 
 	strcpy(text, pairs);
 	length = lined(text);
@@ -1410,13 +1417,17 @@ static int recorded(int state, const char *name, const char *pairs)
 	file = openat(state, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (file < 0)
 		return 0;
-	written = write(file, text, length) == (ssize_t)length && fsync(file) == 0;
-	written = written && renameat(state, staged, state, name) == 0;
-	stood = written && fsync(state) == 0 && futimens(file, NULL) == 0 && fsync(file) == 0;
-	stood = close(file) == 0 && stood;
+	kept = fcntl(file, F_DUPFD_CLOEXEC, 0);
+	written = kept >= 0 && write(file, text, length) == (ssize_t)length && fsync(file) == 0;
+	written = close(file) == 0 && written && renameat(state, staged, state, name) == 0;
+	stood = written && fsync(state) == 0 && futimens(kept, NULL) == 0 && fsync(kept) == 0;
+	stood = (kept < 0 || close(kept) == 0) && stood;
 	if (stood)
 		return 1;
-	(void)unlinkat(state, written ? name : staged, 0);
+	name = written ? name : staged;
+	if (unlinkat(state, name, 0) != 0 && errno != ENOENT)
+		fprintf(stderr, "c_client: the write failed and `%s` may stand; do not use that name as confirmation\n",
+			name);
 	return 0;
 }
 

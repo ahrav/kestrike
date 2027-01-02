@@ -1448,7 +1448,9 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 /// `named` syncs the parent of `made`, a directory its caller created, and then asks the directory that it finds at
 /// `made` ([`sync_named`](super::sync_named)), ahead of the first record in it. It opens `made` as a directory, for
 /// reading, and follows no link there. Where a call fails it tries to remove the empty directory. Where that worked and
-/// the name is still free, the next call creates and syncs it again.
+/// the name is still free, the next call creates and syncs it again. After a failed create or confirmation, if the level
+/// remains, do not count an existing-directory success as a retry of the failed sync: confirm the named directory or
+/// escalate.
 fn named(made: &Path) -> io::Result<()> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let synced = Mappings::sync_directory_of(made)

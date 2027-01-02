@@ -4,7 +4,8 @@
  * the thirteen calls the service makes, with no runtime behind them, and
  * `poll`, which the service calls for room on standard output ahead of a
  * line's write, and `nanosleep`, its wait ahead of a request it submits
- * again. A case builds it under the library's file name and links the
+ * again, and the four calls of a record that a script can fail. A case builds
+ * it under the library's file name and links the
  * service against it. The ready line's case reads what a `serve` does behind
  * a `READY` line that went out inside its bound and behind one that went out
  * past it, the signals' case reads which signals a `serve` that is up
@@ -119,6 +120,14 @@
  *   the case holds back for the bound's other half and a little more. So the
  *   wait and the write pass the bound only together, and neither alone.
  *
+ * Four calls of a record's publication fail as the word of
+ * KESTRIKE_SCRIPT_RECORD says: a list of `<call>:<name>`, a comma apart, each
+ * a call of `close`, `fsync`, `futimens` or `unlinkat` and the name that the
+ * file bears in its directory when the call is made. Such a call answers EIO.
+ * A `close` closes the descriptor all the same, and an `unlinkat` fails only
+ * over an entry that stands. So a case tells a close ahead of the rename from
+ * one behind it by the name alone.
+ *
  * Where the pipe could not be filled the stand-in ends the process with
  * SCRIPTED_UNFILLED, so the case reads no line as late that nothing held.
  */
@@ -134,6 +143,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -908,6 +919,69 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 		}
 	}
 	return ready;
+}
+
+/* Whether the script of a record's calls fails `call` on a file that bears `name`. */
+static int recorded(const char *call, const char *name)
+{
+	const char *script = getenv("KESTRIKE_SCRIPT_RECORD");
+	size_t first = strlen(call), second = strlen(name);
+
+	for (; script != NULL; script = strchr(script, ',') == NULL ? NULL : strchr(script, ',') + 1)
+		if (strncmp(script, call, first) == 0 && script[first] == ':' &&
+		    strncmp(script + first + 1, name, second) == 0 &&
+		    strchr(",", script[first + 1 + second]) != NULL)
+			return 1;
+	return 0;
+}
+
+/* `recorded` for an open file, by the name that the kernel gives it at the call. */
+static int recorded_open(const char *call, int file)
+{
+	char link[40], path[4096];
+	ssize_t length;
+
+	snprintf(link, sizeof link, "/proc/self/fd/%d", file);
+	length = readlink(link, path, sizeof path - 1);
+	if (length < 0)
+		return 0;
+	path[length] = '\0';
+	return strrchr(path, '/') != NULL && recorded(call, strrchr(path, '/') + 1);
+}
+
+/* The answer of a call that the script fails. */
+static int refused(void)
+{
+	errno = EIO;
+	return -1;
+}
+
+int close(int file)
+{
+	int fails = recorded_open("close", file);
+	int closed = (int)syscall(SYS_close, file);
+
+	return fails ? refused() : closed;
+}
+
+int fsync(int file)
+{
+	return recorded_open("fsync", file) ? refused() : (int)syscall(SYS_fsync, file);
+}
+
+int futimens(int file, const struct timespec times[2])
+{
+	return recorded_open("futimens", file) ? refused() :
+						 (int)syscall(SYS_utimensat, file, NULL, times, 0);
+}
+
+int unlinkat(int directory, const char *name, int flags)
+{
+	struct stat entry;
+
+	if (recorded("unlinkat", name) && fstatat(directory, name, &entry, AT_SYMLINK_NOFOLLOW) == 0)
+		return refused();
+	return (int)syscall(SYS_unlinkat, directory, name, flags);
 }
 
 /*

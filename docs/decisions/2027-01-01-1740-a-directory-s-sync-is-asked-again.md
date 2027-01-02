@@ -11,8 +11,9 @@ unconfirmed sync, with the meaning that a failed directory sync had at that
 place before.
 
 The invariant: a caller is told that a record stands, or that it is gone,
-only where none of the three calls failed. What the next boot shows then
-agrees with it as far as the disk and its file system report a lost write.
+only where none of the three calls failed. This confirms what stands now on a
+stack that reports loss through those calls. It does not prove survival of a
+silent loss or recover a previously lost rename.
 
 Reason: the sync of a directory can succeed over an entry that the file
 system lost. Where a write of its journal fails, XFS shuts down and ext4
@@ -47,14 +48,25 @@ success as the proof of a write:
   reset's look in `unguarded`. Ahead of a settled answer, and ahead of an
   update that matches, a record that the store has not settled is written
   again, whole or its slot, and synced through the descriptor that wrote it.
-  A refusal by the condition writes nothing, and no such answer says that the
+  A condition that fails at the look at the standing record writes no slot. A
+  create that is refused only as it publishes can have written its staged
+  copy, and it replaces no standing record. No such answer says that the
   record is on the disk.
 
-Behind a directory that a start made its parent is synced, and then the
-directory found at the checked open is asked, opened for reading as a
-directory with no link followed. The parent can belong to another user. Where
-a call fails the start tries to remove the directory, and a next one makes it
-again only where the clean-up worked and the name is still free.
+For a level that `prepare_state_dir` or `make_state_dir` made, the parent is
+synced, and then the directory found at the checked open is asked, opened for
+reading as a directory with no link followed. The parent can belong to
+another user. Where a call fails they try to remove the directory, and a next
+call makes it again only where the clean-up worked and the name is still
+free. Where the level remains, the success of a next call over the standing
+directory is no retry of the failed sync.
+
+The C program closes the descriptor that wrote a record ahead of the rename,
+and a close that reports a lost write keeps the name from standing. The calls
+behind the rename go over a duplicate of that descriptor, whose own close
+counts too. That one can fail over a name that is visible already, and the
+name's presence acknowledges nothing. A name that could not be taken away
+behind a failure is named on standard error.
 
 A key or an assignment that `init` finds and keeps asks its directory's sync
 alone, as before. That directory can belong to root, or stand on a mount
@@ -70,15 +82,16 @@ command. A record's reader that compares the file's times over its two reads
 meet the change and refuse with `EBUSY`. A raise of a mark in place has no
 directory in it and is as it was. A publish of `status.json` holds one
 descriptor more than it did, and takes each before the first change of
-`status.sealed` or `status.json`; a staging entry can already have changed. A bind
+`status.sealed` or `status.json`; a staging entry can already have changed. So
+a publish with a seal that has one descriptor free alone is refused with
+`EMFILE`, and both old files stand. It succeeded there before. A bind
 or a release that finds no record in the directory of another owner asks for
 that directory's time to be set. That wants a mount that can be written, and
 a caller who owns the directory or has `CAP_FOWNER`.
 
 Not shown: a device that loses a block and reports no error, a real drive,
 direct writes, a file that grows by its write, x86-64, and a made directory
-in the place of the written file. No case tells the C program's two further
-calls from none.
+in the place of the written file.
 
 Left as they were:
 
@@ -99,8 +112,8 @@ Rejected:
 
 - One `fstat` behind the sync. It failed over no loss on ext4.
 - Writing the bytes of a format 2 log back over it ahead of its sync. The
-  reload does not rewrite its source, this build encodes no new record of
-  format 2, and the write would rest on SECTOR-ATOMIC of
+  reload does not rewrite its source, this build writes no byte of format 2
+  to a log, and the write would rest on SECTOR-ATOMIC of
   `docs/storage-assumptions.md` for a success that proves nothing.
 - The two further calls inside `sync_in`, for every caller. They would go to
   the directory in the place of the written file, and a writer would then

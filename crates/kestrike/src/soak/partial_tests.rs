@@ -830,24 +830,32 @@ fn a_conclusion_whose_wait_ends_ahead_of_the_rename_leaves_the_earlier_receipt_a
 }
 
 /// The directory's sync behind the rename fails, or it answers with success and one of the two calls on the receipt's
-/// own file behind it fails. Each ends the run alike, with the receipt at its name. The outcome is laid on the output
-/// thread, which publishes.
+/// own file behind it fails, or the look that the caller makes ahead of the three refuses. Each ends the run alike, with
+/// the receipt at its name. The outcome is laid on the output thread, which publishes.
 #[test]
 fn a_directory_sync_that_fails_behind_the_rename_fails_the_run_with_its_receipt_at_the_receipt_s_name()
  {
     let [time, sync] = Scripted::behind(libc::EIO);
-    for outcome in [Scripted::Errno(libc::EIO), time, sync] {
+    for outcome in [
+        Some(Scripted::Errno(libc::EIO)),
+        Some(time),
+        Some(sync),
+        None,
+    ] {
         a_receipt_stands_unconfirmed_behind(outcome);
     }
 }
 
-fn a_receipt_stands_unconfirmed_behind(outcome: Scripted) {
+fn a_receipt_stands_unconfirmed_behind(outcome: Option<Scripted>) {
     let state = state("partial-unsynced-directory");
     let path = state.join("receipt");
     fs::write(&path, EARLIER).unwrap();
     let lock = Held::acquire(&state).unwrap();
     AT_ATTEMPT.set(Some(Box::new(move |attempt| {
         if let Attempt::Publish(Step::Settle) = attempt {
+            let Some(outcome) = outcome else {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            };
             SCRIPT.set(Some(Script {
                 outcomes: vec![(RecordStep::DirectorySync, outcome)],
                 reached: Vec::new(),

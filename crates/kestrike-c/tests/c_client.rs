@@ -303,15 +303,22 @@ fn unit(
 /// so the line's write returns later than that half and `late` behind that
 /// read, whatever the host's load makes of either process.
 ///
+/// `record` is the run's script of a record's calls: the calls that fail, or
+/// none where it is empty.
+///
 /// # Panics
 ///
 /// Panics where a step of the run fails, where the first byte of a late
 /// run is no filler's, with what the service left, and where the service
 /// is still up at [`LIMIT`], which ends it.
-fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
+fn served(scene: &Scene, service: &Path, late: Option<Duration>, record: &str) -> Served {
     let script = if late.is_some() { "late" } else { "inside" };
     let words = scene.words(&scene.key);
-    let (mut unit, manager, mut out) = unit(&words, service, &[("KESTRIKE_SCRIPT_READY", script)]);
+    let scripts = [
+        ("KESTRIKE_SCRIPT_READY", script),
+        ("KESTRIKE_SCRIPT_RECORD", record),
+    ];
+    let (mut unit, manager, mut out) = unit(&words, service, &scripts);
     if let Some(late) = late {
         let mut first = [0];
         if out.read_exact(&mut first).is_err() || first != *b"\n" {
@@ -1243,16 +1250,57 @@ mod program {
                 .first()
                 .is_some_and(|line| line.starts_with("READY "))
         };
-        let control = served(&scene, &service, None);
+        let control = served(&scene, &service, None, "");
         assert_eq!(control.told, ["READY=1"], "the control: {control:?}");
         assert!(lined(&control), "the control's line: {control:?}");
         assert!(recorded("ready=true"), "the control's record: {control:?}");
-        let late = served(&scene, &service, Some(bound() / 2 + PAST));
+        let late = served(&scene, &service, Some(bound() / 2 + PAST), "");
         assert_eq!(late.told, [""; 0], "a late line was told: {late:?}");
         assert!(lined(&late), "the late line: {late:?}");
         assert!(recorded("ready=false"), "the late start's record: {late:?}");
         assert_eq!((late.status, late.err.as_str()), (Some(1), ""));
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A `serve` tells ready only behind a `ready` record of which each call
+    /// answered with success. A sync or a close that fails while the file
+    /// bears its staged name keeps the name `ready` from standing, and the
+    /// `end` record's goes the same way. Behind the rename the setting of
+    /// the times, the second sync and the last close each fail the record as
+    /// well, and its name is taken away. Where that fails too the name
+    /// stands, and the service names it on its error stream.
+    ///
+    /// The stand-in fails a call by the name that the file bears at the
+    /// call. So the case rejects a service that closes the file behind the
+    /// rename alone: no close under the staged name is made, and that start
+    /// tells ready. It rejects one that leaves out either call behind the
+    /// directory's sync, or the last close's answer.
+    #[test]
+    fn a_serve_tells_ready_only_where_each_call_of_its_ready_record_succeeded() {
+        let stands = "c_client: the write failed and `ready` may stand; do not use that name as confirmation\n";
+        for (record, err, left) in [
+            ("", "", &["ready", "end"][..]),
+            ("fsync:c_client.tmp", "", &[]),
+            ("close:c_client.tmp", "", &[]),
+            ("futimens:ready", "", &["end"]),
+            ("fsync:ready", "", &["end"]),
+            ("close:ready", "", &["end"]),
+            ("close:ready,unlinkat:ready", stands, &["ready", "end"]),
+        ] {
+            let scene = Scene::made();
+            let service = scripted(&scene.own);
+            let run = served(&scene, &service, None, record);
+            let told: &[&str] = if record.is_empty() { &["READY=1"] } else { &[] };
+            assert_eq!(run.told, told, "{record}: {run:?}");
+            assert_eq!(run.err, err, "{record}");
+            let stood = ["ready", "end", "c_client.tmp"]
+                .map(|name| (name, scene.state.join(name).exists()));
+            let stood: Vec<&str> = (stood.iter().filter(|(_, stands)| *stands))
+                .map(|(name, _)| *name)
+                .collect();
+            assert_eq!(stood, left, "{record}");
+            fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+        }
     }
 
     /// A `serve` that is up ignores the three signals a write of its can
@@ -1270,7 +1318,7 @@ mod program {
     fn a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise() {
         let scene = Scene::made();
         let service = scripted(&scene.own);
-        let run = served(&scene, &service, None);
+        let run = served(&scene, &service, None, "");
         assert_eq!(
             run.told,
             ["READY=1"],
