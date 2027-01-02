@@ -27,17 +27,22 @@ schema 4"**, in its rule REPORT-PER-PERIOD (`Agent::seal` of
   latch of a hold on a collided or metadata-failed load whose volume has no row
   that would itself seal follows both passes, as the entry says, and so follows
   such a start as well. A volume with a latch gives no such entry, and a report at
-  `MAX_ENTRIES` can leave one out. The agent counts the starts whose statuses it
-  took. So two starts that meet in the status cell ahead of a take count once,
-  and a `Serving` status that is overwritten there ahead of a take does not
-  reset the count. Where this host gains the role, the count begins anew
-  (`Agent::sync`): the role's last known incarnation counts as one start, also
-  one that had served, so the next start makes two unless the agent takes a
-  `Serving` status between them. Behind an incarnation that had served, an entry
-  can then come earlier than the words "has begun more than once since it last
-  served" have it. The starts ahead of that incarnation no longer count, so an
-  entry can also come later. For these three cases those words are not kept
-  today.
+  `MAX_ENTRIES` can leave one out. The agent counts an incarnation as one start,
+  at the first status of it that it takes while this host owns the role, where
+  that status is not `Serving` with a tenure (`Agent::renews`). A `Serving`
+  status with a tenure resets the count, and one that names no tenure does not.
+  The final status of a hold on a collided or metadata-failed load is passed
+  over, so a start of which the agent takes that status alone counts none. Two
+  starts that meet in the status cell ahead of a take count once, and a
+  `Serving` status that is overwritten there ahead of a take does not reset the
+  count. Where this host gains the role, the count begins anew (`Agent::sync`):
+  the role's last known incarnation counts as one start, also one that had
+  served, so the next start that counts makes two unless the agent takes a
+  `Serving` status with a tenure between them. Behind an incarnation that had
+  served, an entry can then come earlier than the words "has begun more than once
+  since it last served" have it. The starts ahead of that incarnation no longer
+  count, so an entry can also come later. In each of these cases those words are
+  not kept today.
 
 **The entry of 2026-12-27 that opens "The held-restart latch stands through a
 later incarnation's `Starting` status"**:

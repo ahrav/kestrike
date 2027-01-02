@@ -62,14 +62,20 @@ same rule.
 One more sentence of that entry stands whole: "The entry reaches a report where
 a seal falls due while its latch stands and the report's entry cap leaves it a
 place; where the agent takes the successor's first status ahead of that seal, no
-report holds it, as for an unloadable hold." Its first half leaves out two terms
-beside the cap: the entry has to encode, and no final or last status that the
-agent keeps of that volume for a later report takes its place (`Agent::seal` of
-`crates/kestrike/src/host/agent.rs`). Its second half has one exception: a
-`Starting` status of the successor that carries the exit label `held`, no entry
-and no tenure. That status leaves the latch of either hold in place, and it
-starts the latch's restart grace only where no grace runs yet (`Agent::latch`
-and `Agent::carry`), so a report that seals while the latch stands can hold the
+report holds it, as for an unloadable hold." Its first half leaves out three
+terms beside the cap: the entry has to encode, no final or last status that the
+agent keeps of that volume for a later report may take its place (`Agent::seal`
+of `crates/kestrike/src/host/agent.rs`), and the report has to be sealed while
+the latch stands. A report that has room can still be refused: where the decoder
+refuses a value of the host itself, such as a recovery gauge that reads more
+used than its limit, or where the report's sequence has no successor or its next
+due time does not fit (`Writer::seal` of `crates/kestrike/src/failover/report.rs`).
+It then stays due, and a later turn seals it with the entry only if the latch
+still stands. The second half of that sentence has one exception: a `Starting`
+status of the successor that carries the exit label `held`, no entry and no
+tenure. That status leaves the latch of either hold in place, and it starts the
+latch's restart grace only where no grace runs yet (`Agent::latch` and
+`Agent::carry`), so a report that seals while the latch stands can hold the
 entry. Behind every other first status of the successor no report holds it. The
 order of a start, STARTING-ORDER of `crates/kestrike/src/host/mod.rs`, had that
 exception already, by the label alone: the latch "clears on that `Starting`
