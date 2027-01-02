@@ -1010,14 +1010,21 @@ pub const MARK: &str = "echo ran > \"${0%/*}/ran\"";
 /// SIGXFSZ's bit in a `SigIgn` mask of `/proc/<pid>/status`.
 pub const FILE_SIZE: u64 = 1 << (libc::SIGXFSZ - 1);
 
-/// `executable_on` panics when no entry of `path` holds a regular file named `program` that this
-/// process may execute.
-pub fn executable_on(program: &str, path: &std::ffi::OsStr) -> PathBuf {
-    let found = std::env::split_paths(path)
+/// `searched` is the first entry of `path` that holds a regular file named `program` which this
+/// process may execute, as it stands in `path`: the file that `execvp` starts for `program` under
+/// that `PATH`, where no directory of the search is refused.
+pub fn searched(program: &std::ffi::OsStr, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
         .map(|directory| directory.join(program))
         .find(|candidate| {
             fs::metadata(candidate).is_ok_and(|status| status.is_file()) && runnable(candidate)
         })
+}
+
+/// `executable_on` panics when no entry of `path` holds a regular file named `program` that this
+/// process may execute.
+pub fn executable_on(program: &str, path: &std::ffi::OsStr) -> PathBuf {
+    let found = searched(program.as_ref(), path)
         .unwrap_or_else(|| panic!("an executable {program} stands on {path:?}"));
     std::path::absolute(&found).expect("the program's path is made absolute")
 }

@@ -37,7 +37,7 @@ extern "C" fn trimmed_ahead_of_a_fork() {
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-extern "C" fn lean() {
+fn lean() {
     // SAFETY: `lean` runs on the main thread before `main`. The handler that `pthread_atfork`
     // keeps is a function of this executable, which lives as long as the process.
     let (set, registered) = unsafe {
@@ -50,12 +50,23 @@ extern "C" fn lean() {
     HANDLER_SET.store(registered == 0, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// `arranged` starts the watcher of this process (`restart::watch`) and then, on glibc, makes
+/// the allocator's settings of `lean`. The watcher starts first, through a fork that runs no
+/// fork handler and takes no place in [`FORKS`].
+#[cfg(target_os = "linux")]
+extern "C" fn arranged() {
+    restart::watch();
+    #[cfg(target_env = "gnu")]
+    lean();
+}
+
 // SAFETY: the C library calls each function of `.init_array` once, on the main thread, ahead of
-// `main`. `lean` ignores the arguments the C library passes.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+// `main`, while the process holds that one thread, which the watcher's start requires.
+// `arranged` ignores the arguments the C library passes.
+#[cfg(target_os = "linux")]
 #[used]
 #[unsafe(link_section = ".init_array")]
-static LEAN: extern "C" fn() = lean;
+static ARRANGED: extern "C" fn() = arranged;
 
 /// `case_id` is the test id of the fn `name` of the module `module`, as `module_path!` writes it: the
 /// path without the test executable's own name.
