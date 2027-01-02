@@ -6058,6 +6058,94 @@
       "reference": "the round whose driver turn sent the opening's HELLO, decoded from the link after every turn and apart from the driver's own state, against the round whose turn took the two first fragments, which the case reads from the frames in flight on the link, and against the ladder of 6,930 rounds, whose 693,000 microseconds the case states as a literal beside the fixtures' fetch settings and the shipped retry time and resend count; the engine's census and each get's pending terminal at the cut, the fetch report's count of ACK retries one retry interval behind the cut, the ACK frames of that first retry, decoded from the link toward the owner behind each round in which the owner takes no turn and matched to the request fields of the first fragments of the two gets in flight, one frame of each in the one round in which the count rises, the link's count of datagrams delivered toward the driver, the driver's admission time of the third get and the engine's counts of refusals for a request slot and for receive room in the turn of its submit; the driver's record at the opening, which reads an opening that began one round ahead of the round whose turn sent its HELLO; behind the opening, the terminals of the three gets, for the turns of their admission and of their endings, and the third get's for how it ended, its outcome, its status and no endpoint, beside the fetch report's count of the gets that the engine's wait ended from the cut to the opening; the runs are over the simulated link and the simulated owner on the scripted clock, where each due retry is polled at its time; the record states a time to an opening under those premises and no bound of service, and a takeover, a host pair and a run on a device are no part of it; the control runs the case with a slot free under the standing plant that reports no silent request to the policy (Plant::SilenceOff): no HELLO leaves in the three ladders of rounds the scene waits, and the case fails at its assertion on that time. No committed case fails the time at the slot cap: its failing form takes the condition on accepted datagrams out of the silence signal (net/driver/operation.rs, Operation::shown), a production line that no test-only switch reaches, and was put in the tree for its own run and kept in no commit; each of the two gets then shows silence at its ending, the opening's HELLO leaves 6,932 rounds behind the owner's last datagram against a ladder of 6,930 rounds, and the case fails at its assertion on that time, while the case with a slot free passed in that run, which was made while a get's ladder ran from its admission. No run of that failing form was made with the ladder running from the hand-over of a get's first GET; by the rounds alone, its HELLO would leave 6,932 rounds behind the owner's last datagram as before, inside the band of the case with a slot free, and the third get, admitted in round 1 and handed over in round 2, would end at 6,932 rounds, so that case would hold its band and fail its assertion that the HELLO leaves one round behind the third get's ending. Each case run with the other's request slots fails at its premise and reads the other's time, 13,863 rounds under two request slots and 6,933 under four"
     },
     {
+      "id": "b-program-gets-under-way-at-one-time",
+      "property": "b-program-gets-under-way-at-one-time",
+      "transition": "the step concurrent-gets of the program kestrike-client (crates/kestrike/src/native/hosted/words.rs Service::concurrent, Meet, UnderWay) and check requests over the fact it leaves: through one Service and the runtime's public handle beside an owner on the simulated link, with one lock around each get, a barrier behind each get's submit, or the system's refusal of a thread, each set by the case and read on no clock; and through the check over statuses formed by hand. The exercise's C program (crates/kestrike-c/native/c_client.c concurrent, gathered, waited) states the same step; its case stands in the required target c_client of its own crate, and this record does not cite it",
+      "invariant": "the threads of concurrent-gets that started meet ahead of their first gets, and a thread the system refused holds none of them; the step keeps the most gets that were under way at one time, a get from the return of the call that submitted it to the return of the call that waited for it, and states that number in its fact as atonce, behind every word the fact held before; the step passes only where every get returned its object's exact bytes and the number is 2 or more, so threads that ran one behind the other fail it; a line that names one thread is refused as words are; and check requests holds the number to 2 or more and to no more than the threads",
+      "job": "workspace",
+      "tests": [
+        "native::hosted::words::tests::at_once::threads_that_run_one_behind_the_other_fail_the_step_though_every_get_is_exact",
+        "native::hosted::words::tests::at_once::two_gets_held_at_one_time_pass_the_step_with_two",
+        "native::hosted::words::tests::a_worker_the_system_refuses_a_thread_fails_the_step_and_the_service_answers_on",
+        "native::hosted::words::tests::the_check_names_the_first_fact_that_was_not_read_or_does_not_hold"
+      ],
+      "controls": [
+        {
+          "test": "native::hosted::words::tests::at_once::threads_that_run_one_behind_the_other_fail_the_step_though_every_get_is_exact",
+          "violation": "failed code=check:concurrent concurrent="
+        },
+        {
+          "test": "native::hosted::words::tests::the_check_names_the_first_fact_that_was_not_read_or_does_not_hold",
+          "violation": ";atonce:1"
+        }
+      ],
+      "reference": "the fact of each step, written out in the cases from the content generator (kestrike::soak::content) and SHA-256 for the fill set's readings, with the number of gets at one time that the case's own lock or barrier fixes: 1 for gets that one lock holds one behind the other, 2 for gets that a barrier of two holds in pairs, and the gets of the threads that started alone where the system refused a thread; against the step's reply and the status's fact, and for the check against the code of the first fact that does not hold"
+    },
+    {
+      "id": "b-program-replaces-a-key",
+      "property": "b-program-replaces-a-key",
+      "transition": "the request words replace and purge-replace of the program kestrike-client (crates/kestrike/src/native/hosted/words.rs Service::replace), the step get behind them, and check requests over the status they leave (words.rs check, fault, cold, walked): through one Service and the runtime's public handle beside an owner on the simulated link, which is relaunched over an empty store or ended for its standby, with an owner that answers a key with other bytes planted by a put of the case's own; and through the program's own process over scripted statuses. The exercise's C program (crates/kestrike-c/native/c_client.c replace) answers the same words; its cases stand in the required target c_client of its own crate, and this record cites none of them",
+      "invariant": "replace and purge-replace each put the later bytes of an object under its key at cache version 2, the content generator's bytes behind those of its first put, purge-replace only behind an acknowledged invalidate of version 1, and each sends no request for an object that no put of the start published or that it replaced already, as the word put sends none for an object that a word replaced; a word whose put another owner published than the start's last put fails its step; a replaced key stands once in the walk of get, and get and check requests name what came back under it as later, earlier or missing and count the three: the later bytes pass, a miss passes where a miss of a put passes and the replace too stood ahead of the owner change, the earlier bytes of a replaced key fail under every arm, those of a key that purge-replace put as purged and those of a key that replace put as earlier, where the replace stood ahead of an owner change the start saw or the arm names as where it stood behind one or none was seen; check requests turns away a status whose own count is not the count of the names in its get fact, and states its count on its line as three numbers",
+      "job": "workspace",
+      "tests": [
+        "native::hosted::words::tests::replaced::a_replaced_key_reads_its_later_bytes_by_name_and_its_first_bytes_fail_the_get_and_the_check",
+        "native::hosted::words::tests::replaced::behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_fail_the_get_and_the_check",
+        "native::hosted::runtime_tests::slot_of_two::the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_what_the_standby_holds",
+        "native::hosted::words::tests::replaced::a_word_sends_no_request_for_an_object_that_was_never_put_or_was_replaced_already",
+        "native::hosted::words::tests::replaced::a_purge_that_does_not_end_acknowledged_is_followed_by_no_put",
+        "native::hosted::words::tests::replaced::a_replace_that_another_owner_published_than_the_put_ahead_of_it_fails_by_its_own_code",
+        "native::hosted::words::tests::replaced::a_key_replaced_behind_an_owner_change_may_not_miss_though_its_first_put_stood_ahead",
+        "native::hosted::words::tests::replaced::a_key_replaced_ahead_of_an_owner_change_or_behind_it_may_not_return_its_first_bytes",
+        "native::hosted::words::tests::replaced::a_replaced_key_is_walked_at_the_place_of_its_first_put_alone",
+        "native::hosted::words::tests::replaced::the_check_fails_the_first_bytes_of_a_replaced_key_under_each_word_and_each_arm",
+        "native::hosted::words::tests::replaced::the_check_turns_away_a_status_whose_count_name_or_write_of_a_replaced_key_does_not_hold",
+        "words::check_requests_counts_what_came_back_under_a_replaced_key_and_fails_its_first_bytes_under_every_arm"
+      ],
+      "controls": [
+        {
+          "test": "words::check_requests_counts_what_came_back_under_a_replaced_key_and_fails_its_first_bytes_under_every_arm",
+          "violation": "check:purged"
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::a_replaced_key_reads_its_later_bytes_by_name_and_its_first_bytes_fail_the_get_and_the_check",
+          "violation": "failed code=check:earlier "
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::a_replaced_key_reads_its_later_bytes_by_name_and_its_first_bytes_fail_the_get_and_the_check",
+          "violation": "failed code=check:purged "
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_fail_the_get_and_the_check",
+          "violation": "failed code=check:earlier "
+        },
+        {
+          "test": "native::hosted::runtime_tests::slot_of_two::the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_what_the_standby_holds",
+          "violation": "failed code=check:purged "
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::a_word_sends_no_request_for_an_object_that_was_never_put_or_was_replaced_already",
+          "violation": "failed code=check:object"
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::a_purge_that_does_not_end_acknowledged_is_followed_by_no_put",
+          "violation": "failed code=check:purge purge-replace=100.10:"
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::a_replace_that_another_owner_published_than_the_put_ahead_of_it_fails_by_its_own_code",
+          "violation": "failed code=check:owner replace=100.10:OwnerChanged "
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::the_check_turns_away_a_status_whose_count_name_or_write_of_a_replaced_key_does_not_hold",
+          "violation": "check:replaced"
+        },
+        {
+          "test": "native::hosted::words::tests::replaced::the_check_turns_away_a_status_whose_count_name_or_write_of_a_replaced_key_does_not_hold",
+          "violation": "check:put"
+        }
+      ],
+      "reference": "each key's later bytes, taken in the cases from the content generator (kestrike::soak::content) behind the key's 32 bytes and the first put's 30,048, and the digest of each reading by SHA-256, against the facts each get states and each status keeps, and from no function of the words' module; the replies of the two words, written out in the cases, against the service's; the owner's own answers, which publish a planted put of another version, refuse nothing of an object no word purged and relaunch over an empty store, against what a get then names and counts; the statuses of the check's cases, formed by hand for each word and arm, against the code of the first fact that does not hold"
+    },
+    {
       "id": "b-program-words",
       "property": "b-program-words",
       "transition": "the request words of the program kestrike-client as the build gives it (crates/kestrike/src/native/hosted.rs run_client, native/hosted/words.rs asked), each run as a process against a scripted service that listens at the socket requests of a scratch state directory and answers each connection with one scripted reply: fill, put, get, miss, concurrent-gets, loaded-stop and status, each with its own words, under a reply that reads ok, under a loaded stop's reply whose put never started, under a failed reply of another step, under a bare ok, and under a first word that only begins with ok; a word whose state directory holds no service, and one whose state directory another user can write; and check requests over a scripted status, formed in the case from the content generator and SHA-256 for seed 7, one put of cycle 2 and 100 gets from 4 threads, as the seed gives it and changed by one fact at a time: one digit of a get's digest, the put left out, three threads for four, a first word that only begins with ok, a word that is no pair, a pair with no key, a key given twice, and no service to answer; and check requests with its word --arm over scripted statuses of one put and of two, formed in the case for seed 7 and cycle 2 with the owners of the last two puts written out as endpoint, owner boot nonce and tenure: a restart over a cold and over a warm owner, a takeover by another endpoint and one whose session bears the boot nonce of before the act, two restarts from tenure 1.8 to tenures that stand above it as numbers, a restart whose two puts are of one place, controls with no owner stated, with no arm named, over two puts of one owner and over two puts of one endpoint whose sessions were not read, and statuses that differ from these by one fact each: the boot nonce of before the act and another endpoint under restart, the same endpoint under takeover, no owner stated and the owners of other puts under an event arm, an equal and a lower tenure, one put under an event arm, a last put that read Missing, a place put twice that read Missing and then complete, one digit of an older object's digest, a fill set that missed and one that was refused under a control, a first hit that is no number, and under a control two owners that differ, two that differ in their tenure alone, and two endpoints that differ with a session or both not read",

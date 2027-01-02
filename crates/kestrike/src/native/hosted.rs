@@ -532,10 +532,10 @@ pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put|replace|purge-replace --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 2 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
-const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set";
+const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, replace, purge-replace, get, miss, concurrent-gets, status, loaded-stop or format-set";
 /// The kernel's directory of hugepage pools, one entry for each page size.
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
 /// The kernel's source of a fresh identity at each read.
@@ -3499,21 +3499,43 @@ pub(crate) fn check(
         }
     };
     let said = cause.map(|cause| bounded(format!("{}: {cause}", code.unwrap_or("check: ok"))));
-    (result(code, None, None), said)
+    (result(code, None, None, ""), said)
 }
 
 /// The `RESULT` line of a check, with its line feed: `ok` true where
 /// `reason` is none, else false with `reason` as the code; `open` and
-/// `first_hit_ms` as given, each null where it is none; and every other
-/// key of the cell's result line null. `check` gives neither, and
-/// `check requests` gives what the service's status states of them.
-fn result(reason: Option<&str>, open: Option<&str>, first_hit_ms: Option<u64>) -> String {
+/// `first_hit_ms` as given, each null where it is none; every other
+/// key of the cell's result line null; and `further`, the members a
+/// caller states behind those six, each behind a comma. `check` gives
+/// neither `open` nor `first_hit_ms` and no further member, and
+/// `check requests` gives what the service's status states of them and
+/// its counts of the replaced keys ([`replaced`]).
+fn result(
+    reason: Option<&str>,
+    open: Option<&str>,
+    first_hit_ms: Option<u64>,
+    further: &str,
+) -> String {
     let ok = reason.is_none();
     let quoted = |text: Option<&str>| text.map_or("null".to_owned(), |text| format!("\"{text}\""));
     let (open, reason) = (quoted(open), quoted(reason));
     let first_hit_ms = first_hit_ms.map_or("null".to_owned(), |ms| ms.to_string());
     format!(
-        "RESULT {{\"ok\": {ok}, \"open\": {open}, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {first_hit_ms}, \"refill_s\": null}}\n"
+        "RESULT {{\"ok\": {ok}, \"open\": {open}, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {first_hit_ms}, \"refill_s\": null{further}}}\n"
+    )
+}
+
+/// The three members the `RESULT` line of `check requests` holds behind
+/// the six of a check's: `replaced_later`, `replaced_earlier` and
+/// `replaced_missing`, the counts of `counts` in that order, how many
+/// replaced keys returned their later bytes, their first bytes and none.
+/// Each is null where the status gave no count, and zero for a run that
+/// replaced no key.
+fn replaced(counts: Option<[usize; 3]>) -> String {
+    let count = |at: usize| counts.map_or("null".to_owned(), |counts| counts[at].to_string());
+    let (later, earlier, missing) = (count(0), count(1), count(2));
+    format!(
+        ", \"replaced_later\": {later}, \"replaced_earlier\": {earlier}, \"replaced_missing\": {missing}"
     )
 }
 
@@ -3747,8 +3769,9 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let told = status.as_deref().ok();
             let reason = words::check(told, seed, cycle, (threads, gets), arm);
             let (open, first_hit_ms) = words::opened(told, seed, arm);
+            let further = replaced(words::returned(told));
             // The verdict's line goes out first; why no status was read follows on the error stream.
-            let written = said(&result(reason, open, first_hit_ms));
+            let written = said(&result(reason, open, first_hit_ms, &further));
             if let Err(unread) = status {
                 complain(unread);
             }

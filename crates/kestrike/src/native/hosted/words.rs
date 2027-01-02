@@ -3,9 +3,9 @@
 //! Invariants owned by this module:
 //!
 //! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. The frame bounds what a start keeps as well: once the puts it keeps stand at the frame's length, every status reads `check:frame`, and a `put` is then refused ahead of its submit with that code, so neither the kept fact nor the objects it published grow further. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
-//! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit. The word `put` is beside that a caller that puts again by its own decision, as a service does behind an owner change: behind an attempt that ended otherwise than `Published`, `Stopped` or `Contained` it rests [`REST`] and submits the same key, version and bytes as a new write ([`again`]), and so it does behind an attempt that ended `Published` under a session it did not read, until one attempt ends `Published` with one session at both of the word's reads of it or the step's limit leaves no time for a further one ([`put_again`]). An attempt is one call of [`settled`], which offers again every [`AGAIN`] what did not start, and the word rests between two attempts. Neither the driver nor the handle sends a put again. The service is the one writer of its keys and sends the same bytes each time, so its new write has no other writer to be ordered with.
-//! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss. One `Missing` passes a `get`: once the service saw an owner change, a put published by another endpoint, under another owner boot nonce or under another tenure than the put before it, the step passes where each object put from that change on reads exact, at each place of the walk it stands at, and each other object, the fill set among them, reads exact or `Missing`. A cache's owner that starts cold holds nothing an earlier tenure held, and such a miss costs a read of the origin and loses nothing; every other ending, and other bytes, fail the step as before.
-//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give. The owner behind a put is no word of the check either: the service reads it for each put it published, from the put's deciding endpoint and that endpoint's row, where the session is read ahead of the submit of the request that published and behind its completion, and its status states it for the last two such puts, which the check under an event arm holds to the owner change its arm names.
+//! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit. The word `put` is beside that a caller that puts again by its own decision, as a service does behind an owner change: behind an attempt that ended otherwise than `Published`, `Stopped` or `Contained` it rests [`REST`] and submits the same key, version and bytes as a new write ([`again`]), and so it does behind an attempt that ended `Published` under a session it did not read, until one attempt ends `Published` with one session at both of the word's reads of it or the step's limit leaves no time for a further one ([`put_again`]). An attempt is one call of [`settled`], which offers again every [`AGAIN`] what did not start, and the word rests between two attempts. Neither the driver nor the handle sends a put again. The service is the one writer of its keys and sends the same bytes each time, so its new write has no other writer to be ordered with. The words `replace` and `purge-replace` send other bytes under a key, and the service orders them itself: a word names an object that no word replaced, so the later bytes go out under a key once; the owner grants one attempt of a key at a time, whatever its version ([`crate::storage::Storage::begin_fill`]), so the word's put begins behind the end of every attempt of the `put` ahead of it; and the word `put` is turned away for an object that a word replaced, so no first bytes follow the later ones.
+//! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss. One `Missing` passes a `get`: once the service saw an owner change, a put published by another endpoint, under another owner boot nonce or under another tenure than the put before it, the step passes where each object put from that change on reads exact, at each place of the walk it stands at, and each other object, the fill set among them, reads exact or `Missing`. A cache's owner that starts cold holds nothing an earlier tenure held, and such a miss costs a read of the origin and loses nothing; every other ending, and other bytes, fail the step as before. A key that the word `replace` or `purge-replace` put a second time stands once in that walk, at the place of its first put, and is held to its later bytes. Its fact names what came back, the later bytes, the first ones or nothing, and the step counts the three in its fact `replaced`. The first bytes fail the step: by `check:purged` behind a purge, since an acknowledged invalidate ends the service of its version for good, and by `check:earlier` behind a replace, at a place that may read what a cold owner gives as at every other ([`fault`]).
+//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. The words `replace` and `purge-replace` put an object a second time under its key, with the generator's bytes behind those of its first put ([`Object::later`]). A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give. The owner behind a put is no word of the check either: the service reads it for each put it published, from the put's deciding endpoint and that endpoint's row, where the session is read ahead of the submit of the request that published and behind its completion, and its status states it for the last two such puts, which the check under an event arm holds to the owner change its arm names.
 //! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the stop returned on a containment's notice with no release, as where the port's stop stays unproven and the start's supervisor is asked, the start attempts no end record: the reply is the contained one, and it goes out ahead of the starter's park with no attempt at that record ahead of it. Where the stop joined its polling thread and its release shows no proven stop, the runtime is contained as well: the reply is the contained one, behind the start's attempt at its end record. Where the network function also stayed in reach there, the starter parks behind that attempt and ahead of the reply. One input takes the reply of a stop that returned on the notice away as well: a turn that unwound contained the runtime while the `serve` was up, and the release behind that unwind left the function read in reach, so the polling thread armed the starter's half of the hold. The loaded stop's stop then returns on the containment's notice, and the starter parks inside it with that half's notice, so the asker reads no reply.
 //! - A CONTAINED RUNTIME ANSWERS ONE ERROR: once the runtime is contained, every step's reply, `status` among them, is `failed` with the one code `check:contained` and no other pair, whatever the step's requests read: each of them ended `Contained` or was refused so, and no fact of a contained runtime is passed on as a step's own. The service reads the containment through its handle, behind the step, and submits nothing for the reading.
 
@@ -17,6 +17,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
@@ -40,6 +41,10 @@ thread_local! {
     pub(super) static PUBLISHED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// What a case runs on the calling thread behind each read of the rows that the word `put` makes ahead of a submit, ahead of that submit's lend: the seam through which a case lets a session's activation fall between that read and the table's taking of the submit.
     pub(super) static READ: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    /// Whether the gets of a threaded step on the calling thread run one behind the other: each worker then holds one lock around each of its gets, from ahead of its submit to behind its wait. The seam through which a case makes threads whose every get is exact hold no two gets at one time.
+    pub(super) static APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The barrier each get of a threaded step on the calling thread stands at, behind the return of its submit and ahead of its wait: the seam through which a case holds two gets under way at one time, by no clock.
+    pub(super) static HELD: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The state directory's entry a served start listens at.
@@ -68,6 +73,17 @@ const AGAIN: Duration = Duration::from_millis(1);
 const REST: Duration = Duration::from_millis(5);
 /// How long a word waits for its reply beyond its step's limit: a loaded stop's reply stands behind the release and the end record.
 const BEYOND: Duration = Duration::from_secs(60);
+/// The cache version at which the words `replace` and `purge-replace` put an object's later bytes: the one above [`VERSION`], which is the one version the purge of `purge-replace` names.
+const LATER: u64 = 2;
+/// The fewest gets under way at one time that pass the threaded step, and so the fewest threads its words take: fewer show no two gets together.
+const TOGETHER: u32 = 2;
+
+/// Which of an object's two writes a request holds: the one every put of the fill set and of the word `put` makes, at [`VERSION`] with [`Object::bytes`], or the one that replaces it, at [`LATER`] with [`Object::later`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Take {
+    First,
+    Later,
+}
 
 /// One object of the exercise: the content generator's number and generation, which give its key and its bytes, and its body's length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +158,12 @@ impl Object {
         let len = 32 + METADATA as usize + self.body as usize;
         crate::soak::content(self.number, self.generation, len).split_off(32)
     }
+
+    /// The bytes a replace puts under the object's key, metadata then body: the generator's bytes behind those of [`bytes`](Self::bytes), of the same two lengths. THE SEED GIVES EVERY BYTE: a step and `check requests` each form them from the seed alone.
+    pub(crate) fn later(self) -> Vec<u8> {
+        let len = METADATA as usize + self.body as usize;
+        crate::soak::content(self.number, self.generation, 32 + 2 * len).split_off(32 + len)
+    }
 }
 
 /// The SHA-256 of `bytes` behind their metadata's length, as 64 hexadecimal digits: what a get's fact carries of the object it returned.
@@ -158,15 +180,23 @@ fn digest(metadata_len: u32, bytes: &[u8]) -> String {
 pub(crate) enum Ask {
     /// Puts the fill set.
     Fill { seed: u32, limit: Duration },
-    /// Puts one further object.
+    /// Puts one further object. An object that a word of this service replaced is turned away with no request sent.
     Put {
         seed: u32,
         cycle: u32,
         place: u8,
         limit: Duration,
     },
-    /// Reads the fill set and each object a `put` of this service published.
+    /// Reads the fill set and each object a `put` of this service published, a replaced one once.
     Get { seed: u32, limit: Duration },
+    /// Puts the later bytes, at the later version, under the key of an object that a `put` of this service published and that it has not replaced; under `purge` it first invalidates the key's first version.
+    Replace {
+        seed: u32,
+        cycle: u32,
+        place: u8,
+        purge: bool,
+        limit: Duration,
+    },
     /// Reads the key no step puts.
     Miss { seed: u32, limit: Duration },
     /// `gets` gets of the fill set from `threads` threads, each with a clone of the handle.
@@ -191,7 +221,7 @@ impl Ask {
     pub(crate) fn known(step: &str) -> Option<&'static [&'static str]> {
         Some(match step {
             "fill" | "get" | "miss" => &["--seed", "--limit-ms"],
-            "put" => &["--seed", "--cycle", "--place", "--limit-ms"],
+            "put" | "replace" | "purge-replace" => &["--seed", "--cycle", "--place", "--limit-ms"],
             "concurrent-gets" => &["--seed", "--threads", "--gets", "--limit-ms"],
             "status" => &[],
             "loaded-stop" => &["--seed", "--gets", "--limit-ms"],
@@ -213,6 +243,11 @@ impl Ask {
             let millis = |text: &str| number::<u64>(text).filter(|millis| *millis > 0);
             (words.parsed("--limit-ms", millis)).map(Duration::from_millis)
         };
+        let place = || {
+            words.parsed("--place", |place| {
+                number(place).filter(|place| *place <= PUT_LAST - PUT_FIRST)
+            })
+        };
         Ok(match step {
             "fill" => Self::Fill {
                 seed: seed()?,
@@ -221,9 +256,14 @@ impl Ask {
             "put" => Self::Put {
                 seed: seed()?,
                 cycle: words.parsed("--cycle", number)?,
-                place: words.parsed("--place", |place| {
-                    number(place).filter(|place| *place <= PUT_LAST - PUT_FIRST)
-                })?,
+                place: place()?,
+                limit: limit()?,
+            },
+            "replace" | "purge-replace" => Self::Replace {
+                seed: seed()?,
+                cycle: words.parsed("--cycle", number)?,
+                place: place()?,
+                purge: step == "purge-replace",
                 limit: limit()?,
             },
             "get" => Self::Get {
@@ -270,6 +310,7 @@ impl Ask {
             Self::Fill { limit, .. }
             | Self::Put { limit, .. }
             | Self::Get { limit, .. }
+            | Self::Replace { limit, .. }
             | Self::Miss { limit, .. }
             | Self::Concurrent { limit, .. }
             | Self::LoadedStop { limit, .. } => limit,
@@ -279,14 +320,14 @@ impl Ask {
     }
 }
 
-/// The threads and the gets of the threaded step, as `--threads` and `--gets` give them to the step and to `check requests` alike: 1 to [`ENTRIES`] threads, and no fewer gets than threads, so each thread makes a get and the count of threads a fact states is the count that read.
+/// The threads and the gets of the threaded step, as `--threads` and `--gets` give them to the step and to `check requests` alike: [`TOGETHER`] to [`ENTRIES`] threads, since the step shows gets under way at one time and one thread's gets show none, and no fewer gets than threads, so each thread makes a get and the count of threads a fact states is the count that read.
 ///
 /// # Errors
 ///
 /// The word that is missing, repeated or outside that range, as a sentence.
 pub(super) fn shape(words: &Words) -> Result<(u32, u32), String> {
     let threads = words.parsed("--threads", |threads| {
-        number(threads).filter(|threads| (1..=ENTRIES).contains(threads))
+        number(threads).filter(|threads| (TOGETHER..=ENTRIES).contains(threads))
     })?;
     let gets = words.parsed("--gets", |gets| {
         number(gets).filter(|gets| *gets >= threads)
@@ -307,11 +348,21 @@ type Ended = Option<Result<Completion, Refusal>>;
 fn settled(
     handle: &Handle,
     deadline_us: u64,
+    submit: impl FnMut() -> Result<Submitted, Refused>,
+) -> Ended {
+    settled_by(handle, deadline_us, submit, |ticket| handle.wait(ticket))
+}
+
+/// [`settled`] with the wait for a submitted request as `wait` makes it: the threaded step counts its gets under way around that wait ([`UnderWay`]).
+fn settled_by(
+    handle: &Handle,
+    deadline_us: u64,
     mut submit: impl FnMut() -> Result<Submitted, Refused>,
+    mut wait: impl FnMut(Ticket) -> Taken,
 ) -> Ended {
     loop {
         let ended = match submit() {
-            Ok(submitted) => match handle.wait(submitted.ticket) {
+            Ok(submitted) => match wait(submitted.ticket) {
                 Taken::Done(completion) => Ok(completion),
                 // A wait answers no `Pending`, and a ticket this call alone holds names its request.
                 Taken::Pending | Taken::Gone => return None,
@@ -360,7 +411,7 @@ fn sessions(handle: &Handle) -> Vec<Seen> {
     handle.peers_with(|rows| rows.iter().map(seen).collect())
 }
 
-/// The word `put`: puts `object` through [`settled`], and rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, behind each attempt whose ending [`again`] names and behind each attempt that ended `Published` under a session the word did not read, while that leaves time ahead of `deadline_us`. An attempt is one call of [`settled`], also one whose every submit the table refused, and the rest stands between two attempts whatever the first of them ended as. Returns the ending of its last attempt that ended `Published`, where one did, with the owner that published it, and else the last attempt's ending, so the ending it returns need not be its last attempt's; the count of attempts; and for a put that did not publish the owner's status of the latest attempt that ended `Failed`: an attempt behind it can end undecided at the step's limit. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
+/// The word `put`: puts `object` through [`settled`], and rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, behind each attempt whose ending [`again`] names and behind each attempt that ended `Published` under a session the word did not read, while that leaves time ahead of `deadline_us`. The words `replace` and `purge-replace` put through this loop as well: `take` names the write, and each attempt of one call holds that one. An attempt is one call of [`settled`], also one whose every submit the table refused, and the rest stands between two attempts whatever the first of them ended as. Returns the ending of its last attempt that ended `Published`, where one did, with the owner that published it, and else the last attempt's ending, so the ending it returns need not be its last attempt's; the count of attempts; and for a put that did not publish the owner's status of the latest attempt that ended `Failed`: an attempt behind it can end undecided at the step's limit. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
 ///
 /// The session is read ahead of the submit of the request that published and behind its completion: the rows are read ahead of each submit of an attempt, of which the last reading is kept, and again behind a `Published` completion. [`settled`] offers a put again while the table refuses it `Busy` or it ends `OwnerUnavailable`, so the request that publishes can be a later submit than the attempt's first, and a session can be activated between two of them: the reading ahead is the one of the submit that was sent. [`Publisher::of`] states a session only where both readings hold the same one: a row read behind the reply alone can be of a later session than the one that published.
 ///
@@ -370,6 +421,7 @@ fn sessions(handle: &Handle) -> Vec<Seen> {
 fn put_again(
     handle: &Handle,
     object: Object,
+    take: Take,
     deadline_us: u64,
 ) -> (Ended, Option<Publisher>, u32, Option<u16>) {
     let rest_us = u64::try_from(REST.as_micros()).unwrap_or(u64::MAX);
@@ -383,7 +435,7 @@ fn put_again(
             ahead = sessions(handle);
             #[cfg(test)]
             READ.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
-            lend_put(handle, object, deadline_us)
+            lend_put(handle, object, take, deadline_us)
         });
         let publisher = match &ended {
             Some(Ok(published)) if published.outcome() == Outcome::Published => {
@@ -450,15 +502,24 @@ fn joined(parts: impl Iterator<Item = String>) -> String {
     parts.collect::<Vec<_>>().join(",")
 }
 
-/// Lends an entry, writes `object` into it and submits its put.
-fn lend_put(handle: &Handle, object: Object, deadline_us: u64) -> Result<Submitted, Refused> {
+/// Lends an entry, writes the bytes of `object` that `take` names into it and submits its put at that write's version.
+fn lend_put(
+    handle: &Handle,
+    object: Object,
+    take: Take,
+    deadline_us: u64,
+) -> Result<Submitted, Refused> {
     let mut lent = handle.lend()?;
+    let (version, bytes) = match take {
+        Take::First => (VERSION, object.bytes()),
+        Take::Later => (LATER, object.later()),
+    };
     // An object that passes the entry's room is written in no part, and its put is then refused `Invalid` by its lengths' sum.
-    let _ = lent.write(&object.bytes());
+    let _ = lent.write(&bytes);
     let (key, now_us) = (object.key(), handle.now_us());
     lent.put(
         key,
-        VERSION,
+        version,
         METADATA,
         object.body,
         TTL_MS,
@@ -467,13 +528,24 @@ fn lend_put(handle: &Handle, object: Object, deadline_us: u64) -> Result<Submitt
     )
 }
 
+/// What a get of one object returned, against the write the start holds last under its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// The exact bytes of that write behind the object's metadata length.
+    Exact,
+    /// The exact bytes of the first put of a key that was replaced.
+    Earlier,
+    /// No object: the get ended `Missing`.
+    Missing,
+    /// Any other ending, and other bytes.
+    Other,
+}
+
 /// How a get of one object read.
 struct Got {
-    /// Whether it returned the object's exact bytes behind the object's metadata length.
-    exact: bool,
-    /// Whether it ended `Missing`.
-    missing: bool,
-    /// Its fact, `<name>:<outcome>:<digest>`, with `-` for a get that returned no object.
+    /// What it returned.
+    reading: Reading,
+    /// Its fact, `<name>:<outcome>:<digest>`, with `-` for a get that returned no object. A get of a replaced key names what it returned behind that, as `:later`, `:earlier` or `:missing`, and names nothing for another ending and for other bytes.
     fact: String,
     /// The microseconds it took.
     us: u64,
@@ -481,25 +553,119 @@ struct Got {
     hit_us: Option<u64>,
 }
 
-/// A get of `object`, as [`Got`] holds it.
-fn read(handle: &Handle, object: Object, deadline_us: u64) -> Got {
-    let get = || handle.get(object.key(), handle.now_us(), deadline_us);
-    let ended = settled(handle, deadline_us, get);
+/// The gets of the threaded step that are under way, and the most that were under way at one time. A get is under way from the return of the call that submitted it to the return of the call that waited for it. That is the caller's view: it says nothing of when the owner held the request.
+#[derive(Default)]
+struct UnderWay {
+    /// The gets under way, and the most that were.
+    counts: Mutex<(u32, u32)>,
+    /// The barrier a case has each get stand at behind its count ([`HELD`]).
+    #[cfg(test)]
+    held: Option<std::sync::Arc<std::sync::Barrier>>,
+}
+
+impl UnderWay {
+    /// Counts a get whose submit has returned.
+    fn began(&self) {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        counts.0 += 1;
+        counts.1 = counts.1.max(counts.0);
+        drop(counts);
+        #[cfg(test)]
+        if let Some(held) = &self.held {
+            held.wait();
+        }
+    }
+
+    /// Counts a get whose wait has returned.
+    fn ended(&self) {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner).0 -= 1;
+    }
+
+    /// The most gets that were under way at one time.
+    fn most(&self) -> u32 {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner).1
+    }
+}
+
+/// The gate the threads of the threaded step meet at ahead of their first get: a thread stands here until each thread that started stands here too, so the threads' first gets are submitted together. Only threads that started are waited for, which the step tells the gate behind the making of its last thread, so a thread the system turned away holds nobody. The step's deadline ends the wait as well, which a thread looks at every [`AGAIN`].
+#[derive(Default)]
+struct Meet {
+    /// The threads that stand at the gate, and the threads that started, once the step told them.
+    stood: Mutex<(u32, Option<u32>)>,
+    moved: Condvar,
+}
+
+impl Meet {
+    /// Stands at the gate until each thread that started stands at it, or until `deadline_us` on `handle`'s clock.
+    fn stand(&self, handle: &Handle, deadline_us: u64) {
+        let mut stood = self.stood.lock().unwrap_or_else(PoisonError::into_inner);
+        stood.0 += 1;
+        self.moved.notify_all();
+        while stood.1.is_none_or(|started| stood.0 < started) && handle.now_us() < deadline_us {
+            let waited = self.moved.wait_timeout(stood, AGAIN);
+            stood = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Tells the gate that `count` threads started: it waits for no other.
+    fn started(&self, count: u32) {
+        self.stood.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(count);
+        self.moved.notify_all();
+    }
+}
+
+/// A get of `object`, as [`Got`] holds it, held to the write `take` names: the one the start holds last under the object's key. A get of the threaded step is counted in `under_way` around its wait.
+fn read(
+    handle: &Handle,
+    object: Object,
+    take: Take,
+    under_way: Option<&UnderWay>,
+    deadline_us: u64,
+) -> Got {
+    let get = || {
+        let submitted = handle.get(object.key(), handle.now_us(), deadline_us)?;
+        if let Some(under_way) = under_way {
+            under_way.began();
+        }
+        Ok(submitted)
+    };
+    let wait = |ticket| {
+        let taken = handle.wait(ticket);
+        if let Some(under_way) = under_way {
+            under_way.ended();
+        }
+        taken
+    };
+    let ended = settled_by(handle, deadline_us, get, wait);
     let returned = match &ended {
         Some(Ok(completion)) if completion.outcome() == Outcome::Complete => Some(completion),
         _ => None,
     };
     // The expected bytes are formed only for a get that returned an object.
-    let exact = returned.is_some_and(|returned| {
-        (returned.metadata_len(), returned.bytes()) == (METADATA, object.bytes().as_slice())
-    });
+    let returns = |bytes: fn(Object) -> Vec<u8>| {
+        returned.is_some_and(|returned| {
+            (returned.metadata_len(), returned.bytes()) == (METADATA, bytes(object).as_slice())
+        })
+    };
+    let reading = match take {
+        Take::First if returns(Object::bytes) => Reading::Exact,
+        Take::Later if returns(Object::later) => Reading::Exact,
+        Take::Later if returns(Object::bytes) => Reading::Earlier,
+        _ if is(&ended, Outcome::Missing) => Reading::Missing,
+        _ => Reading::Other,
+    };
+    let named = match (take, reading) {
+        (Take::Later, Reading::Exact) => ":later",
+        (Take::Later, Reading::Earlier) => ":earlier",
+        (Take::Later, Reading::Missing) => ":missing",
+        _ => "",
+    };
     let digest = returned.map_or("-".to_owned(), |returned| {
         digest(returned.metadata_len(), returned.bytes())
     });
     Got {
-        exact,
-        missing: is(&ended, Outcome::Missing),
-        fact: format!("{}:{}:{digest}", object.name(), outcome(&ended)),
+        reading,
+        fact: format!("{}:{}:{digest}{named}", object.name(), outcome(&ended)),
         us: took(&ended),
         hit_us: returned.map(Completion::end_us),
     }
@@ -604,17 +770,27 @@ impl Publisher {
     }
 }
 
-/// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order. The puts' fact stands below the frame's length and one put's entry, and the published objects number no more than that fact names: ONE LINE EACH WAY refuses a put behind that length. Beside them it keeps what an owner change is read from: the last two puts it published, each with the owner that published it, which its status states as the pair `session`; the first of its published objects that was put from the latest change it saw on; and the instant it took the `put` word that met that change, from which the next `get` step states the time to its first hit as the pair `first_hit_us`.
+/// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order. The puts' fact stands below the frame's length and one put's entry, and the published objects number no more than that fact names: ONE LINE EACH WAY refuses a put behind that length. A replace is an entry of that one fact, behind the put it names, so the same length refuses the words `replace` and `purge-replace`, and the keys a start replaced number no more than the objects it published. Beside them it keeps what an owner change is read from: the last two puts it published, each with the owner that published it, which its status states as the pair `session`; the first of its published objects that was put from the latest change it saw on; and the instant it took the `put` word that met that change, from which the next `get` step states the time to its first hit as the pair `first_hit_us`.
 #[derive(Default)]
 pub(crate) struct Service {
     facts: BTreeMap<&'static str, String>,
     published: Vec<Object>,
+    /// The keys a `replace` or a `purge-replace` of this service put at the later version, each once.
+    replaced: Vec<Replaced>,
     /// The last two published puts, the later one last.
     last: Vec<(Object, Publisher)>,
     /// The place in `published` of the first object put from the latest owner change the service saw on: `None` while it saw no change.
     changed: Option<usize>,
     /// The instant, on the runtime's clock, at which the service took the `put` word that met an owner change; the next `get` step takes it, and the next `put` clears it.
     met_us: Option<u64>,
+}
+
+/// A key that a `replace` or a `purge-replace` put at the later version: its object, whether the word invalidated the key's first version ahead of that put, and the count of the puts the start had published by then, which says on which side of an owner change the replace stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Replaced {
+    object: Object,
+    purged: bool,
+    puts: usize,
 }
 
 /// What the service does with a request: a reply at once, or the stop, with the loaded requests whose reply stands behind it.
@@ -660,6 +836,77 @@ impl Service {
         (self.facts).insert("session", joined(self.last.iter().map(stated)));
     }
 
+    /// The words `replace` and `purge-replace`: puts the later bytes of `object` under its key at [`LATER`], through the loop of the word `put` ([`put_again`]); under `purge` it first invalidates the key's version [`VERSION`], through [`settled`], and puts only behind `Acknowledged`. The word names an object that a `put` of this service published and that it has not replaced: for any other it sends no request and keeps nothing, and its reply's code is `check:object`. ONE LINE EACH WAY: behind a puts' fact of the frame's length it sends none either.
+    ///
+    /// The step passes where the purge, if one was asked, ended `Acknowledged` and the put ended `Published` at the owner of the put ahead of it. Its code names the first of these that does not hold: `purge`, `replace`, or `owner` for a put that another owner published than the start's last `put` ([`Publisher::changed`]). The word belongs ahead of an owner change: it feeds neither the pair `session` nor the time to the first hit, so the reading of a change stays with the word `put`, and a start that met one here would see none. Only a step that passed replaces the key in the start's books; behind every other the key stands as its put left it.
+    ///
+    /// The reply's pair is the word's own: the object's name, the purge's ending where one was asked, and the put's, `-` for a put that was not sent and `OwnerChanged` for one that ended `Published` at another owner. The puts' fact takes the same entry with the word behind the name, so a status states each write in its order. `us` holds the time of each request, and `attempts` and `refused` are the put's, as the word `put` states them.
+    fn replace(&mut self, handle: &Handle, object: Object, purge: bool, limit: Duration) -> String {
+        if (self.facts.get("put")).is_some_and(|kept| kept.len() >= FRAME) {
+            return reply(false, "frame", Record::default());
+        }
+        if !self.published.contains(&object) || replace_of(&self.replaced, &object).is_some() {
+            return reply(false, "object", Record::default());
+        }
+        let word = if purge { "purge-replace" } else { "replace" };
+        let deadline_us = deadline(handle, limit);
+        let (mut endings, mut us) = (Vec::new(), Vec::new());
+        let mut failed = None;
+        if purge {
+            let key = object.key();
+            let invalidate =
+                || handle.invalidate(key, VERSION, VERSION, handle.now_us(), deadline_us);
+            let purged = settled(handle, deadline_us, invalidate);
+            endings.push(outcome(&purged));
+            us.push(took(&purged).to_string());
+            if !is(&purged, Outcome::Acknowledged) {
+                failed = Some("purge");
+            }
+        }
+        let (mut attempts, mut refused) = (0, None);
+        if failed.is_none() {
+            let (ended, publisher, made, status) =
+                put_again(handle, object, Take::Later, deadline_us);
+            (attempts, refused) = (made, status);
+            let before = self.last.last().map(|(_, before)| *before);
+            let changed = publisher.zip(before);
+            let changed = changed.is_some_and(|(publisher, before)| before.changed(publisher));
+            endings.push(if changed {
+                "OwnerChanged".to_owned()
+            } else {
+                outcome(&ended)
+            });
+            us.push(took(&ended).to_string());
+            failed = match publisher {
+                None => Some("replace"),
+                Some(_) if changed => Some("owner"),
+                Some(_) => None,
+            };
+        } else {
+            endings.push("-".to_owned());
+        }
+        if failed.is_none() {
+            self.replaced.push(Replaced {
+                object,
+                purged: purge,
+                puts: self.published.len(),
+            });
+        }
+        let (name, endings) = (object.name(), endings.join(":"));
+        // The object was published by a `put`, so the puts' fact holds an entry ahead of this one.
+        let kept = self.facts.entry("put").or_default();
+        kept.push_str(&format!(",{name}:{word}:{endings}"));
+        let pairs = Record::default()
+            .with(word, format_args!("{name}:{endings}"))
+            .with("us", us.join(","))
+            .with("attempts", attempts);
+        let pairs = match refused {
+            Some(status) => pairs.with("refused", status),
+            None => pairs,
+        };
+        reply(failed.is_none(), failed.unwrap_or_default(), pairs)
+    }
+
     /// Runs the step `ask` through `handle` and returns its reply, or the loaded requests of a stop. WHAT A STEP PASSES ON states which endings pass. A CONTAINED RUNTIME ANSWERS ONE ERROR: where the runtime reads contained behind the step, `status` among the steps, the reply is the failed one whose code is `check:contained` and nothing else.
     pub(crate) fn answer(&mut self, ask: Ask, handle: &Handle) -> Answer {
         match self.stepped(ask, handle) {
@@ -677,7 +924,7 @@ impl Service {
                     (
                         object,
                         settled(handle, deadline_us, || {
-                            lend_put(handle, object, deadline_us)
+                            lend_put(handle, object, Take::First, deadline_us)
                         }),
                     )
                 };
@@ -694,14 +941,19 @@ impl Service {
                 if (self.facts.get("put")).is_some_and(|kept| kept.len() >= FRAME) {
                     return Answer::Reply(reply(false, "frame", Record::default()));
                 }
+                let object = Object::put(seed, cycle, place);
+                // A key that a word replaced takes its first bytes no second time: the owner publishes a put whatever version the key's object carries, and a get behind it would read a right owner's answer as an earlier publication.
+                if replace_of(&self.replaced, &object).is_some() {
+                    return Answer::Reply(reply(false, "object", Record::default()));
+                }
                 // The word's own instant, read ahead of its first submit: where its put meets an owner change, the time to the first hit counts from here.
                 let took_us = handle.now_us();
-                let (object, deadline_us) =
-                    (Object::put(seed, cycle, place), deadline(handle, limit));
+                let deadline_us = deadline(handle, limit);
                 // A first hit is of the `get` behind the put that met a change, and this put is a later one.
                 self.facts.remove("first_hit_us");
                 self.met_us = None;
-                let (ended, publisher, attempts, refused) = put_again(handle, object, deadline_us);
+                let (ended, publisher, attempts, refused) =
+                    put_again(handle, object, Take::First, deadline_us);
                 if let Some(publisher) = publisher {
                     self.kept(object, publisher, took_us);
                 }
@@ -714,41 +966,54 @@ impl Service {
                 };
                 reply(passed, "put", pairs)
             }
+            Ask::Replace {
+                seed,
+                cycle,
+                place,
+                purge,
+                limit,
+            } => self.replace(handle, Object::put(seed, cycle, place), purge, limit),
             Ask::Get { seed, limit } => {
                 let deadline_us = deadline(handle, limit);
-                // The walk copies no object: its length is the two sets' lengths, and it takes each object as the chain gives it.
+                // The walk copies no object: it takes the fill set and then each place of the published objects that [`walked`] names, a replaced key once.
                 let fill = Object::fill(seed);
-                let count = fill.len() + self.published.len();
-                let objects = fill.iter().chain(self.published.iter());
+                let places: Vec<usize> = walked(&self.published, &self.replaced).collect();
+                let count = fill.len() + places.len();
+                let puts = places.iter().map(|at| (self.published[*at], Some(*at)));
+                let objects = fill.iter().map(|object| (*object, None)).chain(puts);
                 // A step ends at its deadline: a read at or behind it is not started, and a walk the deadline cut fails the step, whatever the reads it made read.
-                let started = |object: &Object| {
-                    (handle.now_us() < deadline_us).then(|| read(handle, *object, deadline_us))
+                let started = |(object, put): (Object, Option<usize>)| {
+                    let replace = put.and_then(|_| replace_of(&self.replaced, &object));
+                    let take = replace.map_or(Take::First, |_| Take::Later);
+                    (handle.now_us() < deadline_us)
+                        .then(|| (read(handle, object, take, None, deadline_us), put, replace))
                 };
                 let reads: Vec<_> = objects.map_while(started).collect();
-                let text = joined(reads.iter().map(|read| read.fact.clone()));
-                let us = joined(reads.iter().map(|read| read.us.to_string()));
+                let text = joined(reads.iter().map(|(read, ..)| read.fact.clone()));
+                let us = joined(reads.iter().map(|(read, ..)| read.us.to_string()));
                 self.facts.insert("get", text.clone());
                 // The time to the first hit behind an owner change: from the `put` word that met the change to the end of this step's first `Complete` get.
-                let hit_us = reads.iter().find_map(|read| read.hit_us);
+                let hit_us = reads.iter().find_map(|(read, ..)| read.hit_us);
                 if let Some((met_us, hit_us)) = self.met_us.take().zip(hit_us) {
                     let first_hit_us = hit_us.saturating_sub(met_us);
                     (self.facts).insert("first_hit_us", first_hit_us.to_string());
                 }
-                let whole = reads.len() == count;
-                // WHAT A STEP PASSES ON: behind an owner change the fill set may read `Missing`, and so may a published object that [`spared`] names.
-                let missable = |at: usize| {
-                    let put = at.checked_sub(fill.len());
-                    self.changed.is_some_and(|changed| {
-                        put.is_none_or(|put| spared(&self.published, changed, put))
-                    })
+                // WHAT A STEP PASSES ON: behind an owner change the fill set may read what a cold owner gives, and so may a published object that [`cold`] names.
+                let judged = |(read, put, replace): &(Got, Option<usize>, Option<Replaced>)| {
+                    let cold = self.changed.is_some_and(|changed| {
+                        put.is_none_or(|put| cold(&self.published, &self.replaced, changed, put))
+                    });
+                    fault(read.reading, *replace, cold)
                 };
-                let passes =
-                    |(at, read): (usize, &Got)| read.exact || (read.missing && missable(at));
-                let passed = whole && reads.iter().enumerate().all(passes);
+                let failed = verdict(reads.len() == count, reads.iter().map(judged));
+                let replaced = reads.iter().filter(|(.., replace)| replace.is_some());
+                let replaced = counted(replaced.map(|(read, ..)| read.reading));
+                self.facts.insert("replaced", replaced.clone());
+                let pairs = Record::default().with("get", text).with("us", us);
                 reply(
-                    passed,
-                    "get",
-                    Record::default().with("get", text).with("us", us),
+                    failed.is_none(),
+                    failed.unwrap_or_default(),
+                    pairs.with("replaced", replaced),
                 )
             }
             Ask::Miss { seed, limit } => {
@@ -781,7 +1046,7 @@ impl Service {
         })
     }
 
-    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The fact holds the two counts and then each distinct reading with the gets that gave it; the step passes where every get returned its object's exact bytes. A worker makes no get at or behind the step's deadline, so a step cut there fails by its count, and the words give no fewer gets than threads, so each thread makes a get.
+    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The threads that started meet at one gate ahead of their first gets ([`Meet`]), and the step keeps the most gets that were under way at one time ([`UnderWay`]). The fact holds the two counts, then each distinct reading with the gets that gave it, and then that number as `atonce`; the step passes where every get returned its object's exact bytes and two gets or more were under way at one time, so threads that ran one behind the other pass no step. A worker makes no get at or behind the step's deadline, so a step cut there fails by its count, and the words give no fewer gets than threads, so each thread makes a get.
     fn concurrent(
         &mut self,
         handle: &Handle,
@@ -791,9 +1056,21 @@ impl Service {
     ) -> String {
         let (deadline_us, began) = (deadline(handle, limit), Instant::now());
         let objects = Object::fill(seed);
+        let meet = Meet::default();
+        let under_way = UnderWay {
+            counts: Mutex::default(),
+            #[cfg(test)]
+            held: HELD.take(),
+        };
+        #[cfg(test)]
+        let apart = APART.get().then(Mutex::<()>::default);
+        let (meet, under_way) = (&meet, &under_way);
+        #[cfg(test)]
+        let apart = &apart;
         let worker = |thread: u32| {
             let handle = handle.clone();
             move || {
+                meet.stand(&handle, deadline_us);
                 let (mut exact, mut tally) = (0_u32, BTreeMap::new());
                 for get in (thread..gets).step_by(threads as usize) {
                     // A step ends at its deadline: a get behind it is not made, and the step then fails by its count of exact gets.
@@ -801,8 +1078,11 @@ impl Service {
                         break;
                     }
                     let object = objects[get as usize % objects.len()];
-                    let read = read(&handle, object, deadline_us);
-                    exact += u32::from(read.exact);
+                    #[cfg(test)]
+                    let _one = (apart.as_ref())
+                        .map(|one| one.lock().unwrap_or_else(PoisonError::into_inner));
+                    let read = read(&handle, object, Take::First, Some(under_way), deadline_us);
+                    exact += u32::from(read.reading == Reading::Exact);
                     *tally.entry(read.fact).or_insert(0_u32) += 1;
                 }
                 (exact, tally)
@@ -820,6 +1100,8 @@ impl Service {
                 builder.spawn_scoped(scope, worker(thread)).ok()
             };
             let workers: Vec<_> = (0..threads).map(started).collect();
+            // The gate waits for the threads that started, and for no other.
+            meet.started(workers.iter().flatten().count() as u32);
             // A thread that did not start, as one that unwound, made no get that counts.
             let ended = |worker: Option<std::thread::ScopedJoinHandle<'_, _>>| {
                 worker.and_then(|worker| worker.join().ok())
@@ -834,11 +1116,13 @@ impl Service {
             *readings.entry(fact.as_str()).or_insert(0_u32) += count;
         }
         let counted = |(fact, count): (&&str, &u32)| format!("{fact}:{count}");
-        let text = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
+        let most = under_way.most();
+        let readings = joined(readings.iter().map(counted));
+        let text = format!("{threads}/{gets};{readings};atonce:{most}");
         self.facts.insert("concurrent", text.clone());
         let us = began.elapsed().as_micros();
         let pairs = Record::default().with("concurrent", text).with("us", us);
-        reply(exact == gets, "concurrent", pairs)
+        reply(exact == gets && most >= TOGETHER, "concurrent", pairs)
     }
 }
 
@@ -858,7 +1142,9 @@ impl Loaded {
     fn begin(handle: &Handle, seed: u32, gets: u32, limit: Duration) -> Self {
         let deadline_us = deadline(handle, limit);
         let [.., read, object] = Object::fill(seed);
-        let ended = settled(handle, deadline_us, || lend_put(handle, read, deadline_us));
+        let ended = settled(handle, deadline_us, || {
+            lend_put(handle, read, Take::First, deadline_us)
+        });
         // The outcome is kept and the completion dropped: a completion in hand keeps its entry, and the count below reads the request's own retirement.
         let prepared = outcome(&ended);
         drop(ended);
@@ -885,7 +1171,7 @@ impl Loaded {
             Ok(submitted) => Ok(submitted.ticket),
             Err(refused) => Err(refused.cause),
         };
-        let put = ticket(lend_put(handle, object, deadline_us));
+        let put = ticket(lend_put(handle, object, Take::First, deadline_us));
         let get = |_| ticket(handle.get(read.key(), handle.now_us(), deadline_us));
         let gets: Vec<_> = (0..gets).map(get).collect();
         let asked = gets.iter().filter(|get| get.is_ok()).count() as u64;
@@ -1325,9 +1611,124 @@ fn empty(read: &str, object: &Object, outcome: Outcome) -> bool {
     read == format!("{}:{outcome:?}:-", object.name())
 }
 
+/// What `read`, a get's fact, says of `object`, a key that was not replaced: the object's bytes for the fact this call forms of them ([`complete`]), `Missing` for a get that ended so with no object, and anything else for every other fact.
+fn once(read: &str, object: &Object) -> Reading {
+    if read == complete(object) {
+        Reading::Exact
+    } else if empty(read, object, Outcome::Missing) {
+        Reading::Missing
+    } else {
+        Reading::Other
+    }
+}
+
+/// What `read`, a get's fact, says of `object`, a replaced key: the later bytes, the first ones or `Missing`, each for the one fact this call forms of it, which ends in the reading's name; anything else for every other fact, a reading with no name or another's among them.
+fn twice(read: &str, object: &Object) -> Reading {
+    let name = object.name();
+    let later = digest(METADATA, &object.later());
+    if read == format!("{name}:Complete:{later}:later") {
+        Reading::Exact
+    } else if read == format!("{}:earlier", complete(object)) {
+        Reading::Earlier
+    } else if read == format!("{name}:Missing:-:missing") {
+        Reading::Missing
+    } else {
+        Reading::Other
+    }
+}
+
 /// Whether a get of `puts[at]` may end `Missing` behind an owner change: the object was put ahead of `changed`, the first of `puts` that was put from the change on, and at no place from there on. A cold owner misses what an earlier tenure held alone: an object put again from the change on is one it holds, so its get returns the bytes at each place the object stands.
 fn spared(puts: &[Object], changed: usize, at: usize) -> bool {
     at < changed && !puts[changed..].contains(&puts[at])
+}
+
+/// The replace of `object` among `replaced`, where the key was replaced.
+fn replace_of(replaced: &[Replaced], object: &Object) -> Option<Replaced> {
+    let of = |replace: &&Replaced| replace.object == *object;
+    replaced.iter().find(of).copied()
+}
+
+/// The places of `puts` that a walk of gets reads, in their order: each place but a later place of an object of `replaced`. A replaced key stands once in the walk, at the place of its first put, since one reading says what came back under it.
+fn walked<'p>(puts: &'p [Object], replaced: &'p [Replaced]) -> impl Iterator<Item = usize> + 'p {
+    let first = |at: &usize| !puts[..*at].contains(&puts[*at]);
+    (0..puts.len()).filter(move |at| replace_of(replaced, &puts[*at]).is_none() || first(at))
+}
+
+/// Whether a get of `puts[at]` may read what a cold owner gives behind an owner change at `changed`, the first of `puts` that was put from the change on: [`spared`] names the place, and a replace of its key stood ahead of the change as well. A key that was put at the later version from the change on is one the owner behind the change published, so its get returns those bytes.
+fn cold(puts: &[Object], replaced: &[Replaced], changed: usize, at: usize) -> bool {
+    let ahead = |replace: Replaced| replace.puts <= changed;
+    spared(puts, changed, at) && replace_of(replaced, &puts[at]).is_none_or(ahead)
+}
+
+/// WHAT A STEP PASSES ON, for one place of a walk of gets: the fact that `reading` does not hold, or `None` where it passes. `replace` is the replace of the place's key, where it was replaced, and `cold` says that the place may read what a cold owner gives, behind an owner change.
+///
+/// The bytes the start holds last pass. `Missing` passes at a cold place alone. The first bytes of a replaced key never pass, at a cold place or at any other: the start's put of the later bytes was answered `Published`, so a get that returns the first bytes reads an answered put as gone, and a check that passed them would read good over a lost put. They are the fact `purged` behind a purge, since an acknowledged invalidate ends the service of the version it names, also behind a restart and a takeover, and the fact `earlier` behind a replace with no purge. Every other reading is the fact `get`, as for a key that was not replaced.
+fn fault(reading: Reading, replace: Option<Replaced>, cold: bool) -> Option<&'static str> {
+    match (reading, replace) {
+        (Reading::Exact, _) => None,
+        (Reading::Missing, _) if cold => None,
+        (Reading::Earlier, Some(replace)) if replace.purged => Some("purged"),
+        (Reading::Earlier, Some(_)) => Some("earlier"),
+        _ => Some("get"),
+    }
+}
+
+/// The fact a walk of gets fails by, over the fault of each of its readings ([`fault`]): the first of `get`, `purged` and `earlier` that one of them names, and `get` for a walk that is not `whole`; `None` where the walk passes.
+fn verdict(
+    whole: bool,
+    faults: impl Iterator<Item = Option<&'static str>>,
+) -> Option<&'static str> {
+    let faults: Vec<&str> = faults.flatten().collect();
+    let failed = |fact: &&str| (*fact == "get" && !whole) || faults.contains(fact);
+    ["get", "purged", "earlier"].into_iter().find(failed)
+}
+
+/// The fact `replaced` over `readings`, the readings of a walk's replaced keys: how many returned the later bytes, how many the earlier ones and how many ended `Missing`, as `later:<n>,earlier:<n>,missing:<n>`. A walk of no replaced key states three zeroes.
+fn counted(readings: impl Iterator<Item = Reading>) -> String {
+    let (mut later, mut earlier, mut missing) = (0_usize, 0_usize, 0_usize);
+    for reading in readings {
+        match reading {
+            Reading::Exact => later += 1,
+            Reading::Earlier => earlier += 1,
+            Reading::Missing => missing += 1,
+            Reading::Other => {}
+        }
+    }
+    format!("later:{later},earlier:{earlier},missing:{missing}")
+}
+
+/// What the fact `put` of a status names, where each of its entries is a write that passed: the objects its puts published, in their order, and the keys its replaces put at the later version. An entry is `<name>:Published` for a put, `<name>:replace:Published` for a replace and `<name>:purge-replace:Acknowledged:Published` for one behind a purge, each of an object of `generation` that a `put` publishes, a replace names an object that an entry ahead of it put and none replaced, and no put names an object that an entry ahead of it replaced. `None` for a fact that holds any other entry.
+fn written(fact: &str, generation: u32) -> Option<(Vec<Object>, Vec<Replaced>)> {
+    let (mut puts, mut replaced) = (Vec::new(), Vec::new());
+    for entry in fact.split(',') {
+        let mut parts = entry.split(':');
+        let object = Object::named(parts.next()?)?;
+        if object.number < PUT_FIRST || object.generation != generation {
+            return None;
+        }
+        let purged = match parts.collect::<Vec<_>>()[..] {
+            ["Published"] => {
+                // A start puts no first bytes behind a replace of their key.
+                if replace_of(&replaced, &object).is_some() {
+                    return None;
+                }
+                puts.push(object);
+                continue;
+            }
+            ["replace", "Published"] => false,
+            ["purge-replace", "Acknowledged", "Published"] => true,
+            _ => return None,
+        };
+        if !puts.contains(&object) || replace_of(&replaced, &object).is_some() {
+            return None;
+        }
+        replaced.push(Replaced {
+            object,
+            purged,
+            puts: puts.len(),
+        });
+    }
+    Some((puts, replaced))
 }
 
 /// Whether the pair `session` holds under `arm` over a status whose put fact names `puts`, and whether its two tenures do. The pair names the last two puts a start published, the later one last, each with the owner that published it ([`Publisher::text`]).
@@ -1370,9 +1771,11 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
 
 /// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to the generation this seed and cycle give, their sum, and asks a read of each.
 ///
-/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
+/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these, and behind a put each replace of its key that passed ([`written`]); `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `replaced`, the status's count of what its gets returned of the replaced keys; `purged` and `earlier`, no replaced key that returned its first bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest, and behind them, as `atonce`, the most gets that were under way at one time, from 2 to the threads.
 ///
 /// An event arm, `restart` or `takeover`, asks two puts or more of the put fact, the put behind the change beside the one ahead of it, and asks of the gets what a cold owner gives: the last put's object `Complete` with its digest at each place it stands, and each other object so or `Missing` with no object. So `None` under an event arm says that the start's last put was published by the owner the arm names, under a tenure above that of the put before it, and that a get returned that put's bytes.
+///
+/// A key that the put fact names as replaced ([`written`]) stands once among the gets ([`walked`]), and its reading is held to the three this call forms from the seed, each ending in its name: `Complete` with the digest of the later bytes and `:later`, `Complete` with the digest of the first bytes and `:earlier`, and `Missing` with `:missing`. Each is judged as the step `get` judges it ([`fault`]): under an event arm the last put stands behind the change, and the first bytes fail under every arm. The fact `replaced` is the status's own count of the three names, held to the count this call makes of the status's get fact; `purged` and `earlier` are the facts of a replaced key that read its first bytes.
 pub(crate) fn check(
     status: Option<&str>,
     seed: u32,
@@ -1386,58 +1789,90 @@ pub(crate) fn check(
     let fill = Object::fill(seed);
     let filled: Vec<String> = fill.iter().map(complete).collect();
     let published = |object: &Object| format!("{}:Published", object.name());
-    let put = |put: &str| {
-        let object = Object::named(put.strip_suffix(":Published")?)?;
-        let cycle_s = object.generation == seed.wrapping_add(cycle);
-        (object.number >= PUT_FIRST && cycle_s).then_some(object)
-    };
-    let puts: Option<Vec<Object>> =
-        (facts.get("put")).and_then(|puts| puts.split(',').map(put).collect());
+    let written = (facts.get("put")).and_then(|puts| written(puts, seed.wrapping_add(cycle)));
     // An event arm reads the put behind the change beside the one ahead of it.
-    let puts = puts.filter(|puts| arm == Arm::Control || puts.len() >= 2);
-    let (session, tenure) = puts.as_deref().map_or((true, true), |puts| {
+    let written = written.filter(|(puts, _)| arm == Arm::Control || puts.len() >= 2);
+    let (session, tenure) = written.as_ref().map_or((true, true), |(puts, _)| {
         owners(facts.get("session").copied(), puts, arm)
     });
-    let got = puts.as_deref().is_some_and(|puts| {
-        let objects: Vec<&Object> = fill.iter().chain(puts).collect();
-        let listed: Vec<&str> =
-            (facts.get("get")).map_or(Vec::new(), |get| get.split(',').collect());
-        // The last put is the one put behind an event arm's change: a cold owner may miss the fill set and each put that [`spared`] names.
-        let cold = |at: usize| {
-            let put = at.checked_sub(fill.len());
-            arm != Arm::Control && put.is_none_or(|put| spared(puts, puts.len() - 1, put))
-        };
-        let read = |(at, (object, read)): (usize, (&&Object, &&str))| {
-            **read == complete(object) || (cold(at) && empty(read, object, Outcome::Missing))
-        };
-        listed.len() == objects.len() && objects.iter().zip(&listed).enumerate().all(read)
+    // Each place of the walk with its reading, the replace of its key and whether it may read what a cold owner gives; `None` for gets that are not the walk's count.
+    let readings: Option<Vec<(Reading, Option<Replaced>, bool)>> =
+        written.as_ref().and_then(|(puts, replaced)| {
+            let listed: Vec<&str> =
+                (facts.get("get")).map_or(Vec::new(), |get| get.split(',').collect());
+            let places: Vec<usize> = walked(puts, replaced).collect();
+            // The last put is the one put behind an event arm's change: a cold owner may miss the fill set and each put that [`cold`] names.
+            let event = arm != Arm::Control;
+            let put = |(at, read): (&usize, &&str)| {
+                let (object, replace) = (&puts[*at], replace_of(replaced, &puts[*at]));
+                let cold = event && cold(puts, replaced, puts.len() - 1, *at);
+                let reading = match replace {
+                    Some(_) => twice(read, object),
+                    None => once(read, object),
+                };
+                (reading, replace, cold)
+            };
+            let whole = listed.len() == fill.len() + places.len();
+            let set = fill.iter().zip(&listed);
+            let set = set.map(|(object, read)| (once(read, object), None, event));
+            whole.then(|| {
+                let puts = places.iter().zip(&listed[fill.len()..]);
+                set.chain(puts.map(put)).collect()
+            })
+        });
+    let judged = |(reading, replace, cold): &(Reading, Option<Replaced>, bool)| {
+        fault(*reading, *replace, *cold)
+    };
+    let faults: Vec<&str> = readings.as_ref().map_or(Vec::new(), |readings| {
+        readings.iter().filter_map(judged).collect()
+    });
+    let replaced = readings.as_ref().map(|readings| {
+        let keys = readings.iter().filter(|(_, replace, _)| replace.is_some());
+        counted(keys.map(|(reading, ..)| *reading))
     });
     // Get `g` reads object `g` modulo the fill set, so an object's count is the gets' quotient by the set and one more for a place under the remainder.
     let asked = gets as usize;
-    let mut readings = BTreeMap::new();
+    let mut tally = BTreeMap::new();
     for (place, reading) in filled.iter().enumerate() {
         let count = asked / filled.len() + usize::from(place < asked % filled.len());
         if count > 0 {
-            *readings.entry(reading.as_str()).or_insert(0_usize) += count;
+            *tally.entry(reading.as_str()).or_insert(0_usize) += count;
         }
     }
-    let counted = |(fact, count): (&&str, &usize)| format!("{fact}:{count}");
-    let concurrent = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
+    let tallied = |(fact, count): (&&str, &usize)| format!("{fact}:{count}");
+    let concurrent = format!("{threads}/{gets};{}", joined(tally.iter().map(tallied)));
+    // Behind those words the fact states the most gets that were under way at one time: two or more, since the step shows gets under way together, and no more than its threads, since a thread has one get under way.
+    let at_once = (facts.get("concurrent"))
+        .and_then(|stated| {
+            stated
+                .strip_prefix(concurrent.as_str())?
+                .strip_prefix(";atonce:")
+        })
+        .and_then(number::<u32>);
     let reads = |fact: &str, expected: &str| facts.get(fact).copied() == Some(expected);
     let holds = [
         (
             "check:fill",
             reads("fill", &joined(fill.iter().map(published))),
         ),
-        ("check:put", puts.is_some()),
+        ("check:put", written.is_some()),
         ("check:session", session),
         ("check:tenure", tenure),
-        ("check:get", got),
+        ("check:get", readings.is_some() && !faults.contains(&"get")),
+        (
+            "check:replaced",
+            replaced.is_some_and(|replaced| reads("replaced", &replaced)),
+        ),
+        ("check:purged", !faults.contains(&"purged")),
+        ("check:earlier", !faults.contains(&"earlier")),
         (
             "check:miss",
             reads("miss", &format!("{}:Missing", Object::absent(seed).name())),
         ),
-        ("check:concurrent", reads("concurrent", &concurrent)),
+        (
+            "check:concurrent",
+            at_once.is_some_and(|most| (TOGETHER..=threads).contains(&most)),
+        ),
     ];
     (holds.into_iter().find(|(_, holds)| !holds)).map(|(code, _)| code)
 }
@@ -1475,6 +1910,17 @@ pub(crate) fn opened(
         .filter(|_| arm != Arm::Control)
         .map(|us| us.div_ceil(1_000));
     (open, first_hit_ms)
+}
+
+/// What the result line of `check requests` states of the replaced keys, read from `status` as [`check`] reads it: how many readings of its get fact end in `later`, in `earlier` and in `missing`, the names a get gives to what came back under a replaced key ([`Got`]). A get fact that names none gives three zeroes, so the line of a run that replaced no key says so; `None` for a status that was not read or holds no get fact.
+pub(crate) fn returned(status: Option<&str>) -> Option<[usize; 3]> {
+    let facts = facts(status)?;
+    let get = facts.get("get")?;
+    let named = |name: &str| {
+        let ends = |read: &&str| read.rsplit(':').next() == Some(name);
+        get.split(',').filter(ends).count()
+    };
+    Some([named("later"), named("earlier"), named("missing")])
 }
 
 #[cfg(all(test, not(loom)))]

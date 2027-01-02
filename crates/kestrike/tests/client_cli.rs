@@ -705,7 +705,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         ],
     ];
     // A request word without one of its words, with a word of another step, with a value outside its range, with fewer gets than threads or with a state directory that is no absolute path, and a `check requests` without its seed, with a count of threads or of gets the threaded word refuses, or with an arm of another name than the three.
-    let requests: [&[&str]; 15] = [
+    let requests: [&[&str]; 17] = [
         &["fill", "--limit-ms", "1000"],
         &["fill", "--seed", "7", "--limit-ms", "0"],
         &["miss", "--seed", "7", "--limit-ms", "1000", "--cycle", "1"],
@@ -730,6 +730,29 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "100",
             "--limit-ms",
             "1000",
+        ],
+        &[
+            "concurrent-gets",
+            "--seed",
+            "7",
+            "--threads",
+            "1",
+            "--gets",
+            "100",
+            "--limit-ms",
+            "1000",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "1",
+            "--gets",
+            "100",
         ],
         &[
             "loaded-stop",
@@ -938,7 +961,7 @@ fn format_set_prints_the_client_s_set_and_addresses_no_client() {
         assert_eq!(unknown.stdout, b"");
         assert!(
             String::from_utf8_lossy(&unknown.stderr).starts_with(
-                "kestrike-client: the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set\n"
+                "kestrike-client: the first word is serve, stop, start-fail, check, fill, put, replace, purge-replace, get, miss, concurrent-gets, status, loaded-stop or format-set\n"
             ),
             "{unknown:?}"
         );
@@ -2931,10 +2954,38 @@ mod words {
     #[test]
     fn each_request_word_sends_its_line_and_exits_by_its_reply() {
         let dir = scratch("words");
-        let table: [(&[&str], &str); 7] = [
+        let table: [(&[&str], &str); 9] = [
             (
                 &["fill", "--seed", "7", "--limit-ms", "5000"],
                 "fill --seed 7 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "replace",
+                    "--seed",
+                    "7",
+                    "--cycle",
+                    "2",
+                    "--place",
+                    "1",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "replace --seed 7 --cycle 2 --place 1 --limit-ms 5000",
+            ),
+            (
+                &[
+                    "purge-replace",
+                    "--place",
+                    "0",
+                    "--seed",
+                    "7",
+                    "--cycle",
+                    "2",
+                    "--limit-ms",
+                    "5000",
+                ],
+                "purge-replace --place 0 --seed 7 --cycle 2 --limit-ms 5000",
             ),
             (
                 &[
@@ -2998,7 +3049,7 @@ mod words {
             ("ok", 0),
             ("okay", 1),
         ] {
-            let scripted = service(&dir, &[reply; 7]);
+            let scripted = service(&dir, &[reply; 9]);
             for (words, line) in table {
                 let output = word(&dir, words);
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -3054,17 +3105,19 @@ mod words {
         let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
         let status = |get: &str, put: &str, concurrent: &str| {
             format!(
-                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=255.7:Missing{put}"
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=255.7:Missing{put} replaced=later:0,earlier:0,missing:0"
             )
         };
         let get = format!("{},{put}", fill.join(","));
         let published = " put=100.9:Published";
-        let concurrent = format!("4/100;{}", counted.join(","));
+        let concurrent = format!("4/100;{};atonce:4", counted.join(","));
         // The last digit of the first object's digest, changed: another byte was read.
         let last = if fill[0].ends_with('0') { '1' } else { '0' };
         let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
         let wrong = get.replacen(&fill[0], &flipped, 1);
         let short = concurrent.replacen("4/100;", "3/100;", 1);
+        // The same gets with one under way at one time: threads that ran one behind the other.
+        let serial = concurrent.replacen(";atonce:4", ";atonce:1", 1);
         // Four statuses the check does not read, each written as a line: a first word that only begins with `ok`, a word that is no pair, a pair with no key, and a key given twice, a wrong value first and the right one last.
         let good = status(&get, published, &concurrent);
         let tagged = good.replacen("ok", "okay", 1);
@@ -3073,13 +3126,13 @@ mod words {
         let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
         let cases = [
             (status(&get, published, &concurrent), opened(true, "null")),
-            (tagged, result(false, "\"check:status\"")),
-            (stray, result(false, "\"check:status\"")),
-            (keyless, result(false, "\"check:status\"")),
-            (twice, result(false, "\"check:status\"")),
+            (tagged, unread("\"check:status\"")),
+            (stray, unread("\"check:status\"")),
+            (keyless, unread("\"check:status\"")),
+            (twice, unread("\"check:status\"")),
             (
                 status(&wrong, published, &concurrent),
-                result(false, "\"check:get\""),
+                stated(false, "null", "\"check:get\"", "null"),
             ),
             (
                 status(&get, "", &concurrent),
@@ -3087,6 +3140,10 @@ mod words {
             ),
             (
                 status(&get, published, &short),
+                opened(false, "\"check:concurrent\""),
+            ),
+            (
+                status(&get, published, &serial),
                 opened(false, "\"check:concurrent\""),
             ),
         ];
@@ -3124,16 +3181,33 @@ mod words {
         assert_eq!(unserved.status.code(), Some(0));
         assert_eq!(
             String::from_utf8_lossy(&unserved.stdout),
-            result(false, "\"check:status\"")
+            unread("\"check:status\"")
         );
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// The `RESULT` line of `check requests` with `open` and `first_hit_ms` as written: each a JSON value, `null` among them.
+    /// The `RESULT` line of `check requests` with `open` and `first_hit_ms` as written, each a JSON value, `null` among them, over a status whose gets name no replaced key: the three counts of the replaced keys read zero.
     fn stated(ok: bool, open: &str, reason: &str, first_hit_ms: &str) -> String {
+        counted(ok, open, reason, first_hit_ms, ["0"; 3])
+    }
+
+    /// The `RESULT` line of `check requests`: the six members of a check's line, with `open` and `first_hit_ms` as written, and behind them the three counts of the replaced keys, `replaced` as written in the order later, earlier, missing, each a JSON value.
+    fn counted(
+        ok: bool,
+        open: &str,
+        reason: &str,
+        first_hit_ms: &str,
+        replaced: [&str; 3],
+    ) -> String {
+        let [later, earlier, missing] = replaced;
         format!(
-            "RESULT {{\"ok\": {ok}, \"open\": {open}, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {first_hit_ms}, \"refill_s\": null}}\n"
+            "RESULT {{\"ok\": {ok}, \"open\": {open}, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {first_hit_ms}, \"refill_s\": null, \"replaced_later\": {later}, \"replaced_earlier\": {earlier}, \"replaced_missing\": {missing}}}\n"
         )
+    }
+
+    /// The `RESULT` line of `check requests` over a status that was not read: `ok` false with `reason`, and every other member null, the three counts among them.
+    fn unread(reason: &str) -> String {
+        counted(false, "null", reason, "null", ["null"; 3])
     }
 
     /// Record `b-program-words`, the arms of `check requests` over scripted statuses: under `restart` and `takeover` the line reads `ok` true only where the status states the owners of the start's last two puts as the arm asks them, the later tenure above the earlier one, and the last put's object read whole; `open` reads the fill set's gets and `first_hit_ms` the status's `first_hit_us`, in whole milliseconds, rounded up. Each status is formed here for seed 7 and cycle 2, with digests from the content generator and SHA-256 and with owner boot nonces, endpoints and tenures written out.
@@ -3149,11 +3223,11 @@ mod words {
             .collect();
         let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
         let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
-        let concurrent = format!("4/100;{}", counted.join(","));
+        let concurrent = format!("4/100;{};atonce:4", counted.join(","));
         // A status of two puts: the get fact, and the pairs behind the five facts.
         let status = |get: &str, puts: &str, more: &str| {
             format!(
-                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=255.7:Missing put={puts}{more}"
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=255.7:Missing put={puts} replaced=later:0,earlier:0,missing:0{more}"
             )
         };
         let two = "100.9:Published,101.9:Published";
@@ -3316,7 +3390,7 @@ mod words {
             (
                 Some("restart"),
                 status(&cold, two, &format!(" first_hit_us=soon{restarted}")),
-                stated(false, "null", "\"check:status\"", "null"),
+                unread("\"check:status\""),
             ),
             // One place put ahead of the change and again behind it stands twice in the walk: its object reads whole at both places, or the check fails.
             (
@@ -3398,6 +3472,126 @@ mod words {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Record `b-program-replaces-a-key`, `check requests` over scripted statuses of a replaced key: the line counts what the status's gets returned under the key, as three numbers behind its six members, and the key's first bytes fail under every arm. Each status is formed here for seed 7 and cycle 2, with digests from the content generator and SHA-256: a key's later bytes are the generator's behind its key's 32 and its first write's 30,048.
+    ///
+    /// The rows: the later bytes pass, with one counted later; the first bytes behind a `replace` read `check:earlier` under `restart`, under `takeover` and under a control, each with one counted earlier; behind a `purge-replace` they read `check:purged` under `takeover`; a miss passes under `takeover` and reads `check:get` under a control; and a status whose own count names another reading than its gets reads `check:replaced`, with the count the check made. The case rejects a check that passes the first bytes behind an owner change, which reads good over a put that was answered and is gone, one that passes a purged version, and one that prints the status's count for its own.
+    #[test]
+    fn check_requests_counts_what_came_back_under_a_replaced_key_and_fails_its_first_bytes_under_every_arm()
+     {
+        use sha2::Digest;
+        let dir = scratch("twice");
+        let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
+            .iter()
+            .zip(1_u8..)
+            .map(|(body, number)| reading(number, 7, *body))
+            .collect();
+        let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
+        let written = kestrike::soak::content(100, 9, 32 + 2 * 30_048);
+        let mut hash = sha2::Sha256::new();
+        hash.update(48_u32.to_be_bytes());
+        hash.update(&written[32 + 30_048..]);
+        let digits: String = (hash.finalize().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let later = format!("100.9:Complete:{digits}:later");
+        let (earlier, missing) = (format!("{first}:earlier"), "100.9:Missing:-:missing");
+        let tallied: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
+        let concurrent = format!("4/100;{};atonce:4", tallied.join(","));
+        let (was, new) = ("a0".repeat(16), "a1".repeat(16));
+        let owned = |arm: &str| {
+            let later = match arm {
+                "restart" => format!("0:{new}:2.2"),
+                "takeover" => format!("1:{new}:2.2"),
+                _ => format!("0:{was}:1.2"),
+            };
+            format!("100.9:0:{was}:1.2,101.9:{later}")
+        };
+        // A status of two puts and the replace of the first key between them, by `word`: the first key's get, the status's own count, and the owners of the two puts as `arm` asks them.
+        let status = |word: &str, read: &str, counts: &str, arm: &str| {
+            format!(
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={},{read},{second} miss=255.7:Missing put=100.9:Published,100.9:{word},101.9:Published replaced={counts} session={}",
+                fill.join(","),
+                owned(arm)
+            )
+        };
+        let (replace, purge) = ("replace:Published", "purge-replace:Acknowledged:Published");
+        let (one, stale, gone) = (
+            "later:1,earlier:0,missing:0",
+            "later:0,earlier:1,missing:0",
+            "later:0,earlier:0,missing:1",
+        );
+        let line = |reason: &str, replaced: [&str; 3]| {
+            counted(reason == "null", "\"warm\"", reason, "null", replaced)
+        };
+        let (code, purged) = ("\"check:earlier\"", "\"check:purged\"");
+        let rows: [(&[&str], String, String); 8] = [
+            (
+                &[],
+                status(replace, &later, one, "control"),
+                line("null", ["1", "0", "0"]),
+            ),
+            (
+                &["--arm", "restart"],
+                status(replace, &earlier, stale, "restart"),
+                line(code, ["0", "1", "0"]),
+            ),
+            (
+                &["--arm", "takeover"],
+                status(replace, &earlier, stale, "takeover"),
+                line(code, ["0", "1", "0"]),
+            ),
+            (
+                &[],
+                status(replace, &earlier, stale, "control"),
+                line(code, ["0", "1", "0"]),
+            ),
+            (
+                &["--arm", "takeover"],
+                status(purge, &earlier, stale, "takeover"),
+                line(purged, ["0", "1", "0"]),
+            ),
+            (
+                &["--arm", "takeover"],
+                status(replace, missing, gone, "takeover"),
+                line("null", ["0", "0", "1"]),
+            ),
+            (
+                &[],
+                status(replace, missing, gone, "control"),
+                line("\"check:get\"", ["0", "0", "1"]),
+            ),
+            (
+                &["--arm", "restart"],
+                status(replace, &earlier, one, "restart"),
+                line("\"check:replaced\"", ["0", "1", "0"]),
+            ),
+        ];
+        let words = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        for (more, status, line) in &rows {
+            let scripted = service(&dir, &[status.as_str()]);
+            let asked: Vec<&str> = words.into_iter().chain(more.iter().copied()).collect();
+            let output = word(&dir, &asked);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{more:?}: {stderr}");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(printed, *line, "{more:?} over {status}");
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm, where the status, the fill and the put facts hold, as they do in every row here. A start states the endpoint whose reply decided a put, an index among a driver's clients and so 65,534 at the most, and a session only of an endpoint it read: of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named, which is a nonce that is not zero, a generation of 1 to 4,294,967,294, since a session is activated at no generation of 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292.
     ///
     /// The rows that pass: the restart and the takeover of tenures `1.2` and `2.2`, each object read whole, as in the case above; a takeover by endpoint 65,534; a restart at generation 4,294,967,294, the largest at which a session is activated, from the epoch below the largest to the largest; and a control over one put at tenure `1.2`. Each row that fails is the first restart or the first takeover with one value that no start states: in the later owner and in the earlier one, an odd epoch, the even epoch 4,294,967,294, an epoch of zero, a generation of zero or of 2^32, or a nonce of 32 zeros; endpoint 65,535, as the endpoint that took over and as the endpoint of a restart; the restart at the range's end one generation on, at 4,294,967,295; and a later owner that states its session and no endpoint. Three more are controls: over that one put with its epoch odd, and over two puts of one owner, with its epoch odd and with its later put's session stated with no endpoint.
@@ -3415,13 +3609,13 @@ mod words {
         let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
         // The facts of a status up to the fill set's gets, and a status of two puts, each object read whole, with the owners of the two puts: endpoint, boot nonce, tenure.
         let kept = format!(
-            "ok concurrent=4/100;{} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={}",
+            "ok concurrent=4/100;{};atonce:4 fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={}",
             counted.join(","),
             fill.join(",")
         );
         let status = |before: [&str; 3], later: [&str; 3]| {
             format!(
-                "{kept},{first},{second} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:{},101.9:{}",
+                "{kept},{first},{second} miss=255.7:Missing put=100.9:Published,101.9:Published replaced=later:0,earlier:0,missing:0 session=100.9:{},101.9:{}",
                 before.join(":"),
                 later.join(":")
             )
@@ -3482,8 +3676,9 @@ mod words {
             &refused,
         ));
         // A status of one put states one owner, which a control holds to nothing but its form.
-        let one =
-            format!("{kept},{first} miss=255.7:Missing put=100.9:Published session=100.9:0:{was}");
+        let one = format!(
+            "{kept},{first} miss=255.7:Missing put=100.9:Published replaced=later:0,earlier:0,missing:0 session=100.9:0:{was}"
+        );
         rows.push((
             "control",
             "one put, nothing is changed",
