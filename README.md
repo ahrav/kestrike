@@ -62,14 +62,15 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   from the host, and a host that built the install holds them.
 
 `crates/spdk-sys/native/install.sh build PREFIX` makes that install: it clones
-SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
-4.4 or later. Before the command, the host needs the programs and libraries
+SPDK and builds it, and it uses `scripts/tool.sh`, which needs Bash 4.4 or
+later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
-`pyelftools`): `build` reads ahead of its clone whether the host holds it where
-a Python reads it with no variable set, and where it tells the module absent
-the command ends there with a line that names the module. Run the command as
-the user who owns the checkout. `PREFIX` is an
+`pyelftools`): ahead of its clone `build` looks for it in the usual places of a
+Python and in the host's package database, without an import. Where one of
+these answers and none holds the module, the command ends there with a line
+that names it; where none answers, the build goes on. Run the
+command as the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
@@ -153,9 +154,10 @@ is loaded or started on a CPU without one of the features its CPU check
 compares, as a Graviton4 build is on Graviton2, writes one line that names the
 missing features on the error stream and ends its process with status 126,
 ahead of any other act; `crates/spdk-sys/src/lib.rs` states the check, the
-features it compares and the line under "CPU check". It then runs on a host
-whose CPU has those features, or from a build made for that host's CPU. An
-x86-64 build makes no such comparison at its start; the
+features it compares and the line under "CPU check". A pass shows those
+features alone: SPDK's own sources can use another feature of the build host's
+core, and a CPU without it stops the process at that instruction. An x86-64
+build makes no such comparison at its start; the
 portable install that the same file states under "Prerequisite install"
 targets x86-64-v2.
 
@@ -211,7 +213,9 @@ target/release/kestrike-client check --state "$DIR"
 
 `check:record` says that `check` found no whole `end` record it accepts in the
 directory. A start publishes that record there as it ends, with its own
-verdict, and two steps are starts: `kestrike-client serve` and
+verdict; one that is refused early, or whose publication fails, publishes none,
+and the record of an earlier start can still stand there.
+Two steps are starts: `kestrike-client serve` and
 `kestrike-client start-fail`. `check` prints `"ok": true` only where it
 admitted the directory and found its lock free, the host's free hugepage
 counts equal the first count the record holds, and the record reads a release

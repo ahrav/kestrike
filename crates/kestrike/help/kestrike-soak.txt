@@ -128,9 +128,9 @@ KESTRIKE_DEVICE_ACCEPTANCE beside an input that the soak run alone takes. An
 edit inserts, removes or replaces one byte, or exchanges two neighbours, and
 a letter's case counts as none. The soak run prints a line `kestrike-soak:
 inputs in force:` on standard error once its receipt opens, and the device
-acceptance mode once it has read the mappings. The line holds each input the
-mode took, marked given or default. The same inputs open the soak run's
-receipt.
+acceptance mode once it has read the mappings. The line holds each number and
+switch the mode took, marked given or default, and no path. The same inputs
+open the soak run's receipt.
 
 Before the volume attach, `kestrike-soak` checks the attach with
 `AttachShape::admit_granted`, under the shape that the device's kind and the
