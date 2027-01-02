@@ -681,7 +681,9 @@ pub(crate) fn initialize<P: Platform>(
         );
     }
     let pool = Pool {
-        capture: std::sync::Mutex::new(super::recovery::Capture::default()),
+        capture: std::sync::Mutex::new(super::recovery::Capture::under(
+            config.volume().short_removals,
+        )),
         eligible: std::sync::atomic::AtomicUsize::new(0),
         member_rows: std::sync::atomic::AtomicU64::new(0),
         insert_step: std::sync::atomic::AtomicU64::new(0),

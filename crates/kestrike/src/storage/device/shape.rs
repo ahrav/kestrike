@@ -342,7 +342,7 @@ pub(crate) struct FewWrites {
     pub(crate) others: u32,
     pub(crate) parts: u32,
     /// The other end of the count: a large write leaves in one command where at most one in `whole_of` of the volume's
-    /// write commands is free and the volume has stood so for a time (`FULL_PART`). Every part of it would wait there
+    /// write commands is free and the volume's score of full time is high enough (`FULL_PART`). Every part of it would wait there
     /// for a place of its own, and each command costs the owner's thread its submit and its end.
     pub(crate) whole_of: Option<u32>,
 }
@@ -569,7 +569,7 @@ impl Shaped {
         }
     }
 
-    /// Buffers of the arena's maintenance pool, each of `shape.buffer_bytes`.
+    /// Buffers of the arena's maintenance pool, each of `AttachShape::maintenance_bytes`.
     pub fn maintenance_buffers(&self) -> u32 {
         self.shape.maintenance()
     }
@@ -1027,6 +1027,12 @@ impl AttachShape {
         Self::SHARES_TAILS && matches!(kind, DeviceKind::Nvme)
     }
 
+    pub(crate) const SHORTENS_REMOVALS: bool = true;
+
+    pub(crate) const fn shortens_removals(kind: DeviceKind) -> bool {
+        Self::SHORTENS_REMOVALS && matches!(kind, DeviceKind::Nvme)
+    }
+
     pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
         const AT_THE_DRIVE: u32 = 4;
         let Some(most) = Self::facts(kind).pages_out else {
@@ -1139,8 +1145,10 @@ impl AttachShape {
         let facts = Self::facts(kind);
         let (part, gets) = Self::part_bytes(kind).zip(facts.reads)?;
         let each = parts::count(facts.transfer, part);
+        // The journal's write, a run's read-back and, where the kind joins runs, the write of the run behind it.
+        let long = 2 + u32::from(Self::joins_runs(kind));
         match commands < Self::queue_commands(kind)? {
-            true => Shares::of(commands, (gets, each), LONG_PARTS),
+            true => Shares::of(commands, (gets, each), long * LONG_PARTS),
             false => None,
         }
     }
@@ -1368,7 +1376,6 @@ impl AttachShape {
         }
     }
 
-    /// Returns the maximum number of journal blocks one owner can seal per second.
     pub(crate) const fn sealed_blocks(
         kind: DeviceKind,
         (operations, bytes): (Option<u64>, Option<u64>),
@@ -1462,7 +1469,6 @@ impl AttachShape {
     /// One journal block holds the records of 22 fills that each evict an object.
     const FILLS_A_BLOCK: u64 = 22;
 
-    /// One owner can seal at most `OWNER_BLOCKS` journal blocks per second.
     pub(crate) const OWNER_BLOCKS: u64 = 7_300;
 
     pub(crate) const REGION_SHARE: u64 = 64;
@@ -1616,10 +1622,7 @@ impl AttachShape {
         most.min(write_buffers / 2).min(free / SLOTS_A_PUT)
     }
 
-    /// The maintenance buffers an arena holds for this shape, each of `buffer_bytes`: one for each read a warm
-    /// load keeps outstanding at the most, [`READ_DEPTH`] of them or the table's slots where those are fewer,
-    /// and no fewer than the metadata commands, each of which holds a buffer. The count is the shape's alone,
-    /// so every arena built for one shape holds one maintenance pool.
+    /// `maintenance()` returns the number of maintenance buffers per arena for this shape.
     pub fn maintenance(&self) -> u32 {
         (READ_DEPTH as u32)
             .min(u32::from(self.table_depth))

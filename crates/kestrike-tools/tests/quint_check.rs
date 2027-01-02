@@ -437,6 +437,26 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
     assert!(record.contains(named), "{record}");
 }
 
+/// Makes a checkout in `dir` that holds the tree's models and declares the jar that [`scratch`] makes.
+pub(super) fn checkout(dir: &Path) -> PathBuf {
+    let top = dir.join("checkout");
+    pinned(&top);
+    std::os::unix::fs::symlink(tree().join("quint"), top.join("quint")).expect("the link is made");
+    fs::create_dir(top.join("verification/tlc")).expect("the TLC registry's directory is made");
+    declares_jar(&top, b"");
+    top
+}
+
+/// The TLC registry of the checkout `top` declares a jar of `bytes`.
+pub(super) fn declares_jar(top: &Path, bytes: &[u8]) {
+    let declared = format!(
+        "{{\"jar\": {{\"sha256\": \"{}\", \"banner\": \"TLC2 Version\"}}}}\n",
+        hexdigest(bytes)
+    );
+    let registry = top.join("verification/tlc/expected.json");
+    fs::write(registry, declared).expect("the TLC registry is made");
+}
+
 const PINS: &str = "{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {\"version\": \"21.0.12.1\"}, \"apalache\": {\"version\": \"0.62.1\"}}\n";
 
 pub(super) fn pinned(top: &Path) {
