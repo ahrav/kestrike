@@ -405,6 +405,17 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
     // the later tenure did not read it, and the end came too early.
     let refused = "B1w 0<B T<0 A1<5 C2?~@10 C3<9 nxA";
     assert_eq!(word(&steps(refused)), Ok(Some(EARLY_END)));
+    // Second 6 bears the end out, and the restored attempt needs the later tenure's clock short of
+    // its deadline. That tenure read second 6 behind second 10, or the other key was published
+    // there behind it, so second 10 is the earlier one's. And a sample of the key itself is an
+    // operation that its orders place.
+    for history in [
+        "T B1<5 C3?~@10 C4@6 C2?~@7 nxB A5?<9 0<A T<0 rA",
+        "T B1<5 m@6 C3?~@10 C4<9 C2?~@7 nxB A5?<9 0<A T<0 rA",
+        "T B1<5 C4@6 C2?~@7 nxB A5?~@8 0<A hA@9 T<0 rA",
+    ] {
+        assert_eq!(failure(&steps(history)), Ok(None), "{history}");
+    }
     // Another failure of the key stands on no sample.
     let lost = "B1 0<B T<0 A1<5 C2?~@10 nxA";
     assert_eq!(word(&steps(lost)), Ok(Some(LOST)));
