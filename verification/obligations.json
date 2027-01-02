@@ -7331,8 +7331,7 @@
         "binder-reach-guarded-unlink",
         "binder-reach-unlink-with-nothing-to-unbind",
         "binder-release-writes-nothing-where-a-device-left",
-        "binder-reach-unlink-past-a-left-device",
-        "binder-reach-unlink-with-both-functions-gone"
+        "binder-reach-unlink-past-a-left-device"
       ],
       "controls": [
         {
@@ -7354,9 +7353,13 @@
         {
           "test": "binder-mutant-release-runs-network-where-the-eni-left",
           "violation": "violation ReleaseWritesNothingWhereADeviceLeft"
+        },
+        {
+          "test": "binder-mutant-release-runs-network-behind-its-unlink",
+          "violation": "violation ReleaseWritesNothingWhereADeviceLeft"
         }
       ],
-      "reference": "quint/binder.qnt at the constants crates/kestrike-tools/src/quint_check/binder.rs states; crates/kestrike-tools/src/quint_check/binder.rs defines the two properties and the four witnesses in the instance texts of their cases and holds the five text replacements of the model's copy; quint/README.md states the finite instance and the failure model"
+      "reference": "quint/binder.qnt at the constants crates/kestrike-tools/src/quint_check/binder.rs states; crates/kestrike-tools/src/quint_check/binder.rs defines the two properties and the three witnesses in the instance texts of their cases and holds the six text replacements of the model's copy; quint/README.md states the finite instance and the failure model"
     },
     {
       "id": "binding-end-model",

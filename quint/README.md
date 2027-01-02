@@ -8048,21 +8048,39 @@ its first driver write.
 `binder-release-writes-nothing-where-a-device-left` checks
 `ReleaseWritesNothingWhereADeviceLeft` over the same instance under the free
 scheduler: a release of a record of this boot writes nothing at an address
-whose function left. No driver write and no override write of the release
-names such an address, and the release is not at its network commands where
-the function left the ENI's address. `UnlinkOnlyAfterRestores` reads the
+whose function left, at any step up to its return. The function left an
+address where the record holds a different modeled serial than the one that
+stands there; the property reads that from the record's addresses and
+serials and from the serial that stands, and not through the model's
+`left`, by which a release chooses its walk. It has three clauses. No
+driver write and no override write of the release names such an address. A
+release at its network commands has asked for the ENI, and the function has
+not left the ENI's address. A release at a restore step, which is one of its
+driver and override writes or its network commands, still has its own
+record, of this boot, and that record names the address the step restores:
+no step behind the record's removal restores, the clear of an earlier record
+restores nothing, and a release of a record of the controller alone runs no
+network command. The second and third clauses read the step a release
+stands at, so they forbid the step ahead of its first command; the first
+reads the writes that were made. `UnlinkOnlyAfterRestores` reads the
 state at the record's removal, where the device that stands in the place of
 a function that left is on its kernel driver with its override and its
 network as found, so it does not tell a release that passed the address from
-one that wrote those values there; this property reads the release's writes.
-A function leaves no address that a call names, so none leaves behind a
-release's own write at its address. Two witnesses show that such releases
-are reached: `binder-reach-unlink-past-a-left-device`, a release at its
-record's removal that passed the address of a function that left and wrote
-the device at the other address, and
-`binder-reach-unlink-with-both-functions-gone`, a release at its record's
-removal with the function gone from each of the two addresses its record
-names.
+one that wrote those values there; this property reads the release's steps
+and writes. A function leaves no address that a call names, so none leaves
+behind a release's own write at its address. One witness shows that such a
+release is reached: `binder-reach-unlink-past-a-left-device`, a release of a
+record of this boot that still stands, at its record's removal, where the
+function left one address, which the release did not ask for and where it
+wrote nothing, and the release wrote the device at the other address. The
+model has no step for a function that stands at its address again, or a like
+function in its place, with the same identity and a new mark: `depart`
+always puts a different serial there, and the bind tool tells such a
+function by its mark, which `bind::attachment_change_tests` holds. It has no
+step either for a device replaced between a release's last comparison and
+its write: `depart` waits while a call names the address, and the bind tool
+compares ahead of each write and reserves no address, so its caller
+attaches and detaches nothing until the release has returned.
 
 | Mutant | Breaks |
 |---|---|
@@ -8083,8 +8101,9 @@ names.
 | `bind-over-keeps-earlier-mark` | `RecordBeforeDriverExit`: a bind over an earlier record whose record write keeps the earlier mark takes its device off the kernel driver under a record of an earlier boot. |
 | `rollback-removes-earlier-record` | `RollbackKeepsEarlierRecord`: a rollback that removes its record whatever the bind ran over returns with the earlier record gone. |
 | `release-passes-standing-device` | `RecordBeforeDriverExit`: a release that passes every recorded device removes its record with a device that stands at its address off its kernel driver. |
-| `release-walks-where-a-device-left` | `ReleaseWritesNothingWhereADeviceLeft`: a release that walks to every address its record names writes the override as found over the device that stands in the place of a function that left. |
-| `release-runs-network-where-the-eni-left` | `ReleaseWritesNothingWhereADeviceLeft`: a release whose network commands follow the names of its raw record runs them over the device that stands in the place of the ENI's function that left. |
+| `release-walks-where-a-device-left` | `ReleaseWritesNothingWhereADeviceLeft`: a release that walks to the controller's address though the function left it writes the override as found over the device that stands in that function's place. The clause on the release's writes stops it, and the other two pass it. |
+| `release-runs-network-where-the-eni-left` | `ReleaseWritesNothingWhereADeviceLeft`: a release whose network commands follow the names of its raw record stands at them, with no request for the ENI, where the device stands in the place of the ENI's function that left. The clause on the network commands stops it, and the other two pass it. |
+| `release-runs-network-behind-its-unlink` | `ReleaseWritesNothingWhereADeviceLeft`: a release that asked for the ENI and stands at its network commands again behind its record's removal, in the place of its return, has no record there. The clause on the record stops it, and the other two pass it. |
 
 `crates/kestrike/src/bind/replay_fixtures` holds two traces, each with its
 recipe and the model's SHA-256: `campaign`, and `lock_gap_prefix`, the seven

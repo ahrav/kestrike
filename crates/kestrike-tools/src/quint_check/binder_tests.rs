@@ -211,7 +211,119 @@ fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_mode
         edited += usize::from(!f.mutations.is_empty());
         argv(&case, (f.command == Command::Tlc).then_some(7));
     }
-    assert_eq!(edited, 17);
+    assert_eq!(edited, 18);
+}
+
+/// The cases of [`LEFT`] in the runner's order, each stated here a second time: its name, the invariant it
+/// checks, its expected outcome and, for a mutant, its one edit of the model as the text it replaces and the
+/// text it puts there.
+const LEFT_ROWS: [(&str, &str, Expected, Option<Edit>); 5] = [
+    (
+        "binder-release-writes-nothing-where-a-device-left",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Ok,
+        None,
+    ),
+    (
+        "binder-reach-unlink-past-a-left-device",
+        "neverUnlinksPastALeftDevice",
+        Expected::Violation,
+        None,
+    ),
+    (
+        "binder-mutant-release-walks-where-a-device-left",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Violation,
+        Some((
+            "val stood = read.requests.nth(a).filter(d => st.earlier.nth(a) or not(left(a, d)))\n",
+            "val stood = read.requests.nth(a).filter(d => st.earlier.nth(a) or d == 0 or not(left(a, d)))\n",
+        )),
+    ),
+    (
+        "binder-mutant-release-runs-network-where-the-eni-left",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Violation,
+        Some((
+            "        else if (st.requests.nth(a).contains(1)) 34 else 35),\n",
+            "        else if (st.releasedNames.nth(a).contains(1)) 34 else 35),\n",
+        )),
+    ),
+    (
+        "binder-mutant-release-runs-network-behind-its-unlink",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Violation,
+        Some((
+            "commit({ ...at(a, st.pc.nth(a) + 1), present: st.present.replaceAt(a, false),\n",
+            concat!(
+                "commit({ ...at(a, if (st.pc.nth(a) == 35 and st.requests.nth(a).contains(1)) 34 ",
+                "else st.pc.nth(a) + 1), present: st.present.replaceAt(a, false),\n",
+            ),
+        )),
+    ),
+];
+
+/// The SHA-256 digest of the `case.qnt` that each case of [`LEFT_ROWS`] takes: the model's import at the
+/// family's constants and the text [`LEFT`].
+const LEFT_INSTANCE: &str = "eeed2e3d95d848599d2acc75abf9f7daa85b50c325ecdf86e4d0b87a2eb4da57";
+
+/// A case that took another row's edit, invariant or outcome, or a `--step`, fails its own row here: the
+/// table states each of them apart from [`LEFT_STATED`].
+#[test]
+fn each_case_of_a_release_where_a_device_left_takes_its_own_row_s_invariant_argv_texts_and_edit() {
+    let model = crate::quint_check::sweep_tests::source_text(&source(), MODEL);
+    let model = crate::text::newlines(model);
+    let all = cases().unwrap();
+    let of_left: Vec<&str> = all
+        .iter()
+        .map(Case::fields)
+        .filter(|f| f.extra.contains("ReleaseWritesNothingWhereADeviceLeft"))
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(of_left, LEFT_ROWS.map(|row| row.0));
+    for (name, invariant, expected, edit) in LEFT_ROWS {
+        let case = named(name);
+        let f = case.fields();
+        assert_eq!(f.command, Command::Tlc, "{name}");
+        assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
+        assert_eq!(f.expected, expected, "{name}");
+        assert_eq!(f.settings, Settings::default(), "{name}");
+        assert!(f.recipe.is_empty() && f.step.is_none(), "{name}");
+        let words = [
+            "quint",
+            "verify",
+            "case.qnt",
+            "--main",
+            "binderCase",
+            "--server-endpoint",
+            "127.0.0.1:7",
+            "--backend",
+            "tlc",
+            "--tlc-config",
+            "/e/tlc.json",
+            "--invariant",
+            invariant,
+        ];
+        assert_eq!(argv(&case, Some(7)), words.map(OsString::from), "{name}");
+        let edited = match edit {
+            None => model.clone(),
+            Some((old, new)) => {
+                assert_eq!(model.matches(old).count(), 1, "{name}: {old}");
+                model.replacen(old, new, 1)
+            }
+        };
+        let texts = DISPATCH.inputs(&case, &source()).unwrap();
+        assert_eq!(texts.len(), 2, "{name}");
+        assert_eq!(texts[0].0, MODEL, "{name}");
+        assert!(
+            texts[0].1 == edited,
+            "{name}: the model's copy takes its row's edit alone"
+        );
+        assert_eq!(texts[1].0, "case.qnt", "{name}");
+        let stated = format!("  val {invariant} = ");
+        assert_eq!(texts[1].1.matches(&stated).count(), 1, "{name}");
+        let digest = crate::python::hexdigest(texts[1].1.as_bytes());
+        assert_eq!(digest, LEFT_INSTANCE, "{name}");
+    }
 }
 
 #[test]

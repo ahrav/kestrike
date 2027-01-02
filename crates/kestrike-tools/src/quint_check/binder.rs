@@ -258,25 +258,40 @@ const UNLINK: &str = concat!(
     "    not(st.pc.nth(a) == 35 and st.releasedNames.nth(a) == Set(0, 1) and st.guards == [-1, -1]))\n",
 );
 
-/// The property of a release at an address whose function left, and its two witnesses. The text stands apart
-/// from [`UNLINK`], whose cases hold their texts as recorded.
+/// The property of a release at an address whose function left, the two definitions it reads and its witness.
+/// The text stands apart from [`UNLINK`], whose cases hold their texts as recorded.
 const LEFT: &str = concat!(
-    "  /// A release of a record of this boot writes nothing at an address whose function left. `releaseWrites` holds\n",
-    "  /// each driver and override write of a release, so no pair of the binder there names such an address, and the\n",
-    "  /// binder is not at its network commands where the function left the ENI's address. A function leaves no\n",
-    "  /// address that a call names, so none leaves behind a release's own write at its address.\n",
-    "  val ReleaseWritesNothingWhereADeviceLeft = ACTORS.forall(a => not(st.earlier.nth(a)) implies and {\n",
-    "    DEVICES.forall(d => left(a, d) implies not(st.releaseWrites.contains((a, d)))),\n",
-    "    left(a, 1) implies st.pc.nth(a) != 34,\n",
+    "  /// Whether the function that binder `a`'s record names at address `d` is gone from it, in the property's own\n",
+    "  /// words: the record names the address and holds there another serial than the one that stands there. The\n",
+    "  /// model's `left`, by which a release chooses its walk, is not read.\n",
+    "  def gone(a: int, d: int): bool =\n",
+    "    st.records.nth(a).contains(d) and st.recorded.nth(a).nth(d) != st.serial.nth(d)\n",
+    "  /// Whether binder `a` is at a restore step of its release at address `d`: one of the four driver and override\n",
+    "  /// writes there or, at the ENI's address, the network commands.\n",
+    "  def restoresAt(a: int, d: int): bool =\n",
+    "    (st.pc.nth(a) >= 26 + 4 * d and st.pc.nth(a) <= 29 + 4 * d) or (d == 1 and st.pc.nth(a) == 34)\n",
+    "  /// A release of a record of this boot writes nothing at an address whose function left, at any step up to its\n",
+    "  /// return. `releaseWrites` holds each driver and override write of a release, so no pair of the binder there\n",
+    "  /// names an address whose function is gone. A binder at its release's network commands has asked for the ENI,\n",
+    "  /// and the function is not gone from the ENI's address. A binder at a restore step still has its own record,\n",
+    "  /// of this boot, and that record names the address the step restores: no step behind the record's removal\n",
+    "  /// restores, the clear of an earlier record restores nothing, and a release of a record of the controller\n",
+    "  /// alone runs no network command. A function leaves no address that a call names, so none leaves behind a\n",
+    "  /// release's own write at its address.\n",
+    "  val ReleaseWritesNothingWhereADeviceLeft = ACTORS.forall(a => and {\n",
+    "    not(st.earlier.nth(a)) implies\n",
+    "      DEVICES.forall(d => gone(a, d) implies not(st.releaseWrites.contains((a, d)))),\n",
+    "    st.pc.nth(a) == 34 implies (st.requests.nth(a).contains(1) and not(gone(a, 1))),\n",
+    "    DEVICES.forall(d => restoresAt(a, d) implies\n",
+    "      (st.present.nth(a) and not(st.earlier.nth(a)) and st.records.nth(a).contains(d))),\n",
     "  })\n",
-    "  /// Witness: a release reaches its record's removal having passed the address of a function that left and\n",
-    "  /// written the device at the other address.\n",
+    "  /// Witness: a release of a record of this boot that still stands is at its record's removal; the function\n",
+    "  /// left one address, which the release did not ask for and where it wrote nothing, and the release wrote the\n",
+    "  /// device at the other address.\n",
     "  val neverUnlinksPastALeftDevice = ACTORS.forall(a => DEVICES.forall(d =>\n",
-    "    not(st.pc.nth(a) == 35 and left(a, d) and st.releaseWrites.contains((a, 1 - d)))))\n",
-    "  /// Witness: a release of a record of this boot reaches its record's removal with the function gone from each\n",
-    "  /// of the two addresses: a function left once at each address that the record names.\n",
-    "  val neverUnlinksWithBothFunctionsGone = ACTORS.forall(a =>\n",
-    "    not(st.pc.nth(a) == 35 and not(st.earlier.nth(a)) and left(a, 0) and left(a, 1)))\n",
+    "    not(st.pc.nth(a) == 35 and st.present.nth(a) and not(st.earlier.nth(a)) and gone(a, d) and\n",
+    "      not(st.requests.nth(a).contains(d)) and not(st.releaseWrites.contains((a, d))) and\n",
+    "      st.releaseWrites.contains((a, 1 - d)))))\n",
 );
 
 const CONTROLLER: u32 = 0;
@@ -417,9 +432,11 @@ const STATED: [Stated; 14] = [
     ),
 ];
 
-/// The cases of [`LEFT`], in the form of [`STATED`]: the property, its two witnesses and two mutants. One release
-/// walks to each address its record names, and the other runs its network commands by the names of its raw
-/// record; each writes, at an address whose function left, what stands there.
+/// The cases of [`LEFT`], in the form of [`STATED`]: the property, its witness and three mutants, one for each
+/// clause of the property. The first release walks to the controller's address though the function left it and
+/// writes there what stands there. The second runs its network commands by the names of its raw record, so where
+/// the function left the ENI's address. The third, a release that asked for the ENI, stands at its network
+/// commands again behind its record's removal.
 const LEFT_STATED: [Stated; 5] = [
     (
         "release-writes-nothing-where-a-device-left",
@@ -436,20 +453,13 @@ const LEFT_STATED: [Stated; 5] = [
         &[],
     ),
     (
-        "reach-unlink-with-both-functions-gone",
-        "neverUnlinksWithBothFunctionsGone",
-        Expected::Violation,
-        LEFT,
-        &[],
-    ),
-    (
         "mutant-release-walks-where-a-device-left",
         "ReleaseWritesNothingWhereADeviceLeft",
         Expected::Violation,
         LEFT,
         &[(
-            "val stood = read.requests.nth(a).filter(d => st.earlier.nth(a) or not(left(a, d)))",
-            "val stood = read.requests.nth(a)",
+            "filter(d => st.earlier.nth(a) or not(left(a, d)))",
+            "filter(d => st.earlier.nth(a) or d == 0 or not(left(a, d)))",
         )],
     ),
     (
@@ -460,6 +470,16 @@ const LEFT_STATED: [Stated; 5] = [
         &[(
             "else if (st.requests.nth(a).contains(1)) 34 else 35",
             "else if (st.releasedNames.nth(a).contains(1)) 34 else 35",
+        )],
+    ),
+    (
+        "mutant-release-runs-network-behind-its-unlink",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Violation,
+        LEFT,
+        &[(
+            "...at(a, st.pc.nth(a) + 1), present:",
+            "...at(a, if (st.pc.nth(a) == 35 and st.requests.nth(a).contains(1)) 34 else st.pc.nth(a) + 1), present:",
         )],
     ),
 ];
