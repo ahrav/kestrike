@@ -100,7 +100,8 @@ record closes a part of a line so that a reader can tell it", closed a part by a
 commit of the main branch's own chain holds that form: the first one that holds the close of a part
 holds the carriage return with it. A record of such a library whose first write was cut, as `st` and a
 line feed, is not recognized. A start and a reset turn it back, and it is kept and never emptied: its
-operator moves it away as the runbook states.
+operator acts on it as the runbook states, and moves it away only behind the read of the last
+child's end.
 
 **What the record's readers count.** The reader takes the three fields of every line by the same
 function. Before this decision it read the two numbers by `str::parse`, which takes a sign and zeros
@@ -143,14 +144,43 @@ last lines.
 
 What an operator sees and does. `supervise` ends at status 1 with a line that holds
 `is no file of a supervisor by its first line` and names the entry, and the unit starts it again each
-second while the file stands. `reset` ends at status 1 with the same words for the entry, and no unit
-starts anything again by it. The operator stops the unit where it runs, moves the file to a path
-outside the state directory and keeps it. The state directory's other names are the owner's, so the
-file does not stay in it. Ahead of a start and ahead of a `reset` the operator reads the last child's
-end and holds it to the start that ran in this boot: the line shows that this start began no child and
-shows nothing of the child before it. Where the entry was `supervisor`, the moved file is the one
-place where that end may stand. Where the end is missing, was made by a signal, names another start
-or cannot be read there, the operator neither starts the unit nor runs `reset`, and escalates.
+second while the file stands. `reset` ends at status 1 with the same words for the entry. A `reset`
+stops and holds no unit, so the unit can run beside it or start again behind it. Behind either line
+the acts have one order, and the file stays under its name through the first two:
+
+1. The operator reads the unit's three values, its file state, its state and its main process, and
+   keeps them, then stops the unit and masks it. Where the unit read `masked` already, another act
+   holds it, a wave's release among them: this recovery sets no mask and takes none away, and at its
+   end it hands the unit back to that mask's holder and starts nothing. A stop alone holds a unit
+   until the next boot, which starts an enabled unit, and until another unit that wants it starts.
+   The mask holds it against both and against a start by hand, across a boot, until the recovery's
+   own unmask. The one known cause of a refused mask is a file at the unit's own name under
+   `/etc/systemd/system`; this tree installs the unit's file nowhere, so where a host holds it was
+   not read. While the file stands under its name, a `supervise` that is started all the same ends
+   ahead of its first child.
+2. The operator reads the last child's end, as the runbook's paragraph on the stop orders, and holds
+   it to the start that ran in this boot by something other than the refused file. The last child is
+   the last one that ran by the time the stop is shown: a supervisor that runs beside a `reset` can
+   start its next child between the line and the stop, and the stop then ends that child. The line
+   of a refused start shows that this start began no child and nothing of the child before it, and a
+   pair of lines in a file that this build has just turned down proves nothing. Where the entry is
+   `open`, the supervisor's record is another file, and `status` prints the end from it. Where the
+   entry is `supervisor`, the record is the refused file, the runbook names no other witness, and
+   the end is tied to no child.
+3. Where the end is missing, was made by a signal, names another start, cannot be read or is tied to
+   no child, the file stays under its name and the mask in its place. The operator neither starts
+   the unit nor runs `reset`, and escalates.
+4. Only behind an end that lets a start or a `reset` follow does the operator move the file, to a
+   path that no `reset` and no act of the recovery removes, and keep it. The state directory's other
+   names are the owner's, so the file does not stay in it behind that read. Only then comes the
+   `reset`, or the unmask and the start, and behind the start the read that the unit runs its owner:
+   an operator who unmasks and does not look can leave a shard with no owner.
+
+A `status` that reads `No such file or directory` under a name that this recovery cleared does not
+say that no supervisor ran over the directory, and the runbook says so beside that sentence. No run
+of this change started, stopped or masked a unit: the order is stated from the unit file, which
+restarts an ended supervisor a second later with no limit of starts, stays down behind the statuses
+2 and 9 alone and is wanted by `multi-user.target` where it is enabled.
 `docs/runbooks/failover/RB-activation.md` states the act in its paragraph on a lab start that ends
 with status 1.
 
