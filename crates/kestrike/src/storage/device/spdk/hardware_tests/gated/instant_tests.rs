@@ -13,7 +13,7 @@ use super::super::cell::commands::{
     PATTERN, Seen, checked_held, lifecycle, opened_by, own_euid, patterned, readied, submitted,
 };
 use super::super::cell::exercise::{
-    Exercise, blank_book, open_record, record_name, start_record, tenure_record,
+    Exercise, blank_book, last_start, open_record, record_name, start_record, tenure_record,
 };
 use super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::cell::ledger::{FAILED_SYNCS, LEDGER, Ledger};
@@ -36,8 +36,8 @@ use super::commands_tests::custody::{self, Cycle};
 use super::crash::Shared;
 use super::hold::{self, Armed, Arming, Header, PENDING, PIECE, TRIP, Trip, WRITES, Writes};
 use super::instant::{
-    ARM, INSTANT, Instant, Look, Synced, WORDS, crash_words, held_at, held_fill, held_filled,
-    held_printed, held_submitted, named, observed, watched,
+    ARM, INSTANT, Instant, Listing, Look, Synced, WORDS, crash_words, held_at, held_fill,
+    held_filled, held_printed, held_submitted, named, observed, watched,
 };
 use super::instants::{self, Given};
 use super::owner_tests::{Doubled, Run, rig, shape};
@@ -2064,16 +2064,40 @@ struct Filled {
     lined: Option<bool>,
 }
 
-/// `filled` runs `held_fill` of the state `instant` for the last start `last` of `cycle` against an owner
-/// that acknowledges `acks` acts, then runs `hold` and ends the next act as `ends` says, waiting at most
-/// `patience` where it answers nothing, over the cycle's pattern record. The fill writes its lines to
-/// `lines`. Its limit is one second of the clock `now`, and `sync` is its sync of the state directory.
+/// `shown` is the units of `cycle` as a fill's listing shows them: the unit of the start `last` by its
+/// name, a row that names no unit, or none, as `row` says.
+fn shown(cycle: &Cycle, last: u64, row: Option<bool>) -> Listed {
+    Listed {
+        ran: 1,
+        stopped: Vec::new(),
+        unit: unit_name(&cycle.base(), last),
+        row,
+    }
+}
+
+/// `filled` is [`filled_under`] over a listing that names the unit of the fill's start.
 fn filled(
+    cycle: &Cycle,
+    lines: &Mutex<Vec<u8>>,
+    at: (u64, Instant),
+    owner: (usize, &dyn Fn(), Ends, Duration),
+    seams: (Shared<'_>, Synced<'_>),
+) -> Filled {
+    filled_under(cycle, lines, at, owner, seams, Some(true))
+}
+
+/// `filled_under` runs `held_fill` of the state `instant` for the last start `last` of `cycle` against an
+/// owner that acknowledges `acks` acts, then runs `hold` and ends the next act as `ends` says, waiting at
+/// most `patience` where it answers nothing, over the cycle's pattern record and a listing of the
+/// cycle's units that shows that start's unit as `row` says ([`shown`]). The fill writes its lines to
+/// `lines`. Its limit is one second of the clock `now`, and `sync` is its sync of the state directory.
+fn filled_under(
     cycle: &Cycle,
     lines: &Mutex<Vec<u8>>,
     (last, instant): (u64, Instant),
     (acks, hold, ends, patience): (usize, &dyn Fn(), Ends, Duration),
     (now, sync): (Shared<'_>, Synced<'_>),
+    row: Option<bool>,
 ) -> Filled {
     let base = Base {
         limit_s: 1,
@@ -2098,7 +2122,10 @@ fn filled(
     };
     let start = (&base, last, SESSION);
     let out = (&mut Lines(lines), now);
-    let result = held_fill(&mut call, &mut book, start, &acts, instant, out, sync);
+    let units = Mutex::new(shown(cycle, last, row));
+    let listing = || units.lock().unwrap().active("", 0);
+    let seams = (sync, &listing as Listing<'_>);
+    let result = held_fill(&mut call, &mut book, start, &acts, instant, out, seams);
     drop(book);
     // The rows are read from the ledger's text, with no lock: a child that another case forked while
     // the book was open can still hold the book's lock.
@@ -2295,17 +2322,32 @@ fn unconnected(_: &Exercise, _: &Pattern, _: &Opening) -> Result<Parking<'static
     unreachable!("a fill at a state of the open connects to no owner")
 }
 
-/// `at_the_open` runs the fill of `cycle` at `instant`, a state of the open, under the clock `now` and
-/// the sync `sync`, and returns its exit with the lines it wrote to `lines`.
+/// `at_the_open` is [`at_the_open_under`] over a listing that names the unit of the cycle's last start.
 fn at_the_open(
     cycle: &Cycle,
     lines: &Mutex<Vec<u8>>,
     instant: Instant,
+    seams: (Shared<'_>, Synced<'_>),
+) -> (i32, String) {
+    at_the_open_under(cycle, lines, instant, seams, Some(true))
+}
+
+/// `at_the_open_under` runs the fill of `cycle` at `instant`, a state of the open, under the clock `now`,
+/// the sync `sync` and a listing of the cycle's units that shows the unit of the cycle's last start as
+/// `row` says ([`shown`]), and returns its exit with the lines it wrote to `lines`.
+fn at_the_open_under(
+    cycle: &Cycle,
+    lines: &Mutex<Vec<u8>>,
+    instant: Instant,
     (now, sync): (Shared<'_>, Synced<'_>),
+    row: Option<bool>,
 ) -> (i32, String) {
     let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
     let out = (&mut Lines(lines), now);
-    let exit = held_filled((exercise, own_euid()), instant, unconnected, out, sync);
+    let last = last_start(&cycle.state).expect("the cycle's starts");
+    let mut units = shown(cycle, last, row);
+    let fill = (exercise, own_euid());
+    let exit = held_filled(fill, instant, unconnected, out, (sync, &mut units));
     (
         exit,
         String::from_utf8(lines.lock().unwrap().clone()).unwrap(),
@@ -2648,8 +2690,10 @@ fn a_trip_record_read_at_or_behind_the_end_of_the_fill_s_wait_prints_no_line() {
             reading
         };
         let (done, word, limit) = (AtomicBool::new(true), OnceLock::new(), Mutex::new(end));
+        let units = Mutex::new(shown(&cycle, 1, Some(true)));
+        let listing = || units.lock().unwrap().active("", 0);
         let look = Look {
-            fill: true,
+            fill: Some(&listing),
             sync: SYNCED,
             within: (&limit, &now),
             word: Some(&word),
@@ -2789,7 +2833,8 @@ fn a_fill_whose_line_finds_standard_output_full_fails_inside_the_exercise_s_limi
             drop(out);
             let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
             let fill = (exercise, own_euid());
-            let printed = || held_printed(fill, held, unconnected, (NOW, SYNCED));
+            let mut units = shown(&cycle, 1, Some(true));
+            let printed = || held_printed(fill, held, unconnected, (NOW, SYNCED), &mut units);
             let (exit, told) = heard(printed);
             // SAFETY: As above; descriptor 1 names the case's first standard output again.
             assert_eq!(unsafe { libc::dup2(first.as_raw_fd(), 1) }, 1, "{row}");
@@ -2884,4 +2929,57 @@ fn a_gated_start_refuses_a_state_of_a_fill_that_its_workload_cannot_reach() {
     let rule = start.find("reached(var, exercise)");
     let launch = start.find("launch(exercise, held, manifest, units, binder, workload_sha256)");
     assert!(rule.is_some() && rule < launch, "{start}");
+}
+
+/// `INSTANT` is said of a live unit alone, as `HELD` is. The same hold stands in each row, with its three
+/// records. Where a listing of the cycle's units names the unit of the fill's start behind those records,
+/// each fill prints its line. An owner that published its trip record and ended is in no listing: nobody
+/// holds the state, and the fill at the open and the fill of a state of a fill each print no line and
+/// fail. A row that names no unit is no proof of that unit, and gives no line either.
+#[test]
+fn a_fill_prints_its_line_only_where_a_listing_names_its_start_s_own_unit_behind_its_records() {
+    let (open, held) = (Instant::RootSlotWrite, Instant::HeaderWrite);
+    let unlisted = "is in no listing behind its cell-trip";
+    let rows = [
+        ("the listing names the unit", Some(true), None),
+        (
+            "the unit ended behind its trip record",
+            None,
+            Some(unlisted),
+        ),
+        ("a row that names no unit", Some(false), Some(unlisted)),
+    ];
+    for (row, listed, refused) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        tripped(&cycle, (cycle.base().cycle, 1), open);
+        let lines = Mutex::new(Vec::new());
+        let ended = at_the_open_under(&cycle, &lines, open, (NOW, SYNCED), listed);
+        let lined = match refused {
+            None => (0, "\nINSTANT root-slot-write\n".to_owned()),
+            Some(_) => (1, String::new()),
+        };
+        assert_eq!(ended, lined, "{row}: the fill at the open");
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let of = cycle.base().cycle;
+        let hold = || drop(tripped(&cycle, (of, 1), held));
+        let patience = refused.map_or(LONG, |_| BRIEF);
+        let owner = (1, &hold as &dyn Fn(), Ends::Channel, patience);
+        let lines = Mutex::new(Vec::new());
+        let seams = (NOW, SYNCED);
+        let fill = filled_under(&cycle, &lines, (1, held), owner, seams, listed);
+        match refused {
+            None => assert_eq!(
+                (fill.result, fill.printed.as_str()),
+                (Ok(()), "\nINSTANT header-write\n"),
+                "{row}: the fill"
+            ),
+            Some(why) => {
+                let told = fill.result.expect_err(row);
+                assert!(told.contains(why), "{row}: {told}");
+                assert_eq!(fill.printed, "", "{row}: {told}");
+            }
+        }
+    }
 }

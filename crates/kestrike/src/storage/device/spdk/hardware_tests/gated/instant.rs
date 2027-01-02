@@ -71,7 +71,9 @@ use super::super::cell::ops::Request;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Opening};
 use super::super::cell::tools::{Clock, PrintedWithin, window};
-use super::super::cell::units::{Live, Runner, Stopped, Units, Unlaunched, unit_name};
+use super::super::cell::units::{
+    Live, Runner, Stopped, Systemd, Units, Unlaunched, prefix, unit_name,
+};
 use super::super::cell::{binding, measure, replace, returned, said, state};
 use super::crash::{self, Shared, failed, unanswered};
 use super::hold::{self, TRIP};
@@ -568,7 +570,7 @@ pub(super) fn held_submitted(
     let write_open = |opened| {
         waiting.set(false);
         let look = Look {
-            fill: false,
+            fill: None,
             sync,
             within: (&Mutex::new(None), &|| None),
             word: None,
@@ -606,10 +608,15 @@ fn held_or_opened<W: Write>(
 /// The sync of a directory, as [`state::sync_directory`] gives it.
 pub(super) type Synced<'s> = &'s (dyn Fn(&Path) -> std::io::Result<()> + Sync);
 
+/// The listing of a cycle's units, as [`Units::active`] gives it inside one limit of the fill's clock.
+pub(super) type Listing<'l> = &'l (dyn Fn() -> Result<Vec<Live>, String> + Sync);
+
 /// What the last look ahead of a line of a hold holds the line to, beside the hold's own records.
 pub(super) struct Look<'l> {
-    /// Whether the line is a fill's, which stands behind the cycle's pattern record as well.
-    pub(super) fill: bool,
+    /// For a fill's line, the listing of the cycle's units, which the look does not read yet: such a
+    /// line stands behind the cycle's pattern record as well. A held start takes its listings in its own
+    /// wait, and its look takes none.
+    pub(super) fill: Option<Listing<'l>>,
     /// The sync of the state directory.
     pub(super) sync: Synced<'l>,
     /// The end of the wait that the line stands inside, once that wait began, and the clock it is read by.
@@ -647,7 +654,7 @@ fn lined_behind(
     if !point::credited(dir, start, instant)? {
         return Ok(false);
     }
-    if look.fill {
+    if look.fill.is_some() {
         let pattern = state::read(dir, PATTERN);
         let pattern = pattern.map_err(|error| format!("{PATTERN}: {:?}", error.kind()))?;
         if pattern.is_none() {
@@ -743,11 +750,12 @@ impl<U: Runner> Runner for Parked<'_, U> {
 const WATCH: Duration = Duration::from_millis(20);
 
 /// The gated fill's command: [`fill_under`] as root on this host, over the cell's connection, under the
-/// host's clock and the sync of the state directory.
+/// host's clock, the sync of the state directory and the service manager's listing of the cycle's units.
 pub(super) fn fill_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     let seams: (Shared<'_>, Synced<'_>) = (&clock_us, &state::sync_directory);
-    fill_under(var, caller, commands::remote, seams)
+    let units = |base: &Base| Systemd::new(base.limit_s);
+    fill_under(var, caller, commands::remote, seams, units)
 }
 
 /// `fill_under` is the fill of a cycle of the gated owner under the two words of `var`, which it reads
@@ -758,11 +766,12 @@ pub(super) fn fill_command(var: Var<'_>) -> i32 {
 ///
 /// It exits 2 for a word [`super::commands::named`] refuses and for an exercise or a caller the cell's
 /// reader refuses, and as [`held_filled`] behind them.
-fn fill_under<C: Call>(
+fn fill_under<C: Call, U: Units + Send>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     seams: (Shared<'_>, Synced<'_>),
+    units: impl FnOnce(&Base) -> U,
 ) -> i32 {
     let var: Var<'_> = &once_each(var, read_names().to_vec());
     let instant = match super::commands::named(var) {
@@ -771,7 +780,10 @@ fn fill_under<C: Call>(
         Err(why) => return usage(&why),
     };
     match stated_as(var, (owner, caller)) {
-        Ok(exercise) => held_printed((exercise, owner), instant, connect, seams),
+        Ok(exercise) => {
+            let mut units = units(&exercise.base);
+            held_printed((exercise, owner), instant, connect, seams, &mut units)
+        }
         Err(why) => usage(&why),
     }
 }
@@ -784,9 +796,11 @@ pub(super) fn held_printed<C: Call>(
     instant: Instant,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (now, sync): (Shared<'_>, Synced<'_>),
+    units: &mut (dyn Units + Send),
 ) -> i32 {
     let mut out = Lined(exercise.base.limit_s);
-    held_filled((exercise, owner), instant, connect, (&mut out, now), sync)
+    let fill = (exercise, owner);
+    held_filled(fill, instant, connect, (&mut out, now), (sync, units))
 }
 
 /// `held_filled` is the fill of `exercise` under the state `instant`, run by the user `owner`. It prints
@@ -804,7 +818,7 @@ pub(super) fn held_filled<C: Call>(
     instant: Instant,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (out, now): (&mut (impl Write + Send), Shared<'_>),
-    sync: Synced<'_>,
+    (sync, units): (Synced<'_>, &mut (dyn Units + Send)),
 ) -> i32 {
     let held = outside_state(&exercise.base.state, &inputs(&exercise))
         .and_then(|()| state_held(&exercise.base.state, owner));
@@ -813,8 +827,16 @@ pub(super) fn held_filled<C: Call>(
         Err(why) => return usage(&why),
     };
     exercise.base.state = pinned(&held);
+    let (units, base) = (Mutex::new(units), &exercise.base);
+    let listing = || {
+        let limit = window(&mut || now(), base.limit_s).ok_or("the clock")?;
+        let mut units = units
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        units.active(&prefix(base), limit)
+    };
     if instant.opens() {
-        return match at_open(&exercise, instant, (out, now), sync) {
+        return match at_open(&exercise, instant, (out, now), (sync, &listing)) {
             Ok(()) => 0,
             Err((2, why)) => usage(&why),
             Err((_, why)) => failed(&why),
@@ -825,7 +847,15 @@ pub(super) fn held_filled<C: Call>(
                 (_, last, session): (&Opening, u64, u64),
                 pattern: &Pattern| {
         let start = (&exercise.base, last, session);
-        held_fill(call, book, start, pattern, instant, (out, now), sync)
+        held_fill(
+            call,
+            book,
+            start,
+            pattern,
+            instant,
+            (out, now),
+            (sync, &listing),
+        )
     };
     commands::filled_by(&exercise, connect, acts)
 }
@@ -865,7 +895,7 @@ fn at_open(
     exercise: &Exercise,
     instant: Instant,
     (out, now): (&mut impl Write, Shared<'_>),
-    sync: Synced<'_>,
+    (sync, listing): (Synced<'_>, Listing<'_>),
 ) -> Result<(), (i32, String)> {
     let (refusal, failure) = (|why: String| (2, why), |why: String| (1, why));
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -897,7 +927,7 @@ fn at_open(
     drop(admitted);
     laid?;
     let look = Look {
-        fill: true,
+        fill: Some(listing),
         sync,
         within: (&Mutex::new(Some(end)), now),
         word: None,
@@ -965,12 +995,12 @@ pub(super) fn held_fill(
     pattern: &Pattern,
     instant: Instant,
     (out, now): (&mut (impl Write + Send), Shared<'_>),
-    sync: Synced<'_>,
+    (sync, listing): (Synced<'_>, Listing<'_>),
 ) -> Result<(), String> {
     let held = (base.state.as_path(), (base, ordinal), instant);
     let (done, word, end) = (AtomicBool::new(false), OnceLock::new(), Mutex::new(None));
     let look = Look {
-        fill: true,
+        fill: Some(listing),
         sync,
         within: (&end, now),
         word: Some(&word),
