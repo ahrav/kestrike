@@ -3489,6 +3489,7 @@
       "helpers": [
         "crates/kestrike/src/failover/serving.rs",
         "crates/kestrike/src/index/hash.rs",
+        "crates/kestrike/src/replay_trace.rs",
         "crates/kestrike/src/sim/",
         "crates/kestrike/src/storage/attempt_tests.rs",
         "crates/kestrike/src/storage/capture.rs",
