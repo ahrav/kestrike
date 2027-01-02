@@ -1,0 +1,19 @@
+{
+  "id": "escape-fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once-a-standby-takes-the-shard-over-behind-a-stall-that-clears-early",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/failover/takeover.rs",
+    "function": "Takeover::run_vetted"
+  },
+  "defect": "Where a standby's evidence qualifies on the current record before the owner's successor serves, the standby takes s3 over once at E + 1 on the same volume and serves the retained set. Where the successor serves first the sentence is kept.",
+  "property": {
+    "text": "with the stall cleared before any suspicion (no takeover, the owner restarts warm and serves its retained set)",
+    "place": "obligation",
+    "pointer": "fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older clause of the record's invariant, word for word, a member of the sentence on an impaired volume that is retained. The record holds today the passage that the row contract-change-fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once-held-branches put in its place, from \"with a hold that ends early, behind which the owner's successor publishes the Held exit label\" to \"no failure takes precedence)\". The case net::takeover_history_tests::fleet::volume_tests::a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once plays the input on root 1, over hosts that read their zone's shard records again each round: it counts one takeover and one move of s3, to the standby at one attempt above the restart's bump, on the same volume and with the retained verdict passing. The case net::takeover_history_tests::fleet::volume_tests::an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nomination_refused_stale holds the branch in which the sentence is kept. The site is the function whose compare-and-swap commits a standby's takeover. The row stays open for its catch or exclusion."
+}

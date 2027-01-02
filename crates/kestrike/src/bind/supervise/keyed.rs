@@ -28,10 +28,12 @@
 //! - CLASS-NAMED: a refusal is a [`Refused`], whose text names the step that refused and holds no byte of a
 //!   file. A held lock is a refusal as every other is: the read has no form without the lock. The type
 //!   holds the steps of the agent's construction behind a read that passed as well (`agent`), so one type
-//!   names every way a supervisor ends with no agent. The catalog holds that the shell printed nothing at a
-//!   stop's return (`a-supervisor-stop-leaves-no-child` of `verification/obligations.json`); NOT KEPT for a
-//!   read that refuses, whose one line the shell says as the next sentences state, while the shell prints
-//!   nothing behind that line. The shell
+//!   names every way a supervisor ends with no agent. An open row of `verification/intake/` holds that the
+//!   shell printed nothing at a stop's return
+//!   (`escape-a-supervisor-stop-leaves-no-child-the-shell-says-the-line-of-its-refused-read`, on the record
+//!   `a-supervisor-stop-leaves-no-child` of `verification/obligations.json`). NOT KEPT on the input that
+//!   `bind::supervise::tests::a_stop_is_forwarded_the_child_is_reaped_and_the_shell_leaves_no_process` plays,
+//!   which runs the refusal over a state directory with no host key and no other class of refusal. The shell
 //!   says a refusal through `Shell::say`, on the stream a supervision hands it for its own lines
 //!   (`Supervision::err`), and writes nothing of it into the record, whose kinds of line gain none. The line
 //!   is the prefix of every line of the shell, `agent none:` and the class's word, closed by one line feed

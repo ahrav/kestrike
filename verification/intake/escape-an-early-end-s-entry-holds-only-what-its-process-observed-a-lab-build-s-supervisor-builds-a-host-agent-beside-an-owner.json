@@ -1,0 +1,19 @@
+{
+  "id": "escape-an-early-end-s-entry-holds-only-what-its-process-observed-a-lab-build-s-supervisor-builds-a-host-agent-beside-an-owner",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/supervise/shell.rs",
+    "function": "supervise"
+  },
+  "defect": "The word supervise of a lab build of the owner's program builds one host agent beside the owner it supervises: supervise calls the agent's constructor, Sealer::new of crates/kestrike/src/bind/supervise/agent.rs, behind the shell's one read. No default build has that word, since crates/kestrike/src/bind/mod.rs compiles the shell for tests and under the lab cfg alone.",
+  "property": {
+    "text": "the cases show what the agent's turn seals of a status handed to it, and no build runs a host agent beside an owner, so they show no entry of a deployed report",
+    "place": "obligation",
+    "pointer": "an-early-end-s-entry-holds-only-what-its-process-observed"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older sentence of the LIMITS of the record's invariant, word for word. The record holds today the sentence that the row contract-change-an-early-end-s-entry-holds-only-what-its-process-observed put in its place, which says \"no shipped build runs a host agent beside an owner\". No case runs a lab build of the owner's program. The case bind::supervise::tests::an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_it runs the shell's function in the test build over a state directory that holds a lab host's key files, with a stub child in the owner's place, and reads from the report file the entry that the shell's agent sealed. The row escape-alarm-catalog-controls-and-reference-evaluator-a-lab-build-s-supervisor-builds-a-host-agent-beside-an-owner holds the same fact for that record's reference. The row stays open for its catch or exclusion."
+}

@@ -196,12 +196,14 @@
 //! name another device holds by now is admitted, also where the kernel
 //! still has it attached to this device: no listing shows the index a
 //! rule is attached to. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
-//! in the local table, so the capture returns `"routes"`. The catalog
-//! holds that an IPv6 route that names no device refuses with `"routes"`
-//! (`eni-unrepresented-state-refuses` of `verification/obligations.json`);
-//! NOT KEPT for an IPv6 route that names no device and lists next hops,
-//! none of them on the device, which stays (`ipv6_state`), while one that
-//! names neither a device nor a next hop refuses. A
+//! in the local table, so the capture returns `"routes"`. An open row of
+//! `verification/intake/` holds that an IPv6 route that names no device
+//! refuses with `"routes"`
+//! (`escape-eni-unrepresented-state-refuses-an-ipv6-route-of-next-hops-that-names-no-device-is-captured`,
+//! on the record `eni-unrepresented-state-refuses` of `verification/obligations.json`).
+//! NOT KEPT on the input that
+//! `bind::route_listing_tests::a_name_that_spells_a_route_s_words_is_one_member_of_its_route`
+//! plays. A
 //! route through a nexthop object, `nhid N`, refuses in either family
 //! where a listing shows it on the device, in a next hop on it, or with
 //! neither a device nor a next hop, since

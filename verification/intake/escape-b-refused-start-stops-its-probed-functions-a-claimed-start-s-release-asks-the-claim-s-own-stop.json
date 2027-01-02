@@ -1,0 +1,19 @@
+{
+  "id": "escape-b-refused-start-stops-its-probed-functions-a-claimed-start-s-release-asks-the-claim-s-own-stop",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/native/bringup.rs",
+    "function": "Start::stop_allowed"
+  },
+  "defect": "The release of a start over the scripted stages that claimed its network function and is refused at its registration asks the claim's own stop of the function once and the function's own reset behind it, names the port's stop at the ask's place and leaves the function's command register with bus mastering read clear; the scripted stop of the allowed functions is not called, as the sentence has it.",
+  "property": {
+    "text": "a start over the scripted stages that claimed its network function and is refused at its registration runs no such stop: its release names no port's stop, the scripted stop is not called and the function's register reads as the probe left it",
+    "place": "obligation",
+    "pointer": "b-refused-start-stops-its-probed-functions"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older sentence of the record's invariant, word for word. The record holds today the sentences that the row contract-change-b-refused-start-stops-its-probed-functions-claimed-start put in its place, from \"a start over the scripted stages that claimed its network function and that its registration, its caller's attach or its port's attach refuses makes no stop of the allowed functions and asks the claim's own stop of that function once\" on. The case native::bringup_tests::a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_gives_back plays the input on three arms, a refusal at the registration, at the caller's attach and at the port's attach, and holds the one ask, the port's stop at the ask's place and bus mastering read clear on each. A second rule stands above the sentence, NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK in the site's file: the claim's stop and the function's reset, read back, stand ahead of the registration's undo, the caller's detach, the environment's finish and the arena's release. A change that keeps the sentence keeps that rule. The row stays open for its catch or exclusion."
+}

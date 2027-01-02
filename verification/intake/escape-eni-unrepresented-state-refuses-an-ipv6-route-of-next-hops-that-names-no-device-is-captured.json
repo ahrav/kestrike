@@ -1,0 +1,19 @@
+{
+  "id": "escape-eni-unrepresented-state-refuses-an-ipv6-route-of-next-hops-that-names-no-device-is-captured",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/eni.rs",
+    "function": "ipv6_state"
+  },
+  "defect": "For an IPv6 route that names no device and lists next hops, none of them on the device, the capture takes the route for no route of the device and returns its record: ipv6_state refuses a route that names no device only where it lists no next hop either. The multipath route with a next hop on the device refuses as the sentence has it.",
+  "property": {
+    "text": "a multipath IPv6 route with a next hop on the device and an IPv6 route that names no device refuse with the detail routes",
+    "place": "obligation",
+    "pointer": "eni-unrepresented-state-refuses"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older clause of the record's invariant, word for word. The record holds today the clause that the row contract-change-eni-unrepresented-state-refuses-an-ipv4-rule-by-a-lost-name put in its place, \"a multipath IPv6 route with a next hop on the device and an IPv6 route that names neither a device nor a next hop refuse with the detail routes\". The case bind::route_listing_tests::a_name_that_spells_a_route_s_words_is_one_member_of_its_route plays the input: beside the kernel's entries it lists a route that names no device and has two next hops, both on other devices, and the capture records the kernel's entries alone. The row stays open for its catch or exclusion."
+}

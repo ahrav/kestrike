@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-supervisor-stop-leaves-no-child-the-shell-says-the-line-of-its-refused-read",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/supervise/shell.rs",
+    "function": "supervise"
+  },
+  "defect": "Over a state directory with no host key the shell's one read ahead of its first start refuses, and the shell says that refusal's one line, agent none: host key, so at a stop's return the shell has printed that line; the process table, the record's last line and no line of the shell behind that one are as the sentence has them.",
+  "property": {
+    "text": "at its return the process table shows no child it started, the record's last line is that child's end with exit 0 and the label stopped, and the shell printed nothing",
+    "place": "obligation",
+    "pointer": "a-supervisor-stop-leaves-no-child"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older sentence of the record's invariant, word for word. The record holds today the sentence that the row contract-change-a-supervisor-stop-leaves-no-child-says-nothing-behind-the-refused-read-s-line put in its place, which ends \"the shell printed nothing behind the one line of its refused read\". The case bind::supervise::tests::a_stop_is_forwarded_the_child_is_reaped_and_the_shell_leaves_no_process plays the input: its stage's state directory holds no file, and its harness holds the shell's first line to the refused read's line and takes that line off ahead of the case's comparison with no line (NO_AGENT and behind_the_refusal in crates/kestrike/src/bind/supervise/tests.rs). The row stays open for its catch or exclusion."
+}

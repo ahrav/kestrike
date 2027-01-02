@@ -25,10 +25,11 @@
 //!   Bound at one tenure stores the session word alone, over host words that already hold that tenure's host.
 //! - Authentication admits ownership frames, and none needs the session table's epoch and replay checks to raise a
 //!   route. Each raises the route to the tenures it names, and a repeated frame merges to the route it
-//!   already produced. The catalog holds that the table holds a route for each shard announced where the
+//!   already produced. The catalog held that the table holds a route for each shard announced where the
 //!   endpoints announce no more undeclared shards than its spare places (`b-sessions-with-every-owner` of
-//!   `verification/obligations.json`); NOT KEPT for a shard that no slot declares, whose frames a client of the
-//!   request driver hands the table in no case, while each declared shard that is announced has its route.
+//!   `verification/obligations.json`). NOT KEPT on the input that
+//!   `net::driver_tests::owners::an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_declared_slot_serves`
+//!   plays.
 //!   The table merges each frame it is handed: which frames a client hands it is the client's rule,
 //!   and a client of the request driver hands it the frames of its slot's declared shard alone (`Client::declare`). A tenure below the high-water leaves the route, an equal `(g, a)` naming another host is a
 //!   Conflict, and a higher tenure becomes the candidate. An active-volume frame for its responder's own tenure raises

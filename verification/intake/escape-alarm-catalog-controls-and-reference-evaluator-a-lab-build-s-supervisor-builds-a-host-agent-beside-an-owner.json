@@ -1,0 +1,19 @@
+{
+  "id": "escape-alarm-catalog-controls-and-reference-evaluator-a-lab-build-s-supervisor-builds-a-host-agent-beside-an-owner",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/supervise/shell.rs",
+    "function": "supervise"
+  },
+  "defect": "The word supervise of a lab build of the owner's program builds one host agent beside the owner it supervises: supervise calls the agent's constructor, Sealer::new of crates/kestrike/src/bind/supervise/agent.rs, behind the shell's one read. No default build has that word, since crates/kestrike/src/bind/mod.rs compiles the shell for tests and under the lab cfg alone.",
+  "property": {
+    "text": "no build of this tree runs a host agent beside an owner process",
+    "place": "obligation",
+    "pointer": "alarm-catalog-controls-and-reference-evaluator"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older clause of the record's reference, word for word, and no clause of its invariant: the reference said it of the host agent that seals the entry retirement-parked-fresh reads, and holds today \"no shipped build of this tree runs a host agent beside an owner process\". The row escape-an-early-end-s-entry-holds-only-what-its-process-observed-a-lab-build-s-supervisor-builds-a-host-agent-beside-an-owner holds the same promise as that record's invariant stated it, \"no build runs a host agent beside an owner\". The change that first set the older sentences down again wrote this one in the reference in shorter words, \"no build runs a host agent beside an owner process\"; the reference itself never held those words, and this row holds the words it held. No case runs a lab build of the owner's program. The case bind::supervise::tests::an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_it runs the shell's function in the test build over a state directory that holds a lab host's key files, with a stub child in the owner's place, and reads from the report file the entry that the shell's agent sealed. The row stays open for its catch or exclusion."
+}
