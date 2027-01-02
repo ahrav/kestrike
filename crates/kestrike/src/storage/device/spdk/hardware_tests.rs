@@ -2350,8 +2350,17 @@ fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_
             (own, limits),
             refused,
         );
-        let (registration, mut disk) = match again {
-            Ok(held) => held,
+        let (read, attached) = match again {
+            Ok((registration, mut disk)) => {
+                // The one read's buffer is asked as a value, and a refusal of the arena fails the case behind
+                // the driver's stop.
+                let buffer = arena.acquire(PoolKind::ReadResponse);
+                let read = buffer.map(|buffer| {
+                    let read = disk.canary(&registration, buffer, Duration::from_secs(5));
+                    read.map(drop)
+                });
+                (read, Some((registration, disk)))
+            }
             Err(failure) => {
                 diagnose(format_args!(
                     "held stop: {row}; attached again no, {}",
@@ -2360,19 +2369,16 @@ fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_
                 failure.end("the next arm needs the disk attached again")
             }
         };
-        // The one read's buffer is asked as a value, and a refusal of the arena fails the case behind the
-        // driver's stop. The driver is live here: the line goes through the bounded writer, which a standard
-        // error that takes nothing cannot hold or unwind.
-        let buffer = arena.acquire(PoolKind::ReadResponse);
-        let read = buffer.map(|buffer| {
-            let read = disk.canary(&registration, buffer, Duration::from_secs(5));
-            read.map(drop)
-        });
+        // The driver is live here: the line goes through the bounded writer, which a standard error that
+        // takes nothing cannot hold or unwind.
         if let Ok(read) = &read {
             diagnose(format_args!(
                 "held stop: {row}; attached again yes, one read {read:?}"
             ));
         }
+        // The arm above that attached gave its driver, and the other ended the case.
+        let (registration, mut disk) =
+            attached.expect("the next arm needs the disk attached again");
         stop(&mut disk);
         teardown(registration, disk);
         if let Err(refusal) = read {
