@@ -755,6 +755,20 @@ pub(crate) fn suffix_blocks(
     super::recovery::delta_tests::packed_at(first, (seq..).zip(records))
 }
 
+/// A valid pad as delta block `lsn` of `session` in `shard`'s suffix, a command of its own. It holds no record, and a load
+/// reads on behind it.
+pub(crate) fn suffix_pad(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+) -> Box<[u8; IO_UNIT]> {
+    let block = super::recovery::delta::Block {
+        shard,
+        session,
+        lsn,
+    };
+    let write = super::device::BlockWrite::Atomic;
+    super::recovery::delta_tests::pad_unit(write, block, 0, |_| {})
+}
+
 /// `unit` with another payload's checksum in its header, where it holds delta block `lsn` of `session` in `shard`'s
 /// suffix, and `None` where it does not verify as that block. The decoder refuses the result by the checksum alone: the
 /// header passes each of its checks, which come first, and the payload's bytes are the unit's own.
