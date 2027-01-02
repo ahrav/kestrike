@@ -7,13 +7,18 @@ use super::super::extent::ExtentLocator;
 use super::super::held::DIRECT_UNITS;
 use super::super::owner_fixture::{
     Device, arena, clear_abandoned, edit_tables, invalidate, leak_unit, poison_pool, publish,
-    publish_sequence, sequence_storage, set_state, storage, with_pool_held,
+    publish_sequence, sequence_storage, set_state, storage, storage_sharing_tails, with_pool_held,
 };
 use super::super::publish_tests::key;
+use super::super::tail_page::TailPlace;
 use super::super::test_platform::TestPlatform;
 use super::super::word::{ABANDONED, REF, RESERVED, STATE};
+use super::super::writable::WritableFill;
+use super::super::writable_tests::try_reserve_at;
 use super::super::{Storage, sequence_tests};
-use super::{Binding, Extent, Fault, GATE, Holdings, LOCATOR, NOT_LIVE, SEQUENCE, UNTAKEN};
+use super::{
+    Binding, Extent, Fault, GATE, Holdings, LOCATOR, NOT_LIVE, SEQUENCE, TAIL_UNIT, UNTAKEN,
+};
 use crate::index::Identity;
 
 fn word(state: SlotState, refs: u64) -> u64 {
@@ -109,6 +114,22 @@ fn a_clean_snapshot_and_an_abandoned_resident_pass() {
         Ok(())
     );
     assert_eq!(judged(|holdings, _| holdings.words[0] |= ABANDONED), Ok(()));
+    // Slot 5 is a member of a shared tail page: 4,096 of its 4,097 payload bytes are charged to its own unit, which
+    // has no waste, and the page's unit 12 is charged none and is waste whole. The other slots' units leave 3,192,
+    // 3,996 and 3,288 bytes of waste.
+    assert_eq!(
+        judged(|holdings, _| {
+            let (start, len, slot) = (12, 1, TAIL_UNIT);
+            holdings.extents.push(Extent { start, len, slot });
+            holdings.tail_holds.insert(12, 0);
+            holdings.free_runs[1] = (9, 3);
+            holdings.charged = Some([9000, 9096, 100]);
+            holdings.raw.free = 32_768;
+            holdings.raw.resident = 9096;
+            holdings.raw.waste = 14_572;
+        }),
+        Ok(())
+    );
 }
 
 #[test]
@@ -552,6 +573,30 @@ fn a_held_length_that_names_no_payload_fails_by_name_and_leaves_the_gate_usable(
     let mut device = Device::new(&sequence, &buffers);
     publish_sequence(&sequence, &mut device, &key(1), 3, 0, None);
     judge_each(&sequence);
+}
+
+/// A filling slot of 4,097 payload bytes that shares its record's tail is charged 4,096 of them, which its one unit
+/// holds, and the page's unit is charged none.
+#[test]
+fn a_member_of_a_shared_tail_page_is_charged_what_its_own_unit_holds() {
+    let storage = storage_sharing_tails(8);
+    let member = member(&storage, 1);
+    let page = tail_page(&storage);
+    storage.pool().tail_places().join(member.id(), page);
+    let raw = edit_tables(&storage, |tables| tables.extents().ledger());
+    assert_eq!((raw.reserved, raw.waste), (4096, 4096));
+    assert_eq!(rule(&storage), Ok(()));
+}
+
+/// A filling slot of `n`'s key, whose record of 88 header and 4,097 payload bytes takes one unit and ends apart.
+fn member<'s, 'a>(storage: &'s Storage<TestPlatform>, n: u8) -> WritableFill<'s, 'a, TestPlatform> {
+    try_reserve_at(storage, &key(n), 0, 4097).unwrap()
+}
+
+/// A tail page opened for one row.
+fn tail_page(storage: &Storage<TestPlatform>) -> TailPlace {
+    let budget = &mut super::super::publish_tests::budget();
+    storage.open_tail_unit(1, &mut None, budget).unwrap()
 }
 
 /// The reserved bits, and a state encoding past `Quarantined`, in the bound

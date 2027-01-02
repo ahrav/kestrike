@@ -26,8 +26,12 @@
 //!   exactly the `Free` slots, with every bit past the last slot clear,
 //!   and each term of the raw ledger that moves is what the tables hold:
 //!   free is the free units' bytes, reserved, resident and retired are the
-//!   payload bytes of the `Filling`, `Resident` and `Retired` slots, and
-//!   waste is every other byte of the units outside the free runs;
+//!   bytes charged to the `Filling`, `Resident` and `Retired` slots, and
+//!   waste is every other byte of the units outside the free runs. A slot
+//!   is charged its payload bytes, and where it shares its record's tail no
+//!   more of them than its own units hold: a payload of 4,097 bytes in one
+//!   unit is charged 4,096. The shared unit is charged none and is waste
+//!   whole;
 //! - each binding names a distinct live resident at the binding's
 //!   incarnation, and every live resident without `ABANDONED` is bound. A
 //!   live resident is a well-formed `Resident` word with a nonzero count
@@ -41,9 +45,10 @@
 //! credits, the metadata prefix, device and NIC custody, progress of
 //! returns, and a fault made and repaired inside one action. The snapshot
 //! decodes locators with [`Held::decode`] and the arena's `prefix`, the
-//! decoders the return path uses, and reads a slot's payload bytes with
+//! decoders the return path uses, and reads a slot's charged bytes with
 //! `Pool::held_charge`, as a retirement and a return do, so a defect they
-//! share passes the judge.
+//! share passes the judge: it finds no wrong length that reaches the ledger
+//! and the slot's record alike.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
