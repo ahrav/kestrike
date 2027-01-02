@@ -4866,7 +4866,14 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
     /// dimensions, with no unsuccessful line. The same bundle with one draw
-    /// of the controller's scheduler changed does not replay: a fourth
+    /// changed does not replay, in two controls, each replayed by a fresh
+    /// process of its own. In the first the changed draw is the bundle's
+    /// first selection of a bound above one, whatever draw it is: the
+    /// fourth process exits as a divergence and reports a semantic record
+    /// behind the changed draw and no later than the record of the first
+    /// turn behind it. In the second the changed draw is the first draw of
+    /// the controller's scheduler among several candidates whose turn
+    /// draws a decision: a fifth
     /// process reports that it diverged at
     /// the first semantic record in which the changed bundle and the bundle
     /// of its own run differ, by the case's reading of both files, which
@@ -4879,7 +4886,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// bundle handed in as the replay's output, the recorded bundle handed
     /// in as the output of the replay that reproduced, the replay's line
     /// with its place moved to another place inside the interval, the
-    /// fourth process's bundle with its last checkpoint taken out, that
+    /// fifth process's bundle with its last checkpoint taken out, that
     /// bundle sealed behind the changed draw with no turn, and that
     /// bundle with its turn behind the changed draw naming the candidate
     /// that the recording chose. It
@@ -4954,7 +4961,55 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         }
         reproduced(&parsed, &bundle, &output.join("replay.bundle"))?;
         let recorded = whole(&parsed, &bundle)?;
-        // The control: the recorded bundle with one draw changed, the first
+        // The first control: the recorded bundle with its first selection
+        // of a bound above one moved by one modulo that bound, whatever draw
+        // it is, replayed in a fresh process of its own. The places are of
+        // the semantic records, which count `Begin` as 0 and which the
+        // edited records start behind: the changed selection's and that of
+        // the first turn record behind it. The process exits as a
+        // divergence and names a place behind the changed selection and no
+        // later than that turn's record.
+        {
+            let (mut first, mut followed) = (0, 0);
+            let moved = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
+                use crate::sim::trace::Tag;
+                let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
+                let at = (records.iter())
+                    .position(|record| {
+                        record[0] == Tag::Choice as u8 && record[4] == 3 && bound(&record[..]) > 1
+                    })
+                    .expect("a selection of a bound above one");
+                let selection = &mut records[at];
+                let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
+                let next = (value + 1) % bound(&selection[..]);
+                selection[5..13].copy_from_slice(&next.to_le_bytes());
+                let behind = (records[at + 1..].iter())
+                    .position(|record| record[0] == Tag::Turn as u8)
+                    .expect("a turn record behind the selection");
+                (first, followed) = (at + 1, at + 1 + behind + 1);
+            });
+            create(dir, "first.bundle", &moved)?;
+            let (input, output) = (dir.join("first.bundle"), dir.join("first.replay"));
+            let diverged = scratch.run(&[
+                "--replay".as_ref(),
+                input.as_os_str(),
+                "--output".as_ref(),
+                output.as_os_str(),
+            ])?;
+            let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
+            let placed = printed
+                .strip_prefix("replay: diverged at semantic record ")
+                .and_then(|rest| rest.split_once(':'))
+                .and_then(|(at, _)| at.parse::<usize>().ok())
+                .is_some_and(|at| first < at && at <= followed);
+            if diverged.status.code() != Some(DIVERGED) || !placed {
+                return Err(format!(
+                    "the cluster bundle with its first selection of a bound above one changed, its semantic record {first}, whose turn's record is {followed}, replayed {}: {printed}",
+                    diverged.status
+                ));
+            }
+        }
+        // The second control: the recorded bundle with one draw changed, the first
         // draw of the controller's scheduler among several candidates whose
         // turn draws a decision, moved to the next candidate. The places are of the semantic
         // records, which count `Begin` as 0 and which the edited records
