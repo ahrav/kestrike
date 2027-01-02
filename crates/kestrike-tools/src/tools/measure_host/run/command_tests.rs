@@ -3,7 +3,6 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
 use super::super::super::share::{Load, Metric};
 use super::super::super::start::Owner;
@@ -13,48 +12,33 @@ use super::worked;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
 
-const CELL: &str = include_str!(
-    "../../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/subcommands.rs"
-);
-const PAIRS: &str = include_str!(
-    "../../../../../kestrike/src/storage/device/spdk/hardware_tests/siblings/judge.rs"
-);
-const ACTS: &str = include_str!(
-    "../../../../../kestrike/src/storage/device/spdk/hardware_tests/siblings/verdict.rs"
-);
 const SPAN: u64 = 64 << 30;
 
-/// The one line of `source` that opens with `ahead` and ends with `behind`, less both.
-fn cut(source: &'static str, ahead: &str, behind: &str) -> &'static str {
-    let own = move |line: &'static str| line.trim().strip_prefix(ahead)?.strip_suffix(behind);
-    let mut lines = source.lines().filter_map(own);
-    let one = lines.next().expect("the source's line");
-    assert_eq!(lines.next(), None, "{ahead}");
-    one
-}
+/// The opening of the one line `kestrike-measure` prints on standard error where it enters nothing.
+const OPENING: &str = "kestrike-measure: give one subcommand of ";
 
-/// The cell's own line, which names the cell's subcommands alone, and the status of a list.
-fn cell_s_answer() -> (String, String) {
-    let word = |line: &'static str| line.split_once(" => \"")?.1.strip_suffix("\",");
-    let words: Vec<&str> = CELL.lines().filter_map(word).collect();
-    let list = cut(CELL, "\"kestrike-measure: ", "{}\",");
-    let list = format!("kestrike-measure: {list}{}", words.join(", "));
-    let status = cut(CELL, "pub(crate) const LISTED: i32 = ", ";");
-    (list, status.to_owned())
-}
+/// That line whole, as the program prints it: the opening, the cell's twelve subcommands and, behind them, the
+/// two readers' words. The cases state the line and read no source for it.
+const LINE: &str = "kestrike-measure: give one subcommand of measure, merge, owner, start, stop, fill, check, \
+                    kinds-measure, kinds-owner, kinds-start, kinds-stop, kinds-prepare, siblings, siblings-acts";
 
-/// The line the program prints, and the status of a list: the cell's line and, behind it, the word of the
-/// reader of pairs and the word of the reader of acts, each read from the constant that the reader's entry
-/// compares its argument with.
-fn program_s_answer() -> (String, String) {
-    let (list, status) = cell_s_answer();
-    let word = |reader| cut(reader, "pub(crate) const WORD: &str = \"", "\";");
-    (format!("{list}, {}, {}", word(PAIRS), word(ACTS)), status)
-}
+/// The end of [`LINE`] that the cell's own line lacks: the two readers' words.
+const READERS: &str = ", siblings, siblings-acts";
 
-/// The text of a measure that writes `list` on standard error and exits `status`.
-fn answers(list: &str, status: &str) -> String {
-    format!("#!/bin/sh\necho '{list}' >&2\nexit {status}\n")
+/// The status `kestrike-measure` ends its line with.
+const LISTED: &str = "2";
+
+/// The name in the stand-in's directory under which it writes the words of a start that is no `--help` alone.
+const OTHER: &str = "other-words";
+
+/// The text of a stand-in for the measure. Started with `--help` as its one argument it runs `ahead`, lines of
+/// shell, writes `line` on standard error and exits `status`. It answers no other start: it writes the words
+/// of one into [`OTHER`] beside itself and exits 64.
+fn answers(ahead: &str, line: &str, status: &str) -> String {
+    format!(
+        "#!/bin/sh\nif [ \"$#\" != 1 ] || [ \"$1\" != --help ]; then\n    echo \"$*\" >> \"${{0%/*}}/{OTHER}\"\n    \
+         exit 64\nfi\n{ahead}echo '{line}' >&2\nexit {status}\n"
+    )
 }
 
 /// What `run` returns and what this process wrote on its standard error while `run` ran: the descriptor stands
@@ -104,6 +88,10 @@ struct Ended {
 /// drive that its call names whole and fills it, so the call names no path that can be opened: the drive, the
 /// `fio` and each other path of the call lie below `no-directory`, a regular file of the case's scratch
 /// directory, and an open below a regular file fails on every host.
+///
+/// # Panics
+///
+/// `ended` panics where the stand-in of [`answers`] was started with other words than `--help` alone.
 fn ended(image: String) -> Ended {
     let scratch = Scratch::new("measure-host-run-measure");
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -146,8 +134,9 @@ fn ended(image: String) -> Ended {
         boot: "b".to_owned(),
         condition: "fresh".to_owned(),
     };
+    let dir = scratch.0.join("run");
     let admitted = Admitted {
-        dir: scratch.0.join("run"),
+        dir: dir.clone(),
         kind: Workload::read(&sizes).expect("a workload"),
         sizes,
         image: image.into_bytes(),
@@ -161,6 +150,12 @@ fn ended(image: String) -> Ended {
     let (run, said) = heard(&scratch.0.join("standard-error"), || {
         worked(&call, admitted, &top)
     });
+    let other = fs::read_to_string(dir.join(OTHER)).map_err(|error| error.kind());
+    assert_eq!(
+        other,
+        Err(io::ErrorKind::NotFound),
+        "the measure was started with other words than --help alone"
+    );
     let drive = text("drive");
     Ended { run, said, drive }
 }
@@ -182,65 +177,72 @@ fn ended_where_the_drive_does_not_open(ended: Ended, row: &str) {
 }
 
 /// Whether this process is the child that runs the case `name` alone. A process that is not starts that child
-/// from this executable and holds it to one passed case: `worked` sets the process's signal handlers, so each
-/// case runs it in a process of its own.
-fn inside(name: &str) -> bool {
-    const INSIDE: &str = "KESTRIKE_RUN_CASE_MEASURE";
-    if std::env::var_os(INSIDE).is_some() {
+/// from this executable, through `restart::rerun`, and holds it to one passed case. `worked` sets the
+/// process's signal handlers and [`heard`] turns its standard error, so each case runs in a process that
+/// `restart::started_alone` admitted: one that claimed the start made for it and runs that case alone.
+fn alone(name: &str) -> bool {
+    const START: &str = "KESTRIKE_MEASURE_HOST_RUN_CASE";
+    let test = crate::restart::case_id(module_path!(), name);
+    if crate::restart::started_alone(START, &test).is_some() {
         return true;
     }
-    let mut run = Command::new(std::env::current_exe().expect("the test executable"));
-    let test = crate::restart::case_id(module_path!(), name);
-    run.args(["--exact", &test, "--nocapture"]).env(INSIDE, "1");
-    let run = crate::restart::bounded(run, Duration::from_secs(120));
-    let output = String::from_utf8_lossy(&run.stdout);
-    let said = String::from_utf8_lossy(&run.stderr);
-    let passed = run.status.success() && output.contains("1 passed");
-    assert!(passed, "{output}\n{said}");
+    let executable = Command::new(std::env::current_exe().expect("the test executable"));
+    crate::restart::rerun(executable, module_path!(), name, START);
     false
 }
 
-/// The run goes past the admission of the measure only behind the line the program prints at the status of a
-/// list: the same line at status 0, another program's line and a line that comes late are each refused ahead
-/// of the first condition.
+/// The admission starts the measure with `--help` alone and lets the run go on where the measure ends within
+/// ten seconds, at the status of the program's line, with a line on standard error that has the program's
+/// opening and names `measure` and `kinds-measure`. Each other answer is refused ahead of the first condition,
+/// so no condition says a line: the cell's own line at status 0, another program's line, the cell's line
+/// that comes late, and the opening with `measure` alone and with `kinds-measure` alone.
 #[test]
 fn a_measure_that_does_not_list_its_subcommands_is_refused_ahead_of_the_first_condition() {
     const NAME: &str =
         "a_measure_that_does_not_list_its_subcommands_is_refused_ahead_of_the_first_condition";
-    if !inside(NAME) {
+    if !alone(NAME) {
         return;
     }
-    let (list, status) = program_s_answer();
-    let whole = answers(&list, &status);
-    let late = whole.replace("echo", "head -c 70000 /dev/zero >&2\nsleep 15\necho");
+    let cell = LINE.strip_suffix(READERS).expect("the readers' words");
+    let late = "head -c 70000 /dev/zero >&2\nsleep 15\n";
     for (image, why) in [
-        (answers(&list, "0"), "exit status: 0"),
-        (answers("another program", &status), "another program"),
-        (late, "--help ran past 10 s"),
+        (answers("", cell, "0"), "exit status: 0"),
+        (answers("", "another program", LISTED), "another program"),
+        (answers(late, cell, LISTED), "--help ran past 10 s"),
+        (
+            answers("", &format!("{OPENING}measure"), LISTED),
+            "subcommand of measure\\n\"",
+        ),
+        (
+            answers("", &format!("{OPENING}kinds-measure"), LISTED),
+            "subcommand of kinds-measure\\n\"",
+        ),
     ] {
         let ended = ended(image);
         let refused = ended.run.expect_err(why);
         assert!(refused.contains(why), "{why}: {refused}");
         assert_eq!(ended.said, "", "{why}: no condition ran");
     }
-    ended_where_the_drive_does_not_open(ended(whole), "the line the program prints");
 }
 
-/// The admission asks the line for the words `measure` and `kinds-measure` alone, so the run goes past a
-/// measure whose line names the cell's subcommands and neither reader's word, as it goes past the line the
-/// program prints.
+/// The admission asks the line for the program's opening and for the words `measure` and `kinds-measure`, and
+/// for no other word. So the run goes past a measure that answers the line the program prints, past one that
+/// answers the cell's own line, which names neither reader's word, and past one whose line names the two words
+/// alone. Each run ends at its first condition, where the drive does not open.
 #[test]
-fn a_measure_that_lists_the_cell_s_subcommands_alone_passes_the_admission_of_the_measure() {
+fn a_measure_whose_line_names_measure_and_kinds_measure_passes_the_admission_of_the_measure() {
     const NAME: &str =
-        "a_measure_that_lists_the_cell_s_subcommands_alone_passes_the_admission_of_the_measure";
-    if !inside(NAME) {
+        "a_measure_whose_line_names_measure_and_kinds_measure_passes_the_admission_of_the_measure";
+    if !alone(NAME) {
         return;
     }
-    let (list, status) = cell_s_answer();
-    assert_ne!(
-        list,
-        program_s_answer().0,
-        "the cell's line names no reader"
-    );
-    ended_where_the_drive_does_not_open(ended(answers(&list, &status)), "the cell's own line");
+    let cell = LINE.strip_suffix(READERS).expect("the readers' words");
+    let two = format!("{OPENING}measure, kinds-measure");
+    for (line, row) in [
+        (LINE, "the line the program prints"),
+        (cell, "the cell's own line"),
+        (two.as_str(), "the two words alone"),
+    ] {
+        ended_where_the_drive_does_not_open(ended(answers("", line, LISTED)), row);
+    }
 }
