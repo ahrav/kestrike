@@ -2654,6 +2654,189 @@ fn two_stalled_hosts_that_are_heard_leave_the_silent_one_to_its_nomination() {
     assert_eq!((shards, repair), (vec![3], None));
 }
 
+/// The ticks at the closes of `windows`: ahead of each, owners 11, 12 and 14 send `beats(owner, window)`, or nothing
+/// where it returns `None`, and two probers of one class answer the last tick's probe of owner 14 alone, silent.
+fn three_owners(
+    w: &mut Watch,
+    windows: std::ops::RangeInclusive<u64>,
+    beats: &dyn Fn(u64, u64) -> Option<Vec<u8>>,
+) -> Vec<Ticked> {
+    let ticks = windows.map(|n| {
+        let t = n * H;
+        for bytes in [11, 12, 14].into_iter().filter_map(|owner| beats(owner, n)) {
+            w.heartbeat(&bytes, key, t - 5).unwrap();
+        }
+        let asked: Vec<_> = w.probes().filter(|r| r.suspect == host(14)).collect();
+        for (r, prober) in asked.iter().flat_map(|r| [(*r, 21), (*r, 22)]) {
+            w.probe(classed(r, prober, 1, SILENT), t - H).unwrap();
+        }
+        ticked(w, t)
+    });
+    ticks.collect()
+}
+
+/// An observer whose self-suspicion began at 70 on three silent hosts: owners 11 and 12 send `before` in the four
+/// windows to 40 and owner 14 healthy heartbeats with progress, and nobody sends in the three windows behind them.
+fn suspecting_at_70(before: fn(u64, u64) -> Vec<u8>) -> Watch {
+    let mut w = watch(&[record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)]);
+    let ticks = three_owners(&mut w, 1..=7, &|owner, n| match (owner, n) {
+        (_, 5..) => None,
+        (14, _) => healthy(owner, n),
+        _ => Some(before(owner, n)),
+    });
+    assert!(ticks[..6].iter().all(|(_, repair, ..)| repair.is_none()));
+    assert_eq!(ticks[6], at_three(70));
+    w
+}
+
+/// A tick that counts two of three hosts and renews the demand.
+fn renewed(t: u64) -> Ticked {
+    (t, demand(2, t + 20), (3, 2, Some(20)), vec![])
+}
+
+/// A tick that counts `suspects` of three hosts, leaves the demand that ends at 90 as it was, and publishes owner 14's
+/// shard at that deadline.
+fn ending_at_90(suspects: usize, t: u64) -> Ticked {
+    let left = 90_u64.saturating_sub(t);
+    let repair = (left > 0).then_some(RepairDemand {
+        suspects,
+        until: 90,
+    });
+    let shards = if t == 90 { vec![3] } else { vec![] };
+    (t, repair, (3, suspects, Some(left)), shards)
+}
+
+/// Owner 11 is heard with flat counters in the windows that close at 80 and 100, owner 12 in those that close at 90
+/// and 110.
+fn heard_in_turn(owner: u64, n: u64) -> Option<Vec<u8>> {
+    (owner == 11 + n % 2).then(|| stalled(owner, n))
+}
+
+/// Two hosts that left a declared hold and are then heard with flat counters, one at a time, leave two silent suspects
+/// at each close. The demand that began on three renews at each, and the silent owner is not nominated on partial
+/// hearing.
+#[test]
+fn two_silent_hosts_renew_a_standing_demand_while_one_host_behind_a_hold_is_heard_at_a_time() {
+    let mut w = suspecting_at_70(held);
+    let ticks = three_owners(&mut w, 8..=11, &heard_in_turn);
+    assert_eq!(ticks, [80, 90, 100, 110].map(renewed));
+}
+
+/// The same with two hosts that never declared a hold and stalled ahead of their silence.
+#[test]
+fn two_silent_hosts_renew_a_standing_demand_while_one_stalled_host_is_heard_at_a_time() {
+    let mut w = suspecting_at_70(stalled);
+    let ticks = three_owners(&mut w, 8..=11, &heard_in_turn);
+    assert_eq!(ticks, [80, 90, 100, 110].map(renewed));
+}
+
+/// One host that returns alone is enough: no second one has to be heard.
+#[test]
+fn two_silent_hosts_renew_a_standing_demand_while_the_same_host_is_heard_in_every_window() {
+    for before in [held, stalled] {
+        let mut w = suspecting_at_70(before);
+        let ticks = three_owners(&mut w, 8..=11, &|owner, n| {
+            (owner == 11).then(|| stalled(owner, n))
+        });
+        assert_eq!(ticks, [80, 90, 100, 110].map(renewed));
+    }
+}
+
+/// One silent suspect renews no demand, whether both other hosts are heard with flat counters or one of them still
+/// counts on the unhealthy heartbeats that arrive from it: the demand ends at its deadline, and the silent owner is
+/// nominated there.
+#[test]
+fn one_silent_host_lets_a_standing_demand_end_at_its_deadline() {
+    let mut w = suspecting_at_70(held);
+    let ticks = three_owners(&mut w, 8..=11, &|owner, n| {
+        (owner != 14).then(|| stalled(owner, n))
+    });
+    assert_eq!(ticks, [80, 90, 100, 110].map(|t| ending_at_90(1, t)));
+
+    let mut w = suspecting_at_70(stalled);
+    let ticks = three_owners(&mut w, 8..=9, &|owner, n| match owner {
+        11 => Some(stalled(owner, n)),
+        12 => Some(held(owner, n)),
+        _ => None,
+    });
+    assert_eq!(ticks, [80, 90].map(|t| ending_at_90(2, t)));
+}
+
+/// A host that leaves its hold with progress leaves the count by its recovery, which renews no demand: two silent
+/// suspects let it end at its deadline, and the silent owner is nominated there.
+#[test]
+fn hosts_that_recover_one_at_a_time_let_a_standing_demand_end_at_its_deadline() {
+    let mut w = suspecting_at_70(held);
+    let ticks = three_owners(&mut w, 8..=11, &|owner, n| {
+        (owner == 11 + n % 2).then(|| beat(owner, 7, n, &[]))
+    });
+    assert_eq!(ticks, [80, 90, 100, 110].map(|t| ending_at_90(2, t)));
+}
+
+/// Two silent suspects beside one host that is heard with flat counters begin no demand, and the silent owner is
+/// nominated.
+#[test]
+fn two_silent_hosts_and_one_heard_stalled_host_begin_no_demand() {
+    let mut w = watch(&[record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)]);
+    let ticks = three_owners(&mut w, 1..=6, &|owner, n| {
+        (owner == 11).then(|| stalled(owner, n))
+    });
+    let count = |t: u64| if t < 30 { 0 } else { 2 };
+    let shards = |t: u64| if t == 40 { vec![3] } else { vec![] };
+    let quiet = |t: u64| (t, None, (3, count(t), Some(0)), shards(t));
+    assert_eq!(ticks, [10, 20, 30, 40, 50, 60].map(quiet));
+}
+
+/// The demand renews at a tick at its deadline and at no later one. Both other hosts are heard with flat counters up to
+/// the window `both`, and owner 11 alone behind it.
+#[test]
+fn two_silent_hosts_renew_a_demand_at_its_deadline_and_not_behind_it() {
+    let run = |both: u64| {
+        let mut w = suspecting_at_70(held);
+        three_owners(&mut w, 8..=10, &|owner, n| {
+            (owner == 11 || (owner == 12 && n <= both)).then(|| stalled(owner, n))
+        })
+    };
+    assert_eq!(run(8), [ending_at_90(1, 80), renewed(90), renewed(100)]);
+    let ended = [
+        ending_at_90(1, 80),
+        ending_at_90(1, 90),
+        ending_at_90(2, 100),
+    ];
+    assert_eq!(run(9), ended);
+}
+
+/// A suspect's last close stands as an empty one until its next: an unhealthy heartbeat that arrives in the open window
+/// leaves its sender among the two at a tick between the closes.
+#[test]
+fn an_unhealthy_heartbeat_in_the_open_window_leaves_the_empty_close_behind_it_standing() {
+    let mut w = suspecting_at_70(stalled);
+    assert_eq!(three_owners(&mut w, 8..=8, &heard_in_turn), [renewed(80)]);
+    w.heartbeat(&held(12, 9), key, 85).unwrap();
+    assert_eq!(ticked(&mut w, 86), renewed(86));
+}
+
+/// An unobserved close says nothing of what its window admitted, so its peer is none of the two silent suspects. Owner 11
+/// joins at 5 and closes its windows five later than 12 and 14, which are silent from the start. It stalls to 45, sends
+/// nothing in two windows, and is heard with flat counters from 72 on. The tick at 100 closes its window in time and
+/// those of 12 and 14 too late, and the demand keeps the deadline that the tick at 85 set.
+#[test]
+fn two_suspects_behind_an_unobserved_close_renew_no_demand() {
+    let records = [record(2, 12, 2), record(3, 14, 2), record(1, 11, 2)];
+    let mut w = watch(&records[..2]);
+    w.sync(&records, &placement(), 5).unwrap();
+    let mut repair = None;
+    for t in (10..=85).step_by(5) {
+        if t % H == 5 && !(55..=65).contains(&t) {
+            w.heartbeat(&stalled(11, t / H), key, t - 3).unwrap();
+        }
+        repair = tick(&mut w, t);
+    }
+    assert_eq!(repair, demand(2, 105));
+    w.heartbeat(&stalled(11, 9), key, 92).unwrap();
+    assert_eq!(tick(&mut w, 100), demand(2, 105));
+}
+
 /// The control that counts fresh declarations toward self-suspicion, and the one that reads them as observed
 /// stalls, each fail the two-held case: the observer suspects itself and the silent owner is not nominated. The
 /// second control counts both held hosts because a gray reading leaves the count behind a healthy heartbeat alone,
@@ -3270,6 +3453,20 @@ fn a_recovering_declaration_counts_again_without_a_heartbeat() {
         }),
         "a window with no heartbeat"
     );
+}
+
+/// A host that leaves its hold with one healthy heartbeat that progresses, and then sends unhealthy heartbeats alone,
+/// counts again at the next close, whatever that one said: the three raise a repair demand beside the silent owner at
+/// 50 and 60. From 70 on they read declared again, and the demand ends at its deadline.
+#[test]
+fn a_returning_host_that_sends_only_unhealthy_heartbeats_counts_again() {
+    let ticks = recovering(&|owner, n| match n {
+        4 => healthy(owner, n),
+        _ => Some(held(owner, n)),
+    });
+    let repairs: Vec<_> = ticks.iter().map(|(repair, ..)| *repair).collect();
+    let (first, second, last) = (demand(4, 70), demand(4, 80), demand(1, 80));
+    assert_eq!(repairs, [None, first, second, last, None, None]);
 }
 
 /// An unobserved close resets the gray exit count and shows no window in which a host was heard, so every recovering
