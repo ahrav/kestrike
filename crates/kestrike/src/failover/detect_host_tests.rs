@@ -2844,6 +2844,44 @@ fn two_silent_hosts_of_three_counted_renew_a_demand_beside_two_heard_stalled_hos
     assert_eq!(repairs[4..], [demand(5, 70), demand(3, 80), demand(3, 90)]);
 }
 
+/// Hosts that fell silent together and return together count, as every return of a whole group does, where a spent
+/// probe cycle reads them UNKNOWN at the close that counted their silence. Owners 11, 12 and 23 progress once, report
+/// themselves unhealthy once and send nothing to 80. Owner 14 joins at 5, so a tick at 85 comes ahead of their next
+/// close.
+#[test]
+fn hosts_that_return_together_behind_a_spent_probe_cycle_count() {
+    let three = [11, 12, 23];
+    let records = [
+        record(1, 11, 2),
+        record(2, 12, 2),
+        record(4, 23, 2),
+        record(3, 14, 2),
+    ];
+    let mut w = watch(&records[..3]);
+    w.sync(&records, &placement(), 5).unwrap();
+    let mut repair = None;
+    for t in (10..=80).step_by(5) {
+        for owner in three {
+            match t {
+                10 => w.heartbeat(&beat(owner, 7, 1, &[]), key, t - 3).unwrap(),
+                20 => w.heartbeat(&held(owner, 2), key, t - 3).unwrap(),
+                _ => {}
+            }
+        }
+        if t % H == 5 {
+            w.heartbeat(&beat(14, 7, t / H, &[]), key, t - 3).unwrap();
+        }
+        repair = tick(&mut w, t);
+    }
+    assert_eq!(repair, demand(3, 100));
+    assert_eq!(w.liveness(host(11)), Some(Liveness::Unknown));
+    for owner in three {
+        w.heartbeat(&beat(owner, 7, 3, &[]), key, 81).unwrap();
+    }
+    assert_eq!(w.census().suspected, 3);
+    assert_eq!(tick(&mut w, 85), demand(3, 105));
+}
+
 /// A suspect's last close stands as an empty one until its next: an unhealthy heartbeat that arrives in the open window
 /// leaves its sender among the two at a tick between the closes.
 #[test]
