@@ -1064,3 +1064,26 @@ fn the_head_pins_the_commit_the_interpreter_the_machine_each_blob_and_the_progra
     );
     assert_eq!(json::line(&Value::Object(pinned)), HEAD);
 }
+
+/// The reader of the custom tables parses a manifest on a thread with a stack of its own,
+/// as the rooting does: a manifest of 80 nested inline tables, each under a key of 80
+/// parts, is read for its custom tables on a thread of a small stack.
+#[test]
+fn a_deep_manifest_is_read_for_its_custom_tables_on_a_small_stack() {
+    use crate::paths::tests::{SMALL_STACK, on_stack};
+
+    let key = ["k"; 80].join(".");
+    let mut nested = "1".to_owned();
+    for _ in 0..80 {
+        nested = format!("{{ {key} = {nested} }}");
+    }
+    let manifest = format!("at = {nested}\n\n[[test]]\nname = \"a\"\nharness = false\n");
+    let top = Top::new();
+    top.write("composed", manifest.as_bytes());
+    let path = top.path().to_owned();
+    on_stack(SMALL_STACK, move || {
+        let found = custom_harnesses(&path, &Text::from("composed"));
+        let named = found.map(|names| names.into_iter().collect::<Vec<Text>>());
+        assert_eq!(named, Ok(vec![Text::from("a")]));
+    });
+}

@@ -2414,3 +2414,25 @@ fn a_manifest_or_a_discovery_directory_linked_out_of_the_checkout_is_refused() {
         assert_eq!(found, Ok(Rooting::Tests), "{kind:?}");
     }
 }
+
+/// The rooting parses a manifest on a thread with a stack of its own, so the depth of a
+/// manifest's tables is no depth of its caller's stack. A manifest of 80 nested inline
+/// tables, each under a key of 80 parts, holds a tree of some 6,400 tables, whose parse
+/// and drop on a stack of 256 KiB would end the process: through `rooting` on a thread of
+/// that stack it is read, and the target beside it is rooted.
+#[test]
+fn a_deep_manifest_is_read_through_the_rooting_on_a_small_stack() {
+    use crate::paths::tests::{SMALL_STACK, on_stack};
+
+    let key = ["k"; 80].join(".");
+    let mut nested = "1".to_owned();
+    for _ in 0..80 {
+        nested = format!("{{ {key} = {nested} }}");
+    }
+    let manifest = format!("at = {nested}\n\n{OPEN}");
+    let scratch = Scratch::new("rooting-deep");
+    let top = scratch.0.clone();
+    on_stack(SMALL_STACK, move || {
+        assert_eq!(planted(&top, &manifest, FLAT), Ok(Rooting::Tests));
+    });
+}
