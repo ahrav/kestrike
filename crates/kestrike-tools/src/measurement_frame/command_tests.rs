@@ -788,16 +788,19 @@ fn check_reads_its_base_s_log_at_a_tag_s_id_its_name_a_branch_and_head() {
     }
 }
 
-/// `check --base` refuses a base that names a path in a commit, and reads the log of a base that
-/// names a commit by its message. The tree's first commit holds the rewritten log of the recorded
+/// `check --base` refuses a base that names a path in a commit and a base that opens with `:/`,
+/// and reads the log of a base that names a commit by its message behind `HEAD`. The tree's
+/// first commit holds the rewritten log of the recorded
 /// row `a base with a rewritten log` and the files `notes` and `notes^{commit}`, for which Git's
-/// one lookup of `HEAD:notes^{commit}` prints a blob's id; `HEAD` is a second commit, which holds
+/// lookup of `HEAD:notes^{commit}` prints a blob's id; `HEAD` is a second commit, which holds
 /// the inputs' log under a message that the searched text does not match. `check --base
 /// HEAD:notes` exits 2 with the refusal of a revision that names no commit and prints no open
-/// list. `check --base` with `:/` and the first commit's message gives the recorded refusal of
+/// list, and so does `check --base` with `:/` and the first commit's message. `check --base`
+/// with `HEAD^{/`, that message and `}` gives the recorded refusal of
 /// the rewritten row, and `check --base HEAD` replays the recorded row of a base with the log.
 /// That rejects a check that takes the printed id for the commit, reads no log at it and skips
-/// its comparison, one that skips the comparison at a base found by a message, and one that
+/// its comparison, one that takes the commit Git finds for a name that opens with `:/`, one that
+/// skips the comparison at a base found by a message, and one that
 /// reads `HEAD` for such a base.
 #[test]
 fn check_refuses_a_base_that_names_a_path_in_a_commit() {
@@ -830,17 +833,31 @@ fn check_refuses_a_base_that_names_a_path_in_a_commit() {
                 .to_owned(),
         }
     );
+    let searched = format!(":/{found}");
+    let args = recorded_args(row(name), &inputs.path(), &searched);
+    assert_eq!(
+        ran(&args, &mut sources),
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: format!(
+                "measurement-frame: refused: revision '{searched}' names no commit of this \
+                 repository\n"
+            ),
+        }
+    );
     replayed(
         "a base with a rewritten log",
         &mut sources,
-        &format!(":/{found}"),
+        &format!("HEAD^{{/{found}}}"),
     );
     replayed(name, &mut sources, "HEAD");
 }
 
 /// `check --base` ends as a fault at a base that a search by a message finds past a damaged
-/// commit. Two tips hold one message, and the newer's object file, in the case's own store, holds
-/// a third commit's bytes: the fixture's own Git ends the search with exit 0, the older commit's
+/// commit. Two tips hold one message, a commit made above both names them as its parents, and
+/// the newer tip's object file, in the case's own store, holds a tree's bytes: the fixture's own
+/// Git ends the search from the commit above with exit 0, the older commit's
 /// id and an error on its standard error. `check` exits 2 with the refusal line that holds that
 /// status and those words, and prints no open list. That rejects a check that takes the id
 /// beside the error and compares the older commit's log.
@@ -857,17 +874,27 @@ fn check_ends_as_a_fault_at_a_base_found_by_a_message_past_a_damaged_commit() {
     let newer = commit(root, message);
     assert_ne!(newer, older);
     let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
-    let kept = format!("{older}^{{tree}}");
-    let made = ["commit-tree", "-m", "Another message", kept.as_str()];
-    let third = answer(root, &[&identity[..], &made[..]].concat());
-    damaged(root, &newer, &third);
-    let base = format!(":/{message}");
+    let kept = answer(root, &["rev-parse", &format!("{older}^{{tree}}")]);
+    let made = [
+        "commit-tree",
+        "-m",
+        "Above both tips",
+        "-p",
+        newer.as_str(),
+        "-p",
+        older.as_str(),
+        kept.as_str(),
+    ];
+    let above = answer(root, &[&identity[..], &made[..]].concat());
+    damaged(root, &newer, &kept);
+    let base = format!("{above}^{{/{message}}}");
+    let peeled = format!("{base}^{{commit}}");
     let lookup = [
         "rev-parse",
         "--verify",
         "--quiet",
         "--end-of-options",
-        base.as_str(),
+        peeled.as_str(),
     ];
     let searched = output(root, &environ(), &lookup);
     assert!(
@@ -885,7 +912,7 @@ fn check_ends_as_a_fault_at_a_base_found_by_a_message_past_a_damaged_commit() {
             exit: 2,
             out: String::new(),
             err: format!(
-                "measurement-frame: refused: git rev-parse of '{base}' exited 0: {}\n",
+                "measurement-frame: refused: git rev-parse of '{peeled}' exited 0: {}\n",
                 String::from_utf8_lossy(&searched.stderr).trim()
             ),
         }

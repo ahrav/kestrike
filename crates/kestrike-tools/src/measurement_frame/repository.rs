@@ -43,6 +43,11 @@ const UNTRACED: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"
 /// Two records of a listing at the wider id width fit whole, for a path of up to 434 bytes.
 const QUOTED: usize = 1024;
 
+/// The most bytes of a line that Git writes for an error it reports. Git formats the report, the
+/// word `error: ` and the message, into 4,096 bytes with the NUL that ends them, and writes the
+/// bytes ahead of the NUL and a line feed.
+const LINE: usize = 4095;
+
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
 /// that `with_limit` sets and the limit of a blob. Each Git child starts in the environment that
@@ -138,7 +143,7 @@ impl Sources {
 /// `git_show` returns the bytes of the blob at `path` in the tree of the commit that `revision`
 /// resolves to, or `Ok(None)` where that commit holds no such path. It asks Git for
 /// `<revision>^{commit}`, with `--end-of-options` so Git treats a leading `-` as part of the name,
-/// or, for a `revision` that holds a colon, for the name and then for the commit of the id Git
+/// and, for a `revision` that holds a colon, then for the commit of the id Git
 /// printed, as `resolved` states; it then lists the entry of `path` in the tree of the commit
 /// that lookup printed, with `ls-tree -z --full-tree <commit> -- :(literal)<path>`. A `path` of
 /// which a component is empty, `.` or `..` is a fault ahead of the listing: Git folds such a
@@ -165,16 +170,17 @@ impl Sources {
 ///
 /// The names `git_show` is held to are a commit's id, a branch, `HEAD`, a tag's name or id
 /// where the tag ends at a commit, to which Git peels it, and each other name that Git resolves
-/// to a commit. A name that resolves to a blob or a tree, as `<revision>:<path>` does for a file
-/// or a directory, names no commit. `<revision>:<path>` at a submodule's entry resolves to the
-/// commit that entry names: it is read as that commit where the store holds it and names no
-/// commit where it does not. A submodule's entry asked for as `path` is refused as no readable
+/// to a commit with `^{commit}` behind it. A name that resolves to a blob or a tree, as
+/// `<revision>:<path>` does for a file or a directory, names no commit, and neither does
+/// `<revision>:<path>` at a submodule's entry nor a name that opens with `:/`, as `resolved`
+/// states. A submodule's entry asked for as `path` is refused as no readable
 /// blob. [`held_show`] is the read that holds `revision` to a commit's own id.
 ///
 /// # Errors
 ///
-/// Refusals: `revision '<revision>' names no commit of this repository` for an empty `revision`,
-/// ahead of any start of Git, for one whose lookup Git answers with exit 1 and no reported error
+/// Refusals: `revision '<revision>' names no commit of this repository` for an empty `revision`
+/// and for one that opens with `:/`, each ahead of any start of Git, for one whose lookup Git
+/// answers with exit 1 and no reported error
 /// but the line of an object of another kind, at either start of a name that holds a colon, and
 /// for one whose lookup prints anything but one full object id; and, for the blob, `<path> at
 /// <revision> is no readable blob` for an entry of another kind than a blob, as a tree and a
@@ -210,8 +216,9 @@ pub fn git_show(
 /// exits 0 and prints `id`, byte for byte once the white space at both ends of the print is
 /// dropped. It makes that one lookup, with `--end-of-options` ahead of the name, in the repository
 /// whose top is the root of `sources`; an `id` that holds a colon, which no object id does,
-/// takes the lookups of `resolved`, one where the first refuses or fails and two where it prints
-/// a full object id, and never passes, since no id Git prints for it equals it.
+/// takes the lookups of `resolved`, none where it opens with `:/`, one where the first refuses
+/// or fails and two where it prints a full object id, and never passes, since no id Git prints
+/// for it equals it.
 ///
 /// Git peels the id of an annotated tag that ends at a commit, also through a tag of a tag, to
 /// that commit, and resolves a unique abbreviation and a branch to a commit: each prints another
@@ -221,8 +228,9 @@ pub fn git_show(
 ///
 /// # Errors
 ///
-/// `own_commit` refuses with `revision '<id>' names no commit of this repository` an empty `id`,
-/// ahead of any start of Git, one whose lookup Git answers with exit 1 (an id of no object, as in
+/// `own_commit` refuses with `revision '<id>' names no commit of this repository` an empty `id`
+/// and one that opens with `:/`, each ahead of any start of Git, one whose lookup Git answers
+/// with exit 1 (an id of no object, as in
 /// a clone that lacks the commit, the id of a tree or a blob, and a tag that ends at one), and one
 /// for which Git prints anything but one full object id, as it prints an id behind a `^` back. It
 /// refuses with `revision '<id>' is the id of no commit: it resolves to commit <commit>` an `id`
@@ -252,10 +260,11 @@ pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
 /// exit or by its print; twice for a path the commit lacks, for an entry of another kind than a
 /// blob, for a listing off its form and for a listing that fails; once for a `path` of which a
 /// component is empty, `.` or `..`, and for a nonempty `revision` with no colon that
-/// [`own_commit`] refuses or whose lookup fails; once or twice for a `revision` that holds a
-/// colon, which ends at its first lookup or reaches the second behind a full object id and cannot
-/// equal the id Git prints; and not at all for an empty one and for a root above which Git's
-/// search cannot be ended. A start beside which Git reports an error is the read's last.
+/// [`own_commit`] refuses or whose lookup fails; not at all for an empty `revision`, for one
+/// that opens with `:/` and for a root above which Git's search cannot be ended; and once or
+/// twice for every other `revision` that holds a colon, which ends at its first lookup or
+/// reaches the second behind a full object id and cannot equal the id Git prints. A start
+/// beside which Git reports an error is the read's last.
 ///
 /// # Errors
 ///
@@ -291,8 +300,7 @@ fn unnamed(revision: &Text) -> Refusal {
 /// standard error, so a failing Git does not read as an absent commit. An error that Git reports
 /// beside exit 0 or exit 1, a line of its standard error that [`reported`] gives, is that fault
 /// with that exit: Git ends the lookup of a commit object whose bytes are another's with exit 1
-/// and `error: hash mismatch <id>`, and a search by a message that passed such a commit with exit
-/// 0, an older commit's id and that line. One line beside exit 1 is Git's negative answer and no
+/// and `error: hash mismatch <id>`. One line beside exit 1 is Git's negative answer and no
 /// error, as [`other_kind`] reads it; a second reported line beside it is a fault.
 fn parsed(sources: &Sources, lookup: &Text, named: &Text) -> Result<Option<Vec<u8>>, Refusal> {
     let name = argument(lookup)?;
@@ -315,13 +323,32 @@ fn told(words: &[u8]) -> impl Iterator<Item = String> + '_ {
     words.split(|&byte| byte == b'\n').filter_map(reported)
 }
 
+/// `erred` is the line that [`reported`] gives for `words`, as the bytes Git wrote: the first
+/// line of `words` that function reads as an error of Git, without the line feed that ends it
+/// and a carriage return ahead of that line feed, or `None` where no line is one. Each line is
+/// handed to `reported` by itself, so the rule for such a line stays that function's.
+fn erred(words: &[u8]) -> Option<&[u8]> {
+    let line = words
+        .split_inclusive(|&byte| byte == b'\n')
+        .find(|line| reported(line).is_some())?;
+    let Some(ended) = line.strip_suffix(b"\n") else {
+        return Some(line);
+    };
+    Some(ended.strip_suffix(b"\r").unwrap_or(ended))
+}
+
 /// `other_kind` holds where the one error that Git reported in `words` is its line for a readable
 /// object of another kind than a commit at `lookup`, the name Git was given:
 /// `error: <lookup>: expected commit type, but the object dereferences to <kind> type`, with the
 /// kind `tree` or `blob`. Git writes it beside exit 1 for the id of a tree or a blob and for a tag
 /// that ends at one, under `--quiet` as well, and it peels a tag before it compares, so no other
-/// kind stands there. The line of another name, as Git writes for an inner expression of
-/// `lookup`, is none of these.
+/// kind stands there. Git writes at most [`LINE`] bytes of that line, so a `lookup` with which
+/// the line is longer is held to the line's first [`LINE`] bytes: the opening, the lookup as far
+/// as Git wrote it and what the cut left of the words behind it, which is nothing where the
+/// lookup reaches the cut. A line that ends inside the lookup shows neither the kind nor the
+/// words behind the lookup, and is Git's line for the lookup all the same: the name is turned
+/// down and nothing is taken. A line that Git wrote whole is compared whole. The line of another
+/// name, as Git writes for an inner expression of `lookup`, is none of these.
 fn other_kind(words: &[u8], lookup: &[u8]) -> bool {
     let mut errors = told(words);
     let (Some(line), None) = (errors.next(), errors.next()) else {
@@ -336,7 +363,7 @@ fn other_kind(words: &[u8], lookup: &[u8]) -> bool {
             b" type",
         ]
         .concat();
-        line == String::from_utf8_lossy(&whole)
+        line == String::from_utf8_lossy(&whole[..whole.len().min(LINE)])
     })
 }
 
@@ -381,7 +408,8 @@ fn failed(command: &str, named: &Text, done: &Output) -> Refusal {
     ))
 }
 
-/// `cut` is the first [`QUOTED`] bytes of `reply`, a reply of Git or its standard error, and the
+/// `cut` is the first [`QUOTED`] bytes of `reply`, a reply of Git, its standard error or a line
+/// of it, and the
 /// words for the count of the bytes behind them, ` [<count> more bytes]`, which are empty for a
 /// reply of at most [`QUOTED`] bytes. A fault converts the cut piece alone, so it copies no more
 /// of a reply than it shows, and the count is that of the bytes as Git wrote them. What
@@ -397,30 +425,34 @@ fn cut(reply: &[u8]) -> (&[u8], String) {
 
 /// `resolved` returns the id of the commit that `revision` resolves to, or `None` where Git
 /// answers that it resolves to none, or prints anything but one full object id. An empty
-/// `revision` gives `None` ahead of any start of Git.
+/// `revision` gives `None` ahead of any start of Git, and so does one that opens with `:/`,
+/// which Git reads as a search of every ref for a commit by its message: the frame takes no
+/// commit by that name.
 ///
-/// A `revision` with no colon is looked up once, as `<revision>^{commit}`. Behind a colon Git
-/// reads `^{commit}` as part of a path's name, in `<revision>:<path>`, or of a searched text, in
-/// `:/<text>`, so the one lookup of `HEAD:notes^{commit}` can print the id of a blob at exit 0.
-/// A `revision` that holds a colon is therefore resolved once, by itself, and the id Git printed
-/// for it, held to a full object id, is then looked up as `<id>^{commit}`: a name that resolves
-/// to a blob or a tree resolves to no commit, and a name that Git resolves to a commit, as
-/// `HEAD@{<a date with a time>}` and `:/<text>`, keeps that commit. The fault of a failed Git
-/// names the lookup as the caller wrote it, `<revision>` at the first of the two starts and
-/// `<revision>^{commit}` at the second. The id Git prints at the second start is held to the
+/// Every other `revision` is looked up as `<revision>^{commit}`, which is the one lookup of a
+/// `revision` with no colon. Behind a colon Git reads `^{commit}` as part of a path's name, in
+/// `<revision>:<path>` and `:<path>`, so the lookup of `HEAD:notes^{commit}` can print the id
+/// of a blob at exit 0.
+/// For a `revision` that holds a colon the id Git printed, held to a full object id, is
+/// therefore looked up once more, as `<id>^{commit}`: a name for which Git printed the id of a
+/// blob or a tree resolves to no commit, and a name that Git resolves to a commit with the peel
+/// behind it, as `HEAD@{<a date with a time>}`, keeps that commit. A name that Git resolves to
+/// a commit only without the peel, as `<revision>:<path>` and `:<path>` at a submodule's entry,
+/// ends at the first lookup and names no commit. The fault of a failed Git names
+/// `<revision>^{commit}` at either start. The id Git prints at the second start is held to the
 /// width of the id it printed at the first: a full object id of another width is a fault that
 /// names `revision` and shows that id.
 fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal> {
-    if revision.is_empty() {
+    if revision.is_empty() || revision.as_bytes().starts_with(b":/") {
         return Ok(None);
     }
     let peeled = text!(revision, "^{commit}");
-    if !revision.as_bytes().contains(&b':') {
-        return Ok(object_id(parsed(sources, &peeled, &peeled)?));
-    }
-    let Some(named) = object_id(parsed(sources, revision, revision)?) else {
+    let Some(named) = object_id(parsed(sources, &peeled, &peeled)?) else {
         return Ok(None);
     };
+    if !revision.as_bytes().contains(&b':') {
+        return Ok(Some(named));
+    }
     match object_id(parsed(sources, &text!(named, "^{commit}"), &peeled)?) {
         Some(commit) if commit.as_bytes().len() != named.as_bytes().len() => {
             Err(Refusal::fault(text!(
@@ -627,7 +659,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// <limit> seconds`), a Git that exits other than 0, with at most [`QUOTED`] bytes of its standard
 /// error and the count of the bytes left out, a Git that exits 0 and wrote, on its
 /// standard error, a line that opens with `error:` or `fatal:` (`git ls-files exited 0: <that
-/// line>`, the line [`reported`] gives), a listing whose last record has no NUL behind
+/// line>`, the line [`reported`] gives, with at most [`QUOTED`] bytes of it and the count of the
+/// bytes left out), a listing whose last record has no NUL behind
 /// it, and a record that starts with `/`. Git can leave a directory it cannot read out of a
 /// listing and exit 0 behind such a line, so that listing is refused ahead of the cache, and the
 /// next call starts Git again; a line of another kind, as one that opens with `warning:`, passes.
@@ -680,8 +713,13 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
             more
         )));
     }
-    if let Some(line) = reported(&done.stderr) {
-        return Err(unlisted(text!("git ls-files exited 0: ", line)));
+    if let Some(line) = erred(&done.stderr) {
+        let (shown, more) = cut(line);
+        return Err(unlisted(text!(
+            "git ls-files exited 0: ",
+            lossy(shown),
+            more
+        )));
     }
     let found = grouped(&done.stdout).map_err(|reason| unlisted(Text::from(reason)))?;
     let found = Arc::new(found);

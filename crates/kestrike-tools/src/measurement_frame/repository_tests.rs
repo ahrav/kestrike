@@ -1677,13 +1677,13 @@ fn a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault() {
 }
 
 /// A base that names a path in a commit names no commit. The commit holds the files `notes` and
-/// `notes^{commit}`: behind the colon Git reads `^{commit}` as part of the file's name, so its one
+/// `notes^{commit}`: behind the colon Git reads `^{commit}` as part of the file's name, so its
 /// lookup of `HEAD:notes^{commit}` prints the id of the second file's blob at exit 0, as the
 /// fixture's own Git shows. `git_show`, `prior_log` and `own_commit` refuse `HEAD:notes` as naming
-/// no commit, behind two starts: the name alone, and the commit of the id Git printed for it,
-/// which is the blob of `notes`. Three names that hold a colon and name the commit read the log
-/// behind those two starts: `HEAD` at a date with a time, `HEAD` at a commit found by a message
-/// that holds a colon, and a commit found by its message, `:/<text>`. That rejects a reader that
+/// no commit, behind two starts: that lookup, and the commit of the id Git printed for it,
+/// which is a blob's. Two names that hold a colon and name the commit read the log
+/// behind those two starts: `HEAD` at a date with a time, and `HEAD` at a commit found by a
+/// message that holds a colon. That rejects a reader that
 /// takes the id Git prints for `<name>^{commit}` as the commit, under which `check --base` reads
 /// a blob as its base and skips its comparison, and one that refuses every name with a colon.
 #[test]
@@ -1698,12 +1698,12 @@ fn a_base_that_names_a_path_in_a_commit_names_no_commit() {
     );
     let root = &scratch.0;
     let id = commit(root, "Hold: notes and the log");
+    let other = fed(root, &["hash-object", "--stdin"], b"other\n");
     assert_eq!(
         answer(root, &["rev-parse", "--verify", "HEAD:notes^{commit}"]),
-        fed(root, &["hash-object", "--stdin"], b"other\n"),
+        other,
         "Git reads the peel behind the colon as part of the file's name"
     );
-    let notes = answer(root, &["rev-parse", "HEAD:notes"]);
     let bin = Scratch::new("path-base-bin");
     let log = bin.0.join("git.log");
     let reader = Sources::new(root.clone(), root.clone(), git_stand_in(&bin.0, &log, ""));
@@ -1730,16 +1730,12 @@ fn a_base_that_names_a_path_in_a_commit_names_no_commit() {
         assert_eq!(
             logged(&log),
             [
-                format!("{prefix} HEAD:notes"),
-                format!("{prefix} {notes}^{{commit}}"),
+                format!("{prefix} HEAD:notes^{{commit}}"),
+                format!("{prefix} {other}^{{commit}}"),
             ]
         );
     }
-    for name in [
-        "HEAD@{2000-01-01 00:00:00}",
-        "HEAD^{/Hold: notes}",
-        ":/Hold: notes",
-    ] {
+    for name in ["HEAD@{2000-01-01 00:00:00}", "HEAD^{/Hold: notes}"] {
         assert_eq!(
             prior_log(&reader, &Text::from(name)),
             Ok(Some(parsed_log())),
@@ -1750,12 +1746,101 @@ fn a_base_that_names_a_path_in_a_commit_names_no_commit() {
         assert_eq!(
             starts[..2],
             [
-                format!("{prefix} {name}"),
+                format!("{prefix} {name}^{{commit}}"),
                 format!("{prefix} {id}^{{commit}}")
             ],
             "{name}"
         );
     }
+}
+
+/// A commit that Git finds by its message through `:/<text>`, and the commit that a submodule's
+/// entry names, are no commit to a read. The first commit holds the log; the second holds an
+/// entry `sub` of mode 160000 that names the first, which the store holds. The fixture's own Git
+/// prints the first commit for `:/Hold one`, for `HEAD:sub` and for `:sub`, and ends the lookup
+/// of each with `^{commit}` behind it with exit 1 and no word: behind a colon it reads the peel
+/// as part of the searched text and of the path's name. `git_show`, `prior_log` and `own_commit`
+/// refuse each name as naming no commit, `:/Hold one` with no start of Git and the two names of
+/// the entry behind that one lookup. `HEAD^{/Hold one}`, which Git resolves with the peel behind
+/// it, reads the log. That rejects a reader that resolves a name with a colon by itself and
+/// then takes the commit of the id Git printed, under which each of the three reads the first
+/// commit's log, and one that starts Git for a name that opens with `:/`.
+#[test]
+fn a_commit_found_by_a_message_or_named_by_a_submodule_s_entry_names_no_commit() {
+    let files: [(&str, &[u8]); 2] = [
+        ("file", b"one\n"),
+        ("verification/measurement/revisions.json", &committed_log()),
+    ];
+    let scratch = repository("unpeeled-name", &files);
+    let root = &scratch.0;
+    let first = commit(root, "Hold one file and the log");
+    let entry = format!("160000,{first},sub");
+    git(root, &["update-index", "--add", "--cacheinfo", &entry]);
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let made = [
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "-m",
+        "Name a commit by an entry",
+    ];
+    git(root, &[&identity[..], &made[..]].concat());
+    let asked = |name: &str| {
+        let lookup = ["rev-parse", "--verify", "--quiet", "--end-of-options", name];
+        output(root, &environ(), &lookup)
+    };
+    for name in [":/Hold one", "HEAD:sub", ":sub"] {
+        let alone = asked(name);
+        assert!(
+            alone.status.code() == Some(0)
+                && String::from_utf8_lossy(&alone.stdout).trim() == first
+                && alone.stderr.is_empty(),
+            "Git resolves {name} to the first commit: {alone:?}"
+        );
+        let peeled = asked(&format!("{name}^{{commit}}"));
+        assert!(
+            peeled.status.code() == Some(1) && peeled.stdout.is_empty() && peeled.stderr.is_empty(),
+            "Git ends the lookup of {name} with the peel behind it with exit 1: {peeled:?}"
+        );
+    }
+    let bin = Scratch::new("unpeeled-name-bin");
+    let log = bin.0.join("git.log");
+    let reader = Sources::new(root.clone(), root.clone(), git_stand_in(&bin.0, &log, ""));
+    let prefix = format!(
+        "--no-replace-objects -c core.useReplaceRefs=false -C {} rev-parse --verify --quiet \
+         --end-of-options",
+        root.display()
+    );
+    let path = Text::from("verification/measurement/revisions.json");
+    for (name, started) in [(":/Hold one", false), ("HEAD:sub", true), (":sub", true)] {
+        let base = Text::from(name);
+        let reads: [&dyn Fn() -> String; 3] = [
+            &|| told(git_show(&reader, &base, &path), |_| "a blob".to_owned()),
+            &|| told(prior_log(&reader, &base), |_| "a log".to_owned()),
+            &|| told(own_commit(&reader, &base), |()| "a pass".to_owned()),
+        ];
+        let lookup = format!("{prefix} {name}^{{commit}}");
+        for read in reads {
+            assert_eq!(
+                read(),
+                format!("Refused: revision '{name}' names no commit of this repository"),
+                "{name}"
+            );
+            assert_eq!(
+                logged(&log),
+                [lookup.as_str()][..usize::from(started)],
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(
+        prior_log(&reader, &Text::from("HEAD^{/Hold one}")),
+        Ok(Some(parsed_log()))
+    );
+    assert_eq!(
+        logged(&log)[0],
+        format!("{prefix} HEAD^{{/Hold one}}^{{commit}}")
+    );
 }
 
 /// A tree that Git cannot read on the way to a path is a fault of the read and no absent path.
@@ -2788,7 +2873,8 @@ fn a_path_with_an_empty_a_dot_or_a_dot_dot_component_is_a_fault_ahead_of_the_lis
 /// Git printed for the read. In a repository of SHA-256 ids the honest read of a blob passes and
 /// a directory is the standing refusal, each from a record of 64 digits, and a stand-in's record
 /// of 40 digits is the listing's fault with no `cat-file` start. In a repository of SHA-1 ids the
-/// stand-in answers the second lookup of a name found by a message with an id of 64 digits: the
+/// stand-in answers the second lookup of `HEAD` at a date with a time, the lookup of the id Git
+/// first printed, with an id of 64 digits: the
 /// read is the fault that names the revision and shows that id, and no listing starts. That
 /// rejects a width held to 40 digits, under which the reads of the first repository fail, and a
 /// reader that takes a full object id of either width at the second start.
@@ -2836,23 +2922,25 @@ fn a_record_s_id_and_an_id_behind_a_colon_are_held_to_the_width_of_the_first_id(
     );
     let scratch = repository("width-colon", &[("file", b"bytes\n")]);
     let root = &scratch.0;
-    assert_eq!(commit(root, "Hold one file").len(), 40);
+    let id = commit(root, "Hold one file");
+    assert_eq!(id.len(), 40);
     let wide = "a".repeat(64);
     let bin = Scratch::new("width-colon-bin");
     let log = bin.0.join("git.log");
-    let answers = format!("*\"^{{commit}}\") printf '%s\\n' {wide}; exit 0;;");
+    let answers = format!("*\" {id}^{{commit}}\") printf '%s\\n' {wide}; exit 0;;");
     let reader = Sources::new(
         root.clone(),
         root.clone(),
         git_stand_in(&bin.0, &log, &answers),
     );
+    let dated = "HEAD@{2000-01-01 00:00:00}";
     assert_eq!(
-        refused(git_show(&reader, &Text::from(":/Hold one file"), &file)),
+        refused(git_show(&reader, &Text::from(dated), &file)),
         (
             Kind::Fault,
             format!(
-                "revision ':/Hold one file' resolves to an id of another width than the id Git \
-                 first printed for it: '{wide}'"
+                "revision '{dated}' resolves to an id of another width than the id Git first \
+                 printed for it: '{wide}'"
             )
         )
     );
@@ -2902,8 +2990,12 @@ fn a_symbolic_link_reads_as_its_text_and_an_executable_file_as_its_bytes() {
 /// with 128, and as many beside an `ls-files` that exits 3 each show their first 1,024 bytes
 /// and the same count. A lookup that exits 1 behind 2,000 bytes of standard error, a line feed
 /// and a `fatal:` line is the fault, with 1,024 bytes and `[989 more bytes]`: the line stands
-/// behind the quoted piece, and what decides the fault reads the whole. That rejects a fault
-/// that quotes a reply whole, a reader that cuts the listing ahead of reading its record, which
+/// behind the quoted piece, and what decides the fault reads the whole. An `ls-files` that exits
+/// 0 and writes, between two other lines, a line of 10,008 bytes that opens `error:` is refused
+/// with that line's first 1,024 bytes, its one byte that is no UTF-8 shown as U+FFFD, and
+/// `[8984 more bytes]`, the count of the line's bytes as Git wrote them. That rejects a fault
+/// that quotes a reply whole, a refusal that quotes the reported line whole or cuts the standard
+/// error in its place, a reader that cuts the listing ahead of reading its record, which
 /// takes the honest record and reads the blob, and one that looks for Git's error in the quoted
 /// piece alone.
 #[test]
@@ -3002,6 +3094,97 @@ fn a_fault_quotes_at_most_1024_bytes_of_a_reply_and_the_count_of_the_bytes_left_
             format!(
                 "the tracked files cannot be listed: git ls-files exited 3: {} [8976 more bytes]",
                 "e".repeat(1024)
+            )
+        )
+    );
+    let answers = format!(
+        "*\"ls-files\"*) echo 'warning: early' >&2; printf 'error: \\377' >&2; {} >&2; echo >&2; \
+         echo late >&2; exit 0;;",
+        filled(10_000, 'e')
+    );
+    assert_eq!(
+        refused(tracked(&mut reading(&answers))),
+        (
+            Kind::Refused,
+            format!(
+                "the tracked files cannot be listed: git ls-files exited 0: error: \u{fffd}{} \
+                 [8984 more bytes]",
+                "e".repeat(1016)
+            )
+        )
+    );
+}
+
+/// A lookup of a tree or of a blob whose line Git cut names no commit. Git writes at most 4,095
+/// bytes of its line for an object of another kind than a commit. `HEAD^{tree}` with 1,336 and
+/// with 1,400 `^{}` behind it and a blob's id with 1,400 each give a lookup with which that line
+/// is longer: the fixture's own Git ends each with exit 1 and 4,095 bytes ahead of the line
+/// feed, which behind 1,336 still hold `to tree` behind the lookup and behind 1,400 end inside
+/// the lookup, with neither the kind nor a word behind it.
+/// `git_show`, `prior_log` and `own_commit` refuse each name as naming no commit. A stand-in that
+/// ends the lookup with exit 1 and 4,095 bytes of another error is the fault, with that status,
+/// the line's first 1,024 bytes and the count of the rest. That rejects a reader that knows
+/// Git's line whole alone, under which each of the three lookups is a fault, and one that takes
+/// every cut line beside exit 1 for Git's negative answer.
+#[test]
+fn a_lookup_whose_line_git_cut_names_no_commit_for_a_tree_or_a_blob_and_no_other_error() {
+    let scratch = repository("cut-line", &[("file", b"bytes\n")]);
+    let root = &scratch.0;
+    commit(root, "Hold one file");
+    let blob = answer(root, &["rev-parse", "HEAD:file"]);
+    let behind = |name: &str, count: usize| format!("{name}{}", "^{}".repeat(count));
+    let path = Text::from("file");
+    let names = [
+        (behind("HEAD^{tree}", 1336), "dereferences to tree \n"),
+        (behind("HEAD^{tree}", 1400), "^{}^{}\n"),
+        (behind(&blob, 1400), "^{}^\n"),
+    ];
+    for (name, end) in &names {
+        let lookup = format!("{name}^{{commit}}");
+        let asked = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            lookup.as_str(),
+        ];
+        let cut = output(root, &environ(), &asked);
+        assert!(
+            cut.status.code() == Some(1)
+                && cut.stdout.is_empty()
+                && cut.stderr.len() == 4096
+                && cut.stderr.starts_with(b"error: ")
+                && cut.stderr.ends_with(end.as_bytes()),
+            "Git ends the lookup with exit 1 and a line it cut at 4,095 bytes: {cut:?}"
+        );
+        let unnamed = (
+            Kind::Refused,
+            format!("revision '{name}' names no commit of this repository"),
+        );
+        let name = Text::from(name.as_str());
+        let reader = sources(root);
+        assert_eq!(refused(git_show(&reader, &name, &path)), unnamed);
+        assert_eq!(refused(prior_log(&reader, &name)), unnamed);
+        assert_eq!(refused(own_commit(&reader, &name)), unnamed);
+    }
+    let bin = Scratch::new("cut-line-bin");
+    let log = bin.0.join("git.log");
+    let answers = "*\"^{commit}\") printf 'error: hash mismatch ' >&2; /usr/bin/head -c 4074 \
+                   /dev/zero | /usr/bin/tr '\\0' e >&2; echo >&2; exit 1;;";
+    let reader = Sources::new(
+        root.clone(),
+        root.clone(),
+        git_stand_in(&bin.0, &log, answers),
+    );
+    let name = &names[1].0;
+    assert_eq!(
+        refused(own_commit(&reader, &Text::from(name.as_str()))),
+        (
+            Kind::Fault,
+            format!(
+                "git rev-parse of '{name}^{{commit}}' exited 1: error: hash mismatch {} [3072 \
+                 more bytes]",
+                "e".repeat(1003)
             )
         )
     );

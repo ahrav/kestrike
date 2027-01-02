@@ -71,12 +71,15 @@ resolved.
   error that opens with `error:` or `fatal:` under `LC_ALL=C`, is the same
   fault at a lookup, at the listing and at each `cat-file` start. Git ends the
   lookup of a commit object whose bytes are another's with exit 1 and
-  `error: hash mismatch <id>`, and a search by a message that passed such a
-  commit with exit 0, an older commit's id and that line. One line beside exit
+  `error: hash mismatch <id>`. One line beside exit
   1 stays the negative answer:
   `error: <lookup>: expected commit type, but the object dereferences to <kind> type`
   for the lookup that Git was given, which Git writes for a readable tree or
-  blob. A name whose inner expression Git reports so, as `<a tag of a tree>^0`,
+  blob. Git writes at most 4,095 bytes of that line, so a lookup with which
+  the line is longer is held to the line's first 4,095 bytes. A line that ends
+  inside the lookup shows neither the kind nor the words behind the lookup;
+  it is Git's line for the lookup all the same, and the name is turned down.
+  A name whose inner expression Git reports so, as `<a tag of a tree>^0`,
   ends as the fault.
 - The path's entry is listed in the tree of the commit that the first lookup
   printed, with `ls-tree -z --full-tree <commit> -- :(literal)<path>`, in an
@@ -103,6 +106,8 @@ resolved.
   most 1,024 bytes of a reply or of Git's standard error and, behind a cut,
   `[<count> more bytes]`. What decides the fault still reads the whole reply:
   this bounds the copy in the fault and not Git's output as it is collected.
+  The refusal of a listing beside which Git reported an error at exit 0
+  quotes that line under the same bound.
 - A reply to a commit's lookup that is no full object id, as Git gives for an
   id behind a `^`, is refused as naming no commit.
 
@@ -110,20 +115,23 @@ resolved.
 a store it can read and for a name that does not move, `check --base` reads a
 base that is a commit's id, a branch, a tag, a tag's id or `HEAD` as before,
 and refusals name the base as the caller wrote it. A name with no colon, a
-campaign's id among them, keeps its one lookup. A name that holds a colon is
-resolved by itself first, and the id Git printed for it, held to a full object
-id, is then looked up as a commit: behind a colon Git reads `^{commit}` as
-part of a path's name or of a searched text, so the one lookup of
+campaign's id among them, keeps its one lookup, of `<name>^{commit}`. Behind a
+colon Git reads `^{commit}` as part of a path's name, so that lookup of
 `HEAD:notes^{commit}` printed the id of a blob where the commit holds a file
 `notes^{commit}`, the frame took it for the commit, found no log at it, and
-`check --base HEAD:notes` skipped its comparison. Such a base is refused as
-naming no commit, with exit 2. A name with a colon that Git resolves to a
-commit, as `HEAD@{<a date with a time>}`, is read as before behind one more
-start, and a base that Git finds by a commit's message, `:/<text>`, which the
-one lookup refused, is taken. The id that Git prints at the second start is
+`check --base HEAD:notes` skipped its comparison. For a name that holds a
+colon the id Git printed, held to a full object id, is therefore looked up
+once more as a commit, and such a base is refused as naming no commit, with
+exit 2. A name with a colon that Git resolves to a commit with the peel behind
+it, as `HEAD@{<a date with a time>}`, is read as before behind one more start.
+A name that Git resolves to a commit only without the peel stays refused, as
+it was: `<revision>:<path>` and `:<path>` at a submodule's entry, which end at
+the first lookup, and a base that opens with `:/`, Git's search of every ref
+for a commit by its message, which the frame turns down by its name, with no
+start of Git. The id that Git prints at the second start is
 held to the width of the first, and one of another width is the fault
 `revision '<revision>' resolves to an id of another width than the id Git first printed for it: '<id>'`.
-A lookup runs under `LC_ALL=C`, so an expression of `:/<text>` or
+A lookup runs under `LC_ALL=C`, so an expression of
 `^{/<text>}` that spans a character outside ASCII by a wildcard, a range or a
 class matches byte by byte.
 
@@ -171,7 +179,8 @@ The lister child keeps its environment, and the Cargo child keeps it with
 **The listing of the tracked files.** A listing behind which Git exits 0 and
 wrote, on its standard error, a line that opens with `error:` or `fatal:` is
 refused with
-`the tracked files cannot be listed: git ls-files exited 0: <that line>` and
+`the tracked files cannot be listed: git ls-files exited 0: <that line>`,
+with at most 1,024 bytes of the line and the count of the bytes left out, and
 is not kept for the run, where it was grouped and cached whatever Git
 reported: Git can leave a directory it cannot read out of a listing and still
 exit 0. The rule for such a line is the one the no-Python tool holds its own
@@ -211,6 +220,7 @@ which was not tried.
 `git_show_reads_the_path_of_the_commit_it_first_resolved`,
 `a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault`,
 `a_base_that_names_a_path_in_a_commit_names_no_commit`,
+`a_commit_found_by_a_message_or_named_by_a_submodule_s_entry_names_no_commit`,
 `the_git_reads_keep_to_the_root_s_repository_under_variables_that_name_another`,
 `a_replace_ref_under_the_repository_s_own_setting_changes_no_read_of_a_blob`,
 `a_trace_that_the_caller_set_turns_no_complete_listing_into_a_refusal`,
@@ -224,6 +234,7 @@ which was not tried.
 `a_record_s_id_and_an_id_behind_a_colon_are_held_to_the_width_of_the_first_id`,
 `a_symbolic_link_reads_as_its_text_and_an_executable_file_as_its_bytes`,
 `a_fault_quotes_at_most_1024_bytes_of_a_reply_and_the_count_of_the_bytes_left_out`,
+`a_lookup_whose_line_git_cut_names_no_commit_for_a_tree_or_a_blob_and_no_other_error`,
 `a_root_below_another_repository_s_checkout_reads_no_commit_and_no_index_of_that_repository`
 and
 `a_commit_that_only_a_further_object_store_holds_is_no_commit_of_the_checkout`.
