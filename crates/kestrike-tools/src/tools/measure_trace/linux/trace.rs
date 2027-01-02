@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use super::{Fault, MEASURE, Run, evidence};
+use super::{Fault, MEASURE, Run, both, evidence};
 
 #[derive(Debug)]
 pub(super) struct Census {
@@ -16,7 +16,7 @@ pub(super) struct Census {
     pub(super) parent: BTreeMap<u32, PathBuf>,
 }
 
-type Stops = BTreeMap<u32, Census>;
+pub(super) type Stops = BTreeMap<u32, Census>;
 
 fn traces(out: &Path) -> Result<Vec<(u32, PathBuf)>, Fault> {
     let mut found = Vec::new();
@@ -153,17 +153,28 @@ pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
     observe(run, &mut child)
 }
 
-fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
+/// `REBOOT` follows each end that leaves no proof that the owner's driver stopped: a killed owner's drive can still write to memory on a host with no IOMMU.
+const REBOOT: &str = ": a signal or the bound ended the run, so reboot the host, by a platform \
+                      reset and no kexec, before you bind its drive again";
+
+/// `timeout` exits 124 where its bound struck. It and the tracer pass a signal on as their own end, or exit at 128 plus its number.
+fn cut(status: ExitStatus) -> bool {
+    status.signal().is_some() || matches!(status.code(), Some(124 | 128..))
+}
+
+pub(super) fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
     let mut stops = BTreeMap::new();
     let observed = (|| -> Result<(), Fault> {
         loop {
             if let Some(status) = child.try_wait()? {
-                evidence::write(&run.out.join("exit"), format!("{status}\n"))?;
-                return if status.success() {
+                let written = evidence::write(&run.out.join("exit"), format!("{status}\n"));
+                let ended = if status.success() {
                     Ok(())
                 } else {
-                    Err(format!("measure or tracer exited {status}").into())
+                    let asked = if cut(status) { REBOOT } else { "" };
+                    Err(format!("measure or tracer exited {status}{asked}").into())
                 };
+                return both(ended, written.map_err(Into::into));
             }
             for (pid, log) in traces(&run.out)? {
                 if let std::collections::btree_map::Entry::Vacant(slot) = stops.entry(pid)
@@ -176,12 +187,15 @@ fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
             std::thread::sleep(Duration::from_millis(25));
         }
     })();
-    if observed.is_err() && child.try_wait().ok().flatten().is_none() {
+    if let Err(why) = &observed
+        && child.try_wait().ok().flatten().is_none()
+    {
         let pid = i32::try_from(child.id())?;
         // SAFETY: the unreaped timeout child leads the private process group this command created.
         if unsafe { libc::kill(-pid, libc::SIGKILL) } == 0 {
             child.wait()?;
         }
+        return Err(format!("{why}{REBOOT}").into());
     }
     observed?;
     Ok(stops)

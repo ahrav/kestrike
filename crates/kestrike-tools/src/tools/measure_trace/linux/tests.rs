@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use super::{MEASURE, evidence, trace};
@@ -310,6 +312,127 @@ fn the_tracer_starts_the_measure_executable_with_the_one_word_measure() {
     );
     assert_eq!(MEASURE, "measure");
     assert_eq!(command.get_current_dir(), Some(Path::new("/checkout")));
+}
+
+/// `CALL` holds the words that [`a_call_of_the_tool_role`] hands the tool, joined as a `PATH` is.
+const CALL: &str = "KESTRIKE_MEASURE_TRACE_CALL_ROLE";
+
+/// `called` sets `CALL` to run the tool as a probe, under variables that the tool reads from its own environment.
+#[test]
+fn a_call_of_the_tool_role() {
+    if let Some(words) = std::env::var_os(CALL) {
+        let words: Vec<OsString> = std::env::split_paths(&words).map(Into::into).collect();
+        println!("\nEXIT {}", super::run(Path::new("/"), &words));
+    }
+}
+
+/// `called` returns the standard error of a call that exits 1. The call's evidence directory is `evidence` in `room`, and its measure exits 3.
+fn called(
+    room: &Path,
+    checkout: &Path,
+    limit: Option<&str>,
+    [seconds, commit]: [&str; 2],
+) -> String {
+    let exe = room.join("measure");
+    script(&exe, "#!/bin/sh\nexit 3\n");
+    let words = [checkout, &exe, &room.join("evidence"), Path::new(seconds)];
+    let role = "tools::measure_trace::linux::tests::a_call_of_the_tool_role";
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", role, "--nocapture", "--test-threads=1"])
+        .env(CALL, std::env::join_paths(words).unwrap())
+        .env("KESTRIKE_CELL_TOP", checkout)
+        .env("KESTRIKE_CELL_TOOLS", &exe)
+        .env_remove(super::LIMIT)
+        .envs(limit.map(|limit| (super::LIMIT, limit)))
+        .env("KESTRIKE_CELL_COMMIT", commit);
+    let output = crate::restart::bounded(command, std::time::Duration::from_secs(120));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(stdout.contains("\nEXIT 1\n"), "{stdout}\n{error}");
+    error
+}
+
+#[test]
+fn a_bound_below_the_owner_s_limit_and_300_seconds_is_refused_ahead_of_the_evidence_directory() {
+    let scratch = Scratch::new("measure-trace-bound");
+    let (checkout, evidence) = (scratch.0.join("checkout"), scratch.0.join("evidence"));
+    fs::create_dir(&checkout).unwrap();
+    for (limit, seconds, refusal) in [
+        (Some("90"), "1", "here 390, and reads 1\n"),
+        (Some("90"), "90", "here 390, and reads 90\n"),
+        (Some("90"), "209", "here 390, and reads 209\n"),
+        (Some("90"), "389", "here 390, and reads 389\n"),
+        (None, "604800", "KESTRIKE_CELL_LIMIT_S is unset\n"),
+        (Some("1m"), "604800", "reads \"1m\", no whole number"),
+        (Some("90"), "390", ""),
+    ] {
+        let error = called(&scratch.0, &checkout, limit, [seconds, ""]);
+        let (named, passes) = (error.contains(super::LIMIT), refusal.is_empty());
+        assert!(named != passes && error.contains(refusal), "{error}");
+        assert_eq!(evidence.exists(), passes, "{seconds} over {limit:?}");
+    }
+    let check =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../campaign-perf/bench/check/src/main.rs");
+    let rule = |limit| format!("at or above {limit} plus {} seconds", super::SLACK_S);
+    let check = fs::read_to_string(check).unwrap();
+    assert!(check.contains(&rule("--limit-s")), "the check's usage");
+    assert!(super::USAGE.contains(&rule(super::LIMIT)), "the tool's");
+}
+
+/// `run_in` makes the two trees and the evidence directory of a run in `room`.
+fn run_in(room: &Path) -> super::Run {
+    let [checkout, top, out] = ["checkout", "top", "out"].map(|name| room.join(name));
+    for directory in [&checkout, &top, &out] {
+        fs::create_dir(directory).unwrap();
+    }
+    super::Run {
+        checkout,
+        top,
+        exe: "/measure".into(),
+        tools: "/tools".into(),
+        out,
+        seconds: 390,
+    }
+}
+
+fn identity() -> evidence::Identity {
+    evidence::Identity {
+        commit: "commit".into(),
+        exe: "exe".into(),
+        tools: "tools".into(),
+    }
+}
+
+/// The last row's run still stands when the observer meets a trace file it refuses, so the tool's own signal ends it.
+#[test]
+fn a_run_that_a_signal_or_the_bound_ended_asks_for_a_reboot_ahead_of_the_changed_tree() {
+    for (measure, reboot) in [
+        ("kill -KILL $$", true),
+        ("exit 124", true),
+        ("exit 137", true),
+        ("exit 1", false),
+        ("exit 127", false),
+        ("exec sleep 600", true),
+    ] {
+        let scratch = Scratch::new("measure-trace-ended");
+        let run = run_in(&scratch.0);
+        if measure.contains("sleep") {
+            fs::write(run.out.join("trace.x"), "").unwrap();
+        }
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", measure])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let ran = trace::observe(&run, &mut child);
+        let read = [String::new(), String::new()];
+        let error = run.close(&identity(), &read, ran).unwrap_err().to_string();
+        let asked = error.find("reboot the host");
+        assert_eq!(asked.is_some(), reboot, "{measure}: {error}");
+        let changed = error.find(" changed");
+        assert!(changed.is_some() && asked < changed, "{measure}: {error}");
+    }
 }
 
 fn handed(other: &Path, sudo_uid: &str) -> Vec<(OsString, OsString)> {

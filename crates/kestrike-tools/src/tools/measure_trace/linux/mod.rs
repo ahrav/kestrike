@@ -1,6 +1,6 @@
-//! A source-tree digest mismatch takes precedence over an error from `trace::run`.
+//! An error from `trace::run` stands ahead of a source-tree digest mismatch: it can ask for a reboot of the host.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -14,9 +14,14 @@ use super::NAME;
 
 const MEASURE: &str = "measure";
 const USAGE: &str = "usage: measure-trace CHECKOUT BINARY NEW_EVIDENCE_DIR SECONDS, BINARY the built \
-                     kestrike-measure; on the measurement road this tool stands behind \
-                     measure-host and ahead of measure-judge: docs/agents/tools.md, section \
-                     The measurement road.";
+                     kestrike-measure; SECONDS stays at or above KESTRIKE_CELL_LIMIT_S plus 300 \
+                     seconds, and where a signal or that bound ended the run, reboot the host, by a \
+                     platform reset and no kexec, before you bind its drive again; on the \
+                     measurement road this tool stands behind measure-host and ahead of \
+                     measure-judge: docs/agents/tools.md, section The measurement road.";
+const LIMIT: &str = "KESTRIKE_CELL_LIMIT_S";
+/// `SLACK_S` is the distance that the usage text of `campaign-perf/bench/check/src/main.rs` asks between an owner's limit and the bound that kills it. That package stands in a workspace of its own and holds the number in that text alone.
+const SLACK_S: u64 = 300;
 type Fault = Box<dyn std::error::Error>;
 
 struct Run {
@@ -57,16 +62,33 @@ fn env_path(name: &str) -> Result<PathBuf, Fault> {
     path.ok_or_else(|| format!("{name} must name an absolute path").into())
 }
 
+/// `both` puts two errors on a line each, the first one's ahead.
+fn both<T>(first: Result<T, Fault>, second: Result<(), Fault>) -> Result<T, Fault> {
+    match (first, second) {
+        (Err(first), Err(second)) => Err(format!("{first}\n{NAME}: {second}").into()),
+        (first, second) => second.and(first),
+    }
+}
+
 impl Run {
     fn parse(args: &[OsString]) -> Result<Self, Fault> {
         let [checkout, exe, out, seconds] = args else {
             return Err(USAGE.into());
         };
-        let seconds = seconds
-            .to_str()
-            .and_then(|s| s.parse::<u64>().ok())
+        let whole = |text: &OsStr| text.to_str().and_then(|s| s.parse::<u64>().ok());
+        let seconds = whole(seconds)
             .filter(|n| (1..=604_800).contains(n))
             .ok_or("SECONDS must be in 1..=604800")?;
+        let limit = std::env::var_os(LIMIT).ok_or_else(|| format!("{LIMIT} is unset"))?;
+        let limit = whole(&limit)
+            .ok_or_else(|| format!("{LIMIT} reads {limit:?}, no whole number of seconds"))?;
+        let least = limit.saturating_add(SLACK_S);
+        if seconds < least {
+            return Err(format!(
+                "SECONDS stays at or above {LIMIT} plus {SLACK_S} seconds, here {least}, and reads {seconds}"
+            )
+            .into());
+        }
         let checkout = directory(Path::new(checkout))?;
         let top = directory(&env_path("KESTRIKE_CELL_TOP")?)?;
         let exe = Path::new(exe).canonicalize()?;
@@ -101,14 +123,24 @@ impl Run {
         let identity = evidence::Identity::read(&self, std::env::vars_os())?;
         let before = evidence::trees(&self)?;
         evidence::write(&self.out.join("before.sha256"), before.join("\n") + "\n")?;
-        let result = trace::run(&self);
-        let after = evidence::trees(&self)?;
+        self.close(&identity, &before, trace::run(&self))
+    }
+
+    fn close(
+        &self,
+        identity: &evidence::Identity,
+        before: &[String; 2],
+        ran: Result<trace::Stops, Fault>,
+    ) -> Result<(), Fault> {
+        let after = evidence::trees(self)?;
         evidence::write(&self.out.join("after.sha256"), after.join("\n") + "\n")?;
-        if before != after {
-            return Err("a source tree changed".into());
-        }
-        let stops = result?;
-        evidence::record(&evidence::text(&self.out.join("stdout"))?, &identity)?;
+        let unchanged = if *before == after {
+            Ok(())
+        } else {
+            Err("a source tree changed".into())
+        };
+        let stops = both(ran, unchanged)?;
+        evidence::record(&evidence::text(&self.out.join("stdout"))?, identity)?;
         trace::judge(&self.out, &stops)
     }
 }
