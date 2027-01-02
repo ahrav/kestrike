@@ -1127,3 +1127,50 @@ fn a_removal_whose_unlink_ran_syncs_its_directory_whatever_the_count_shows() {
         );
     }
 }
+
+/// A record that a lock takes back from the removal's own name is released as every record is: by the record,
+/// whatever its devices show. A removal that ended between its move and its unlink had ended its work on the
+/// devices, and a build that knows no removal's name can bind and release in the directory behind it with the
+/// entry left where it stands. The case lays that state: the record's device stands on its own driver, as the
+/// record's release left it, and the record stands at the removal's own name alone. The next release restores
+/// the recorded device once more, with the empty override written and the recorded MTU, link, address and route
+/// set, answers `Restored` and removes the entry, and a bind goes on behind it.
+///
+/// A release that refuses there, one that leaves the entry and one that restores a part of the record are each
+/// rejected by the list of the driver files that it wrote and of the commands that it ran.
+#[test]
+fn a_record_taken_back_behind_restored_devices_restores_them_once_more_and_is_removed() {
+    let (fixture, binder, record, text) = interface();
+    let aside = record.with_file_name(REMOVING);
+    let ended = binder.release(&[]);
+    assert!(
+        matches!(ended, Ok(())) && text_at(&record).is_none(),
+        "premise: the release that the record's removal belongs to: {ended:?}"
+    );
+    record_at(&aside, &text).unwrap();
+    let before = kernel_logs(&binder);
+    let released = binder.release_found(&[]).0;
+    let wrote = format!("{:?}", &binder.kernel.writes.borrow()[before[0]..]);
+    let ran = format!("{:?}", &binder.kernel.runs.borrow()[before[1]..]);
+    let emptied = format!("[(\"bus/pci/devices/{ENI_BDF}/driver_override\", \"\\n\")]");
+    let set = [
+        "ip -V",
+        "ip -json link show",
+        "ip link set dev if6 mtu 9001",
+        "ip link set dev if6 up",
+        "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+        "ip -4 -o route show table all dev if6",
+        "ip -4 -o route show table all",
+        "ip -json link show",
+        "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+    ];
+    assert_eq!(
+        (format!("{released:?}"), wrote, ran),
+        ("Ok(Some(Restored))".to_owned(), emptied, format!("{set:?}")),
+        "the release of the record taken back, the driver files that it wrote and the commands that it ran"
+    );
+    assert_eq!([text_at(&record), text_at(&aside)], [None, None]);
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+    let bound = bind_eni(&binder, None, &FakeMetadata::new()).map(drop);
+    assert!(bound.is_ok(), "a bind behind that release: {bound:?}");
+}
