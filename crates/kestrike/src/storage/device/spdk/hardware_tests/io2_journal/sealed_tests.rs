@@ -86,7 +86,7 @@ const LATER: [(&str, &str); 21] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/judged.rs",
-        "c90b388246a0d12ad09dca9576fecad6a0633b63ff75ebac7e60a320ed7eb11b",
+        "e8e434fb24c94048715bdf6e3a0d3337baafe06fcd812343412e43334869f85e",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",

@@ -893,8 +893,7 @@ fn a_record_of_exit_0_whose_measures_is_not_the_count_of_its_relayed_ids_is_refu
 fn a_record_of_exit_0_is_read_beside_its_own_receipt_alone() {
     let mut another = whole();
     another["attempt"] = "another attempt".into();
-    let unreceived =
-        "cell-record: the record states exit 0 and its receipt does not stand at cell-receipt";
+    let unreceived = "cell-record: the record states exit 0 and no receipt of its own stands at cell-receipt: its measure did not end well, or a later one took the receipt away and failed. This is a failed run and not an absent one";
     for (what, line) in [
         ("no receipt", unreceived),
         ("another record's receipt", unreceived),
@@ -923,6 +922,26 @@ fn a_record_of_exit_0_is_read_beside_its_own_receipt_alone() {
         let refused = stood(state, ("made-run-1", 1), "made");
         assert_eq!(refused, Err(line.to_owned()), "{what}");
     }
+}
+
+/// A failed run of a build ahead of the receipt stays a failed run: its record states exit 1, an `undelivered` of the error's kind and no `attempt`, and the checker prints a `RESULT` that reads `judged:cut`. A checker that asks every record for an attempt would print none, as for a run that left no record.
+#[test]
+fn a_record_of_exit_1_that_states_no_attempt_reads_judged_cut() {
+    let dir = holding();
+    let mut older = whole();
+    older.as_object_mut().unwrap().remove("attempt");
+    older["undelivered"] = "BrokenPipe".into();
+    put(dir.path(), &older);
+    assert_eq!(checked(dir.path()), (1, None), "premise: with exit 0");
+    older["exit"] = 1.into();
+    older["measures"] = 0.into();
+    put(dir.path(), &older);
+    let (exit, result) = checked(dir.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!(
+        (exit, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!("judged:cut"))
+    );
 }
 
 /// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit` and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is a text and a count of 0 hits reported from draining in each of the five phases.
