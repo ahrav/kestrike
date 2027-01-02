@@ -130,6 +130,9 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
     pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
+    /// The source slots a stage gives its client, each for one fragment of an upload. A client with none sends no
+    /// upload of more than an empty object.
+    pub(crate) static SOURCES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
@@ -758,13 +761,18 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let client_wire = Wire::new();
     let client_pool = client_wire.pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let sourcing = crate::storage::owner_fixture::arena(4);
+    let sources = match SOURCES.get() {
+        0 => Box::default(),
+        slots => crate::net::sources(&sourcing, slots, &mut EngineBudget::new(1 << 20)).unwrap(),
+    };
     let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let client = sourced_client(
         0,
         &client_pool,
         &releases,
         client_end,
-        Box::default(),
+        sources,
         |nonce: &mut [u8; 16]| {
             nonce[0] = 2;
             Ok(())

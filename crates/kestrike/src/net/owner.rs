@@ -2707,6 +2707,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.requests.census()
     }
 
+    /// The live requests that wait for their clients alone: each PUT that waits for its client's PREPARE or for a
+    /// fragment its client has yet to send. The owner's status leaves them out of its open work, so a stall of the
+    /// owner's own work shows at its peers, and a client's silence reads as no stall of the owner. While a reply waits
+    /// for its send none counts, since a client can wait for that reply.
+    pub fn awaiting_clients(&self) -> u32 {
+        if self.serve.holds_replies() {
+            return 0;
+        }
+        self.put.awaiting_clients(&self.requests, &self.volume)
+    }
+
     /// The lifetime count includes completed GETs, errors, GETs superseded after all their fragments were sent,
     /// and each admitted PUT that reached its published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device

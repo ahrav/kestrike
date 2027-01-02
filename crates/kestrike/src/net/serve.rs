@@ -1243,6 +1243,11 @@ impl ServeCore {
         true
     }
 
+    /// Whether a reply ring holds a reply no send has taken. Reads one counter.
+    pub(super) fn holds_replies(&self) -> bool {
+        self.queued != 0
+    }
+
     /// Whether a reply ring holds a published fill's first PUT RESULT: the fill published and no send has taken its
     /// acknowledgment. A replay of a retained terminal stays out of the count. Reads one counter.
     pub(super) fn put_results_queued(&self) -> bool {

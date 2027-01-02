@@ -26,9 +26,10 @@ use super::lane::tests::bounds as suffix_bounds;
 use super::link::tests::run;
 use super::link::{Inbound, Link, Status, StatusCell};
 use super::recover::{Recovery, Role, Signals, gaining, role, stand_by};
-use super::recover_tests::{Identity, restarted_over};
+use super::recover_tests::{Identity, own_holds, restarted_over};
 use super::serve::loop_tests::{
-    CLIENT_END, OWNER_END, ROUND_US, Rounds, Stage, TestOwner, staged_by, staged_over,
+    CLIENT_END, OWNER_END, ROUND_US, Rounds, SOURCES, Stage, TestOwner, staged_by, staged_over,
+    staged_over_on,
 };
 use super::serve::tests::warm_volume_certified;
 use super::{Exit, HostGate};
@@ -53,9 +54,9 @@ use crate::failover::takeover::tests::{
 };
 use crate::failover::withhold::W_US;
 use crate::host::time_namespace::Source;
+use crate::net::link::Faults;
 use crate::net::ownership::ActivatedEpoch;
-use crate::net::{Outcome as Fetched, RequestId, SessionState};
-use crate::storage::EngineBudget;
+use crate::net::{FRAGMENT_LEN, Outcome as Fetched, RequestId, SessionState};
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, ZeroClock, arena_with, registry};
@@ -67,7 +68,8 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{object_key, storage};
+use crate::storage::warm_sim::{object_key, storage, storage_bodied};
+use crate::storage::{CacheVersion, EngineBudget};
 
 const H: u64 = 1_000;
 
@@ -2138,6 +2140,298 @@ fn the_control_whose_statuses_count_payload_commands_alone_reads_stalled_windows
         watched.iter().any(|&stalled| stalled > 0),
         "the control reads a stalled window at a watched close: {captured:?}"
     );
+}
+
+/// What the one upload of an otherwise quiet owner waits for, and how its client left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// Its client's PREPARE: the owner granted the upload, and the client sends nothing behind its BEGIN.
+    Prepare,
+    /// Its client's data: the client sent the first and the third of five fragments, and the second never comes.
+    Data,
+    /// The data that A's own receive path loses: the client sends the fragments behind the first, and none reaches A.
+    Lost,
+    /// Room in the journal: the client sent its PREPARE, and the store denies the reservation that opens the log.
+    Room,
+    /// A's grant of the upload: the transport takes no frame toward the client, so the grant stays queued at A.
+    Grant,
+    /// A's grant as well: the transport takes each frame toward the client, and the link loses it.
+    Unheard,
+    /// Its write: the fill wrote of the first four of five fragments, and the device ends no command. The client owes
+    /// the fifth.
+    Command,
+}
+
+/// One window close of C's detector behind the start of the wait: how C's detector reads A there, and the newest
+/// status A's agent turned over, with the payload and metadata commands A's volume had out when A built it.
+#[derive(Debug, Clone, Copy)]
+struct Waited {
+    stalled: u32,
+    liveness: Option<Liveness>,
+    hears: bool,
+    status: Status,
+    commands: u64,
+}
+
+/// The turns A is quiet ahead of its client's BEGIN: no request is live, no command is out and no count moves.
+const QUIET: u32 = 20;
+
+/// The window closes of C's detector a wait is watched for.
+const WAITED: usize = 8;
+
+/// A serves the warm volume beside C's agent. Once A was quiet for [`QUIET`] turns its client starts one upload, which
+/// comes to wait as `waits` says, and with `read` the client then sends a GET of the upload's key, which A parks
+/// behind the upload. Returns the [`WAITED`] closes of C's detector behind the turn on which A reached that state. As
+/// in [`captured_under_watch`], C's agent turns first in each round, over the heartbeats of the round before. With
+/// `every`, A's agent turns over statuses whose `pending` holds every live request beside the commands that are out.
+///
+/// # Panics
+///
+/// Where A is not serving at a watched close, or its counts of ended work moved since the wait began.
+fn waited_under_watch(waits: Waits, read: bool, every: bool) -> Vec<Waited> {
+    const LEN: u32 = 5 * FRAGMENT_LEN;
+    let fragment = [0x5a; FRAGMENT_LEN as usize];
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let bodied = || storage_bodied(65, LEN as usize);
+    SOURCES.set(4);
+    staged_over_on(volume, own_holds(), bodied, |mut stage| {
+        SOURCES.set(0);
+        let (mut owner, mut standby) = agents(&store);
+        standby.reading = Reading::Dead(Failure::Gray);
+        let denying = Denying {
+            store: stage.store.clone(),
+            denies: waits == Waits::Room,
+            writes: Rc::default(),
+        };
+        let mut duties = linked_duties_over(&stage, denying, records(), owner.link);
+        let (quiet, waiting, ended) = (Cell::new(0), Cell::new(false), Cell::new(false));
+        let receipted = Cell::new(false);
+        let (mut upload, mut prepared, mut supplied, mut sent) = (None, false, 0, None);
+        let mut counts = None;
+        let mut newest = None::<(Status, u64)>;
+        let mut closes = Vec::new();
+        let (served, _) = stage.serve_until(
+            |rounds, turn, _| {
+                if quiet.get() < QUIET || ended.get() {
+                    rounds.frozen.set(false);
+                    return;
+                }
+                let Some(id) = upload else {
+                    let mut client = rounds.client.borrow_mut();
+                    let begun = client.put(
+                        object_key(200),
+                        CacheVersion(0),
+                        turn * ROUND_US,
+                        30_000_000,
+                    );
+                    upload = Some(begun.expect("premise: the client starts its PUT"));
+                    drop(client);
+                    let (would_block, loss) = match waits {
+                        Waits::Grant => (100, 0),
+                        Waits::Unheard => (0, 100),
+                        _ => (0, 0),
+                    };
+                    rounds.fault_toward_client(Faults {
+                        would_block,
+                        loss,
+                        ..Faults::default()
+                    });
+                    return;
+                };
+                if !matches!(waits, Waits::Prepare | Waits::Grant | Waits::Unheard) {
+                    rounds.frozen.set(waits == Waits::Command);
+                    let mut client = rounds.client.borrow_mut();
+                    prepared = prepared || client.prepare(id, 0, LEN, 60_000).is_ok();
+                    let fragments: &[u32] = match waits {
+                        Waits::Data => &[0, 2],
+                        Waits::Lost if !receipted.get() => &[0],
+                        Waits::Lost | Waits::Command => &[0, 1, 2, 3],
+                        _ => &[],
+                    };
+                    while let Some(&index) = fragments.get(supplied) {
+                        if client.supply(id, index, &fragment).is_err() {
+                            break;
+                        }
+                        supplied += 1;
+                    }
+                    let receipt = client.put_receipt(id);
+                    receipted.set(receipt.is_some_and(|(_, base, _)| base == 1));
+                    if waits == Waits::Lost && receipted.get() {
+                        rounds.fault_toward_owner(Faults {
+                            loss: 100,
+                            ..Faults::default()
+                        });
+                    }
+                    assert_eq!(client.put_outcome(id), None, "{waits:?}: the upload waits");
+                }
+                if read && waiting.get() && sent.is_none() {
+                    sent = Some(rounds.get(200));
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                let exit = duties.turn(a, now);
+                let (report, puts) = (a.volume_report(), a.put_report());
+                let done = report.reads_done
+                    + report.reads_failed
+                    + report.writes_done
+                    + report.writes_failed
+                    + report.metadata_done
+                    + report.metadata_failed;
+                let out =
+                    report.reads_submitted + report.writes_submitted + report.metadata_submitted
+                        - done;
+                let still = a.census().live() == 0 && out == 0 && counts == Some(done);
+                if quiet.get() < QUIET {
+                    counts = Some(done);
+                    quiet.set(if still { quiet.get() + 1 } else { 0 });
+                }
+                let arrived = match waits {
+                    Waits::Prepare | Waits::Grant | Waits::Unheard => puts.begun == 1,
+                    Waits::Data | Waits::Lost => receipted.get(),
+                    Waits::Room => puts.journal_waits == 1,
+                    Waits::Command => report.writes_submitted > report.writes_done,
+                };
+                waiting.set(waiting.get() || arrived);
+                let watched = waiting.get() && (!read || a.parked_count() == 1);
+                let due = standby.agent.watch().deadline();
+                standby.turn(now);
+                if watched && due.is_some_and(|due| due <= now) {
+                    let (status, commands) = newest.expect("A's agent turned over a status");
+                    assert_eq!(status.phase, Phase::Serving);
+                    assert_eq!((counts, a.answered()), (Some(done), 0), "nothing ended");
+                    let watch = standby.agent.watch();
+                    closes.push(Waited {
+                        stalled: watch.stalled(a_host()).expect("C's detector tracks A"),
+                        liveness: watch.liveness(a_host()),
+                        hears: watch.hears(a_host(), now),
+                        status,
+                        commands,
+                    });
+                }
+                let mut statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                if every {
+                    let live = u64::from(a.census().live());
+                    (statuses.iter_mut()).for_each(|status| status.pending = out + live);
+                }
+                newest = statuses.last().map(|status| (*status, out)).or(newest);
+                let out = owner.agent.turn(
+                    now,
+                    Inputs {
+                        statuses: &statuses,
+                        clock: clock(now),
+                        ..Inputs::NONE
+                    },
+                );
+                deliver(&out, owner.link);
+                (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+                ended.set(closes.len() == WAITED);
+                exit.or(ended.get().then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        closes
+    })
+}
+
+/// What C's detector read of A at each of `closes`: the stalled windows, the liveness and whether C vouches for A.
+fn readings(closes: &[Waited]) -> Vec<(u32, Option<Liveness>, bool)> {
+    (closes.iter())
+        .map(|close| (close.stalled, close.liveness, close.hears))
+        .collect()
+}
+
+/// C's readings of an owner whose work does not stand still.
+const ALIVE: [(u32, Option<Liveness>, bool); WAITED] = [(0, Some(Liveness::Alive), true); WAITED];
+
+/// A client starts an upload at a quiet owner and sends nothing more. The owner has no work of its own open, and its
+/// counts stand still because its client is silent. C's detector counts no stalled window of A, reads A alive and
+/// vouches for it at every close of the wait.
+#[test]
+fn a_put_that_waits_on_its_client_alone_reads_no_stall_at_the_standby() {
+    assert_eq!(
+        readings(&waited_under_watch(Waits::Prepare, false, false)),
+        ALIVE,
+        "an owner that waits on a client reads alive at its standby"
+    );
+}
+
+/// The same owner once its fill took the data the client sent: the first fragment is taken, the second never came, and
+/// the third stands in the lane behind it. No fragment is left for the fill to take and no write of it is out, so the
+/// upload waits on its client alone.
+#[test]
+fn a_put_that_lacks_a_fragment_of_its_client_reads_no_stall_at_the_standby() {
+    assert_eq!(
+        readings(&waited_under_watch(Waits::Data, false, false)),
+        ALIVE,
+        "an owner that waits on a client's data reads alive at its standby"
+    );
+}
+
+/// The control: A's agent turns over statuses whose `pending` holds every live request, the upload that waits on its
+/// client among them. C's detector then counts the windows of the wait as stalled, and C no longer vouches for A.
+#[test]
+fn the_control_whose_statuses_count_every_live_request_reads_a_client_s_silence_as_a_stall() {
+    let read = readings(&waited_under_watch(Waits::Prepare, false, true));
+    assert!(
+        (read.iter()).any(|&(stalled, _, hears)| stalled >= 3 && !hears),
+        "the control reads a stall of an owner that waits on its client: {read:?}"
+    );
+}
+
+/// A limit of the count. A's receive path loses every frame behind an upload's first fragment, while the client goes
+/// on sending, or A's send path loses the grant behind a transport that took it. In both A holds what it holds where a
+/// client fell silent, so it cannot tell them apart, and C reads it alive for as long as the upload lives, which is to
+/// the deadline its BEGIN named at the most.
+#[test]
+fn an_owner_that_loses_an_upload_s_frames_reads_as_one_whose_client_is_silent() {
+    let read = [Waits::Lost, Waits::Unheard]
+        .map(|waits| readings(&waited_under_watch(waits, false, false)));
+    assert_eq!(
+        read,
+        [ALIVE, ALIVE],
+        "the owner publishes no open work of its own"
+    );
+}
+
+/// An upload that waits for room in the journal, one whose grant A has yet to send and one whose write the device does
+/// not end are A's own open work, and so is a GET parked behind the last. Each status counts the request beside the
+/// commands that are out. C's detector counts each window of the wait as stalled, but for the first where a heartbeat
+/// from ahead of the wait falls in it, and holds A dead of the failure `Gray` at the close that makes `D`, the third.
+/// It reads A alive at no later close and vouches for it at none.
+#[test]
+fn a_put_that_waits_for_room_or_for_its_write_reads_gray_at_the_standby() {
+    for (waits, read) in [
+        (Waits::Room, false),
+        (Waits::Grant, false),
+        (Waits::Command, false),
+        (Waits::Command, true),
+    ] {
+        let closes = waited_under_watch(waits, read, false);
+        let stalled: Vec<_> = closes.iter().map(|close| close.stalled).collect();
+        let first = stalled[0];
+        assert!(first <= 1, "{waits:?} {read}: {stalled:?}");
+        let each: Vec<_> = (first..).take(WAITED).collect();
+        assert_eq!(stalled, each, "{waits:?} {read}: each window stalls");
+        for close in &closes[1..] {
+            let (pending, commands) = (close.status.pending, close.commands);
+            assert_eq!(commands > 0, waits == Waits::Command, "{waits:?} {read}");
+            assert_eq!(
+                pending,
+                commands + 1 + u64::from(read),
+                "{waits:?} {read}: the commands out, the upload and the GET behind it"
+            );
+        }
+        for close in &closes {
+            let (alive, below) = (close.liveness == Some(Liveness::Alive), close.stalled < 3);
+            assert_eq!((alive, close.hears), (below, below), "{waits:?} {close:?}");
+        }
+        let third = closes.iter().find(|close| close.stalled == 3);
+        let Some(Liveness::Dead(suspicion)) = third.and_then(|close| close.liveness) else {
+            panic!("{waits:?} {read}: {third:?}");
+        };
+        assert_eq!(suspicion.failure, Failure::Gray, "{waits:?} {read}");
+    }
 }
 
 #[path = "agent_rollout_grade_tests.rs"]

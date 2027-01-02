@@ -341,9 +341,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             io: ended_commands(&volume),
             completions: owner.answered(),
             // `retained.reservations` leaves out each Report the table holds timed out, so the difference keeps
-            // that Report beside the payload and metadata commands.
+            // that Report beside the payload and metadata commands. A client's silence is not the owner's stall, so
+            // the live requests that wait for their clients alone are left out.
             pending: u64::from(retained.commands - retained.reservations)
-                + u64::from(owner.census().live()),
+                + u64::from(owner.census().live() - owner.awaiting_clients()),
             other_version_frames: report.other_version_frames(),
             entry: owner.report_entry_at(authority, now, &observed),
             ended: label,

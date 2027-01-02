@@ -1680,6 +1680,57 @@ impl<'m> PutCore<'m> {
         false
     }
 
+    /// The live PUTs, in slot order.
+    fn uploads<'r, 's, 'a, C, P: Platform>(
+        &self,
+        requests: &'r Requests<C, Put<'s, 'a, P>>,
+    ) -> impl Iterator<Item = &'r Put<'s, 'a, P>> {
+        let mut from = 0;
+        std::iter::from_fn(move || {
+            let slot = next_set(&self.occupied, from)?;
+            from = slot + 1;
+            Some(slot)
+        })
+        .filter_map(|slot| {
+            let table = requests.table();
+            match table.get(table.live_id(slot)?)? {
+                Request::Put(put) => Some(put),
+                Request::Get(_) => None,
+            }
+        })
+    }
+
+    /// The live PUTs that wait for their clients alone, as [`awaits_client`](Self::awaits_client) states it.
+    pub(super) fn awaiting_clients<'s, 'a, C, P: Platform, D: Disk>(
+        &self,
+        requests: &Requests<C, Put<'s, 'a, P>>,
+        volume: &Volume<'s, 'a, P, D>,
+    ) -> u32 {
+        let waits = |put: &&Put<'s, 'a, P>| self.awaits_client(put, volume);
+        self.uploads(requests).filter(waits).count() as u32
+    }
+
+    /// Whether `put` waits for its client alone: it was granted and its client has yet to send the PREPARE, or its fill took every fragment ahead of one that its client has yet to send. Such a fill has no write out and none refused and staged, and no fragment of its lane owes its check. A PUT that waits for room, for the journal, for its class or for a write waits for the owner.
+    fn awaits_client<'s, 'a, P: Platform, D: Disk>(
+        &self,
+        put: &Put<'s, 'a, P>,
+        volume: &Volume<'s, 'a, P, D>,
+    ) -> bool {
+        match &put.stage {
+            Some(Stage::Authority(Some(_))) => true,
+            Some(Stage::Filling(Filling::Ready, fill)) => {
+                let owed = &self.lanes[usize::from(put.lane)].owed;
+                // With no check owed, `base` is the first fragment the lane lacks.
+                owed.iter().all(|places| *places == 0)
+                    && put.consumed == put.base
+                    && put.consumed < put.count()
+                    && !put.staged
+                    && fill.outstanding_commands(volume) == 0
+            }
+            _ => false,
+        }
+    }
+
     /// The fills that departed since the last call, if any did, so their followers can observe their terminals.
     pub(super) fn take_departed(&mut self) -> Option<Departed> {
         self.departed.fills[0]?;

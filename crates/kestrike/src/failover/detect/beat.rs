@@ -107,8 +107,9 @@ pub struct Header {
     /// agent started.
     pub completions: u64,
     /// The sum of `pending` over the sender's fresh statuses when it built the heartbeat: the live requests of its
-    /// owner processes, the payload and metadata device commands their volumes held, and each Report a volume had
-    /// timed out and still held, as each process's last status counted them.
+    /// owner processes but those that wait for their clients alone, the payload and metadata device commands their
+    /// volumes held, and each Report a volume had timed out and still held, as each process's last status counted
+    /// them.
     pub pending: u64,
     /// The receiving host's boot nonce from the heartbeat `ack` names; all zero when the sender received none.
     pub ack_boot: [u8; 16],
