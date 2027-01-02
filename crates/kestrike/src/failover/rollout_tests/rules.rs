@@ -6776,12 +6776,18 @@ fn a_retry_keeps_the_checkpoint_reading_of_the_action_it_replaces_and_reads_the_
 /// a restart's, in either order of the log and under a parent held from the record. With a transfer's reading tested
 /// ahead of the comparison with its parent, the transfer's pair would end `Malformed`. A transfer that reads false
 /// beside no such parent, or that repeats a held or a handed row, ends `Malformed` under the identity of the log's
-/// first such row, and a restart that does is taken.
+/// first such row, and a restart that does is taken. An unrelated row with no admission report ends the rebuild
+/// `Malformed` under its own identity, behind such a transfer as well as ahead of it.
 #[test]
 fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
     let (world, restart, retry) = retried();
     let target = world.records[&shard(1)].standby.unwrap();
     let kinds = [restart.kind, ActionKind::Transfer { target }];
+    let unreported = Action {
+        seen: None,
+        ..logged(&world, 7, 2)
+    };
+    let unread = Err(RebuildError::Malformed(unreported.id));
     let mut failed = Vec::new();
     for kind in kinds {
         let row = |saved: bool, of: Action| Action { saved, kind, ..of };
@@ -6805,6 +6811,8 @@ fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
             (vec![unset, dropped], unsaved(unset)),
             (vec![dropped, unset], unsaved(dropped)),
             (vec![unset, kept], unsaved(unset)),
+            (vec![unset, unreported], unread),
+            (vec![unreported, unset], unread),
             (vec![parent, kept], Ok(())),
         ];
         // Beside a record, a row that repeats none of its rows is refused, a retry that kept its parent's reading too.
