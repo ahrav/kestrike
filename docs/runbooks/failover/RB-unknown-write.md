@@ -66,9 +66,10 @@ held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery
 where the agent takes each rerun's final status and every accepted report of that time carries the entry. A missing entry shows nothing: step 1 looks the entry up once for each selection. Where it is missing, keep the alarm or the referral and the deciding record, and take no writer from the owner that the record names now. The grace counts from the first `Starting` status labelled held
 that the agent takes behind the latched status, and a rerun whose final status the agent does not take leaves
 that count running through the rerun behind it, so the entry can end and the row page again though each rerun
-ended inside the grace. The entry ends by one rule: the grace counts from the first `Starting` status labelled
+ended inside the grace. The agent ends the latch, and with it the entry in each report it seals from then on, by
+one rule: the grace counts from the first `Starting` status labelled
 held that the agent takes; where it takes none within one grace of a notice, that notice's own count ends the
-entry, a notice being what the supervisor of a lab build gives its agent of a later incarnation's first status
+latch, a notice being what the supervisor of a lab build gives its agent of a later incarnation's first status
 that it refuses for its link version (no default build gives one); and a notice starts a count only while none
 runs ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states it whole). A sync that supports the latch no longer ends the entry as well (step 4). While the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in

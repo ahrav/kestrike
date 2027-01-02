@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::agent::Sealer;
 use super::frames::{self, Next};
 use super::record::{Record, emptied_in_place, reset_files};
-use super::tests::{Stage, carried, sealed, sealer_over};
+use super::tests::{Stage, carried, held_restart, sealed, sealer_over};
 use super::volumes::Volumes;
 use crate::failover::records::VolumeId;
 use crate::failover::report::alarm_tests::controls::{self, Step};
@@ -422,6 +422,67 @@ fn a_reset_s_emptied_record_leaves_the_fresh_entry_of_each_range_and_a_later_sta
     assert_eq!(host.turn(&[]).entries, [] as [VolumeEntry; 0]);
     let next = host.own(1, entry, 3);
     assert_eq!(host.turn(&[next]).entries, [carried(&next)]);
+}
+
+/// A reset of a shared drive ends the latch of each of its ranges with the count that runs on it. A sealer
+/// over two ranges takes the final status of a restart that held of each in its first turn, the turns
+/// standing ten seconds apart under the product's grace of 60 s, and its report carries an entry of both. In
+/// the second turn the first range's next child publishes a `Starting` status labelled `held`, which starts
+/// the restart grace on that range's latch, and the shell tells the agent of a refused frame of the second
+/// range's next child, which starts a notice's count on the other. The record is then emptied in place, by
+/// the two functions a reset empties it by, and the third turn, which reads the emptying, seals no entry:
+/// both latches ended. In the fourth turn a later child's final held status of each range latches anew, and
+/// the reports of the turns through the tenth carry an entry of both, the ninth and the tenth standing past
+/// the end of the counts that ran ahead of the reset. A sealer whose reset ended the latch of one range
+/// alone would seal an entry in the third turn, and one whose reset left a range's count running would seal
+/// no entry of that range from the ninth turn on.
+#[test]
+fn a_reset_of_a_shared_drive_ends_each_range_s_latch_with_the_count_that_runs_on_it() {
+    let mut host = Host::new("range-reset-latches", 2);
+    let command = [OsString::from("owner"), OsString::from("run")];
+    let written = host
+        .record
+        .started(incarnation(2), 1, (7, None, None), &command);
+    written.expect("the child's start line");
+    let place = |host: &Host, at: usize| (host.ranges[at], Shard::new(at as u32 + 1).unwrap());
+    let held = |host: &Host, at: usize, run: u64| {
+        let status = held_restart(&host.stage, incarnation(run), 1);
+        let (volume, shard) = place(host, at);
+        let own = |entry| VolumeEntry {
+            volume,
+            shard,
+            ..entry
+        };
+        Status {
+            volume,
+            shard,
+            entry: status.entry.map(own),
+            ..status
+        }
+    };
+    let of = |report: HostReport| -> Vec<VolumeId> {
+        let volume = |entry: &VolumeEntry| entry.volume;
+        report.entries.iter().map(volume).collect()
+    };
+    let both = host.ranges.clone();
+    let first = [0, 1].map(|at| held(&host, at, 2));
+    assert_eq!(of(host.turn(&first)), both, "the held statuses latch");
+    let (volume, shard) = place(&host, 0);
+    let labelled = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(shard, volume, (7, incarnation(3)), Phase::Starting)
+    };
+    host.sealer.unread(host.ranges[1], incarnation(3));
+    assert_eq!(of(host.turn(&[labelled])), both, "a count runs on each");
+    let files = reset_files(host.record.state(), &[]).expect("the record's file");
+    emptied_in_place(files).expect("the emptying");
+    let none: [VolumeId; 0] = [];
+    assert_eq!(of(host.turn(&[])), none, "the turn that reads the emptying");
+    let anew = [0, 1].map(|at| held(&host, at, 4));
+    assert_eq!(of(host.turn(&anew)), both, "turn 4");
+    for turn in 5..=10 {
+        assert_eq!(of(host.turn(&[])), both, "turn {turn}");
+    }
 }
 
 #[test]

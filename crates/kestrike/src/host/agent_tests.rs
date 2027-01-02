@@ -10377,9 +10377,13 @@ fn a_sync_that_ends_a_latch_ends_the_count_of_a_notice_with_it() {
 /// run 9 latches at 30 s. That latch stands one microsecond past 62 s, where the older count would have ended
 /// it, and at 200 s, since no count runs on it. A labelled status at 62 s, the last instant of a notice's count
 /// from 2 s, finds the latch and starts the grace: the latch stands at 122 s and is gone one microsecond later.
-/// A labelled status and a notice in one turn leave the grace's count alone, since the turn takes its statuses
-/// ahead of its notices and a notice starts a count only while none runs. A sync that ends the latch in the
-/// notice's own turn leaves the notice nothing to count on. An agent that kept a notice's count through a final
+/// A labelled status and a notice in one turn leave one count on the latch, the grace's, from that turn; the
+/// history cannot show which of the two the turn took first, and the sealer's row of a final status with a
+/// notice in one turn shows that order. A sync that ends the latch in the
+/// notice's own turn leaves the notice nothing to count on, and a sync that the agent turns down in the notice's
+/// turn leaves the view it kept, so the latch stands and the notice starts its count. A final held status in the
+/// turn in which a count ran out, one microsecond past 62 s, latches with no count: the turn ends the older
+/// latch with its count ahead of its statuses. An agent that kept a notice's count through a final
 /// status in the latch's place would end the latch of run 9 at the first turn past 62 s, and so would one that
 /// kept either count through a clearing status, a sync or the caller's word.
 #[test]
@@ -10406,6 +10410,9 @@ fn each_end_of_a_latch_ends_its_counts_with_it_and_a_second_volume_s_count_runs_
         Moved,
         /// That sync and a notice of the run, in one turn.
         MovedNotice(u32),
+        /// A sync that the agent turns down, for a standby its placement lacks, and a notice of the run, in
+        /// one turn.
+        RefusedNotice(u32),
         /// A sync of the records the restarts read and a final held status of the run, in one turn.
         FinalSynced(u32),
         /// The caller's word that the first volume's store was erased.
@@ -10421,13 +10428,13 @@ fn each_end_of_a_latch_ends_its_counts_with_it_and_a_second_volume_s_count_runs_
     }
     use Act::{
         Beside, BesideLatched, Both, Cleared, Counts, Erased, Final, FinalSynced, Latched, Moved,
-        MovedNotice, Notice, Started,
+        MovedNotice, Notice, RefusedNotice, Started,
     };
     let past = 62 * S + 1;
     let anew = [(past, Latched(Some(9))), (200 * S, Latched(Some(9)))];
     let none = (20 * S, Counts(None, None));
     let gone = (20 * S, Latched(None));
-    let histories: [(&str, Vec<(u64, Act)>); 11] = [
+    let histories: [(&str, Vec<(u64, Act)>); 14] = [
         (
             "a final status in the place of a latch with a notice's count",
             vec![
@@ -10535,6 +10542,36 @@ fn each_end_of_a_latch_ends_its_counts_with_it_and_a_second_volume_s_count_runs_
                 (past, Latched(None)),
             ],
         ),
+        (
+            "a sync that is turned down in the notice's turn",
+            vec![
+                (2 * S, RefusedNotice(8)),
+                (2 * S, Latched(Some(7))),
+                (2 * S, Counts(None, Some(2 * S))),
+                (62 * S, Latched(Some(7))),
+                (past, Latched(None)),
+            ],
+        ),
+        (
+            "a final status in the turn in which a notice's count ran out",
+            vec![
+                (2 * S, Notice(8)),
+                (past, Final(9)),
+                (past, Counts(None, None)),
+                (past, Latched(Some(9))),
+                (200 * S, Latched(Some(9))),
+            ],
+        ),
+        (
+            "a final status in the turn in which the grace ran out",
+            vec![
+                (2 * S, Started(8)),
+                (past, Final(9)),
+                (past, Counts(None, None)),
+                (past, Latched(Some(9))),
+                (200 * S, Latched(Some(9))),
+            ],
+        ),
     ];
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
     let (volume, beside) = (records[0].active, records[1].active);
@@ -10603,6 +10640,20 @@ fn each_end_of_a_latch_ends_its_counts_with_it_and_a_second_volume_s_count_runs_
                 MovedNotice(pid) => {
                     let unread = [(volume, incarnation(pid))];
                     turn(&mut agent, at, &[], &unread, Some(&moved));
+                }
+                RefusedNotice(pid) => {
+                    let refused = Synced {
+                        records: &moved,
+                        directory: &directory(2, &[]),
+                    };
+                    let inputs = Inputs {
+                        unread: &[(volume, incarnation(pid))],
+                        sync: Some(refused),
+                        clock: clock(at),
+                        ..Inputs::NONE
+                    };
+                    let out = agent.turn(at, inputs);
+                    assert_eq!(out.refused, [WatchRefusal::Placement], "{name}");
                 }
                 FinalSynced(pid) => {
                     let last = held_final(&records[0], run(pid));

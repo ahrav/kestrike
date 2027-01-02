@@ -945,7 +945,7 @@ keeps a final held status until it takes a later status of the volume, with
 one exception: a `Starting` status of a later child that carries the label
 `held` and no entry leaves it. The restart grace of 60 s counts from the first
 such status that the agent takes; where it takes none within one grace of a
-notice, that notice's own count ends the entry, a notice being what the
+notice, that notice's own count ends the agent's latch, a notice being what the
 supervisor gives its agent of each child's first status that it refuses for
 its link version; and a notice starts a count only while none runs
 ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states the

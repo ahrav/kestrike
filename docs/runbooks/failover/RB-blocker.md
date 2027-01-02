@@ -855,9 +855,10 @@ whose final status the agent does not
 take, because the cell replaced it untaken or its hand-over was abandoned, leaves the count running through the
 rerun behind it. The entry ends where the agent takes no final status for a whole grace behind that first
 labelled `Starting` status: a refused run longer than the grace ends it, and so do reruns that together outlast
-it while the agent takes no final status of them. The entry ends by one rule: the grace counts from the first
+it while the agent takes no final status of them. The agent ends the latch, and with it the entry in each report
+it seals from then on, by one rule: the grace counts from the first
 `Starting` status labelled held that the agent takes; where it takes none within one grace of a notice, that
-notice's own count ends the entry, a notice being what the supervisor of a lab build gives its agent of a later
+notice's own count ends the latch, a notice being what the supervisor of a lab build gives its agent of a later
 incarnation's first status that it refuses for its link version (no default build gives one); and a notice
 starts a count only while none runs ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states it
 whole). The row fires again only where an accepted report of the

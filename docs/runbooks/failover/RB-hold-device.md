@@ -60,9 +60,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   `Starting` status labelled held that the agent takes behind the latched status, until the agent takes the next
   final status. A refused run longer than that grace
   ends the latch, and so do reruns that together outlast it where the agent takes no final status of the first
-  of them, because the cell replaced that status untaken or its hand-over was abandoned. The entry ends by one
+  of them, because the cell replaced that status untaken or its hand-over was abandoned. The agent ends the
+  latch, and with it the entry in each report it seals from then on, by one
   rule: the grace counts from the first `Starting` status labelled held that the agent takes; where it takes none
-  within one grace of a notice, that notice's own count ends the entry, a notice being what the supervisor of a
+  within one grace of a notice, that notice's own count ends the latch, a notice being what the supervisor of a
   lab build gives its agent of a later incarnation's first status that it refuses for its link version (no
   default build gives one); and a notice starts a count only while none runs
   ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states it whole). The page fires again
@@ -297,9 +298,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   of the volume that is no `Starting` status labelled held, an entry of the next incarnation's own or its final
   held status among them; the end of a count, by the one rule of step D1's Precondition, under which the grace
   counts from the first `Starting` status labelled held that the agent takes, a notice's own count ends the
-  entry where the agent takes none within one grace of that notice, and a notice starts a count only while none
+  latch where the agent takes none within one grace of that notice, and a notice starts a count only while none
   runs ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states it whole); a sync that supports
-  the latch no longer; an agent restart; and, on a lab host, a cut of the supervisor's record file. An absent
+  the latch no longer; an agent restart; and, on a lab host, a cut of the supervisor's record file. Each of these
+  is the agent's: the report file of a lab build holds the last report installed, with the entry it carried,
+  until the next install. An absent
   entry is no evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
   until the owner passes [the serving check](README.md#the-serving-check), or the timeout passes. A rerun that refuses at `driver`, `geometry-mismatch` or `ready` before
   its bump leaves `E` unchanged; only a `ready` refusal of the mint behind the bump

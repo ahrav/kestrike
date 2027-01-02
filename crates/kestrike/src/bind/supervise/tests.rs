@@ -4128,10 +4128,24 @@ fn taken_ahead_of_the_successor(handed: &Handed) -> Result<(), String> {
 /// of its turn, which no case reads: under a shell that installs nothing at a start the premise is as near
 /// as that, and under a shell that does, the unchanged sequence tells that no seal fell due. Where either
 /// fails, a seal fell due in between, on a host that stalled for most of a period, and the history is run
-/// again, three times at the most.
-fn handed_over_early(tag: &str) -> Handed {
+/// again, three times at the most. Each history that `run` makes, one that is then run again among them,
+/// is first held to `fixed`, the case's judgment of what stands on both sides of that premise: a history
+/// that fails it fails the case there, whether or not a seal fell due in it, and no later history is made.
+///
+/// # Panics
+///
+/// Where a history fails `fixed`, at that history and with the judgment's words. Where a seal fell due in
+/// each of three histories.
+fn handed_over_early(
+    tag: &str,
+    fixed: impl Fn(&Handed) -> Result<(), String>,
+    mut run: impl FnMut(&str) -> Handed,
+) -> Handed {
     for history in 1..=3 {
-        let handed = handed_over(&format!("{tag}-{history}"), PAST_THE_BACKOFF);
+        let handed = run(&format!("{tag}-{history}"));
+        if let Err(wrong) = fixed(&handed) {
+            panic!("history {history}: {wrong}");
+        }
         let early = handed.at_start.as_ref().is_some_and(|report| {
             report.sequence == handed.seen && handed.at_us < handed.seal_behind_us + STATUS_US
         });
@@ -4143,6 +4157,31 @@ fn handed_over_early(tag: &str) -> Handed {
         "a seal fell due between the first child's end and the successor's start in each of three \
          histories: the early side's premise was never met"
     );
+}
+
+/// What stands of a hand-over on both sides of a seal's deadline, and so whether or not a seal fell due
+/// between the first child's end and the successor's start ([`handed_over_early`]): the cell held no status
+/// at the successor's start, the report at that start carries no entry or the final status's entry alone,
+/// the report two seals behind the successor's first status carries no entry, and the record is `told`.
+fn handed_on_both_sides(handed: &Handed, told: &[&str]) -> Result<(), String> {
+    taken_ahead_of_the_successor(handed)?;
+    let at_start = handed.at_start.as_ref().map(|report| &*report.entries);
+    match at_start {
+        Some([]) => {}
+        Some([entry]) if *entry == handed.entry => {}
+        _ => {
+            return Err(
+                "the report at the successor's start holds another entry or is none".to_owned(),
+            );
+        }
+    }
+    if !handed.behind.entries.is_empty() {
+        return Err("a report behind the successor's first status holds an entry".to_owned());
+    }
+    match handed.told == told {
+        true => Ok(()),
+        false => Err(format!("the record reads {:?}", handed.told)),
+    }
 }
 
 /// A final status the keeper hands over reaches the agent ahead of the successor, on both sides of a seal
@@ -4180,7 +4219,10 @@ fn a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and
             assert_eq!(taken_ahead_of_the_successor(&due), Ok(()));
             assert_eq!(due.behind.entries, []);
             assert_eq!(due.told, told);
-            let early = handed_over_early("supervise-handed-early");
+            let fixed = |handed: &Handed| handed_on_both_sides(handed, &told);
+            let early = handed_over_early("supervise-handed-early", fixed, |tag| {
+                handed_over(tag, PAST_THE_BACKOFF)
+            });
             assert_eq!(taken_ahead_of_the_successor(&early), Ok(()));
             let at_start = early.at_start.expect("a report at the successor's start");
             assert_eq!(at_start.entries, []);
@@ -4203,7 +4245,13 @@ fn control_a_shell_that_takes_nothing_ahead_of_a_start_fails_the_final_status_is
         || {
             PLANT.set(Some(Plant::StartsUntaken));
             let untaken = handed_over("supervise-handed-untaken", PAST_THE_PERIOD);
-            let early = handed_over_early("supervise-handed-untaken-early");
+            // The control reads the planted shell's history as it is: its own judgment below is the one
+            // that the plant fails, so the history is held to nothing ahead of its premise.
+            let early = handed_over_early(
+                "supervise-handed-untaken-early",
+                |_| Ok(()),
+                |tag| handed_over(tag, PAST_THE_BACKOFF),
+            );
             PLANT.set(None);
             assert_eq!(
                 sealed_ahead_of_the_successor(&untaken),
@@ -4217,6 +4265,80 @@ fn control_a_shell_that_takes_nothing_ahead_of_a_start_fails_the_final_status_is
             assert_eq!(taken_ahead_of_the_successor(&early), held);
         },
     );
+}
+
+/// A hand-over's history that fails on both sides of its premise fails the case at that history, ahead of
+/// the premise, and no second history is made. Each row gives [`handed_over_early`], under the judgment of
+/// the case of a final status handed over ahead of a start ([`handed_on_both_sides`]), one history made by
+/// hand from a sealer's two reports, one with no entry and one with the parked final status's entry, and an
+/// early history with nothing wrong behind it. A history in which the cell held a status at the
+/// successor's start fails at once beside a seal that fell due, and so does one whose report behind the
+/// successor's first status holds the entry. A history with nothing wrong in which a seal fell due is run
+/// again, and an early one is returned. A loop that asked its premise first would throw the first two
+/// away and return the early history behind each.
+#[test]
+fn a_hand_over_s_history_that_fails_on_both_sides_of_its_premise_fails_ahead_of_a_second_history() {
+    let stage = Stage::keyed("supervise-handed-fixed");
+    let mut over = sealer_over(&stage);
+    let fault = Exit::Fault("volume attach: Closed".to_owned());
+    let parked = setup_fault(&stage, Incarnation::new(7).unwrap()).parked(&fault);
+    let entry = carried(&parked);
+    let bare = sealed_report(&mut over, &stage, 1, &[]);
+    let with = sealed_report(&mut over, &stage, 2, &[parked]);
+    assert_eq!((&bare.entries, &with.entries), (&vec![], &vec![entry]));
+    let told = ["start 1", "end 1 exit=6 label=fault"];
+    // A history made by hand: whether the cell held no status at the start, the report at the start, the
+    // report behind the successor's first status, and whether no seal fell due.
+    type Made<'m> = (bool, &'m HostReport, &'m HostReport, bool);
+    let history = |(drained, at_start, behind, early): Made<'_>| Handed {
+        entry,
+        seen: if early { at_start.sequence } else { 0 },
+        at_us: 0,
+        seal_behind_us: 0,
+        drained,
+        at_start: Some(at_start.clone()),
+        behind: behind.clone(),
+        told: told.map(str::to_owned).to_vec(),
+    };
+    let early: Made<'_> = (true, &bare, &bare, true);
+    let rows: [(&str, Made<'_>, usize, Option<&str>); 4] = [
+        (
+            "a cell that held a status, and a seal that fell due",
+            (false, &with, &bare, false),
+            1,
+            Some("history 1: the cell holds a status at the successor's start"),
+        ),
+        (
+            "an entry behind the successor's first status, and a seal that fell due",
+            (true, &with, &with, false),
+            1,
+            Some("history 1: a report behind the successor's first status holds an entry"),
+        ),
+        (
+            "nothing wrong, and a seal that fell due",
+            (true, &with, &bare, false),
+            2,
+            None,
+        ),
+        ("an early history", early, 1, None),
+    ];
+    for (name, first, makes, fails) in rows {
+        let mut made = 0;
+        let fixed = |handed: &Handed| handed_on_both_sides(handed, &told);
+        let ruled = caught(|| {
+            handed_over_early("supervise-handed-fixed", fixed, |_| {
+                made += 1;
+                history(if made == 1 { first } else { early })
+            })
+        });
+        let ruled = ruled.map(|handed| handed.drained);
+        assert_eq!(
+            ruled,
+            fails.map_or(Ok(true), |words| Err(words.to_owned())),
+            "{name}"
+        );
+        assert_eq!(made, makes, "{name}");
+    }
 }
 
 /// The first backoff of [`slow_policy`], three and a half report periods.
@@ -4569,7 +4691,7 @@ fn attempted(stage: &Stage, incarnation: Incarnation) -> Status {
 /// The final status of a restart of the run `incarnation` on a keyed stage's volume that held at a bump the
 /// store refused, as that end's own builder makes it (`host::recover::held_status`), with an entry that
 /// says `count` recovery attempts. The agent latches such a status, and a cell holds it in its second slot.
-fn held_restart(stage: &Stage, incarnation: Incarnation, count: u32) -> Status {
+pub(super) fn held_restart(stage: &Stage, incarnation: Incarnation, count: u32) -> Status {
     use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
     use crate::failover::restart::{Check, Refused};
     use crate::failover::retire::Target;
@@ -5824,6 +5946,12 @@ struct Sealed {
     /// reading ahead of the script's last look at the file that did not show it, and for a report the first
     /// look showed, the reading ahead of the supervision.
     behind_us: Vec<u64>,
+    /// For each report of `reports`, a reading of the boot clock behind the look that read it, so one ahead
+    /// of which the shell installed it.
+    read_us: Vec<u64>,
+    /// The reading of the boot clock at which the shell asked for its first start's words, ahead of that
+    /// start's launch, and `None` where it asked for none.
+    began_us: Option<u64>,
     /// The time the record gives the first child's end, the shell's own reading of the boot clock.
     ended_us: Option<u64>,
     /// The time the record gives the first status line behind that end, which is the successor's first in
@@ -5881,11 +6009,13 @@ fn sealed_run(
     let mut looked_us = boot_us();
     let (ended, said) = ran(&stage, &acts, &staging, |stage| {
         let (mut taken, mut behind_us, mut idle_us) = (Taken::default(), Vec::new(), 0);
+        let mut read_us = Vec::new();
         until("the reports the case waits for", || {
             let ahead_us = boot_us();
             idle_us = idle_us.max(ahead_us - looked_us);
             taken.read(stage);
             behind_us.resize(taken.reports.len(), looked_us);
+            read_us.resize(taken.reports.len(), boot_us());
             looked_us = ahead_us;
             if taken.reports.iter().any(|report| report.sequence == 3) {
                 aged.get_or_init(|| boot_us() - began.get().expect("a first start"));
@@ -5895,13 +6025,13 @@ fn sealed_run(
         let stopped_us = boot_us();
         idle_us = idle_us.max(stopped_us - looked_us);
         assert!(
-            read.set((taken.reports, behind_us, idle_us, stopped_us))
+            read.set((taken.reports, behind_us, read_us, idle_us, stopped_us))
                 .is_ok()
         );
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
     assert_eq!(said, "");
-    let (reports, behind_us, idle_us, stopped_us) =
+    let (reports, behind_us, read_us, idle_us, stopped_us) =
         read.into_inner().expect("the reports the script read");
     let record = stage.record();
     let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
@@ -5923,6 +6053,8 @@ fn sealed_run(
         told,
         aged_us: aged.into_inner(),
         behind_us,
+        read_us,
+        began_us: began.into_inner(),
         ended_us,
         followed_us,
         idle_us,
@@ -6239,24 +6371,34 @@ fn no_premise(_: &Sealed) -> Option<String> {
     None
 }
 
-/// Why a report that the script of `sealed` read fails its case whatever the supervision's readings say, and
-/// `Ok` where each report the script read carries no entry, or one entry alone that `own` holds for. A
+/// Why a report that the script of `sealed` read fails its case whatever the supervision's premise says, and
+/// `Ok` where each report the script read holds no second owner and carries no entry, or one entry alone
+/// that `own` holds for, and none that was read ahead of the first start carries an entry. A
 /// status line that came late and a script that stood still change which reports carry a case's entry, and
-/// neither gives a report another entry than the one the case's builder made, or a second one. So
+/// neither gives a report another entry than the one the case's builder made, or a second one, in its
+/// entries or in its list of second owners, which a seal of one owner leaves empty. A report that the
+/// script had read when the shell asked for its first start's words was sealed ahead of every child, so an
+/// entry in it is the status of no child. So
 /// [`decided`] asks each case's judgment of this kind ahead of every reason to run a supervision again: a
 /// supervision whose script read such a report fails its case there, whether or not its readings decided
 /// anything, and no later supervision is made.
 fn carries_alone(sealed: &Sealed, own: impl Fn(&VolumeEntry) -> bool) -> Result<(), String> {
-    let wrong = |report: &&HostReport| match &*report.entries {
-        [] => false,
-        [entry] => !own(entry),
-        _ => true,
+    let wrong = |(report, read_us): (&HostReport, &u64)| {
+        let ahead = (sealed.began_us).is_some_and(|began_us| *read_us < began_us);
+        let what = match &*report.entries {
+            _ if !report.second_owners.is_empty() => Some("a second owner"),
+            [] => None,
+            [_] if ahead => Some("an entry, read ahead of the first start"),
+            [entry] if own(entry) => None,
+            [_] => Some("an entry that is not the case's own"),
+            _ => Some("several entries"),
+        };
+        what.map(|what| (report.sequence, what))
     };
-    match sealed.reports.iter().find(wrong) {
+    match (sealed.reports.iter().zip(&sealed.read_us)).find_map(wrong) {
         None => Ok(()),
-        Some(report) => Err(format!(
-            "the script read the report {} with an entry that is not the case's own, or with several: {}",
-            report.sequence,
+        Some((sequence, what)) => Err(format!(
+            "the script read the report {sequence} with {what}: {}",
             shown(&sealed.reports)
         )),
     }
@@ -6271,9 +6413,16 @@ fn no_entry(sealed: &Sealed) -> Result<(), String> {
 /// carries no entry, or one entry alone, the refusal that the builder made for the stage's first run but for
 /// its count of attempts, and that entry says a count. The agent lays the boot's count into each entry it
 /// seals that says one (ATTEMPTS-SINCE-BOOT of `agent`), and the builder's refusal says one, so a sealed
-/// refusal with no count is no entry of a right writer, ahead of the first counted one as behind it. Whether
-/// a report behind the first refusal carries an entry at all, and the order of the counts, rest on the
-/// supervision's premise ([`lapsed`]) and are asked behind it, by the case.
+/// refusal with no count is no entry of a right writer, ahead of the first counted one as behind it. Two
+/// more readings are disproved whatever the premise says. The boot's count never falls, so a count below
+/// the count of a report read before it fails; a count that rises past the third is a fourth start's, which
+/// rests on the premise. And a report with no entry behind the first refusal fails where the last refusal
+/// was fresh at its seal by the readings themselves: the latest status line whose time stands ahead of a
+/// reading behind which the report was installed is of a status the agent had taken at that seal, and where
+/// the reading behind the look that read the report stands at most three status periods behind that line,
+/// the status was no older than that at the seal. Every other report with no entry behind the first refusal,
+/// and the order of the counts, rest on the supervision's premise ([`lapsed`]) and are asked behind it, by
+/// the case.
 fn refusals_alone(sealed: &Sealed) -> Result<(), String> {
     let first = run_of(&sealed.stage.starts()[0]);
     let built = carried(&fresh_refusal(&sealed.stage, first));
@@ -6281,7 +6430,41 @@ fn refusals_alone(sealed: &Sealed) -> Result<(), String> {
         let mut counted = *entry;
         counted.recovery.attempts = built.recovery.attempts;
         entry.recovery.attempts.is_some() && counted == built
-    })
+    })?;
+    let count = |report: &HostReport| Some((report.sequence, refusal_count(report)?));
+    let counts: Vec<(u64, u32)> = sealed.reports.iter().filter_map(count).collect();
+    if let Some(fell) = counts.windows(2).find(|pair| pair[1].1 < pair[0].1) {
+        return Err(format!(
+            "the script read the report {} with the count {} behind the count {}: {}",
+            fell[1].0,
+            fell[1].1,
+            fell[0].1,
+            shown(&sealed.reports)
+        ));
+    }
+    let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
+    let record = sealed.stage.record();
+    let statuses = record.iter().filter(|line| line.starts_with("status "));
+    let lines: Vec<u64> = statuses.map(at_us).collect();
+    let carries = |report: &HostReport| !report.entries.is_empty();
+    let from = (sealed.reports.iter().position(carries)).unwrap_or(sealed.reports.len());
+    for at in from..sealed.reports.len() {
+        let taken = |line_us: &&u64| **line_us < sealed.behind_us[at];
+        let Some(line_us) = lines.iter().filter(taken).max() else {
+            continue;
+        };
+        let read_us = sealed.read_us[at];
+        let fresh = read_us.saturating_sub(*line_us) <= crate::host::agent::STALE_US;
+        if fresh && !carries(&sealed.reports[at]) {
+            return Err(format!(
+                "the script read the report {} with no entry while the last refusal was fresh, its status \
+                 line at {line_us} us and the report read by {read_us} us: {}",
+                sealed.reports[at].sequence,
+                shown(&sealed.reports)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The judgment of a supervision over a setup fault's end ([`carries_alone`]): the one entry a report
@@ -6759,6 +6942,8 @@ fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_wha
         Sealed {
             stage,
             behind_us: vec![0; reports.len()],
+            read_us: vec![0; reports.len()],
+            began_us: None,
             reports,
             told: Vec::new(),
             aged_us: aged.then_some(crate::host::agent::STALE_US + 1),
@@ -6853,17 +7038,22 @@ fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_wha
 /// What `decide` ruled of supervisions made by hand: the sequence numbers of the reports that the script of
 /// the supervision it returned read, or the words of its failure.
 fn ruling(decide: impl FnOnce() -> Sealed) -> Result<Vec<u64>, String> {
-    let ruled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decide));
     let read = |sealed: Sealed| -> Vec<u64> {
         (sealed.reports.iter())
             .map(|report| report.sequence)
             .collect()
     };
+    caught(decide).map(read)
+}
+
+/// What `made` returned, or the words of its panic.
+fn caught<T>(made: impl FnOnce() -> T) -> Result<T, String> {
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(made));
     let words = |panic: Box<dyn std::any::Any + Send>| {
         let words = panic.downcast_ref::<String>();
         words.cloned().unwrap_or_default()
     };
-    ruled.map(read).map_err(words)
+    made.map_err(words)
 }
 
 /// Removes the directories of stages made by hand that still stand: a stage that was dropped under a
@@ -6876,24 +7066,33 @@ fn swept(laid: Vec<PathBuf>) {
     }
 }
 
-/// A report that a supervision's script read and that carries an entry which is not its case's own fails
-/// the case at that supervision, ahead of every reason to run the supervision again. Each row gives
+/// A report that a supervision's script read and that is disproved whatever the supervision's premise says
+/// fails the case at that supervision, ahead of every reason to run the supervision again. Each row gives
 /// [`decided`], under the judgment and the premise of the positive case of refusals at every start
 /// ([`refusals_alone`], [`lapsed`]), one supervision made by hand and a whole one behind it. A sealer is
 /// given nothing in its first turn and a fresh refusal of the runs 7, 8 and 9 in its next three, a report
-/// period apart, so its five reports carry no entry and then the refusal with the counts 1, 2, 3 and 3. A
-/// row puts other entries into the second or the third report, or leaves the five as they are, and gives
-/// its supervision a reason to be run again, or none: a third status line more than three status periods
-/// behind the second, a last look more than that behind the third line, or a fourth report that the script
-/// missed while it stood still. The other entries are a setup fault's entry with a count, the refusal with
-/// no count, the refusal twice, which a hand alone makes since a reader accepts no report with two entries
-/// of one volume, and the refusal under another shard. Each supervision that read one of them fails at
-/// once with the report's sequence number, whatever its reason, and the whole supervision behind it is not
-/// made. The five reports as they are, beside a reason, are run again, and with none they are returned. A
-/// judgment that asked the reasons first would throw each such supervision away and return the whole one
-/// behind it.
+/// period apart, so its five reports carry no entry and then the refusal with the counts 1, 2, 3 and 3. By
+/// the readings made for it, the script read each report a twentieth of a period behind its turn, the shell
+/// asked for its first start's words between the first and the second turn, and each refusal's status line
+/// stands a tenth of a period ahead of the turn that took it. A row changes one report, or leaves the five
+/// as they are, and gives its supervision a reason to be run again, or none: a third status line more than
+/// three status periods behind the second, a last look more than that behind the third line, or a fourth
+/// report that the script missed while it stood still.
+///
+/// These fail at once with the report's sequence number, whatever the reason, and the whole supervision
+/// behind is not made: a setup fault's entry with a count, the refusal with no count, the refusal twice,
+/// which a hand alone makes since the report's reader turns down two primary entries of one volume, the
+/// refusal under another shard, a second owner beside the refusal, an entry in the first report, which was
+/// read ahead of the first start, a count of 1 behind the count of 2, and a fifth report with no entry,
+/// read a period behind the third refusal's line, while that refusal was fresh. These rest on the premise
+/// and are run again beside a reason: the five reports as they are, a fifth report that says a fourth
+/// count, and a fifth report with no entry that was read more than three status periods behind the third
+/// refusal's line, where that refusal could have aged out. With no reason the five reports are returned. A
+/// judgment that asked the reasons first would throw each disproved supervision away and return the whole
+/// one behind it.
 #[test]
 fn a_wrong_report_that_a_supervision_read_fails_its_case_ahead_of_every_reason_to_run_it_again() {
+    use crate::failover::report::SecondOwner;
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let stage = Stage::keyed("supervise-decided-shape");
     let mut over = sealer_over(&stage);
@@ -6913,6 +7112,15 @@ fn a_wrong_report_that_a_supervision_read_fails_its_case_ahead_of_every_reason_t
     let (mut uncounted, mut elsewhere) = (refusal, refusal);
     uncounted.recovery.attempts = None;
     elsewhere.shard = Shard::new(2).unwrap();
+    let (mut fell, mut fourth) = (refusal, refusal);
+    fell.recovery.attempts = Some(1);
+    fourth.recovery.attempts = Some(4);
+    let second = SecondOwner {
+        entry: 0,
+        ranges: 2,
+        index: 1,
+        reading: refusal,
+    };
     #[derive(Clone, Copy, PartialEq)]
     enum Reason {
         None,
@@ -6920,37 +7128,59 @@ fn a_wrong_report_that_a_supervision_read_fails_its_case_ahead_of_every_reason_t
         LateLook,
         Missed,
     }
+    // What a row changes of the five reports: the entries of one, the second owners of one, or the fifth
+    // report's entries with the reading behind the look that read it.
+    #[derive(Clone, Copy)]
+    enum Change<'c> {
+        None,
+        Entries(usize, &'c [VolumeEntry]),
+        Second(usize),
+        Bare(u64),
+    }
     let stale_us = crate::host::agent::STALE_US;
+    let turn_us = |nth: usize| nth as u64 * STATUS_US;
+    // The third refusal's status line, a tenth of a period ahead of the fourth turn, which took it.
+    let third_us = turn_us(4) - STATUS_US / 10;
     let laid = RefCell::new(Vec::new());
-    // A supervision made by hand: the report that takes other entries, with those entries, and the reason.
-    let supervision = |tag: &str, wrong: Option<(u64, &[VolumeEntry])>, reason: Reason| {
+    let supervision = |tag: &str, change: Change<'_>, reason: Reason| {
         let mut installed = sealed.to_vec();
-        if let Some((sequence, entries)) = wrong {
-            installed[usize::try_from(sequence).unwrap() - 1].entries = entries.to_vec();
+        let mut read_us: Vec<u64> = (1..=5).map(|nth| turn_us(nth) + STATUS_US / 20).collect();
+        match change {
+            Change::None => {}
+            Change::Entries(nth, entries) => installed[nth - 1].entries = entries.to_vec(),
+            Change::Second(nth) => installed[nth - 1].second_owners = vec![second],
+            Change::Bare(read) => {
+                installed[4].entries = Vec::new();
+                read_us[4] = read;
+            }
         }
         let mut reports = installed.clone();
         if reason == Reason::Missed {
             reports.remove(3);
+            read_us.remove(3);
         }
-        let third_us = match reason {
-            Reason::LateLine => 1_200_000 + stale_us + 300_000,
-            _ => 2_300_000,
+        let late_us = match reason {
+            Reason::LateLine => turn_us(3) + stale_us + STATUS_US / 5,
+            _ => third_us,
         };
+        let looked_us = read_us.last().copied().unwrap_or_default();
         let stopped_us = match reason {
-            Reason::LateLook => third_us + stale_us + 500_000,
-            _ => third_us + 500_000,
+            Reason::LateLook => late_us + stale_us + STATUS_US / 2,
+            _ => looked_us.max(late_us) + STATUS_US / 20,
         };
         let stage = Stage::keyed(tag);
         laid.borrow_mut().push(stage.dir.clone());
         fs::write(stage.dir.join("starts"), "7 none 1\n").unwrap();
-        let lines: Vec<String> = [100_000, 1_200_000, third_us]
+        let lines: Vec<String> = [turn_us(2), turn_us(3), late_us + STATUS_US / 10]
             .iter()
-            .map(|at_us| format!("status at_us={at_us}\n"))
+            .map(|at_us| format!("status at_us={}\n", at_us - STATUS_US / 10))
             .collect();
         fs::write(stage.state.join(RECORD_NAME), lines.concat()).unwrap();
         Sealed {
             stage,
-            behind_us: vec![0; reports.len()],
+            behind_us: read_us.iter().map(|read| read - STATUS_US / 10).collect(),
+            read_us,
+            began_us: Some(turn_us(1) + STATUS_US / 2),
             reports,
             told: Vec::new(),
             aged_us: None,
@@ -6966,115 +7196,159 @@ fn a_wrong_report_that_a_supervision_read_fails_its_case_ahead_of_every_reason_t
         }
     };
     use Reason::{LateLine, LateLook, Missed};
-    // Each row: the other entries and the report that takes them, the reason, how many supervisions are
-    // made, and the sequence number in the failure's words, where the row fails.
-    type Row<'r> = (
-        &'r str,
-        Option<(u64, &'r [VolumeEntry])>,
-        Reason,
-        usize,
-        Option<u64>,
-    );
-    let rows: [Row<'_>; 12] = [
+    // Each row: what it changes, the reason, how many supervisions are made, and the sequence number in
+    // the failure's words, where the row fails.
+    type Row<'r> = (&'r str, Change<'r>, Reason, usize, Option<u64>);
+    let aged_us = third_us + stale_us + STATUS_US / 5;
+    let rows: [Row<'_>; 19] = [
         (
             "a fault's entry and a late third line",
-            Some((3, &[fault])),
+            Change::Entries(3, &[fault]),
             LateLine,
             1,
             Some(3),
         ),
         (
             "a fault's entry and a late last look",
-            Some((3, &[fault])),
+            Change::Entries(3, &[fault]),
             LateLook,
             1,
             Some(3),
         ),
         (
             "a fault's entry and a missed report behind it",
-            Some((3, &[fault])),
+            Change::Entries(3, &[fault]),
             Missed,
             1,
             Some(3),
         ),
         (
             "a refusal with no count and a late third line",
-            Some((3, &[uncounted])),
+            Change::Entries(3, &[uncounted]),
             LateLine,
             1,
             Some(3),
         ),
         (
             "two entries and a late third line",
-            Some((3, &[refusal, refusal])),
+            Change::Entries(3, &[refusal, refusal]),
             LateLine,
             1,
             Some(3),
         ),
         (
             "another shard's refusal and a missed report",
-            Some((3, &[elsewhere])),
+            Change::Entries(3, &[elsewhere]),
             Missed,
             1,
             Some(3),
         ),
         (
             "a fault's entry ahead of the first refusal",
-            Some((2, &[fault])),
+            Change::Entries(2, &[fault]),
             LateLine,
             1,
             Some(2),
         ),
         (
             "a first refusal with no count",
-            Some((2, &[uncounted])),
+            Change::Entries(2, &[uncounted]),
             LateLook,
             1,
             Some(2),
         ),
         (
             "a fault's entry and no reason",
-            Some((3, &[fault])),
+            Change::Entries(3, &[fault]),
             Reason::None,
             1,
             Some(3),
         ),
         (
-            "the reports as they are and a late third line",
+            "a second owner and a late third line",
+            Change::Second(3),
+            LateLine,
+            1,
+            Some(3),
+        ),
+        (
+            "an entry read ahead of the first start and a late last look",
+            Change::Entries(1, &[fell]),
+            LateLook,
+            1,
+            Some(1),
+        ),
+        (
+            "a count that falls and a late third line",
+            Change::Entries(4, &[fell]),
+            LateLine,
+            1,
+            Some(4),
+        ),
+        (
+            "no entry while the last refusal was fresh and a late last look",
+            Change::Bare(turn_us(5) + STATUS_US / 20),
+            LateLook,
+            1,
+            Some(5),
+        ),
+        (
+            "no entry while the last refusal was fresh and no reason",
+            Change::Bare(turn_us(5) + STATUS_US / 20),
+            Reason::None,
+            1,
+            Some(5),
+        ),
+        (
+            "no entry behind a refusal that could have aged out",
+            Change::Bare(aged_us),
+            Reason::None,
+            2,
             None,
+        ),
+        (
+            "a fourth count and a late third line",
+            Change::Entries(5, &[fourth]),
+            LateLine,
+            2,
+            None,
+        ),
+        (
+            "the reports as they are and a late third line",
+            Change::None,
             LateLine,
             2,
             None,
         ),
         (
             "the reports as they are and a missed report",
-            None,
+            Change::None,
             Missed,
             2,
             None,
         ),
         (
             "the reports as they are and no reason",
-            None,
+            Change::None,
             Reason::None,
             1,
             None,
         ),
     ];
-    for (name, wrong, reason, makes, fails) in rows {
+    for (name, change, reason, makes, fails) in rows {
         let mut made = 0;
         let ruled = ruling(|| {
             decided("supervise-decided-shape", refusals_alone, lapsed, |tag| {
                 made += 1;
                 match made {
-                    1 => supervision(tag, wrong, reason),
-                    _ => supervision(tag, None, Reason::None),
+                    1 => supervision(tag, change, reason),
+                    _ => supervision(tag, Change::None, Reason::None),
                 }
             })
         });
         match (&ruled, fails) {
             (Err(words), Some(sequence)) => {
-                let part = format!("supervision 1: the script read the report {sequence} ");
+                let part = format!("supervision 1: the script read the report {sequence} with ");
                 assert!(words.starts_with(&part), "{name}: {words}");
             }
             (Ok(read), None) => assert_eq!(read, &[1, 2, 3, 4, 5], "{name}"),
