@@ -34,8 +34,8 @@ laid source files are one set for both passes: the tool lists them once,
 behind the lay and ahead of the first build, so a build that takes a laid
 file away or makes a source file there does not change what its own
 evidence is held against. A laid file that one mode alone reads, by a
-`mod` line under `cfg(debug_assertions)`, would get `no verdict` under one
-list and under a list for each pass alike, and no laid file of either row
+`mod` line under `cfg(debug_assertions)`, gets `no verdict` whether the
+row's list states it or not, and no laid file of either row
 stands so. An error in a laid file, an error
 outside the laid files, a build at its limit, messages that do not read
 and a stop of the build that is not confirmed give the lines and exits
@@ -70,7 +70,11 @@ The four leave two things open, and a control build for each pass closes
 both. The artifact line states the debug assertions of the unit's
 profile, and a flag of the operator's Cargo configuration, as
 `build.rustflags` with `-C debug-assertions=yes`, sets the compiler's own
-behind the profile's. And the record says that the compiler read the
+behind the profile's. On a host whose checkout holds a target table with
+`rustflags`, that table stands in the place of `build.rustflags`, so the
+operator's flag reaches the compiler by a target table or by the
+environment; the control build speaks for each of them, since it looks at
+what the compiler ran and not at where the flag stood. And the record says that the compiler read the
 exchanged file, which a source can take in as text, by `include_str!`.
 
 Behind a pass whose build ended well and showed the four, and ahead of
@@ -202,10 +206,58 @@ start tree, a laid
 line that calls an item compiled under debug assertions alone gets no
 verdict by the assertions the artifact line states, and is an error of the
 first pass with that setting off. Under a flag of the start tree's
-configuration that turns the debug assertions on behind the profile's, the
+configuration that turns the debug assertions on behind the profile's,
+stated as `rustflags` of the table `target.'cfg(all())'` so that it holds
+on each host, the
 second pass gets no verdict by its control build. An exchanged file that a
 source takes in as text alone, with an error of type in it, gets no
 verdict by its control build. And a module whose line stands behind a
 condition false on the host gets no verdict by its record, and compiles
 with the condition true, where the row states the start form under its
 own name as the one laid file that no build reads.
+
+## Limits of this entry
+
+The four were read on the messages and records of that Cargo alone, and
+the control build on the same Cargo. No run shows the line of a real row
+that compiles, or a control build of a real row: at the commits this entry
+was written over, both rows end in their first pass with an error in a
+laid file, ahead of the four and of the control build. The row `cell`
+names an unresolved import of `crate::net` in `cell/ahead.rs` first, and
+the row `io2` an unresolved import of `crate::bind` in
+`io2/measure_tests.rs`. The
+good road is shown by one row of the cases that a real Cargo builds, the
+module whose condition is true, with the control build of each of its
+passes, and the form of
+the kernel crate's artifact line and the place of its record by one build
+of that unit in the tree of the first of those commits.
+
+The control build shows the compile at the marker's place, the end of the
+exchanged file, in the mode that `cfg(debug_assertions)` reads, and for
+the exchanged file alone. It does not show that each line of that file is
+compiled: an item of it that stands under a condition of its own is
+compiled or left out as that condition reads. A Cargo that takes the
+marked file for fresh starts no compiler, ends well and gives the row no
+verdict.
+
+One case holds the second direction of the list: over a
+row that states a file which the record names, it requires `no verdict`,
+and it fails with `compiles over` on a tool that takes the list as given.
+The one row of the real-Cargo cases that compiles holds the edge just
+outside the
+rule, a file on the list that the record does not name and that passes.
+Answers of the stand-in hold the tool to one artifact line of the
+unit, to stated debug assertions and to the `.rmeta` file the line names:
+a tool that judges the first of two lines, one that takes a line with no
+stated assertions for the ones it asked for, and one that makes a record's
+name from another file of the line each fail the case of the answers. One
+answer holds the first direction of the list for a laid source file other
+than the exchanged one: a record that leaves that one file out gets no
+verdict by the file's name, and a tool that counts such a file as read,
+off the list and not named by the record, fails the case of the answers.
+Five wrong forms were each run once against the case that turns it away,
+and each fails it: a listing that waits for its Git with no look at the
+record of signals, the tool with no control build under the two cases of
+a flag and of a file read as text, a read of the record as it stands, a
+compare of a record's name by its text, and a reader that takes the first
+closing line.

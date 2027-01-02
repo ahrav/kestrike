@@ -155,7 +155,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
-   "sha256": "2e275d0c45e269e8ded6ce2c1febd10677f95f4cd17c8abbfe8a09678fbe48d5"
+   "sha256": "5eec1ffb1817a9239b40fea0bcf830b160e01077b448ab0678558f8450f53217"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/state.rs",
