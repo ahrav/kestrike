@@ -2,9 +2,9 @@
 //! the predecessor the same walk recorded and pushes it to the shard's free stack; every other
 //! pair, bucket and chain keeps its contents and position.
 //!
-//! Every test builds one chain under the `one_chain` seam in a shard with two overflow buckets:
-//! the base bucket holds the first 14 keys, overflow bucket 0 the next 14 and overflow bucket 1
-//! the rest. A test publishes its keys, removes a run of them exactly, and then publishes more
+//! Three tests, listed here, build one chain under the `one_chain` seam in a shard with two overflow
+//! buckets: the base bucket holds the first 14 keys, overflow bucket 0 the next 14 and overflow
+//! bucket 1 the rest. Each publishes its keys, removes a run of them exactly, and then publishes more
 //! keys into the chain. It reads the shard report, the three buckets' links and a lookup of the
 //! chain before the removals, after them and after the later publications.
 //!
@@ -25,9 +25,10 @@
 //! reads no lookup and publishes nothing more, and the storage is forgotten.
 //!
 //! A bucket that a cancelled pending pair left linked and empty goes back at a later removal from
-//! the chain, wherever it stands there. Those tests start from 29 or 30 keys with one overflow
-//! bucket or both emptied that way, and the last two of them from a fill's own place. The last of all
-//! fills three chains of one shard, one after the other.
+//! the chain, wherever it stands there. Two tests start from one chain of 29 or 30 keys with one
+//! overflow bucket or both emptied that way. Two more start from a fill's own place: one from a key
+//! that is invalidated while its fill is open, and one from a replacement in each of two chains,
+//! behind which a third chain of the shard is filled.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -328,26 +329,46 @@ fn buckets(storage: &Storage<TestPlatform>) -> (&[Bucket], usize) {
     (buckets, index.geometry.shards()[0].base)
 }
 
-/// A chain of `keys` keys whose overflow buckets of `emptied` are linked and hold no pair, with the
-/// identities in key order. A pending pair keeps each of them linked while its keys are removed, and
-/// every pending pair is cancelled last, as a refund cancels a fill's.
-fn chain_with_empty(keys: u8, emptied: &[usize]) -> (Storage<TestPlatform>, Vec<AllocationId>) {
+/// A chain of `keys` keys whose overflow buckets of `emptied` are linked and hold no pair: every
+/// published identity in key order, and those still mapped, in the same order. The base bucket links
+/// the overflow buckets as `order` names them, and the keys fill the chain in that order. A pending
+/// pair keeps each emptied bucket linked while its keys are removed, and every pending pair is
+/// cancelled last, as a refund cancels a fill's.
+fn chain_with_empty(
+    keys: u8,
+    order: [usize; OVERFLOW],
+    emptied: &[usize],
+) -> (Storage<TestPlatform>, Vec<AllocationId>, Vec<AllocationId>) {
     let mut storage = storage(48, &index_config(&[32], (1, 2), 2));
     install_seam(&mut storage, one_chain);
-    let published: Vec<AllocationId> = (0..keys)
-        .map(|n| {
-            completed(&storage, chain_key(n))
-                .publish(TRIES, &mut budget())
-                .unwrap()
-        })
-        .collect();
+    let publish = |n: u8| {
+        completed(&storage, chain_key(n))
+            .publish(TRIES, &mut budget())
+            .unwrap()
+    };
+    let mut published: Vec<AllocationId> = (0..keys).map(publish).collect();
+    if order == [1, 0] {
+        // Overflow bucket 0 goes back to the stack ahead of bucket 1, so the same keys pop bucket 1
+        // first when they are published again.
+        for n in PAIRS as u8..keys {
+            let id = published[usize::from(n)];
+            storage
+                .remove(&chain_key(n), id, TRIES, &mut budget())
+                .unwrap();
+        }
+        published.truncate(PAIRS);
+        published.extend((PAIRS as u8..keys).map(publish));
+    }
+    let mut kept = published.clone();
     let tag = storage.route(&chain_key(0)).unwrap().tag();
-    // Slot 40 lies past the published slots, so no publication committed this identity.
-    let pending = AllocationId::new(SlotIndex(40), 1);
+    // No publication committed this identity: the chain's keys take at most 46 of the 48 slots.
+    let pending = AllocationId::new(SlotIndex(47), 1);
+    assert!(!published.contains(&pending));
     {
         let (buckets, base) = buckets(&storage);
         for &overflow in emptied {
-            let first = PAIRS * (1 + overflow);
+            let at = order.iter().position(|&linked| linked == overflow).unwrap();
+            let first = PAIRS * (1 + at);
             let held = &published[first..published.len().min(first + PAIRS)];
             for (at, &id) in held.iter().enumerate() {
                 if at + 1 == held.len() {
@@ -355,6 +376,7 @@ fn chain_with_empty(keys: u8, emptied: &[usize]) -> (Storage<TestPlatform>, Vec<
                 }
                 let k = chain_key((first + at) as u8);
                 storage.remove(&k, id, TRIES, &mut budget()).unwrap();
+                kept.retain(|kept| *kept != id);
             }
         }
         for &overflow in emptied {
@@ -362,27 +384,33 @@ fn chain_with_empty(keys: u8, emptied: &[usize]) -> (Storage<TestPlatform>, Vec<
             assert_eq!(buckets[base + overflow].control(), 0);
         }
     }
-    (storage, published)
+    (storage, published, kept)
 }
 
 /// One removal from a chain: the key removed, and the links, the free stack and the visits paid that
 /// it must leave.
 type Removal = (u8, [Option<usize>; 1 + OVERFLOW], &'static [usize], usize);
 
+/// The keys, the order of the links and the emptied buckets that [`chain_with_empty`] takes, and the
+/// removals from that chain in turn.
+type Scene = (u8, [usize; OVERFLOW], &'static [usize], &'static [Removal]);
+
 /// A removal that empties no bucket itself returns the first empty bucket of its chain: one behind
 /// the cleared pair's bucket, one behind a bucket that holds keys, or one ahead of the cleared pair's.
-/// Of two empty buckets, one removal returns the first and the next one the second. A removal that
+/// Of two empty buckets, one removal returns the first and the next one the second, and the first is
+/// the one nearer the base bucket in the chain, also where its number is the higher. A removal that
 /// empties its own bucket returns that one and leaves another empty one to the next removal. The
 /// other keys keep their places. Each removal pays one visit for each bucket of the chain as it
 /// stood, so one where no link is pays for the base bucket alone.
 #[test]
 fn a_removal_returns_the_first_empty_bucket_its_chain_links() {
-    let scenes: [(u8, &[usize], &[Removal]); 5] = [
-        (30, &[0], &[(0, [Some(1), None, None], &[0], 3)]),
-        (30, &[1], &[(0, [Some(0), None, None], &[1], 3)]),
-        (30, &[0], &[(29, [Some(1), None, None], &[0], 3)]),
+    let scenes: [Scene; 6] = [
+        (30, [0, 1], &[0], &[(0, [Some(1), None, None], &[0], 3)]),
+        (30, [0, 1], &[1], &[(0, [Some(0), None, None], &[1], 3)]),
+        (30, [0, 1], &[0], &[(29, [Some(1), None, None], &[0], 3)]),
         (
             30,
+            [0, 1],
             &[0, 1],
             &[
                 (0, [Some(1), None, None], &[0], 3),
@@ -391,7 +419,17 @@ fn a_removal_returns_the_first_empty_bucket_its_chain_links() {
             ],
         ),
         (
+            30,
+            [1, 0],
+            &[0, 1],
+            &[
+                (0, [Some(0), None, None], &[1], 3),
+                (1, [None, None, None], &[1, 0], 2),
+            ],
+        ),
+        (
             29,
+            [0, 1],
             &[0],
             &[
                 (28, [Some(0), None, None], &[1], 3),
@@ -399,15 +437,22 @@ fn a_removal_returns_the_first_empty_bucket_its_chain_links() {
             ],
         ),
     ];
-    for (keys, emptied, removals) in scenes {
-        let (storage, published) = chain_with_empty(keys, emptied);
+    for (keys, order, emptied, removals) in scenes {
+        let (storage, published, mut kept) = chain_with_empty(keys, order, emptied);
         let before = sample(&storage, true);
+        let mut links = [None; 1 + OVERFLOW];
+        links[0] = Some(order[0]);
+        links[1 + order[0]] = Some(order[1]);
         assert_eq!(
             (before.links, free_stack(&storage)),
-            ([Some(0), Some(1), None], vec![]),
-            "premise: both overflow buckets are linked, {emptied:?} empty"
+            (links, vec![]),
+            "premise: both overflow buckets are linked in the order {order:?}, {emptied:?} empty"
         );
-        let mut kept = before.found.unwrap();
+        assert_eq!(
+            before.found.as_ref(),
+            Some(&kept),
+            "premise: a lookup finds the published keys less the removed ones"
+        );
         for &(n, links, free, visits) in removals {
             let id = published[usize::from(n)];
             let mut paid = budget();
@@ -417,12 +462,12 @@ fn a_removal_returns_the_first_empty_bucket_its_chain_links() {
             assert_eq!(
                 (after.links, &free_stack(&storage)[..], after.found.as_ref()),
                 (links, free, Some(&kept)),
-                "{keys} keys, buckets {emptied:?} emptied, key {n} removed"
+                "{keys} keys, links {order:?}, buckets {emptied:?} emptied, key {n} removed"
             );
             assert_eq!(
                 paid.counters().visits,
                 visits,
-                "{keys} keys, buckets {emptied:?} emptied, key {n} removed"
+                "{keys} keys, links {order:?}, buckets {emptied:?} emptied, key {n} removed"
             );
         }
     }
@@ -451,13 +496,21 @@ impl BucketView for Interposed<'_> {
     }
 }
 
-/// A lookup that followed the link to an empty bucket before a removal unlinked it reads the bucket's
-/// cleared link and ends its scan there, short of the two mapped keys behind it. The removal's bracket
-/// moved the sequence, so the second sequence load refuses that copy, and the next attempt finds every
-/// mapped key. One thread runs the scan and, between two of its loads, the whole removal.
+/// A lookup that followed the link to an empty bucket before a removal unlinked it can read the bucket's
+/// cleared link and end its scan there, short of the two mapped keys behind it. The removal's bracket
+/// moved the sequence, so the second sequence load differs from the first, and a lookup that starts
+/// behind the removal finds every mapped key. One thread runs the scan and, between two of its loads,
+/// the whole removal.
+///
+/// The test makes the loads of `Observation::attempt` itself, in that function's order and with its
+/// `read_stable`, `scan_chain` and `still`, since nothing in a test build runs between the two sequence
+/// loads of an attempt. It shows that the copy of this scan fails the check. It does not show that an
+/// attempt makes the check, discards the copy and is followed by another: the models of
+/// `index/scan_model.rs` search the orders of a reader's and a writer's steps for that rule, over the
+/// same three functions, an attempt of their own and a shard with one overflow bucket.
 #[test]
 fn a_scan_that_meets_the_unlink_of_an_empty_bucket_is_refused_and_the_next_finds_every_key() {
-    let (storage, published) = chain_with_empty(30, &[0]);
+    let (storage, published, _) = chain_with_empty(30, [0, 1], &[0]);
     let (buckets, base) = buckets(&storage);
     let route = storage.route(&chain_key(0)).unwrap();
     let remove = || {
@@ -497,7 +550,8 @@ fn a_scan_that_meets_the_unlink_of_an_empty_bucket_is_refused_and_the_next_finds
 
 /// An invalidation whose key is visible in an overflow bucket and has an open fill's place in the same
 /// bucket clears the one pair and refunds the other, which leaves the bucket linked and empty. The
-/// chain's next removal returns it, and the revoked fill's end refunds nothing again.
+/// chain's next removal returns it to the top of the stack by its overflow index, which the revoked
+/// fill's end leaves there: it refunds nothing again.
 #[test]
 fn a_bucket_that_an_invalidation_s_refund_emptied_goes_back_at_the_chain_s_next_removal() {
     let storage = chain_storage(16);
@@ -515,34 +569,37 @@ fn a_bucket_that_an_invalidation_s_refund_emptied_goes_back_at_the_chain_s_next_
             report.reserved,
             report.free_overflow,
             chain_words(&storage).0,
+            free_stack(&storage),
         )
     };
     assert_eq!(
         state(),
-        (BUCKET + 1, 1, whole - 1, Some(0)),
+        (BUCKET + 1, 1, whole - 1, Some(0), vec![1]),
         "premise: the visible pair and the open fill's share overflow bucket 0"
     );
     let ended = invalidate(&storage, &keys[BUCKET]).unwrap();
     assert!(ended.removed.is_some() && ended.revoked.is_some());
-    assert_eq!(state(), (BUCKET, 0, whole - 1, Some(0)));
+    assert_eq!(state(), (BUCKET, 0, whole - 1, Some(0), vec![1]));
     assert!(invalidate(&storage, &keys[0]).unwrap().removed.is_some());
     assert_eq!(
         state(),
-        (BUCKET - 1, 0, whole, None),
-        "the chain's next removal left the empty bucket linked"
+        (BUCKET - 1, 0, whole, None, vec![1, 0]),
+        "the chain's next removal did not return the empty bucket"
     );
     drop(open);
     service(&storage);
-    assert_eq!(state(), (BUCKET - 1, 0, whole, None));
+    assert_eq!(state(), (BUCKET - 1, 0, whole, None, vec![1, 0]));
 }
 
 /// A replacement in a chain whose base bucket is full pops an overflow bucket
 /// for its place, publishes over the incumbent's pair and leaves the bucket
 /// linked and empty; the chain's next removal returns it to the stack. In a
-/// shard of 28 keys and two overflow buckets, two chains that were each
-/// filled, replaced once and then invalidated whole leave a third chain both
-/// buckets: with 14 visible keys, a replacement and a fifteenth key are both
-/// admitted, 16 places of the 28.
+/// shard of 28 keys and two overflow buckets, two chains are each filled,
+/// replaced once and then invalidated whole. Each has its bucket back on the
+/// stack from its first removal on: one bucket holds both later places, so
+/// the last assertion alone would pass with the other bucket stranded. A
+/// third chain with 14 visible keys is then admitted a replacement and a
+/// fifteenth key, 16 places of the 28.
 #[test]
 fn a_replacement_that_popped_a_bucket_leaves_it_for_another_chain() {
     let index = IndexConfig {
@@ -561,8 +618,23 @@ fn a_replacement_that_popped_a_bucket_leaves_it_for_another_chain() {
         let keys = chain(high);
         fill_base(&storage, &mut dev, &keys, 0);
         drop(publish(&storage, &mut dev, &keys[0], &[high; 20]).unwrap());
+        let at = storage.route(&keys[0]).unwrap().bucket();
+        let donor = || {
+            let link = OverflowLink::decode(buckets(&storage).0[at].next());
+            (link, free_stack(&storage))
+        };
+        assert_eq!(
+            donor(),
+            (Some(0), vec![1]),
+            "premise: the replacement left overflow bucket 0 in chain {high}"
+        );
         for k in &keys[..BUCKET] {
             assert!(invalidate(&storage, k).unwrap().removed.is_some());
+            assert_eq!(
+                donor(),
+                (None, vec![1, 0]),
+                "a removal left chain {high} its empty bucket"
+            );
         }
         drain(&storage);
     }

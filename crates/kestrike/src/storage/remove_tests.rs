@@ -1037,16 +1037,18 @@ fn an_invalidation_at_terminal_minus_four_commits_and_leaves_the_shard_serving()
 /// reserved control bit found by the walk, a found pair with `V` already
 /// zero, an emptied bucket whose stack top is past the stack or whose
 /// outgoing link is out of range or names the bucket itself, and a link out
-/// of range behind the found pair's own bucket.
+/// of range behind the found pair's own bucket. Each table is refused under a
+/// depth bound of one, which its chain reaches, and of two, which admits a
+/// second link, so that there the bad link is all that is wrong with it.
 #[test]
 fn malformed_tables_refuse_removal_and_poison_the_gate() {
     let plant =
         |corrupt: &dyn Fn(&Storage<TestPlatform>, &[AllocationId]),
          removal: fn(&Storage<TestPlatform>, &[AllocationId]) -> RemoveError| {
-            for exhausting in [false, true] {
+            for (depth, exhausting) in [(1, false), (1, true), (2, false), (2, true)] {
                 let slot_count = 24;
                 let limits = [16usize];
-                let config = index_config(&limits, (1, 1), 1);
+                let config = index_config(&limits, (1, 1), depth);
                 let mut storage = storage(slot_count, &config);
                 install_seam(&mut storage, one_chain);
                 // Fourteen keys fill the base bucket; the last one is alone
@@ -1068,9 +1070,9 @@ fn malformed_tables_refuse_removal_and_poison_the_gate() {
                 assert_eq!(
                     removal(&storage, &published),
                     RemoveError::Corrupt,
-                    "{exhausting}"
+                    "depth {depth}, {exhausting}"
                 );
-                assert_eq!(report(&storage, 0), before, "{exhausting}");
+                assert_eq!(report(&storage, 0), before, "depth {depth}, {exhausting}");
                 assert_eq!(
                     storage.invalidate(&key(0x11), TRIES, &mut budget()),
                     Err(InvalidateError::Contended)

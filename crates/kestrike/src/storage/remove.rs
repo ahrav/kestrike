@@ -10,17 +10,17 @@
 //! linked. A cancel that frees an overflow bucket's last held pair leaves
 //! the bucket linked and empty, and publications into the chain fill its
 //! free pairs as they fill any linked bucket's. A later removal from the
-//! chain that empties no bucket itself unlinks and pushes that one in the
-//! same way. Every other pair, bucket and chain keeps its contents and
-//! position. Removal restores the entry credit only: `V` falls by one and
-//! the object's payload, record and slot charges stay until the return path
-//! discharges them.
+//! chain that empties no overflow bucket itself unlinks and pushes the first
+//! empty one along the chain in the same way. Every other pair, bucket and
+//! chain keeps its contents and position. Removal restores the entry credit
+//! only: `V` falls by one and the object's payload, record and slot charges
+//! stay until the return path discharges them.
 //!
 //! A reader whose scan stands in an overflow bucket when a removal unlinks
-//! it reads the bucket's cleared link and can miss the mapped pairs behind
-//! it. The unlink's stores lie inside the removal's bracket, so that
-//! reader's second sequence load rejects the copy, as the sequence module
-//! argues for every field store.
+//! it may read the bucket's cleared link and miss the mapped pairs behind
+//! it. The unlink's stores lie inside the removal's bracket, so a reader
+//! that read one of them has its copy rejected by its second sequence load,
+//! as the sequence module argues for every field store.
 //!
 //! In a terminal shard the stores happen without a sequence bracket, behind
 //! a release fence of their own, and a shard whose next commit would exhaust
@@ -940,10 +940,11 @@ fn revoke(hold: &Hold<'_>, control: &ShardControl, joint: Option<Joint<'_>>) -> 
 
 /// The overflow bucket that `found`'s removal returns to the free stack: its
 /// predecessor in the chain of base bucket `chain`, its overflow index and
-/// its link. The found pair's own bucket comes first, when that pair is its
-/// last held one; then the first along the chain that a cancel left with no
-/// held pair. A removal returns one bucket, so a second empty one waits for
-/// another removal. `None` when every linked bucket stays held.
+/// its link. The found pair's own bucket comes first, when it is an overflow
+/// bucket and that pair is its last held one; then the first along the chain
+/// that a cancel left with no held pair. A removal returns one bucket, so a
+/// second empty one waits for another removal. `None` when every linked
+/// bucket stays held.
 ///
 /// The walk reached the found pair after `found.followed` links and stopped
 /// there, so this is the only check of the rest: the chain must end within
