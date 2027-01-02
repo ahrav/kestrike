@@ -387,9 +387,13 @@ fn a_directory_a_fifo_a_socket_and_a_link_each_move_as_what_they_are_and_none_is
     let fifo = std::ffi::CString::new(state.join("authority.tmp").as_os_str().as_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    let socket = std::os::unix::net::UnixListener::bind(state.join("ready.tmp")).unwrap();
+    // The listener stands until the run has ended, so a move that refuses a socket in use fails the case.
+    let held = fs::File::open(&state).unwrap();
+    let address = super::replay_control::address(&held, Path::new("ready.tmp"));
+    let listener = std::os::unix::net::UnixListener::bind(address).unwrap();
     symlink("absent/target", state.join("end.tmp")).unwrap();
     let (ended, lines) = run(&state);
+    drop(listener);
     let name = |name: &str| OsString::from(name);
     let expected: Vec<String> = [
         ("authority.tmp", "FIFO"),
@@ -410,7 +414,6 @@ fn a_directory_a_fifo_a_socket_and_a_link_each_move_as_what_they_are_and_none_is
     .collect();
     let inner = fs::read(state.join("mappings.tmp.legacy").join("inner"));
     let target = fs::read_link(state.join("end.tmp.legacy"));
-    drop(socket);
     fs::remove_dir_all(root).unwrap();
     assert_eq!(
         (ended, lines),

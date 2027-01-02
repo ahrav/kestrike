@@ -64,6 +64,7 @@ use super::host::Host;
 use super::kind::DeviceKind;
 use super::lock::{lock_directory_entry, open_directory};
 use super::mappings::canonical_bdf;
+use crate::native::DmaObserved;
 use crate::storage::AttachShape;
 
 /// BUDGETS-SUMMED: the name of the table's lock in the device lock directory.
@@ -343,14 +344,16 @@ pub enum Short {
         holder: u64,
         free: Option<u64>,
     },
-    /// The owners' arenas map `arenas` 2 MiB hugepages, the thread that holds the drive maps `holder`, and the
-    /// native environment's heap takes `heap` bytes.
+    /// The owners' arenas map `arenas` 2 MiB hugepages, the thread that holds the drive maps `holder`, the
+    /// native environment's heap takes `heap` bytes, and the list of a start that keeps its memory in named
+    /// files takes `list`.
     /// `free` sums the free 2 MiB hugepages reported by nodes, or holds `None` if every node count is
     /// unavailable.
     Pool {
         arenas: u64,
         holder: u64,
         heap: u64,
+        list: u64,
         free: Option<u64>,
     },
 }
@@ -528,19 +531,30 @@ impl Display for BudgetsRefusal {
                     arenas,
                     holder,
                     heap,
+                    list,
                     free,
                 } => {
                     let pages = heap.div_ceil(HUGEPAGE);
                     let asked = arenas.saturating_add(*holder).saturating_add(pages);
+                    let asked = asked.saturating_add(*list);
                     let beside = match holder {
                         0 => String::new(),
                         held => format!("{held} for the thread that holds the drive, "),
+                    };
+                    let listed = match list {
+                        0 => String::new(),
+                        page => {
+                            format!(
+                                "{page} for the list of a start that keeps its memory in named files, "
+                            )
+                        }
                     };
                     write!(
                         f,
                         "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} \
                          for their arenas, {beside}and {pages} for the {heap} bytes of the native \
-                         environment's heap, {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, "
+                         environment's heap, {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, \
+                         {listed}"
                     )?;
                     match free {
                         Some(free) => write!(f, "and the host's nodes report {free}"),
@@ -679,7 +693,9 @@ impl OwnerBudgets {
     ///   owners' arenas and the page of the thread that holds the drive map. That page's node is judged where no
     ///   owner sits on it as well.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pool`] when the reported total of free 2 MiB hugepages is
-    ///   unavailable or falls below `arenas + holder + heap.div_ceil(HUGEPAGE)` (saturating addition).
+    ///   unavailable or falls below `arenas + holder + heap.div_ceil(HUGEPAGE) + list` (saturating addition),
+    ///   where `list` is one page on a host whose posture gives a device frames, for the list of a start that
+    ///   keeps its memory in named files, and none elsewhere.
     pub fn admits(
         host: &Host,
         locks: &Path,
@@ -752,14 +768,17 @@ impl OwnerBudgets {
         }
         let arenas = arena.saturating_mul(u64::from(owners));
         let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
+        // A start on a host with no IOMMU that contains its devices keeps its device memory in named files and lays its list of them in a page of its own, ahead of the library's heap.
+        let list = u64::from(DmaObserved::read(host).frames() == Some(true));
         let beside = holder.saturating_add(heap.div_ceil(HUGEPAGE));
-        let asked = arenas.saturating_add(beside);
+        let asked = arenas.saturating_add(beside).saturating_add(list);
         let free = NodePages::read(host).total();
         if !free.is_some_and(|free| asked <= free) {
             return Err(short(Short::Pool {
                 arenas,
                 holder,
                 heap,
+                list,
                 free,
             }));
         }
