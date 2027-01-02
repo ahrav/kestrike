@@ -356,6 +356,10 @@ unrecorded and leaves no
 unit then gets for the crash's reader alone. A refusal of `root-slot-landed` and of a standing `cell-writes` prints the gated module's text
 of the two words ahead of the cell's usage text.
 
+A third variable, `KESTRIKE_CELL_BEHIND`, gives six of the nine states a second form;
+["A cut behind an acknowledged put"](#a-cut-behind-an-acknowledged-put) states it. `start` hands its word
+to the owner's unit where the start's words name it, and the unit unsets the name where they do not.
+
 ## The endings record
 
 `KESTRIKE_CELL_ENDINGS=record` arms the record; unset or empty leaves it off, and another word exits 2. The
@@ -1729,6 +1733,129 @@ the device as an earlier cycle left it. Every row of this table is a row of one 
 The first two rows are the cases of a cycle of `activation-write` over the record an earlier cycle left and
 over a unit of zeros; the others are the rows of the case of a start past its activation.
 
+## A cut behind an acknowledged put
+
+A state of a fill holds the first write of the tenure that it names, so its cut comes under the cycle's
+first fill, and as a rule the owner has acknowledged no put ahead of it. `KESTRIKE_CELL_BEHIND` gives six of
+the nine states a second form, in which the hold waits as a point's hold waits: the cycle's first tenure
+holds the first write that the state names behind the first publication. A put then stands acknowledged
+ahead of the cut, and the cycle's `check` fails where such a put is gone.
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_BEHIND` | unset or empty, which is the form of each of the nine states as "The hold and the trip record" states it, or `publication`. An empty word counts as unset in each of the four commands. `publication` stands beside `segment-write`, `segment-landed`, `header-write`, `header-landed`, `suffix-write` or `suffix-landed` of `KESTRIKE_CELL_INSTANT`, under `event` or with no arm's word. Another word exits 2, and so does `publication` beside `activation-write`, `root-slot-write` or `root-slot-landed`, whose write the open issues ahead of every publication, beside no state, beside a word of `KESTRIKE_CELL_POINT`, beside a form of `KESTRIKE_CELL_TAKEOVER` and under `control`. The gated `start`, its owner, `gated::crash::fill` and `gated::commands::check` read the word through one reader and refuse it ahead of every record and every act of their own, with a line that names the variable, but where an older rule of the command turns the same words down first. |
+
+The cell sets the variable, with the same state in `KESTRIKE_CELL_INSTANT`, on both starts of the cycle, on
+`fill` and on `check`. `start` hands the word to its owner's unit, and the unit unsets the name where the
+start passes none, so an owner reads no word that its start did not name. One cycle is `wipe`, `start`,
+`fill`, the interruption, `start`, `check` and `stop`. The `fill` is the crash exercise's,
+`gated::crash::fill`: under a state's word with no `KESTRIKE_CELL_BEHIND` it exits 2, as it did.
+
+**The hold.** It is the point's hold, as "The point of a crash exercise's kill" states it. A publication is
+a write of one unit inside the delta region that a driver took behind a payload write, with no other write
+into the delta region between the two, whose completion states a whole transfer and was handed to the
+cache. From the first publication on, the hold takes the first write its state names among the writes a
+driver takes behind it:
+
+| State | The held write, behind the first publication | Withheld | Must read |
+| --- | --- | --- | --- |
+| `segment-write`, `segment-landed` | the first payload write | the write; its completion | old; new |
+| `header-write`, `header-landed` | the first payload write that starts below the payload write before it | the write; its completion | old; new |
+| `suffix-write`, `suffix-landed` | the first write of one unit inside the delta region behind a payload write | the write; its completion | old; new |
+
+Every write ahead of the publication passes on, the first fill's among them. A tenure with no publication
+holds nothing: a block whose completion states no whole transfer is none, and the cycle then reads
+`check:held-unit`, as every cycle that held no unit does. The trip record, its mark, the owner's line
+`HOLDS` with its five members and its place, the reading and the held unit's verdict are those of a
+state's hold. A `start` holds its workload to the state as it does with no word: under a segment state
+every class gives a record longer than the shape's buffer, and under a header state one fill of the pattern
+does. There is one hold a tenure, so one cycle shows one state.
+
+**The three forms.** The `armed` line of `cell-writes` states what armed the cycle's hold, and each command
+reads the form there. A state's line holds `instant`, `delta` and `payload`. A point's line holds a fourth
+member, `"behind":"publication"`. The line of a state behind a publication holds that fourth member as a
+point's does, and a fifth, `"by":"instant"`. A state's line and a point's are byte for byte what they were,
+and the replay holds both waiting forms to one rule: a record whose hold has no publication ahead of it
+does not replay. A command whose words name another form than that line states does not take the cycle. A
+later `start` and an owner exit 2 with a line that names the words that armed the cycle and the words the
+command names. `fill` exits 2 ahead of its connection: given the word, behind a start whose record
+another form armed or that wrote no record; given none, behind a start that a state armed behind a
+publication. `check` reads `check:reading` under a state's word alone over a record of either waiting
+form, and under the word `publication` over a state's record and over a point's; under a set point it
+exits 2, as it did.
+
+**What the fill says.** `fill` holds its words to the record, sends the pattern and waits for `cell-trip`.
+Once the trip record stands confirmed and states the last start, by its ordinal and its start record's
+digest, and the state, `fill` prints `HELD` with the trip record's line, and then, in one write:
+
+```text
+ACKED {"fills":<count>,"keys":<count>}
+INSTANT <state>
+```
+
+`fills` counts the fills that the owner acknowledged to this `fill` in the tenure, and `keys` the keys whose
+last acknowledged act is such a fill: a key that a later acknowledged invalidation took away is none of
+them. `fill` takes an acknowledged act into the counts only once its sender began the next request, which
+the sender does behind that act's ledger row, and a row's data is synced ahead of the append's return. So
+each key that `ACKED` counts has its row on the medium, and the act acknowledged last can be missing from
+the counts while its row is under way. With no such key `fill` prints no line at all, neither `HELD` nor
+`ACKED` nor `INSTANT`, and exits 1 with its reason once its call has ended: a cut behind that hold would
+show nothing of what a client was told. No `INSTANT` line stands on the output of such a `fill` with no
+`ACKED` line ahead of it. A point's `fill` prints `HELD` and `INSTANT` as it did, and no `ACKED`.
+
+**The check.** Under the word, `gated::commands::check` passes only where each put that the owner
+acknowledged ahead of the cut answered the cell's check with a hit. A key is such a put where its last row
+in the ledger, among the rows of the tenure that `cell-writes` states, is a fill. The cell's check reads
+each key once, refills each filled key whose read missed and counts those keys in its report as
+`missed_fills`; the gated check takes that count from the report it is tied to and makes no second one.
+The verdict is the first of these:
+
+1. the cell's own failure, as it reads: a hit with other bytes, a hit that an acknowledged invalidation
+   covers and a turned-down open among them;
+2. a fact of the reading, in the order "The case check" states: `check:reading`, `check:completed-write`,
+   `check:held-unit`, `check:completed-length`. `check:reading` is read as well where the `armed` line
+   states another form than the check's words;
+3. `check:reading` where the ledger holds a row that neither the tenure ahead of the cut nor this run of
+   `check` wrote. The ledger may hold rows of two sessions alone: the session of the start that
+   `cell-writes` states, and the judged start's, and of the judged start's exactly the refills that this
+   run's own connection saw acknowledged. A row of a start between the two, and a refill that an earlier
+   run of `check` left, mean that this run's first read of a key was not the first behind the cut, so a
+   second run behind a run that found a miss gives no pass;
+4. `check:reading` where no key is an acknowledged put: a cycle in which nothing was promised shows
+   nothing;
+5. `check:missed-fill` where the report counts a missed fill. A cold open loses every acknowledged put and
+   reads this code.
+
+Behind its other lines the check prints one line `READBACK`, with an object of four members: `acked`, the
+count of the acknowledged puts; `missed`, the report's count; `put`, the first acknowledged key whose read
+missed, with the `version` of its fill, or null; and `unrowed`, the first act of the pattern that has no
+row of the tenure ahead of the cut, as `op`, `key` and `version`, with `answer`, how its key answered its
+first read (`hit`, `miss` or null), or null where the ledger holds the pattern whole. That act was under
+way at the cut, or its acknowledgment was lost with its row. It is named and it fails nothing. Where it is
+an invalidation of a key whose last row is an acknowledged fill, a miss of that key is a missed fill all
+the same, and the line names the invalidation beside it: the rule can fail a cycle in which nothing was
+lost, and never passes one in which something was. Where the check could not read what was promised, a
+member `unread` states why and the other four read null. The `RESULT` object keeps the cell's members. An
+order holds the two lines together: the check's `acked` is at least the `keys` that the fill printed, and a
+cycle in which it is less has no result.
+
+**What the product does today.** The owner acknowledges a fill once it published it, which does not wait for
+the suffix block of the fill's insert. At `suffix-write` behind a publication the held write is such a
+block, kept from the device, so the put it carries was acknowledged ahead of the cut and is gone behind
+it. Over the simulated disk that cycle ends with `check:missed-fill`, and the case
+`an_acknowledged_put_whose_block_was_held_is_gone_and_the_check_says_so` says exactly that. The change that
+puts the acknowledgment behind the record's write turns that case round, in the same change. At the other
+five states the cycle over the simulated disk passes, each by a case of its own.
+
+**What a pass shows.** The keys that a client was told are stored are there behind a loss of power at
+that state: the second start opened warm, its reading found each completed write and the held unit as the
+hold requires, and each acknowledged put answered a hit with its bytes.
+
+**What a pass does not show.** It shows one state in one cycle, at one place of one fill, on one device
+kind. It shows nothing of a put that was under way at the cut, which may be there or not, nothing of the
+first fill of a tenure, which is the state's form with no word, nothing of an invalidation's durability,
+and nothing of a device that loses a write its cache completed, which the reading's own facts are for.
+
 ## The reading
 
 The cycle's second `start`, the one that finds the cycle's `cell-writes` under the same two words, reads the
@@ -2704,7 +2831,10 @@ tenure's first payload write, so no kill behind a publication meets one. `root-s
 A cycle is the variable's that armed it. The `armed` line of `cell-writes` states whether a point armed
 the hold. A later start or owner that names the other variable than that line states exits 2, though the
 word is the same. The check of `gated::commands` under `KESTRIKE_CELL_INSTANT` reads `check:reading` for a
-cycle that a point armed: it takes that record as one that does not replay.
+cycle that a point armed: it takes that record as one that does not replay. A state of a fill can arm a
+hold that waits as well, under `KESTRIKE_CELL_BEHIND`; that line holds a fifth member, and
+["A cut behind an acknowledged put"](#a-cut-behind-an-acknowledged-put) states how the three forms are
+told apart.
 
 **The hold.** A start under a point arms the writes record's hold as a start under a state does: one hold a
 tenure, by the recording wrapper, with `cell-writes`, `cell-trip` and the mark as "The hold and the trip
