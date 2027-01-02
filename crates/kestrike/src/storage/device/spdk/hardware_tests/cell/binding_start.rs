@@ -2984,7 +2984,7 @@ pub(crate) fn cut_keyed(
 ) {
 }
 
-/// Nothing: the start commit's test platform holds no such word, so a storage that an input check builds for a figure keeps its ranges mapped as that platform's drop leaves them.
+/// Nothing: the start commit's test platform holds no such word. The start form builds the storage of an input check over a heap platform ([`platform_on`]), whose drop drains the reservations that are still live and unmaps each.
 pub(crate) fn returning(_storage: &Storage<TestPlatform>) {}
 
 /// Nothing, as [`returning`]: the start commit's arena names no platform.
