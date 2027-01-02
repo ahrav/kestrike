@@ -386,6 +386,10 @@ one variant a form.
   "withdrew under another host's recorded holder while the record still names it owner take this arm".
   END-foreign is the premise at this command, alone, beside the fence's detach or behind the outgoing owner's
   wait, as the table below says.
+  A run of the cases `holder` and `issuer` of
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/fence_premise/` repeats the trial of the row
+  END-foreign, and it is an answer only where its control reads `seen`: the issuer's scans named a write that
+  the issuer planted into the region between two of them (PLANTED-LANDING).
 - `PreemptEnded` is the ended-attach preempt, ENDED-PREEMPT: a second form of runtime preempt of another key.
   By issuer it is the third, after the takeover and the restart's lineage arm. The documentation of the enum
   in `crates/kestrike/src/storage/device/reservation.rs` states the form: a Preempt with no
