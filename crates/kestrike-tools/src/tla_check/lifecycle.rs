@@ -63,13 +63,14 @@ pub(super) fn cases() -> Vec<Case> {
         lifecycle("put-early-past-the-window", &pairs(&[("Early", "2")]), &["OKeep", "OReturn"], None),
         lifecycle("put-early-revocation", &early_revocation, &["OKeep", "OReturn", "OInvalidate", "SBegin", "SFail", "SPublish"], None),
     ];
-    let violations: [(&str, &Settings); 20] = [
+    let violations: [(&str, &Settings); 22] = [
         ("NoPublication", &none), ("NoFailure", &none), ("NoUnknownPublication", &none),
         ("NoPublishedAfterCancel", &none), ("NoFullReceiptWithHeldWrite", &none), ("NoConflict", &three),
         ("NoLateOldWrite", &revocation), ("NoSuccessorPublication", &revocation),
         ("NoCancelWithTwoReads", &read), ("NoCompleteRead", &read), ("NoReadBesideUpload", &read),
         ("NoLossAfterSubmit", &loss), ("NoHeldStop", &loss), ("NoHeldUnknown", &none),
         ("NoLateCancel", &none), ("NoResultWithNoReady", &early_one), ("NoHeldAdmitted", &early),
+        ("NoLateResultWithNoReady", &early_one), ("NoCancelledResultWithNoReady", &early_one),
         ("NoHeldTimeout", &early_one), ("NoHeldRevoked", &early_revocation),
         ("NoPublication-zero-bytes", &with(&zero, &[("Get", "FALSE")])),
     ];

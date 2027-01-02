@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::sim::Shared;
-use super::watermark::Watermark;
+use super::watermark::{Watermark, in_format_2};
 use super::{Alarm, Client, FileLog, Key, Regression, StoreError, Version, WatermarkLog};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::records::{Ancestry, Host, NamedCheckpoint, ShardRecord, Suffix};
@@ -254,6 +254,176 @@ fn a_client_reopened_on_its_predecessor_s_log_file_refuses_the_early_clear_and_t
             "{case}: no presence"
         );
     }
+}
+
+/// A store whose record took each value of `history` in turn, and the log file that a client held behind its read of
+/// each one.
+fn read_in_turn(path: &Path, history: &[ShardRecord]) -> (Shared, Vec<Vec<u8>>) {
+    let store = seeded();
+    let logs = history.iter().map(|record| {
+        put(&store, *record);
+        unobserved(&store, path);
+        let read = opened(&store, path).read::<ShardRecord>(key()).unwrap();
+        assert_eq!(read.value(), record, "premise: the observed record");
+        std::fs::read(path).unwrap()
+    });
+    let logs = logs.collect();
+    (store, logs)
+}
+
+/// PRESENCE-KEPT over a file at the log's displaced name, by what the client that wrote it refuses. In each row that
+/// client refuses the stored record and a client of the log by itself admits it: the log holds the record's later
+/// version with no observation, or an observation of its own there, or another adopted checkpoint, each of which
+/// refuses less. Beside such a log the open refuses and both files stand. In the control the log holds the file's own
+/// observation: it refuses the record by itself, and its open removes the file.
+#[test]
+fn an_open_keeps_a_displaced_log_that_refuses_a_record_which_the_log_by_itself_admits() {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-measured", 0o700);
+    let [path, displaced] = ["mark", "mark.displaced"].map(|name| directory.join(name));
+    let of_epoch = |epoch: u64, attempts| ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            session: (3 << 32) | epoch,
+            ..NAMED
+        }),
+        ..unnamed(attempts)
+    };
+    let (dropped, earlier) = read_in_turn(&path, &[unnamed(2), unnamed(2)]);
+    put(&dropped, named(2));
+    let bare = Watermark::decode(&earlier[1]).unwrap().unobserved();
+    // An odd epoch has no clear, so the clear of the next name is none of the first one's.
+    let odd = [(3, 0), (3, 1), (3, 2), (4, 2), (4, 3)].map(|(epoch, at)| of_epoch(epoch, at));
+    let (cleared, later) = read_in_turn(&path, &[&odd[..], &[unnamed(3)]].concat());
+    // Two versions raise E by two and leave none for the capture that the first record lacks.
+    let (hurried, named_since) = read_in_turn(&path, &[unnamed(1), named(1)]);
+    put(&hurried, named(3));
+    // The record at the log's version names no checkpoint and keeps a suffix, which an observation does not hold.
+    let (_, unnamed_since) = read_in_turn(&path, &[named(1), named(2), unnamed(2)]);
+    let suffixed = ShardRecord {
+        ancestry: named(2).ancestry,
+        ..unnamed(2)
+    };
+    let (kept_suffix, _) = read_in_turn(&path, &[named(1), named(2), suffixed]);
+    // Two clients hold one observation, the name of the even epoch. One committed that name, and the other one had
+    // committed the odd epoch's ahead of it: each adopted its own, and the clear is the even one's alone.
+    let adopting = seeded();
+    let [first, second] = ["first", "second"].map(|name| directory.join(name));
+    let client = |path: &Path| {
+        unobserved(&adopting, path);
+        let mut client = opened(&adopting, path);
+        let read = client.read::<ShardRecord>(key()).unwrap();
+        (client, read)
+    };
+    let naming = |epoch, read: &ShardRecord| ShardRecord {
+        checkpoint: of_epoch(epoch, 0).checkpoint,
+        ..*read
+    };
+    let (mut odd_first, read) = client(&first);
+    (odd_first.replace(&read, naming(3, read.value()))).unwrap();
+    let (mut even_alone, read) = client(&second);
+    let once = even_alone.bump(&read).unwrap().committed().clone();
+    let twice = even_alone.bump(&once).unwrap().committed().clone();
+    (even_alone.replace(&twice, naming(4, twice.value()))).unwrap();
+    odd_first.read::<ShardRecord>(key()).unwrap();
+    let [adopted_odd, adopted_even] = [&first, &second].map(|name| std::fs::read(name).unwrap());
+    put(&adopting, of_epoch(4, 3));
+    put(&adopting, unnamed(3));
+    let bare_odd = Watermark::decode(&adopted_odd).unwrap().unobserved();
+    let bare_odd = bare_odd.encode().unwrap();
+
+    let lay = |name: &Path, bytes: &[u8]| {
+        std::fs::remove_file(name).ok();
+        let mut options = std::fs::OpenOptions::new();
+        let mut file = (options.write(true).create_new(true).mode(0o600))
+            .open(name)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+    };
+    let read = |store: &Shared| {
+        let log = FileLog::new(path.clone()).unwrap();
+        let mut client = Client::open(store.clone(), log).map_err(|error| error.kind())?;
+        Ok::<_, ErrorKind>(client.read::<ShardRecord>(key()).map(drop))
+    };
+    let alone = |store: &Shared, log: &[u8]| {
+        lay(&path, log);
+        read(store)
+    };
+    let refused = Ok(Err(StoreError::Regression(Regression::Checkpoint(shard()))));
+    let rows = [
+        (
+            "no observation, a version later",
+            &dropped,
+            &earlier[0],
+            bare.encode().unwrap(),
+        ),
+        ("format 2", &dropped, &earlier[0], in_format_2(&bare)),
+        (
+            "the name behind an odd epoch's",
+            &cleared,
+            &later[0],
+            later[3].clone(),
+        ),
+        (
+            "the clear of the name behind an odd epoch's",
+            &cleared,
+            &later[0],
+            later[5].clone(),
+        ),
+        (
+            "a name behind a record of none",
+            &hurried,
+            &named_since[0],
+            named_since[1].clone(),
+        ),
+        (
+            "none behind a name, and a stored suffix",
+            &kept_suffix,
+            &unnamed_since[0],
+            unnamed_since[2].clone(),
+        ),
+        (
+            "one observation, and an even epoch's adoption behind an odd one's",
+            &adopting,
+            &adopted_odd,
+            adopted_even.clone(),
+        ),
+        (
+            "no observation, and an even epoch's adoption behind an odd one's",
+            &adopting,
+            &bare_odd,
+            adopted_even,
+        ),
+    ];
+    let mut removed = Vec::new();
+    for (case, store, aside, log) in rows {
+        assert_eq!(alone(store, aside), refused, "{case}: the displaced file's");
+        assert_eq!(alone(store, &log), Ok(Ok(())), "{case}: the log by itself");
+        lay(&path, &log);
+        lay(&displaced, aside);
+        let beside = read(store);
+        let left = [&path, &displaced].map(|name| std::fs::read(name).ok());
+        let stood = [Some(log), Some(aside.clone())];
+        if (beside, left) != (Err(ErrorKind::AlreadyExists), stood) {
+            removed.push(case);
+        }
+        std::fs::remove_file(&displaced).ok();
+    }
+    let none: [&str; 0] = [];
+    assert_eq!(
+        removed, none,
+        "the rows whose open took no refusal or changed a file"
+    );
+    lay(&path, &earlier[0]);
+    lay(&displaced, &earlier[0]);
+    assert_eq!(
+        read(&dropped),
+        refused,
+        "control: the file's own observation"
+    );
+    assert!(!displaced.exists(), "control: the displaced name");
+    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// Negative control: a client that compares no presence, the planted one, admits on its predecessor's log file

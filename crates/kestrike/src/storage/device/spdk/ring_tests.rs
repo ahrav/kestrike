@@ -100,7 +100,7 @@ fn turns(rings: bool) {
             "{kind}: a second ring makes no native call"
         );
         SCRIPT.with_borrow_mut(|script| script.finished.clear());
-        let mut reported = pick(&mut disk, 8);
+        let mut reported: Vec<u64> = (0..2).flat_map(|_| pick(&mut disk, 8)).collect();
         reported.sort_unstable();
         assert_eq!(
             reported,

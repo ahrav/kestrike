@@ -34,6 +34,7 @@ use crate::storage::{EngineBudget, HostShare, IO_UNIT, ServingAuthority};
 const JOIN: u32 = 16384;
 const RUN: u32 = JOIN / UNIT_LEN as u32;
 const SEEDS: [u64; 6] = [1, 2, 3, 5, 0x9E37_79B9_7F4A_7C15, 0x5EA1_ED00];
+const TORN: usize = 20 * 512;
 
 fn storage(join: u32) -> Storage<TestPlatform> {
     prefixed_storage_with(|volume| {
@@ -171,8 +172,14 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
 
 #[test]
 fn a_run_of_checkpoint_units_counts_in_the_rate_that_sets_the_hold_and_its_read_back_does_not() {
-    use super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
-    for (counted, hold) in [(JOIN, HOLD_NEAR_FULL), (JOIN + 1, HOLD_WRITES)] {
+    use super::pace::{HOLD_EASY, HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    // The run's 16,384 bytes are 49,152 of work, 114,688 with one filled part of an upload. Twenty-two fifteenths of 78,196 and of 78,197 are 114,687.5 and 114,688.9.
+    for (counted, hold) in [
+        (JOIN, HOLD_NEAR_FULL),
+        (JOIN + 1, HOLD_WRITES),
+        (78_196, HOLD_WRITES),
+        (78_197, HOLD_EASY),
+    ] {
         let storage = storage(JOIN);
         let buffers = arena_maintaining(2, JOIN);
         let mut dev = Device::laid_out(&storage, &buffers, test_layout());
@@ -183,6 +190,7 @@ fn a_run_of_checkpoint_units_counts_in_the_rate_that_sets_the_hold_and_its_read_
         dev.control.clear_capture();
         dev.volume.pace = Pace::at(Some(4 * u64::from(counted)));
         dev.volume.begin_write_turn(8, 0);
+        dev.volume.pace.took_segment(65_536);
         dev.volume
             .stage_unit_run(&possible, &mut stage, (0, RUN))
             .unwrap();
@@ -699,6 +707,13 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
             && older[3 * UNIT_LEN..] != joined(&next, 3..4)[..],
         "premise: unit 2's last four sectors and unit 3 differ from the device's bytes"
     );
+    let image = joined(&next, 0..4);
+    assert!(
+        older[TORN - 512..TORN] != image[TORN - 512..TORN]
+            && older[TORN..TORN + 512] != image[TORN..TORN + 512],
+        "premise: the run's image differs from the device's bytes in the last sector ahead of the tear and \
+         in the first behind it, both in unit 2"
+    );
     if landing.is_none() {
         dev.control
             .write_device(slot_start(exposed) as usize, &older);
@@ -759,6 +774,14 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
         prefix[..run.start] == before[..run.start] && prefix[run.end..] == before[run.end..],
         "{write:?} {landing:?}: the prefix keeps its bytes below the run and above it"
     );
+    if landing.is_none() {
+        assert!(
+            prefix[run.start..run.start + TORN] == image[..TORN]
+                && prefix[run.start + TORN..run.end] == older[TORN..],
+            "{write:?}: the run's first 20 sectors hold its image and each sector behind them the bytes the \
+             device held before the run"
+        );
+    }
     let capture = dev.control.capture();
     assert!(!capture.overflow, "premise: the capture holds every event");
     let writes: Vec<(u64, u32)> = (capture.events.iter())

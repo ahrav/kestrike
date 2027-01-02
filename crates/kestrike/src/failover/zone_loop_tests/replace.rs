@@ -397,7 +397,7 @@ pub(super) fn own_spare_of(cell: &Cell) -> VolumeId {
 }
 
 /// Names a provisioned volume shard 1's spare, attached by `host`, as a spare its receipt did not create.
-fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
+pub(super) fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();

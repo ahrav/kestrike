@@ -54,6 +54,8 @@ const AHEAD_UNDER_A_HIT: Settings = &[FIRST, READ];
 const AHEAD_AGAIN: Settings = &[FIRST, VERSION];
 const AHEAD_TWO: Settings = &[FIRST, PAIR];
 const THREE_VERSIONS: Settings = &[FIRST, LONE, ONE_SPARE, PAIR, VERSION];
+/// The versions of [`THREE_VERSIONS`], each of which a hit can read.
+const VERSIONS_UNDER_A_HIT: Settings = &[FIRST, LONE, ONE_SPARE, PAIR, VERSION, READ];
 const NO_FILL: (&str, &str) = ("FILLS", "0");
 const DOUBLED: (&str, &str) = ("TWICE", "true");
 const MOVES: Settings = &[MOVED];
@@ -62,11 +64,13 @@ const TWO: Settings = &[PAIR];
 const THIRD: Settings = &[LATER];
 const UNDER_A_HIT: Settings = &[READ];
 const AGAIN: Settings = &[VERSION];
+/// A later version can take the free unit with no row, while the first two objects stand on their tail page.
+const ROWLESS: Settings = &[VERSION, ONE_SPARE];
 const TWO_VERSIONS: Settings = &[PAIR, VERSION];
 const THIRD_IN_ANY_ROLE: Settings = &[LATER, ANY_ROLE];
 
 #[rustfmt::skip]
-const SEARCHES: [(&str, &str, Settings, &[forms::Mutation]); 31] = [
+const SEARCHES: [(&str, &str, Settings, &[forms::Mutation]); 32] = [
     ("safety", "safety", &[], &[]),
     ("block-safety", "safety", &[BLOCK], &[]),
     ("hit-safety", "safety", UNDER_A_HIT, &[]),
@@ -89,6 +93,7 @@ const SEARCHES: [(&str, &str, Settings, &[forms::Mutation]); 31] = [
     ("answered-first-later-version-safety", "safety", AHEAD_AGAIN, &[]),
     ("answered-first-two-fills-safety", "safety", AHEAD_TWO, &[]),
     ("answered-first-three-versions-safety", "safety", THREE_VERSIONS, &[]),
+    ("answered-first-versions-under-a-hit-safety", "safety", VERSIONS_UNDER_A_HIT, &[]),
     ("broad-answered-first-three-versions-on-three-pages-safety", "safety", &[FIRST, LONE, THREE_SPARE, PAIR, VERSION],
      &[]),
     ("broad-answered-first-block-third-tenure-safety", "safety", &[FIRST, LATER, BLOCK], &[]),
@@ -133,6 +138,18 @@ const VERSION_PENDING: &[&str] = &[
 ];
 const RECORDED: &[&str] = &["insert(3)"];
 const DEAD_ROW_WRITTEN: &[&str] = &["send(1, true)", "endTail(1, true)"];
+/// A hit asks for the first version, and a REPLACE by the second one is certified under it.
+const REPLACED_UNDER_A_HIT: &[&str] = &[
+    "ask(1)",
+    "begin(2, 3, 1)",
+    "endFirst(2, true)",
+    "send(1, false)",
+    "endTail(1, true)",
+    "publish(2)",
+    "flush",
+    "askEnd",
+    "answer",
+];
 const CUT_AHEAD_OF_THE_REMOVE: &[&str] = &[
     "crash",
     "cease(1, false)",
@@ -211,6 +228,15 @@ const REPLACED_ON_ONE_PAGE: &[&str] = &[
     "answer",
     "reuse(3)",
 ];
+/// A version with no row replaces the first object, and a cut follows behind its flushed REPLACE.
+const ROWLESS_REPLACED: &[&str] = &[
+    "begin(3, 4, NONE)",
+    "endFirst(3, true)",
+    "publish(3)",
+    "flush",
+    "crash",
+    "cease(1, false)",
+];
 const ONE_OF_TWO_LOST: &[&str] = &[
     "evict(2)",
     "askPublish(Set())",
@@ -227,7 +253,7 @@ const ONE_OF_TWO_LOST: &[&str] = &[
 ];
 
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, Parts, &str); 35] = [
+const RUNS: [(&str, Settings, Parts, &str); 37] = [
     ("later-version-on-another-page-and-the-old-page-back", AGAIN,
      &[REPLACED, FLUSHED, CERTIFIED, FIRST_BACK],
      "st.index == Set(3) and own(3) and st.pool == Set(0, 2) and st.count.get(1) == 1"),
@@ -258,6 +284,9 @@ const RUNS: [(&str, Settings, Parts, &str); 35] = [
      "st.index == Set(3) and own(3) and page(0).rows == Set(3)"),
     ("start-loses-one-page-and-serves-the-other", &[], &[ONE_OF_TWO_LOST],
      "st.index == Set(1) and own(1) and st.lost == Set(3)"),
+    ("start-loses-the-tail-page-and-installs-the-version-with-no-row", ROWLESS,
+     &[ROWLESS_REPLACED, &["recover(Set(), 1, 0, Set(0), Set())"]],
+     "st.index == Set(3) and own(3) and object(3).place.tail == NONE and st.lost == Set(2)"),
     ("lost-page-read-whole-at-the-next-start", THIRD, &[STOPPED, LOST, STOPPED, WHOLE],
      "st.index == LAID and own(1) and own(2) and st.lost == Set()"),
     ("lost-page-used-again-behind-its-owners-removals", THIRD,
@@ -297,6 +326,10 @@ const RUNS: [(&str, Settings, Parts, &str); 35] = [
     ("replaced-version-s-units-used-again-while-the-new-page-waits", THREE_VERSIONS,
      &[SECOND_VERSION_PENDING, CERTIFIED, FIRST_BACK, &["begin(3, 2, 0)"]],
      "object(2).stage == \"answered\" and tailAt(1).step == \"open\" and object(3).place == {first: 2, tail: 0}"),
+    ("replaced-version-s-units-used-again-behind-the-hit-s-answer", VERSIONS_UNDER_A_HIT,
+     &[REPLACED_UNDER_A_HIT, &["all { st.holders.contains(1), removalEnd(1) <= certain, answered(1) }"], FIRST_BACK,
+       &["begin(3, 2, 0)"]],
+     "st.index == Set(2) and own(2) and object(3).place == {first: 2, tail: 0}"),
     ("older-version-back-where-the-cut-took-the-REMOVE", AHEAD_AGAIN, &[VERSION_PENDING, CUT_AHEAD_OF_THE_REMOVE],
      "st.index == Set(1) and own(1)"),
     ("older-version-out-behind-a-cut-between-REMOVE-and-INSERT", AHEAD_AGAIN, &[VERSION_PENDING, CUT_BEHIND_THE_REMOVE],
@@ -374,7 +407,7 @@ const FINDS: &str = "bool = at == m.from";
 const HELD: &str = "val held = Set(t).union(owners.map(o => object(o).place.first))";
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 48] = [
+const CONTROLS: [Control; 50] = [
     ("replaced-owner-s-units-back-at-the-append", UNNAMED, TWO_VERSIONS,
      &[REPLACED, &["begin(4, 2, 0)"]],
      &[("st' = settled(noted(listed, \"dead\"",
@@ -469,12 +502,19 @@ const CONTROLS: [Control; 48] = [
     ("lost-page-takes-another-page-s-owners", EXACT, &[], &[ONE_OF_TWO_LOST],
      &[("val lost = listed.filter(o => unread.contains(places.get(o).tail))",
         "val lost = listed.filter(_ => unread != Set())")]),
+    ("object-with-no-row-lost-to-a-failed-read", EXACT, ROWLESS,
+     &[ROWLESS_REPLACED, &["recover(Set(), 1, 0, Set(NONE), Set())"]],
+     &[("val onUnits = unread.subseteq(UNITS)", "val onUnits = true")]),
     ("lost-page-s-owners-stay-listed", EXACT, &[], &[STOPPED, LOST],
      &[("val index = listed.exclude(lost).exclude(omitted)", "val index = listed.exclude(omitted)")]),
     ("removal-takes-the-page-s-other-owners", OTHERS, &[], &[FIRST_LEFT],
      &[("val gone = Set(o)", "val gone = tailAt(object(o).place.tail).rows")]),
     ("units-back-under-an-open-hit", OTHERS, UNDER_A_HIT,
      &[&["ask(1)"], FIRST_LEFT, REPUBLISHED, FIRST_BACK, FILL, FIRST_WRITTEN], &[UNREAD]),
+    ("replaced-version-s-units-back-under-an-open-hit", OTHERS, VERSIONS_UNDER_A_HIT,
+     &[REPLACED_UNDER_A_HIT, FIRST_BACK, &["begin(3, 2, 0)"], FIRST_WRITTEN],
+     &[("certified or unlisted, unread(o), st' = leave(st, o)",
+        "certified or unlisted, unread(o) or st.replaced.contains(o), st' = leave(st, o)")]),
     ("answer-ahead-of-the-first-page", WRITTEN, AHEAD,
      &[FIRST_LEFT, REPUBLISHED, FIRST_BACK, FILL, &["acknowledge(3)"]],
      &[("val written = object(o).write == \"done\"", "val written = true")]),

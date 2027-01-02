@@ -71,7 +71,7 @@
     "Where that item says that the tool's record is removed, a run of this unit left a record of the earlier boot, as this section's opening states.",
     "the act here is step 2's read and a start of the unit by hand, where the unit reads `failed`",
     "each boot in which a run of this unit was killed, ended with no line of the tool, or printed a refusal that reads `Unrestored` or `Identity(OpenFile(..))` or holds `; device now`, whatever the unit's state reads then",
-    "the run refuses on the cause `rings-listing` or `processes-listing` of step 3's Deviation, and the unit's next start makes the check again",
+    "the run refuses on the cause `rings-listing`, `processes-listing`, `rings-moving` or `processes-moving` of step 3's Deviation, and the unit's next start makes the check again. Where the host goes on so through all four runs, the unit ends `failed` with nothing bound, and step 3's item on `rings-moving` says what to do",
     "`Result=exit-code` beside `ExecMainStatus=126`: the CPU check of the tool's native layer refused this build on the host's processor",
     "a controller whose serial comes from the other of those two sources, as a directly attached `hdd` disk beside a file with no `--serial`",
     "First `systemctl show kestrike-bind.service -p NeedDaemonReload` prints `NeedDaemonReload=no`",
@@ -96,9 +96,9 @@
     "unit starts again behind exit 75 alone of the tool's exit statuses, the status for a refusal that the same command may pass later",
     "Read that run's end with `systemctl show kestrike-bind.service -p Result -p ExecMainStatus`.",
     "A refusal for such a holder exits 1, and the unit makes no further start behind it.",
-    "at this unit's bind with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`",
+    "at this unit's bind with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`, `processes-listing`, `rings-moving` and `processes-moving`",
     "a run that finds the controller with no namespace listed ends at `identity: namespaces count=0`",
-    "Behind each of these four refusals the run made no driver write and no count, and the record of the earlier boot stands.",
+    "Behind each of these six refusals the run made no driver write and no count, and the record of the earlier boot stands.",
     "The same holds behind a `mappings failed` line at exit 75, and a `Lock(..)` line there tells of the owner lock, ahead of every read of the record, or of a device's lock, behind the read of the earlier record.",
     "Beside `ExecMainStatus=1` a `mappings failed` line can stand over a record of this boot: start the unit in no way, and take entry 1 of step 3's item on `AlreadyBound`, as the item on `EarlierRecord(ThisBoot)` above does.",
     "Where a run ended `Unrestored`, escalate to `{escalation_owner}` with its lines. Where a run printed `mappings failed`, take entry 1 of step 3's item on `AlreadyBound`, whose case of that line gives its read and its one release.",
@@ -143,14 +143,16 @@
    "region": [{"section": "## The bind at boot"}],
    "order": [
     "Where one of those starts cannot be taken away in the same act, leave this unit installed and make none of the acts below.",
-    "`systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}`"
+    "Run `systemctl disable kestrike-bind.service`, then `sync -f /etc/systemd/system`, which has to exit 0 ahead of the next act, for the reason of the install's item 5. Then take the `Requisite=`, `After=` and `WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}` and disable each such unit. Run `sync -f <path>` for each file so changed, then `sync -f /etc/systemd/system` once more, each of which has to exit 0 ahead of the removal below"
    ]
   },
   {
    "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Deviation"}],
-   "in": ["run that command only while `systemctl show kestrike-bind.service -p ActiveState` prints `failed` or `inactive` and `systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.`"]
+   "in": ["run that command only while `systemctl show kestrike-bind.service -p ActiveState` prints `failed` or `inactive` and `systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.`",
+    "At the bind at boot each of these two lines ends its run at `75`, and the unit makes the check again, four starts in all.",
+    "may outlast the four runs: the unit then reads `failed` with nothing bound. Wait for the scan to end, then start the unit by hand as [The bind at boot](#the-bind-at-boot) states. Ask `{escalation_owner}` to order the scan to another hour, or to except the time behind a boot from it"]
   },
   {
    "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",

@@ -2901,6 +2901,49 @@ fn a_report_counts_its_supervised_owner_from_the_third_start_in_a_row_that_sends
     );
 }
 
+/// The child sends one status and ends as the volume's last, so each report ahead of its end counts no owner
+/// as unstarted. The script asks for no stop, and the file is read behind the supervision's own return.
+#[test]
+fn the_report_behind_a_volume_s_last_end_counts_it_as_one_that_waits_for_a_person() {
+    exact_child::run(
+        "bind::supervise::tests::the_report_behind_a_volume_s_last_end_counts_it_as_one_that_waits_for_a_person",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-last-report");
+            let volume = stage.volume();
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("starting", starting(&stage, incarnation, ended))]
+            };
+            let acts = ["f=starting,b,w=go,x=9"];
+            let (ended, _) = staged(&stage, &acts, &cell, &laid, |stage| {
+                until("the first start", || stage.starts().first().cloned());
+                let none = |report: &HostReport| report.host.unstarted_owners == Some(0);
+                let first = until("a report ahead of the end", || sealed(stage).filter(none));
+                until("a second report ahead of the end", || {
+                    sealed(stage).filter(|report| none(report) && report.sequence > first.sequence)
+                });
+                let asked = Instant::now();
+                stage.make("go");
+                until("the supervision's own return", || {
+                    let free = Record::open(&stage.state, volume);
+                    free.ok().flatten().map(drop)
+                });
+                // The turns end no sooner than their waits, so a run of them that is shorter than a period and a
+                // half fails here on a host of any pace.
+                let stood = asked.elapsed();
+                assert!(
+                    stood >= Duration::from_micros(STATUS_US * 3 / 2),
+                    "{stood:?}"
+                );
+            });
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let report = sealed(&stage).expect("the last report");
+            assert_eq!(report.host.unstarted_owners, Some(1));
+        },
+    );
+}
+
 fn unstarted_at_each_start(tag: &str, acts: &[&str]) -> (Vec<bool>, bool, Result<Stopped, Failed>) {
     let stage = Stage::new(tag);
     let cell = StatusCell::default();

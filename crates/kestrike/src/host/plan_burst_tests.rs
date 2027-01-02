@@ -102,6 +102,12 @@ fn beside_a_pass() -> Waited {
                 "a cut at {at} us reads as damage: {damage:?}"
             );
             let tail = *tails.last().expect("the recorded end lies past the head");
+            // The fills below the log's word are left out of what the cut takes, so the medium holds that word to
+            // account: a word that runs ahead of a write leaves a hole below it.
+            assert!(
+                tail >= durable,
+                "a cut at {at} us: the log names every block below {durable} durable, and the medium ends at {tail}"
+            );
             let lost: Vec<u64> = (acknowledged.iter())
                 .filter(|(lsn, _)| *lsn >= tail)
                 .map(|(_, taken)| now - taken)

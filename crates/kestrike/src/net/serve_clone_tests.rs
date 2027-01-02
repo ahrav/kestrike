@@ -146,7 +146,9 @@ pub(super) struct World {
     pub(super) frames: u64,
     pub(super) last_poll: Vec<(PeerId, Kind, u64, u32)>,
     /// DATA frames whose offset or bytes differ from the object's content at
-    /// their fragment.
+    /// their fragment, or that name another manifest than the object's. The
+    /// driver's ACKs carry the object's own manifest whatever a frame names, so
+    /// this count alone tells such a frame.
     pub(super) wrong_bytes: u32,
     /// `skipped` counts DATA frames whose fragment index exceeds their
     /// request's first unsent index.
@@ -211,6 +213,8 @@ pub(super) enum Plant {
     SilentComplete,
     ErrorForComplete,
     WrongManifest,
+    /// The core names another allocation on each DATA frame.
+    WrongAllocation,
     /// The core sends a replay whose manifest differs from the settled
     /// terminal's manifest.
     ConflictingReplay,
@@ -803,7 +807,14 @@ pub(super) fn apply<C: Chunk + Hold + for<'a> Retained<'a>>(
                         let bytes = [out.payload[0].bytes(), out.payload[1].bytes()].concat();
                         let start = u64::from(header.index) * CHUNK;
                         let range = start..(start + CHUNK).min(MANIFEST.total());
-                        let exact = header.offset == start && bytes == content(range);
+                        let named = Manifest {
+                            allocation: header.allocation
+                                ^ u64::from(plant == Plant::WrongAllocation),
+                            metadata_len: header.metadata_len,
+                            body_len: header.body_len,
+                        };
+                        let exact =
+                            header.offset == start && bytes == content(range) && named == MANIFEST;
                         world.wrong_bytes += u32::from(!exact);
                         let lane = world.live.iter_mut().enumerate().find_map(|(lane, live)| {
                             live.as_mut().filter(|live| {

@@ -220,6 +220,13 @@ impl WarmSource {
         self.named
     }
 
+    /// The highest session the record names: its checkpoint's or its last suffix's.
+    pub(super) fn last_session(&self) -> u64 {
+        let last = self.ancestry.as_slice().last();
+        last.map_or(0, |suffix| suffix.session)
+            .max(self.named.session)
+    }
+
     #[cfg(test)]
     pub(crate) fn shares(&self, coverage: &Arc<Coverage>) -> bool {
         Arc::ptr_eq(&self.coverage, coverage)
@@ -1649,6 +1656,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.refused(LoadRefusal::Memory);
     }
 
+    /// Over two valid roots of an atomic area the gate's reads decide whether the checkpoint can drop: a former owner's
+    /// root that lands behind them goes unseen, and a later start opens cold, loses entries and serves no wrong byte.
     fn refused(&mut self, refusal: LoadRefusal) {
         if self.cold_root_owed() {
             return self.await_cold_root(refusal);

@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Form, Plan, Refused, carried, pass_ns, pass_units, unit_ns};
+use super::{AskedRegion, Form, Plan, Refused, carried, pass_ns, pass_units, unit_ns};
 use crate::bind::NvmeBinding;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
@@ -11,7 +11,7 @@ use crate::failover::records::{Layout, delta_blocks};
 use crate::host::config::{Client, ClockSource, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
 use crate::storage::{
-    AttachShape, CpuSet, ReservationLimits, Rest, StorageCharges, ValidatedConfig,
+    AttachShape, CpuSet, ReservationLimits, Rest, StorageCharges, ValidatedConfig, uploads_in,
 };
 
 /// The capacity figures of one plan.
@@ -30,15 +30,20 @@ pub struct Sizing {
     pub budgets: u64,
     /// Metadata and body bytes of the largest object the storage places.
     pub placed_bytes: u64,
-    /// The most objects of `placed_bytes` at rest.
+    /// The most objects of `placed_bytes` at rest by the marks with which a start begins.
     pub rest: u64,
+    /// The most objects over which two capture passes leave the region room for all that the owner can seal: the region
+    /// that a start lays out for that many keys, or the one of a volume that stands.
+    pub carried: u64,
+    /// The blocks a second that two passes over `keys_max` objects leave room for, and the most that the owner seals.
+    pub blocks: (u64, u64),
+    /// The uploads a second that the lesser of `blocks` carries in full blocks: small ones that evict one object each,
+    /// and the largest, each for those that hold its units where `keys_max` equal objects, or one a unit, fill the payload.
+    pub uploads: [u64; 2],
     /// The fills a second whose removals the free slots of a full table hold for [`Rest::CALLS_WAIT_MS`].
     pub fills: u64,
     /// The name of each device kind and its pressed journal rate in blocks per second.
     pub journal: [(&'static str, u64); 3],
-    /// The name of the plan's kind where the plan is of a volume that stands. The entry of `journal` under that name is
-    /// then the volume's own, and the two others are of no volume.
-    pub standing: Option<&'static str>,
     /// Bytes of the huge pages that the arena maps, a multiple of `arena_page`.
     pub arena_bytes: u64,
     /// Bytes of one page of the arena.
@@ -86,7 +91,8 @@ impl Sizing {
     }
 
     /// The figures of a start over a volume whose record holds the layout `recorded` ([`Plan::recorded`]), or of a
-    /// start over a new volume where it is `None` ([`Plan::starting`]).
+    /// first start over a new volume where it is `None` ([`Plan::starting`]). `kind` is an entry of the volume's kind,
+    /// `None` for `ebs`.
     pub fn over(
         volume_bytes: u64,
         keys_max: u64,
@@ -102,25 +108,22 @@ impl Sizing {
             volume_bytes_per_sec,
             ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
         };
-        // A start over a volume that stands has mapped its device, on `ebs` as on the other kinds.
-        let standing = NvmeBinding::of_kind(AttachShape::UNMAPPED.name());
-        let mapped = match recorded {
-            Some(_) => kind.or(standing.as_ref()),
-            None => kind.filter(|entry| entry.kind != AttachShape::UNMAPPED),
-        };
+        // A start has mapped its device when it plans, on `ebs` as on the other kinds.
+        let ebs = NvmeBinding::of_kind(AttachShape::UNMAPPED.name());
+        let mapped = kind.or(ebs.as_ref());
         let plan = match recorded {
             Some(recorded) => Plan::recorded(&config, CpuSet::empty(), mapped, recorded)?,
             None => Plan::starting(&config, CpuSet::empty(), mapped)?,
         };
-        let own = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        Self::planned(&config, plan, recorded.map(|_| own.name()))
+        Self::planned(&config, mapped, plan, recorded.is_some())
     }
 
-    /// `standing` is the name of the plan's kind where the plan is of a volume that stands.
+    /// `stands` says that the plan is of a volume that stands, whose own region then gives each entry of `journal`.
     fn planned(
         config: &Config,
+        mapped: Option<&NvmeBinding>,
         plan: Plan,
-        standing: Option<&'static str>,
+        stands: bool,
     ) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let mut bare = plan.configured;
@@ -142,9 +145,9 @@ impl Sizing {
             let volume = config.volume_bytes;
             let pass = (pass_ns, pass_units(config.keys_max));
             let most = AttachShape::new_delta_region(kind, rates, pass, volume);
-            let layout = match standing {
-                Some(_) => plan.layout,
-                None => Plan::laid(
+            let layout = match stands {
+                true => plan.layout,
+                false => Plan::laid(
                     config,
                     Form {
                         most,
@@ -160,6 +163,13 @@ impl Sizing {
             ));
         };
         let first = plan.storage.largest_geometry().coverage(0);
+        let blocks = (plan.region_blocks_a_second(), plan.region.1.sealed);
+        let payload = plan.storage.geometry().payload_units();
+        let taken = plan.storage.largest_geometry().units(0) * config.keys_max.min(payload);
+        let evicted = taken.div_ceil(payload);
+        let short = plan.storage.volume().short_removals;
+        let most = blocks.0.min(blocks.1);
+        let uploads = [1, evicted].map(|evicted| uploads_in(most, evicted, short));
         Ok(Self {
             layout: plan.layout,
             delta_blocks: delta_blocks(&plan.layout),
@@ -174,13 +184,41 @@ impl Sizing {
             rest,
             fills: slots as u64 * 1_000 / Rest::CALLS_WAIT_MS,
             journal: [ebs, nvme, hdd],
-            standing,
             arena_bytes: plan.backing().map_err(unkeyed)?,
             arena_page: plan.arena().hugepage.bytes() as u64,
             open_writes: plan.shaped().open_writes,
             short_open_writes: plan.short_open_writes(),
+            blocks,
+            uploads,
+            carried: most_carried(config.clone(), mapped, plan, stands),
         })
     }
+}
+
+/// [`Sizing::carried`], by the region, the pass and the rate that a start counts for other values of `keys_max`. A start
+/// lays out the next longer region at a count that the shorter one does not carry, so the count has one edge.
+fn most_carried(
+    mut config: Config,
+    mapped: Option<&NvmeBinding>,
+    mut plan: Plan,
+    stands: bool,
+) -> u64 {
+    let mut most = 0;
+    for bit in (0..u32::BITS).rev() {
+        config.keys_max = most | 1 << bit;
+        plan.region.1 = AskedRegion::of(&config, mapped);
+        plan.region.0.most = plan.region.1.region;
+        let laid = match stands {
+            true => Some(plan.layout),
+            false => Plan::laid(&config, plan.region.0),
+        };
+        let Some(layout) = laid else { continue };
+        plan.layout = layout;
+        if plan.region_blocks_a_second() >= plan.region.1.sealed {
+            most = config.keys_max;
+        }
+    }
+    most
 }
 
 fn rest(storage: &ValidatedConfig) -> Option<u64> {

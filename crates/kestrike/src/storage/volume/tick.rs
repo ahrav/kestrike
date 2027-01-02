@@ -42,8 +42,8 @@ use super::super::tail_page::{RowMismatch, TailPlace, open_row};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
-    Carried, ChunkFold, ChunkTables, Command, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
-    ReadStatus, Row, Stage, Tail, VerifiedReadInfo, Verifying, exposed,
+    Carried, ChunkFold, ChunkTables, Command, Failed, Folded, Place, Plain, ReadEvent, ReadOp,
+    ReadRecord, ReadStatus, Row, Stage, Tail, VerifiedReadInfo, Verifying, exposed,
 };
 use super::rewrite::{Rewrite, listed};
 use super::touches::Touches;
@@ -1043,9 +1043,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             let arrived = matches!(terminal, Terminal::Read { .. });
             self.report.reads_done += u64::from(arrived);
             self.report.reads_failed += u64::from(!arrived);
-            let fault = match (&terminal, noted.failed.crc) {
-                (Terminal::Read { done, .. }, Some(crc)) => {
-                    (self.crc.checksum(done.bytes()) == crc).then_some(ReadFault::Check)
+            let fault = match (&terminal, noted.failed.read) {
+                (Terminal::Read { done, .. }, Some(first)) => {
+                    (first.repeats(self.crc, done.bytes())).then_some(ReadFault::Check)
                 }
                 (Terminal::Failed { status, .. }, None) if own => {
                     Some(match status.unrecovered_read() {
@@ -1625,13 +1625,17 @@ fn verify<'a>(
         Verdict::Verified
     };
     let noted = (matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
-        && !(matches!(verdict, Verdict::Header(_)) && config.other_format(bytes)))
+        && !(matches!(verdict, Verdict::Header(_)) && config.other_format(crc, bytes)))
     .then(|| {
-        let read = match command.tail.apart() {
-            true => &bytes[..command.len as usize],
-            false => bytes,
+        // KEPT-FOLD: a kept-tail read leaves the bytes behind the record's end as the buffer's last user wrote them, and a second read takes them from the device. Its fold ends with the record, or with the units that the device read while no layout is known.
+        let read = match (command.tail, *layout) {
+            (Tail::Kept, Some(layout)) => layout.record_len() as usize,
+            (Tail::Kept, None) => expected.len_units.saturating_sub(1) as usize * IO_UNIT,
+            (tail, _) if tail.apart() => command.len as usize,
+            _ => bytes.len(),
         };
-        Failed::of(command, Some(crc.checksum(read)))
+        let read = bytes.get(..read).unwrap_or(bytes);
+        Failed::of(command, Some(Folded::of(crc, read)))
     });
     let (upto, failed) = match verdict {
         Verdict::Suspended => return Checked::Passed,
@@ -1738,7 +1742,7 @@ fn join_row(record: &mut ReadRecord<'_>, crc: Crc32c) -> Joined {
         }
         Err(mismatch) => mismatch,
     };
-    let failed = Failed::of(&page.command, Some(crc.checksum(shared.bytes())));
+    let failed = Failed::of(&page.command, Some(Folded::of(crc, shared.bytes())));
     record.command = page.command;
     record.end(ReadStatus::ChunkMismatch { index: 0 });
     Joined::Ended(match mismatch {

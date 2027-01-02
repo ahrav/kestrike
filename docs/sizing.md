@@ -966,7 +966,6 @@ each takes:
   ([On a local NVMe device](#on-a-local-nvme-device)), and an owner of an
   `ebs` volume with stated rates above 2,980,000,000 bytes and of at least
   64,000 operations a second asks one more
-  ([Under a stated rate](#under-a-stated-rate));
 - an attachment of the shard's volume, a Multi-Attach io2 volume that both
   hosts attach;
 - memory: an engine charge inside the engine budget; a start budget of

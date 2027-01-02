@@ -18,7 +18,8 @@
 //!   end. It starts at the shard `ZoneLoop::read_from` holds where the directory lists that shard, and at index
 //!   `tick.saturating_sub(1) % count` otherwise. `count` is the shard count. Each call that reads shards sets
 //!   `read_from` to the first shard behind its own start, in its read order, whose records or page 0 its store
-//!   reads left unread, and to `None` where they read each of them. A call therefore read every shard between its
+//!   reads left unread, and to `None` where they read each of them. A call whose census read fails reads no shard
+//!   and leaves `read_from` as it stands. A call that reads shards therefore read every shard between its
 //!   start and the shard it keeps, and a shard whose reads fail at every call is kept only by a call that started
 //!   at another shard.
 //! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
@@ -305,6 +306,9 @@ pub struct ZoneView {
     pub disks: DiskRecords,
     pub dropped: BTreeSet<VolumeId>,
     pub named: BTreeSet<VolumeId>,
+    /// The instances that the live attaches of the active volumes bind, each active volume's record that the call
+    /// read among them: also that of a shard whose spare, receipt or replacement volume did not read.
+    pub bound: BTreeSet<InstanceId>,
 }
 
 /// `active_in` returns `ActiveVolume::of(&records.record)` when `shards` holds a successfully read record for
@@ -318,19 +322,8 @@ pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVol
 
 impl ZoneView {
     fn records_foreign(&self) -> bool {
-        let read = (self.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
-        let mut bound = read
-            .flat_map(|records| {
-                let live = records.active.live_attaches();
-                live.filter_map(|(_, host)| records.active.latest(host)?.1.instance)
-            })
-            .peekable();
-        if bound.peek().is_none() {
-            return false;
-        }
-        let hosts = self.directory.zone_hosts();
-        let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
-        !bound.any(|instance| listed.contains(&instance))
+        let mut hosts = self.directory.zone_hosts();
+        !self.bound.is_empty() && !hosts.any(|entry| self.bound.contains(&entry.instance))
     }
 
     /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
@@ -828,8 +821,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.survey.revoke();
         let id = ObservationId::issue();
         self.latest = Some(id.clone());
+        self.surveys = self.surveys.saturating_add(1);
         self.unread_now.clear();
         self.named.clear();
+        self.bound.clear();
         self.undecoded.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
@@ -867,6 +862,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
                 debug_assert!(cleared.is_err());
                 self.none_listed();
+                self.stages_unread();
                 for run in self.runs.values_mut() {
                     *run = ViewRun::unjudged(tick);
                 }
@@ -989,8 +985,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         let read = |shard: &ShardView| shard.records.is_ok() && page_error(shard).is_none();
-        let mut unread = shards.iter().skip(1).filter(|shard| !read(shard));
-        self.read_from = unread.next().map(|shard| shard.shard);
+        if census.is_ok() {
+            let mut unread = shards.iter().skip(1).filter(|shard| !read(shard));
+            self.read_from = unread.next().map(|shard| shard.shard);
+        }
         shards.rotate_right(first);
         let store = census.is_ok() && shards.iter().all(read);
         let answered = |shard: &ShardView| {
@@ -1033,6 +1031,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             disks: DiskRecords::new(),
             dropped: BTreeSet::new(),
             named: std::mem::take(&mut self.named),
+            bound: std::mem::take(&mut self.bound),
         };
         Observation {
             id,
@@ -1267,6 +1266,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let actives: Vec<Result<VolumeRecord, Source>> = (actives.into_iter())
             .map(|read| read.map(Read::into_value).map_err(Source::Store))
             .collect();
+        for active in actives.iter().flatten() {
+            let live = active.live_attaches();
+            (self.bound).extend(live.filter_map(|(_, host)| active.latest(host)?.1.instance));
+        }
         let keys: Vec<Key> = (read().zip(&actives))
             .filter(|(_, active)| active.is_ok())
             .filter_map(|(record, _)| Some(Key::Volume(record.spare?.0)))

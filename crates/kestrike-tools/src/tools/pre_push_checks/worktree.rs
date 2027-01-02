@@ -1072,6 +1072,21 @@ fn listed<T>(
         .map_err(|reason| format!("{label}: {reason}")))
 }
 
+/// `shared` writes a line through `say` for each of `items`, which the tip and the base both hold. It
+/// asks `check` ahead of each line, so a recorded signal ends the list ahead of its next line, also on a
+/// stream that takes every write at once.
+fn shared(
+    label: &str,
+    items: &[String],
+    mut say: impl FnMut(&str) -> Result<(), Exit>,
+    mut check: impl FnMut() -> Result<(), Exit>,
+) -> Result<(), Ended> {
+    items.iter().try_for_each(|item| {
+        check().map_err(Ended::Cancelled)?;
+        say(&format!("pre-push: {label}: on the base as well: {item}")).map_err(Ended::Stream)
+    })
+}
+
 fn base_results(
     environ: &Environ,
     top: &Path,
@@ -1187,10 +1202,7 @@ fn base_results(
                     report.count()
                 ))
                 .map_err(Ended::Stream)?;
-                for item in tip.standing(&report) {
-                    say(&format!("pre-push: {label}: on the base as well: {item}"))
-                        .map_err(Ended::Stream)?;
-                }
+                shared(label, &tip.standing(&report), say, cancel::check)?;
                 tip.refusals(&report)
             }
             Err(error) => vec![error],

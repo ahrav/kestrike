@@ -588,23 +588,31 @@ fn a_report_basis_bring_up_under_a_closed_authority_ends_held_at_the_next_turn()
         assert_eq!(owner.window_basis(), Some(crate::storage::Basis::Report));
         assert!(owner.readiness().initializing(), "premise: loading");
         owner.authority_event(Event::Close, 0);
-        assert_eq!(owner.authority_state(), State::Closed, "premise: closed");
+        assert_eq!(
+            (owner.authority_state(), control.outstanding()),
+            (State::Closed, 0),
+            "premise: closed, and the device holds none of the volume's commands"
+        );
         let target = owner.tenure().target();
-        let mut turned = stepped(&gate, &mut owner, &mut now);
+        let mut turns = Vec::new();
         for _ in 0..64 {
-            if turned != Rising::Initializing {
+            let turned = stepped(&gate, &mut owner, &mut now);
+            let ended = turned != Rising::Initializing;
+            turns.push((turned, owner.readiness(), control.outstanding()));
+            if ended {
                 break;
             }
-            turned = stepped(&gate, &mut owner, &mut now);
         }
         assert_eq!(
-            (turned, owner.readiness()),
-            (
+            turns,
+            [(
                 Rising::Short(Exit::Held { recovery: target }),
-                crate::storage::Readiness::Withheld
-            ),
-            "the volume holds the load of the closed authority once the device holds none of its commands, \
-             and that turn ends the bring-up held"
+                crate::storage::Readiness::Withheld,
+                0
+            )],
+            "each turn's answer, the readiness behind it and the commands the device holds: the first turn \
+             behind the close finds the device holding none of the volume's commands, holds the load and ends \
+             the bring-up held"
         );
     });
 }
@@ -1549,6 +1557,7 @@ fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_
     let outcomes = [
         (MetadataOutcome::OtherDevice, Some(Metadata::OtherDevice)),
         (MetadataOutcome::BlankDevice, Some(Metadata::BlankDevice)),
+        (MetadataOutcome::RecordBehind, Some(Metadata::StaleSession)),
         (MetadataOutcome::Bootstrapping, None),
         (MetadataOutcome::Unformatted, None),
         (MetadataOutcome::Open, None),
@@ -1567,6 +1576,7 @@ fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_
     let _every: fn(MetadataOutcome) = |outcome| match outcome {
         MetadataOutcome::OtherDevice
         | MetadataOutcome::BlankDevice
+        | MetadataOutcome::RecordBehind
         | MetadataOutcome::Bootstrapping
         | MetadataOutcome::Unformatted
         | MetadataOutcome::Open

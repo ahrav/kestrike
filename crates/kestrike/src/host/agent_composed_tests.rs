@@ -1778,8 +1778,9 @@ fn sealed_beside(volume: (Shared, Media), stops: bool) -> Sealed {
             |a: &mut TestOwner<'_>, now| {
                 let exit = duties.turn(a, now);
                 let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                // A status of the turn that stopped the open may stand ahead of the stop; one of a later turn stands behind it.
                 behind |= stopped && !statuses.is_empty();
-                stopped = duties.observed().spent;
+                stopped = duties.open() == crate::host::duties::Open::Stopped;
                 let out = owner.agent.turn(
                     now,
                     Inputs {

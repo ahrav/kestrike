@@ -237,6 +237,8 @@ fn counts(e: &VolumeEntry) -> Value {
             "deadline": gets.deadline,
             "followers": gets.followers,
         },
+        "thread_busy_us": e.thread_busy_us,
+        "thread_wall_us": e.thread_wall_us,
     })
 }
 

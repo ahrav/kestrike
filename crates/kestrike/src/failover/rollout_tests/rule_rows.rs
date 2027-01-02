@@ -205,23 +205,23 @@ fn bound_row(reads: (u32, u32), version: u32) -> FormatSet {
 fn bound_builds() -> [FormatSet; 3] {
     [
         bound_row((1, 1), 1),
-        bound_row((1, 2), 1),
-        bound_row((1, 2), 2),
+        bound_row((1, 3), 1),
+        bound_row((1, 3), 2),
     ]
 }
 
 #[test]
-fn the_suffix_bound_line_that_step_11_appends_for_a_landed_build_of_one_bound_is_this_build_s_row()
+fn the_suffix_bound_line_that_step_11_appends_for_a_landed_build_of_one_bound_is_that_build_s_row()
 {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/runbooks/failover/RB-activation.md");
     let guide = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let row = family_row("SuffixBound", FormatSet::current().versions(BOUND));
+    let row = family_row("SuffixBound", bound_row((1, 2), 2).versions(BOUND));
     let appended = guide.matches(&format!("append the line `{row}`")).count();
     assert_eq!(
         appended, 1,
-        "the guide lists a landed build that records every delta block by the row this build states: {row}"
+        "the guide lists a landed build that records every delta block by the row that build keeps: {row}"
     );
 }
 
@@ -263,7 +263,7 @@ fn a_build_that_charges_a_start_the_records_of_1_027_blocks_is_refused_beside_on
         *own,
         "this build reads `delta_replay::BOUNDS_CHARGED` and writes `suffix::BOUND_VERSION`"
     );
-    assert_eq!(SUFFIX_BOUNDS_CHARGED, (1, 2));
+    assert_eq!(SUFFIX_BOUNDS_CHARGED, (1, 3));
     assert!(!BOUND.loop_rule());
     for rollback in [false, true] {
         assert_eq!(
@@ -753,7 +753,11 @@ fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move
     let [reader, writer] = short_builds();
     let next = short_reader();
     assert_eq!(next.shortening(true, true), writer);
-    assert_eq!(FormatSet::current(), writer, "this build writes version 7");
+    assert_eq!(
+        FormatSet::current(),
+        writer.packing(true, false),
+        "this build writes version 7 and reads version 8"
+    );
     assert_eq!(
         unrefused(&short_pairs(), UNREAD_SHORT),
         Vec::<String>::new()
@@ -780,6 +784,53 @@ fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move
     }
     let failures = with_plant(Plant::HostRowOut(RUN), || {
         unrefused(&short_pairs(), UNREAD_SHORT)
+    });
+    assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
+}
+
+const UNREAD_RUN: &str = "a wave was admitted beside a build that would read a run as damage";
+
+fn packed_builds() -> [FormatSet; 2] {
+    let run = |reads, writes| {
+        let (reads, writes) = ((0, reads), (2, writes));
+        with_row(FormatSet::current(), RUN, Versions { reads, writes })
+    };
+    [run(7, 3), run(8, 8)]
+}
+
+fn packed_pairs() -> Vec<Pair> {
+    let [reader, writer] = packed_builds();
+    let named = |role: &str| format!("the writer of a run as {role}");
+    let (present, target) = (
+        FormatRefusal::TargetReads(RUN),
+        FormatRefusal::PresentReads(RUN),
+    );
+    vec![
+        (named("present"), writer, reader, present),
+        (named("target"), reader, writer, target),
+    ]
+}
+
+#[test]
+fn a_writer_of_a_run_is_refused_beside_a_build_that_reads_up_to_a_short_removal() {
+    let [reader, writer] = packed_builds();
+    let this = FormatSet::current();
+    assert_eq!(this.packing(true, true), writer);
+    assert_eq!(unrefused(&packed_pairs(), UNREAD_RUN), Vec::<String>::new());
+    for (present, target, pair) in [
+        (reader, this, "this build over a reader of short removals"),
+        (this, reader, "a reader of short removals over this build"),
+        (this, writer, "the writer of a run over this build"),
+        (writer, this, "this build over the writer of a run"),
+    ] {
+        for (command, kind) in commands() {
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+    let failures = with_plant(Plant::HostRowOut(RUN), || {
+        unrefused(&packed_pairs(), UNREAD_RUN)
     });
     assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
 }

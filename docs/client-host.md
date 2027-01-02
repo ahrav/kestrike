@@ -386,7 +386,9 @@ manager's default; under a start timeout of `infinity` the service manager
 ends a park ahead of `READY=1` only behind a stop of the unit, at the stop
 timeout. A served client also stops by itself, behind the word `loaded-stop`
 and behind a listener that failed: the service manager runs no stop job for
-that stop, so no stop timeout ends a park inside it. A stop or a restart of
+that stop, so no stop timeout ends a park inside it. Once `loaded-stop` has
+begun its load, it stops the start whether or not its asker still listens.
+A stop or a restart of
 the unit ends a park while serving, and one inside the client's own stop, the
 same way. None of these
 contains the device. A client asked to contain first writes the native log
@@ -585,9 +587,13 @@ recovery"). Three of them shape a caller that reads at a low rate:
   since a session that came between them need not have published the put.
   It ends at the first attempt that ends `Published` with the same session
   at both of its reads, at an attempt that ends `Stopped` or `Contained`,
-  at a submit that the table refuses for another cause than `Busy`, or
+  at a submit that the table refuses for another cause than `Busy`, at a
+  submit that the word withholds because its asker has closed its end, or
   where `--limit-ms` leaves no time for a further one, and its reply
-  states the count of its attempts.
+  states the count of its attempts. Where the word read no attempt that
+  ended `Published`, its `put` fact names its last attempt alone:
+  `Unsubmitted` there says nothing of an attempt ahead of it, and one that
+  ended `Unknown` may have published.
 - **The first request behind a pause can fail while the owner serves.** A
   client with no request in flight sends no probe, and a unit of one owner
   opens a session
@@ -600,6 +606,37 @@ recovery"). Three of them shape a caller that reads at a low rate:
   the owner has served again. A get in flight when the new session arrives
   ends `Failed` with status 20. The caller reads each as a miss and submits
   again.
+
+## A put refused with status 5
+
+A put that ends `Failed` with status 5 (`ObjectPressure`) published nothing, and
+nothing that the owner acknowledged is lost. The caller sends it again, behind
+a pause. The status names no cause: to a put it stands for a journal with no
+room and for an index with no free entry, and to a get for an object that has
+given out all of its rights.
+
+The owner's host tells the journal apart. In its report
+`entries.put_refusals.journal` counts the puts that the tenure refused for its
+journal, those that end with status 3 while the journal is not open yet among
+them. Ask the zone's operator for the cause ahead of any change of size. The
+operator rules out four, in this order:
+
+1. The journal is not open yet: `entries.suffix.blocks` reads unavailable.
+2. The store refuses, loses or delays calls: a counter under `entries.store`, or
+   `entries.store_silent`, rises beside the count.
+3. The owner's device holds back the journal's blocks: `entries.suffix.blocks`
+   stands within five blocks of its queue's bound, or `entries.suffix.flush_lag_us`
+   grows from report to report, as behind one write that never ends.
+4. The store is slow and no counter shows it. The store's provider has its latency.
+
+[RB-store-degraded](runbooks/failover/RB-store-degraded.md#what-the-code-does-during-an-outage)
+says what to do for each. Where none of the four holds, the owner's checkpoint
+passes are most likely behind its puts: it holds more objects than its journal
+carries at their rate. Then a put sent again at the same rate meets the same end.
+Lower the rate, and have the operator size the owner anew
+([How many objects an owner keeps up with](sizing.md#how-many-objects-an-owner-keeps-up-with)).
+
+## What an acknowledged INVALIDATE promises
 
 What a caller can count on from an INVALIDATE that the owner acknowledged:
 
@@ -628,3 +665,23 @@ What a caller can count on from an INVALIDATE that the owner acknowledged:
   (`docs/agents/hosted-client.md`, "Status and endpoint"). The same version
   sent again is refused again. A version above every interval that was sent
   for its key meets that refusal on a saturated page alone.
+
+The client sends an INVALIDATE at most once. Behind `Expired` or `Failed` the
+caller holds no acknowledgement, and the owner may have applied the interval
+or may never have received it. A caller that still wants the versions out
+submits the same interval again.
+
+What a caller owes behind an INVALIDATE that ended in any other way:
+
+- **Nothing is promised of it.** Until the same interval has ended
+  acknowledged, a get of that key can return any version that the volume
+  holds. An owner that comes back behind an absence of any length serves what
+  was confirmed ahead of the absence, and a removal that no owner
+  acknowledged was not confirmed.
+- **The writer keeps each such removal, its key and its interval, and sends
+  it again until it ends acknowledged,** across a restart of its own as well.
+  A service that changes an object at its origin while the cache is away is
+  such a writer. An interval that is sent twice keeps out what it kept out
+  once.
+- **Until then a reader that must not see the older object reads it at the
+  origin.**

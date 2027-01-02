@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-payload-joins-stay-within-the-join-and-fail-every-member-hold-eased-by-the-work",
+  "kind": "contract-change",
+  "changed": "The invariant of payload-joins-stay-within-the-join-and-fail-every-member states three holds of a volume of hdd that an owner turn drives, and no longer two. Pace of crates/kestrike/src/storage/volume/pace.rs counts the written bytes of a window as before, and behind a window at three quarters or more of the full rate first_stays and owed_runs read a hold of one write. Below that they read a hold of four where the window's upload segments fill more than half of the parts they count and its work stays below twenty-two twentieths of the full rate, and a hold of two for every other window. The work counts a segment of an upload as whole parts of 65,536 bytes where a run takes it, each other write as three times its bytes and each read as 1 MiB. The sums grow in an open window alone, and only its close moves the hold. No clause on the end of a run is weakened: the hold is never below one, so it keeps no run waiting once no payload write stands at the device, and the checks ahead of a submit are the same. A volume of ebs or nvme and a volume that no owner turn drives keep HOLD_WRITES. The cases of pace_tests.rs hold the windows and the work, those of write_place_tests.rs and write_hold_tests.rs the counts, and one case each of suffix_sim_tests.rs and checkpoint_run_tests.rs the journal's command and a pass's bytes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "payload-joins-stay-within-the-join-and-fail-every-member",
+    "reason": "Its invariant states the third hold in the sentence that begins \"On a volume of hdd that an owner turn drives, a scheduled flush\". The cases that its tests gain hold the window, the fill, the work and the count behind which a run waits."
+  }
+}

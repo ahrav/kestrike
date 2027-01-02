@@ -287,6 +287,7 @@ impl SoakFailure {
                 | MetadataOutcome::SlotUnreadable { .. }
                 | MetadataOutcome::Unsupported { .. }
                 | MetadataOutcome::TiedRoots
+                | MetadataOutcome::RecordBehind
                 | MetadataOutcome::Unfenced(_)
                 | MetadataOutcome::EntropyUnavailable
                 | MetadataOutcome::MetadataFailed
@@ -348,6 +349,9 @@ fn metadata_cause(outcome: &MetadataOutcome) -> &'static str {
         }
         MetadataOutcome::StaleSession => {
             "a valid root slot holds a session at or above the one this run took from its soak store"
+        }
+        MetadataOutcome::RecordBehind => {
+            "a valid root slot holds a session above every one the soak store's shard record names"
         }
         MetadataOutcome::Unfenced(GateRefusal::ForeignHolder) => {
             "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation"

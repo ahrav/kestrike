@@ -840,13 +840,22 @@ fn started(config: &Config) -> Fleet<'_> {
 
 /// Commits the current value of `key` again.
 fn rewrite(fleet: &Fleet<'_>, key: crate::storage::store::Key) {
+    edit_stored(&fleet.store, key, |value| value);
+}
+
+/// Commits `edit` of the current value of `key`, as a writer of its own.
+fn edit_stored(
+    store: &Shared,
+    key: crate::storage::store::Key,
+    edit: impl FnOnce(Vec<u8>) -> Vec<u8>,
+) {
     use crate::storage::store::{Outcome, Store, Write};
-    let item = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored value");
+    let item = (store.0.borrow().current(&key).cloned()).expect("a stored value");
     let write = Write::Exact {
         expect: item.version,
-        value: item.value,
+        value: edit(item.value),
     };
-    let outcome = Store::write(&mut fleet.store.clone(), &key, &write);
+    let outcome = Store::write(&mut store.clone(), &key, &write);
     assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
 }
 
@@ -926,6 +935,144 @@ fn an_outage_counts_real_commits_and_closes_when_the_whole_zone_runs_again() {
     let unplaced = "s2 took its blocker before the outage and s3 carries none";
     assert_eq!(log.unplaced, [1, 4, 5, 6], "{unplaced}");
     assert!(!fleet.zone_returned(&live), "the outage closes once");
+}
+
+/// A leftover entry's end owns the write-back it sends and no other commit of the shard record. Where another
+/// writer commits the record unchanged behind the end's shard read, or behind its volume write, the end's own
+/// write-back is refused and the end returns `Conflict`: the record then holds one unchanged commit beside one ended
+/// entry, as it does after an end that returned, and the zone log counts that commit against the rule. It counts the
+/// unchanged commit of another operation of the same reconciler as well, behind an end whose volume write committed
+/// with its reply lost and which sent no write-back. A write-back that the store parks is the end's own when it
+/// commits, also once its reconciler restarted, and so is that of a second reconciler's end of the same entry, which
+/// finds it ended and writes the shard record alone.
+#[test]
+fn an_outage_credits_an_end_with_its_own_write_back_alone() {
+    use crate::failover::reconcile::{ReconcileError, StandbyGate};
+    use crate::failover::records::{ERA, EventKind, Record, ShardRecord, VolumeRecord};
+    use crate::failover::sim::instance_of_host;
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Key, StoreError};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Peer {
+        Absent,
+        BehindTheShardRead,
+        BehindTheVolumeWrite,
+        ParkedWriteBack,
+        ParkedAcrossARestart,
+        LostVolumeReply,
+        SecondReconciler,
+    }
+    for peer in [
+        Peer::Absent,
+        Peer::BehindTheShardRead,
+        Peer::BehindTheVolumeWrite,
+        Peer::ParkedWriteBack,
+        Peer::ParkedAcrossARestart,
+        Peer::LostVolumeReply,
+        Peer::SecondReconciler,
+    ] {
+        let config = Config::zone_loss(1);
+        let mut fleet = started(&config);
+        let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let (shard, volume) = (
+            fleet.cells[0].placement.shard,
+            fleet.cells[0].placement.volume,
+        );
+        let tenure = Key::Shard(shard);
+        edit_stored(&fleet.store, tenure, |value| {
+            let record = ShardRecord::decode(&value).expect("a shard record");
+            ShardRecord {
+                attempts: record.attempts.max(1),
+                ..record
+            }
+            .encode()
+        });
+        let leftover = Host::new(9001).expect("a host");
+        edit_stored(&fleet.store, Key::Volume(volume), |value| {
+            let mut held = VolumeRecord::decode(&value).expect("a volume record");
+            held.push(EventKind::Attach, leftover, ERA)
+                .expect("an entry");
+            let entry = held.events.last_mut().expect("the entry");
+            entry.instance = Some(instance_of_host(leftover));
+            held.encode()
+        });
+        let seq = (fleet.volume_now(0).live(leftover)).expect("the leftover entry");
+        for member in 0..6 {
+            fleet.hosts[member].up = hosts::Up::Down;
+        }
+        fleet.zone_down(&live);
+        let store = fleet.store.clone();
+        let writes: Box<dyn FnOnce()> =
+            Box::new(move || edit_stored(&store, tenure, |value| value));
+        {
+            let mut effects = fleet.reconcilers[0].effects.borrow_mut();
+            match peer {
+                Peer::BehindTheShardRead => effects.hook = Some((tenure, writes)),
+                Peer::BehindTheVolumeWrite => effects.before = Some((tenure, writes)),
+                _ => {}
+            }
+        }
+        // The arms of the end's volume write and, behind it, of its write-back.
+        let arms: &[Arm] = match peer {
+            Peer::ParkedWriteBack | Peer::ParkedAcrossARestart => &[Arm::Pass, Arm::Hold],
+            Peer::LostVolumeReply => &[Arm::Timeout { commit: true }],
+            _ => &[],
+        };
+        let actor = fleet.reconcilers[0].actor_id(fleet.topology.members.len());
+        for &arm in arms {
+            fleet.faults.store.borrow_mut().arm_write(actor, arm);
+        }
+        let gate = StandbyGate::qualified();
+        let ended = (fleet.recon_client(0)).end_attach(&gate, shard, volume, leftover, seq);
+        let unknown = Err(ReconcileError::Store(StoreError::Unknown));
+        let (reply, counted) = match peer {
+            Peer::Absent | Peer::SecondReconciler => (Ok(()), 0),
+            Peer::BehindTheShardRead | Peer::BehindTheVolumeWrite => {
+                (Err(ReconcileError::Conflict), 1)
+            }
+            Peer::ParkedWriteBack | Peer::ParkedAcrossARestart => (unknown, 0),
+            Peer::LostVolumeReply => (unknown, 1),
+        };
+        assert_eq!(ended.map(drop), reply, "{peer:?}");
+        let commits = fleet.store.0.borrow().commit_count(&tenure);
+        match peer {
+            Peer::ParkedWriteBack => {}
+            Peer::ParkedAcrossARestart => fleet.reconcilers[0].restart(),
+            Peer::LostVolumeReply => {
+                let surveyed = fleet.record_now(0);
+                let confirmed = (fleet.recon_client(0)).confirm_ends(&gate, &surveyed, leftover);
+                assert_eq!(confirmed, Ok(None));
+            }
+            Peer::SecondReconciler => {
+                let asked = reconcile::Ended {
+                    shard,
+                    volume,
+                    seq,
+                    host: leftover,
+                };
+                fleet.reconcilers[1].effects.borrow_mut().ends = vec![asked];
+                let again = (fleet.recon_client(1)).end_attach(&gate, shard, volume, leftover, seq);
+                assert!(again.is_ok(), "{again:?}");
+            }
+            _ => {}
+        }
+        let released = fleet.store.release().len();
+        let late = fleet.store.0.borrow().commit_count(&tenure) - commits;
+        let parked = matches!(peer, Peer::ParkedWriteBack | Peer::ParkedAcrossARestart);
+        let other = matches!(peer, Peer::LostVolumeReply | Peer::SecondReconciler);
+        assert_eq!(
+            (released, late),
+            (usize::from(parked), usize::from(parked || other)),
+            "{peer:?}"
+        );
+        for member in 0..6 {
+            fleet.hosts[member].up = hosts::Up::Running;
+        }
+        assert!(fleet.zone_returned(&live));
+        let log = &fleet.zone_log;
+        assert_eq!(log.down_ends, [(shard.get(), leftover.get())], "{peer:?}");
+        assert_eq!(log.down_writes, counted, "{peer:?}");
+    }
 }
 
 /// The outage compares each other zone's serving tenures: s7's tenure ends while zone 1 is down, with no store

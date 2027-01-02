@@ -39,7 +39,8 @@ struct Standing {
     ended: usize,
     /// `reads` lists each held read command length in ascending order with its count.
     reads: Vec<(u32, usize)>,
-    /// `whole` counts the GETs that returned the `LARGE` object's bytes and the `SMALL` object's bytes.
+    /// `whole` counts the GETs of the `LARGE` object and those of the `SMALL` one that returned the bytes of the
+    /// object that they asked for.
     whole: (usize, usize),
 }
 
@@ -111,10 +112,14 @@ fn hits_at_once(config: &Config, large: usize, (small, behind): (usize, u64)) ->
         [Some(UploadOutcome::Published); 2],
         "premise: both objects are published"
     );
-    for got in gets.iter().flatten().flatten() {
-        let read = |object: &Vec<u8>| *got == (Fetched::Complete, object.clone());
-        standing.whole.0 += usize::from(read(&objects[0]));
-        standing.whole.1 += usize::from(read(&objects[1]));
+    for lanes in &gets {
+        for (lane, got) in lanes.iter().enumerate() {
+            let asked = usize::from(lane < small);
+            let whole = [&mut standing.whole.0, &mut standing.whole.1];
+            let same = (got.as_ref())
+                .is_some_and(|(end, body)| *end == Fetched::Complete && *body == objects[asked]);
+            *whole.into_iter().nth(asked).expect("two objects") += usize::from(same);
+        }
     }
     standing
 }

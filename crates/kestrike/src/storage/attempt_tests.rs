@@ -218,10 +218,17 @@ pub(super) fn gate(storage: &Storage<TestPlatform>) -> &super::gate::Gate {
 }
 
 pub(super) fn shard_control(storage: &Storage<TestPlatform>) -> &super::shards::ShardControl {
+    shard_control_of(storage, SHARD)
+}
+
+pub(super) fn shard_control_of(
+    storage: &Storage<TestPlatform>,
+    shard: crate::index::ShardIndex,
+) -> &super::shards::ShardControl {
     let index = storage.index().expect("a live storage with an index");
     // SAFETY: `index` returned, so the storage is live and its index mapping is owned and initialized; the shared
     // borrow of the storage keeps it so.
-    unsafe { index.image.shard(SHARD).unwrap().control(&index.mapping) }
+    unsafe { index.image.shard(shard).unwrap().control(&index.mapping) }
 }
 
 #[test]

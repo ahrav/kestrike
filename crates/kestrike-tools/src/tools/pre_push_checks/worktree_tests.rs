@@ -6275,3 +6275,32 @@ fn the_validator_s_root_is_the_file_of_the_tool_the_contract_row_starts() {
     assert!(top.join(root).is_file(), "{VALIDATOR}");
     assert_eq!(Check::Contract.row().held, Some(LEDGER));
 }
+
+/// A signal that is recorded while the first shared finding is written ends the list there: the sink takes
+/// every line at once, so no wait on the stream reads the record. The control records nothing and writes
+/// all three.
+#[test]
+fn a_signal_behind_the_first_shared_finding_ends_the_list_ahead_of_the_second() {
+    let items = ["one", "two", "three"].map(str::to_owned);
+    for (recorded, lines) in [(Some(143), 1), (None, 3)] {
+        let written = std::cell::RefCell::new(Vec::new());
+        let say = |line: &str| {
+            written.borrow_mut().push(line.to_owned());
+            Ok(())
+        };
+        let check = || match recorded {
+            Some(code) if !written.borrow().is_empty() => Err(code),
+            _ => Ok(()),
+        };
+        let ended = super::shared("the row", &items, say, check);
+        match recorded {
+            Some(code) => {
+                assert!(matches!(ended, Err(super::Ended::Cancelled(read)) if read == code))
+            }
+            None => assert!(ended.is_ok()),
+        }
+        let written = written.into_inner();
+        assert_eq!(written.len(), lines, "{written:?}");
+        assert_eq!(written[0], "pre-push: the row: on the base as well: one");
+    }
+}

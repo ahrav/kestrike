@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-reads-report-schema-17-and-link-version-18",
+  "kind": "contract-change",
+  "changed": "Two records of verification/obligations.json. The invariant of host-report-schema-3-bounds-labels-and-readers spoke of a reader of report schemas 9 to 16 and link versions 10 to 17 and of a bound of 94,208 bytes. The reader takes schema 17 and version 18 as well, and the build still writes 16 and 17. A schema-17 entry is 743 bytes, the 725 of schema 16 and two flagged counts of 9 bytes, the time that the owner's thread spent in turns that did work and the time that passed, and the part of a second owner is 724. A report of 128 such entries is 95,467 bytes, 2,837 within a bound of 98,304. The refused example is schema 18. No producer states either count. The invariant of alarm-catalog-controls-and-reference-evaluator, whose clause on the byte rows ended at schema 16, names 17 beside 13 to 16 and schema 18 as the one that the reader refuses.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "A build that writes schema 16 and link version 17 reads the two later forms, so a wave between it and their writer stands. a_schema_17_entry_s_last_18_bytes_are_the_busy_and_the_whole_time_of_the_owner_s_thread_and_an_earlier_report_reads_neither holds the 18 bytes to values written by hand, each count at 0, at its most and unknown, and a report of schema 16 that reads both unknown. a_maximum_report_seals_and_accepts_at_max_len holds the longest report, landed::this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_a_build_that_reads_no_report_of_its_schema the builds on both sides of the step, and a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row one ticket for one failed command at schema 17."
+  }
+}

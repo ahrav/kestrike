@@ -1,16 +1,19 @@
 use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use super::super::MetadataOutcome;
-use super::super::device::sim::{Attempt, Fault, Media, QuiesceMode};
-use super::super::device::{BufferArena, Operation, QuiesceProgress, Quiesced};
+use super::super::device::sim::{Attempt, Fault, Media, QuiesceMode, Unwind};
+use super::super::device::{
+    BufferArena, Operation, QuiesceProgress, Quiesced, RefusalReason, SubmitRefusal,
+};
+use super::super::extent::{ExtentLocator, HOLD_LIMIT};
 use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
 use super::super::kept::kept_len;
 use super::super::lease::ExtentLease;
 use super::super::lookup_tests::lookup;
 use super::super::maintain_tests::{generous, watermarks};
 use super::super::owner::Storage;
-use super::super::owner_fixture::{held_units, units_free, write_holds};
+use super::super::owner_fixture::{fill_holds, held_units, units_free, units_taken, write_holds};
 use super::super::publish_tests::{TRIES, budget, key};
 use super::super::recovery::session_at;
 use super::super::store_tests::record;
@@ -19,6 +22,7 @@ use super::super::volume_fixture::{
     Device, Unit, ample_io, arena, arena_with, attach_under, bootstrap, receive_all, settle,
 };
 use super::super::writable_tests::{bytes, reserve, wide_config, wide_from};
+use super::super::{MetadataOutcome, SlotState};
 use super::ReadStatus;
 use super::authority_tests::Clock;
 use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage, turn_off, turn_on};
@@ -347,13 +351,17 @@ fn a_record_of_an_earlier_tenure_goes_back_with_the_bytes_and_the_session_it_was
 
 #[test]
 fn a_rewrite_cut_by_a_kill_or_a_reset_reads_whole_at_a_warm_open_and_is_gone_at_a_cold_one() {
-    for (sectors, reset) in [
-        (0, false),
-        (1, false),
-        (7, false),
-        (18, false),
-        (0, true),
-        (7, true),
+    // With `out` the device holds the write at the cut, and without it the write has ended there and the owner has
+    // not read its end.
+    for (sectors, reset, out) in [
+        (0, false, false),
+        (1, false, false),
+        (7, false, false),
+        (18, false, false),
+        (0, true, false),
+        (7, true, false),
+        (0, false, true),
+        (0, true, true),
     ] {
         let _caps = Capped::hold();
         let _kind = held(DeviceKind::Nvme);
@@ -378,8 +386,16 @@ fn a_rewrite_cut_by_a_kill_or_a_reset_reads_whole_at_a_warm_open_and_is_gone_at_
             }
             if writes(&dev) > sent {
                 let rewrite = tokens(&dev, Operation::Write)[0];
-                dev.control.fault(rewrite, Fault::TornWrite { sectors });
+                match out {
+                    true => dev.control.hold(rewrite),
+                    false => dev.control.fault(rewrite, Fault::TornWrite { sectors }),
+                }
                 dev.control.tick(64);
+                assert_eq!(
+                    dev.control.pending(),
+                    usize::from(out),
+                    "{sectors}: premise: what the device still has at the cut"
+                );
                 cut = true;
                 break;
             }
@@ -387,7 +403,20 @@ fn a_rewrite_cut_by_a_kill_or_a_reset_reads_whole_at_a_warm_open_and_is_gone_at_
         assert!(cut, "premise: a rewrite was out at the cut");
         drop(leases);
         if reset {
-            let _ = dev.volume.close();
+            if out {
+                // The controller's reset drops the write, and the proven stop gives its record an end.
+                dev.control.set_quiesce(QuiesceMode::Reset);
+            }
+            let proven = match out {
+                true => Quiesced::DeviceStopped,
+                false => Quiesced::AllReturned,
+            };
+            assert_eq!(
+                dev.volume.close(),
+                QuiesceProgress::Quiesced(proven),
+                "{sectors}: a write that is out ends by the device's stop"
+            );
+            assert_eq!(dev.control.pending(), 0, "{sectors}: no write is left");
             steps(&mut dev, 6, &mut ends);
             let statuses: Vec<ReadStatus> = ends.done.iter().map(|(_, status)| *status).collect();
             assert_eq!(
@@ -483,20 +512,357 @@ fn a_hit_that_times_out_under_its_rewrite_quarantines_the_write_and_its_record_l
         poll(&mut dev, 50, &mut ends);
         let _ = storage.maintain(&mut generous());
     }
-    let (holds, units) = write_holds(&storage);
-    assert_eq!(holds.len(), 1, "behind the terminal the place is held");
-    let (held_start, len) = holds[0];
-    assert!(
-        extent.0 <= held_start && held_start + len <= extent.0 + u64::from(extent.1),
-        "the hold {holds:?} lies in the extent {extent:?}"
+    let whole = u64::from(extent.1);
+    assert_eq!(
+        write_holds(&storage),
+        (vec![(extent.0, whole)], whole),
+        "behind the terminal every unit that the write covered is held, and no other"
     );
-    assert_eq!(units, len);
     assert!(!units_free(&storage, extent));
     let after = report(&dev);
     assert_eq!(
         (after.rewrites, after.failed, after.rewrites_abandoned),
         (1, 0, 1),
         "a write that landed behind its quarantine counts as abandoned and as no rewrite"
+    );
+}
+
+/// The write of a hit that met its deadline ends with no buffer and no hit. The hold set is full, so the object's place
+/// stays out of the pool by the failed write's own record or not at all: it stays where the device posted an error, and
+/// goes back where every byte landed.
+#[test]
+fn a_rewrite_that_ends_behind_its_hit_s_deadline_keeps_its_place_where_the_device_failed_it_alone()
+{
+    for failed in [true, false] {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        assert!(turn_on(&mut dev));
+        let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+        let extent = held_units(&storage, lease.id());
+        primed(&mut dev, &lease);
+        let sent = writes(&dev);
+        let hit = dev.volume.read(lease.duplicate(), 50).unwrap();
+        let mut ends = Ends::default();
+        let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+        if failed {
+            dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+        }
+        dev.control.hold(rewrite);
+        poll(&mut dev, 50, &mut ends);
+        assert_eq!(ends.status(hit), Some(ReadStatus::TimedOut));
+        fill_holds(&storage, HOLD_LIMIT);
+        drop(lease);
+        dev.control.release(rewrite);
+        for _ in 0..8 {
+            poll(&mut dev, 50, &mut ends);
+            let _ = storage.maintain(&mut generous());
+        }
+        assert!(missing(&storage, 1), "{failed}: premise: the record left");
+        if failed {
+            assert!(
+                units_taken(&storage, extent),
+                "no unit of the failed write's place is free"
+            );
+        } else {
+            assert!(
+                units_free(&storage, extent),
+                "a place whose write landed whole goes back to the pool"
+            );
+        }
+        let next = publish(&storage, &mut dev, 2, THREE_UNITS);
+        assert_eq!(
+            dev.read(&next),
+            bytes(THREE_UNITS, 2),
+            "{failed}: fills go on"
+        );
+        drop(next);
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+/// Ranges far from every object of the case, as many as the table of failures takes.
+fn fill_failures(storage: &Storage<TestPlatform>) {
+    let failed = &storage.live_pool().unwrap().failed_writes;
+    let far = |at: u64| ExtentLocator::new((1 << 30) + 2 * at, 1).unwrap();
+    assert!((0..).map(far).any(|range| !failed.record(range)));
+}
+
+#[test]
+fn a_rewrite_that_fails_while_the_table_of_failures_is_full_keeps_its_place_when_the_object_goes() {
+    for full in [false, true] {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        assert!(turn_on(&mut dev));
+        let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+        let extent = held_units(&storage, lease.id());
+        primed(&mut dev, &lease);
+        let sent = writes(&dev);
+        let _hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let mut ends = Ends::default();
+        let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+        fill_failures(&storage);
+        if full {
+            fill_holds(&storage, HOLD_LIMIT);
+        }
+        dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+        steps(&mut dev, 4, &mut ends);
+        assert_eq!(report(&dev).failed, 1, "premise: the rewrite failed");
+        drop(lease);
+        for _ in 0..8 {
+            let _ = storage.maintain(&mut generous());
+            settle(&mut dev.volume, &dev.control);
+        }
+        assert!(
+            !missing(&storage, 1),
+            "{full}: premise: the table had no room for the object's name"
+        );
+        storage
+            .invalidate(&key(1), TRIES, &mut budget())
+            .expect("an acknowledged invalidation");
+        for _ in 0..8 {
+            let _ = storage.maintain(&mut generous());
+            settle(&mut dev.volume, &dev.control);
+        }
+        assert!(
+            units_taken(&storage, extent),
+            "{full}: no unit of the failed write's place is free"
+        );
+        let next = publish(&storage, &mut dev, 2, THREE_UNITS);
+        assert_eq!(
+            dev.read(&next),
+            bytes(THREE_UNITS, 2),
+            "{full}: fills go on"
+        );
+        drop(next);
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+#[test]
+fn a_rewrite_that_the_device_refuses_leaves_its_place_to_the_pool_when_the_object_goes() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let extent = held_units(&storage, lease.id());
+    primed(&mut dev, &lease);
+    let (sent, refused) = (writes(&dev), dev.volume.report().writes_refused);
+    let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    let mut ends = Ends::default();
+    steps(&mut dev, 8, &mut ends);
+    assert!(
+        ends.complete(hit, &bytes(THREE_UNITS, 1)),
+        "{:?}",
+        ends.done
+    );
+    assert_eq!(
+        (writes(&dev), dev.volume.report().writes_refused),
+        (sent, refused + 1),
+        "premise: the refused submit was the rewrite's"
+    );
+    drop(lease);
+    storage
+        .invalidate(&key(1), TRIES, &mut budget())
+        .expect("an acknowledged invalidation");
+    for _ in 0..8 {
+        let _ = storage.maintain(&mut generous());
+        settle(&mut dev.volume, &dev.control);
+    }
+    assert!(units_free(&storage, extent), "no write was ever out");
+}
+
+/// Whether the range of `place` stands as a failed place.
+fn stands(storage: &Storage<TestPlatform>, place: ExtentLocator) -> bool {
+    let failed = &storage.live_pool().unwrap().failed_writes;
+    let begins = failed.write_begins(place);
+    if begins {
+        failed.write_settled(place);
+    }
+    !begins
+}
+
+/// Arms the unwind of the driver call of kind `at` behind `skips` others and steps until one unwinds. Returns whether
+/// that call was the submit of the rewrite of `place`: its entry maps no token, and the range that the submit records
+/// ahead of the call stands.
+fn unwinds(
+    dev: &mut Device<'_, '_>,
+    (at, skips): (Unwind, usize),
+    (storage, place): (&Storage<TestPlatform>, ExtentLocator),
+    ends: &mut Ends,
+) -> bool {
+    dev.control.unwind_after(skips, Some(at));
+    let unwound = (0..16).any(|_| catch_unwind(AssertUnwindSafe(|| steps(dev, 1, ends))).is_err());
+    let fired = dev.control.scripted_unwind().0.is_none();
+    assert_eq!(
+        unwound, fired,
+        "premise: a call unwinds by the script alone"
+    );
+    dev.control.unwind_next(None);
+    unwound && dev.volume.rewrites.unwound() && stands(storage, place)
+}
+
+/// The submit of a rewrite unwinds ahead of the driver's acceptance, and behind it at the loss query that the table
+/// makes of a write that the device holds. The device then posts an error for the write it took, whose bytes can still
+/// land, and no token maps that end any more. So the place stays out of the pool behind the stop in both.
+#[test]
+fn a_rewrite_whose_submit_unwound_keeps_its_place_out_of_the_pool_behind_the_proven_stop() {
+    let kept = |at: Unwind, skips: usize| {
+        let accepted = at == Unwind::LossQuery;
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        assert!(turn_on(&mut dev));
+        let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+        let extent = held_units(&storage, lease.id());
+        let place = ExtentLocator::new(extent.0, extent.1).unwrap();
+        primed(&mut dev, &lease);
+        let sent = tokens(&dev, Operation::Write).len();
+        let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let mut ends = Ends::default();
+        let met = unwinds(&mut dev, (at, skips), (&storage, place), &mut ends);
+        let taken = tokens(&dev, Operation::Write).get(sent).copied();
+        if !met || taken.is_some() != accepted {
+            return false;
+        }
+        if let Some(rewrite) = taken {
+            dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+            dev.control.tick(64);
+            assert_eq!(
+                dev.volume.close(),
+                QuiesceProgress::Quiesced(Quiesced::AllReturned),
+                "premise: the device ended the write, and no reset took it back"
+            );
+        }
+        // A command whose submit unwound ahead of the acceptance ends by the device's reset alone.
+        dev.control.set_quiesce(QuiesceMode::Reset);
+        let proof = match accepted {
+            true => Quiesced::AllReturned,
+            false => Quiesced::DeviceStopped,
+        };
+        assert_eq!(
+            dev.volume.close(),
+            QuiesceProgress::Quiesced(proof),
+            "premise: {at:?}: the stop is proven"
+        );
+        steps(&mut dev, 8, &mut ends);
+        assert!(ends.status(hit).is_some(), "the hit ends behind the stop");
+        assert!(
+            stands(&storage, place),
+            "{at:?}: nobody was told of its end"
+        );
+        drop(lease);
+        storage
+            .invalidate(&key(1), TRIES, &mut budget())
+            .expect("an acknowledged invalidation");
+        for _ in 0..8 {
+            let _ = storage.maintain(&mut generous());
+        }
+        assert!(units_taken(&storage, extent), "{at:?}: no unit is free");
+        true
+    };
+    for at in [Unwind::Submit, Unwind::LossQuery] {
+        let met = (0..64).any(|skips| kept(at, skips));
+        assert!(met, "premise: the submit of the rewrite unwinds at {at:?}");
+    }
+}
+
+/// A volume is released behind its proven stop with no tick in between. The hit whose rewrite waits, and the one whose
+/// rewrite's submit unwound, give their rights on the object back, so its slot is free once the object went.
+#[test]
+fn a_release_ends_the_hit_of_a_rewrite_that_waits_and_of_one_whose_submit_unwound() {
+    let released = |unwound: Option<usize>| {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        assert!(turn_on(&mut dev));
+        let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+        let (object, extent) = (lease.id(), held_units(&storage, lease.id()));
+        let place = ExtentLocator::new(extent.0, extent.1).unwrap();
+        primed(&mut dev, &lease);
+        let sent = writes(&dev);
+        let _hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let mut ends = Ends::default();
+        if let Some(skips) = unwound {
+            let at = (Unwind::Submit, skips);
+            if !unwinds(&mut dev, at, (&storage, place), &mut ends) {
+                return false;
+            }
+        } else {
+            let _open = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+            let reads = tokens(&dev, Operation::Read);
+            dev.control.hold(*reads.last().unwrap());
+            steps(&mut dev, 3, &mut ends);
+            assert!(dev.volume.rewrites.pending(), "premise: a rewrite waits");
+        }
+        dev.control.set_quiesce(QuiesceMode::Reset);
+        assert!(
+            ends.done.is_empty(),
+            "premise: the hit waits on its rewrite"
+        );
+        assert_eq!(writes(&dev), sent, "premise: no write is out");
+        drop(lease);
+        let Device { volume, .. } = dev;
+        assert!(volume.release().is_ok(), "the stop is proven at once");
+        storage
+            .invalidate(&key(1), TRIES, &mut budget())
+            .expect("an acknowledged invalidation");
+        for _ in 0..8 {
+            let _ = storage.maintain(&mut generous());
+        }
+        let (state, _) = storage.slot_state(object.slot()).expect("a live storage");
+        assert_eq!(
+            state,
+            SlotState::Free,
+            "{unwound:?}: no right holds the slot"
+        );
+        true
+    };
+    assert!(released(None));
+    assert!(
+        (0..64).any(|skips| released(Some(skips))),
+        "premise: the submit of the rewrite unwinds"
+    );
+}
+
+#[test]
+fn no_rewrite_is_sent_while_the_table_of_failures_has_no_room_for_its_place() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let extent = held_units(&storage, lease.id());
+    primed(&mut dev, &lease);
+    fill_failures(&storage);
+    let sent = writes(&dev);
+    let given_up = report(&dev).given_up;
+    read_times(&mut dev, &lease, 2);
+    assert_eq!(writes(&dev), sent, "no rewrite was sent");
+    assert_eq!(report(&dev).given_up, given_up + 2);
+    drop(lease);
+    storage
+        .invalidate(&key(1), TRIES, &mut budget())
+        .expect("an acknowledged invalidation");
+    for _ in 0..8 {
+        let _ = storage.maintain(&mut generous());
+        settle(&mut dev.volume, &dev.control);
+    }
+    assert!(
+        units_free(&storage, extent),
+        "a place with no write out goes back"
     );
 }
 

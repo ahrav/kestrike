@@ -518,8 +518,8 @@ fn an_attached_word_at_detached_refuses_fills_until_its_gate() {
 
 /// Every production write of the readiness word, by source file and event: one `apply` per transition its owner
 /// makes, so the `LoadComplete` writers are the RESET completion in `metadata.rs` and the warm bootstrap's commit in
-/// `warm.rs`; the owner's attach, metadata and tick paths, the tick's unwind guard, and `Storage::withdraw` and
-/// `try_withdraw` apply `Withdraw`. A call counts by its `readiness` receiver, or by a readiness `Event` literal argument
+/// `warm.rs`; the owner's attach, metadata and tick paths, the tick's unwind guard, a replay step behind an ended
+/// authority, and `Storage::withdraw` and `try_withdraw` apply `Withdraw`. A call counts by its `readiness` receiver, or by a readiness `Event` literal argument
 /// through any receiver, such as the unwind guard's alias; a variable argument through an alias is outside the scan.
 /// Test files, loom models and test modules are skipped.
 #[test]
@@ -582,6 +582,7 @@ fn every_production_readiness_word_writer_is_named() {
         ("storage/volume/metadata.rs", "event"),
         ("storage/volume/readiness.rs", "Event::BeginReplay"),
         ("storage/volume/readiness.rs", "Event::CompleteReplay"),
+        ("storage/volume/readiness.rs", "Event::Withdraw"),
         ("storage/volume/readiness.rs", "Event::Withdraw"),
         ("storage/volume/readiness.rs", "Event::Withdraw"),
         ("storage/volume/tick.rs", "Event::Withdraw"),

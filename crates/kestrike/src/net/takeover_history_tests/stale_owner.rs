@@ -490,6 +490,8 @@ fn successor_step(
 /// requires [`quiet_after`], [`fences_hold`], the refused flip request and `World::judged`. `ahead` is read by
 /// `so2` and `so3` alone, and the printed name holds it.
 fn run(case: Case, ahead: Ahead) -> Ran {
+    // Four buffers, so that C owes its tenure's root.
+    super::MAINTENANCE.set(4);
     let name = format!(
         "{:?} under {:?}, {ahead:?} ahead, detached {}",
         case.placement, case.strategy, case.detached
@@ -524,6 +526,11 @@ fn run(case: Case, ahead: Ahead) -> Ran {
             removed, resident,
             "{name}: C's hold removes the object that no earlier INVALIDATE removed"
         );
+        // The removal's record has C's device write the tenure's root, which ends ahead of the preempt. The turns take
+        // no round of their own, so the client's timers stand where they stood.
+        for _ in 0..2 {
+            c.turn_owner();
+        }
         let observation = |c: &Serving<'_>| {
             let report = c.owner.authority_report();
             format!(
@@ -1085,6 +1092,8 @@ fn lost_beside(
     landed: bool,
     recorded: impl Fn(Left) -> Option<Left>,
 ) -> Lost {
+    // Four buffers, so that C owes its tenure's root.
+    super::MAINTENANCE.set(4);
     let (n, mut name) = (2, format!("{cut:?}, removal landed {landed}"));
     let written = landed || beside == Some(Beside::Landed);
     let mut world = World::new(OBJECTS, false);
@@ -1161,8 +1170,8 @@ fn lost_beside(
         let writes = c.control.accepted(Operation::Write);
         assert_eq!(
             writes,
-            usize::from(written),
-            "{name}: C's device accepted the removal's block or nothing"
+            2 * usize::from(written),
+            "{name}: C's device accepted the tenure's root and the removal's block, or nothing"
         );
         assert_eq!(
             removal(world, c.tenure, n).is_some(),

@@ -328,7 +328,9 @@ fn dropped(gate: &Gate, runtime: Runtime) {
 
 /// The reply of `service` to the step `line` names.
 fn step(service: &mut Service, handle: &Handle, line: &str) -> String {
-    match service.answer(Ask::of(line).expect("a request's line"), handle) {
+    let (_asker, stream) = UnixStream::pair().expect("a pair of streams");
+    let ask = Ask::of(line).expect("a request's line");
+    match service.answer(ask, handle, &Asker::of(&stream)) {
         Answer::Reply(reply) => reply,
         Answer::Stop(_) => panic!("{line} asks for no stop"),
     }
@@ -1027,8 +1029,8 @@ fn first_sends(handle: &Handle) -> u64 {
     fetch.map_or(0, |fetch| fetch.first_sends.iter().sum())
 }
 
-/// A loaded stop over the link, turn by turn: the object the gets read is published, as [`Loaded::begin`] publishes it, the load's put and its get are submitted with no turn made between them, the polling thread is then let through one turn at a time until the engine counted the get's first send, and the runtime is stopped with the owner's answers still on the link, so no reply settles a request of the load. Returns the load, behind the proven stop.
-fn loaded() -> Loaded {
+/// A loaded stop over the link, turn by turn: the object the gets read is published, as [`Loaded::begin`] publishes it, the load's put and its `gets` gets are submitted with no turn made between them, the polling thread is then let through one turn at a time until the engine counted each get's first send, and the runtime is stopped with the owner's answers still on the link, so no reply settles a request of the load. Returns the load, behind the proven stop.
+fn loaded(gets: u32) -> Loaded {
     let gate: Arc<Gate> = Arc::default();
     let runtime = roomy(&gate);
     let handle = runtime.handle();
@@ -1048,14 +1050,15 @@ fn loaded() -> Loaded {
             gate.step();
         }
         let prepared = put.join().expect("the put ahead of the load ends");
-        let load = scope.spawn(|| Loaded::load(&handle, prepared, (object, read), 1, deadline_us));
-        // The table holds the load's put and its get once both are submitted. No turn runs until then, so the put cannot end ahead of the get's submit.
-        while handle.counters().entries_in_use < 2 {
+        let load =
+            scope.spawn(|| Loaded::load(&handle, prepared, (object, read), gets, deadline_us));
+        // The table holds the load's put and its gets once all are submitted. No turn runs until then, so the put cannot end ahead of a get's submit.
+        while handle.counters().entries_in_use < 1 + u64::from(gets) {
             assert!(began.elapsed() < PROMPT, "the load is submitted");
             thread::yield_now();
         }
-        while first_sends(&handle) < before + 1 {
-            assert!(began.elapsed() < PROMPT, "the load's get is sent");
+        while first_sends(&handle) < before + u64::from(gets) {
+            assert!(began.elapsed() < PROMPT, "each get of the load is sent");
             gate.step();
         }
         load.join().expect("the load is submitted")
@@ -1082,7 +1085,7 @@ fn counts(first: u64, second: u64, third: u64, share: u64) -> Record {
         .with("third", count(third))
 }
 
-/// A LOADED STOP REPLIES BEHIND THE END RECORD: a put and a get that the stop met in flight each end `Stopped` with their admission published, and over counts that fell while the start was up and returned to the first, or to one page below it under a share of one page, the reply reads `ok` with each outcome and the three counts. The same load fails by its counts where the second is not lower than the first (`check:held`), where the third is short of the first by one page under a share of no page (`check:freed`), and where the end record does not stand (`check:end`).
+/// A LOADED STOP REPLIES BEHIND THE END RECORD: a put and a get that the stop met in flight each end `Stopped` with their admission published, and over counts that fell while the start was up and returned to the first, or to one page below it under a share of one page, the reply reads `ok` with each outcome and the three counts. The same load fails by its counts where the second is not lower than the first (`check:held`), where the third is short of the first by one page under a share of no page (`check:freed`), and where the end record does not stand (`check:end`). A load that asks for three gets submits and sends three, and its reply names each with its admission.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1124,8 +1127,13 @@ fn a_loaded_stop_s_reply_holds_each_stopped_request_and_the_three_counts() {
         ),
     ];
     for (end, ended, reply) in replies {
-        assert_eq!(loaded().reply(&end, ended), reply);
+        assert_eq!(loaded(1).reply(&end, ended), reply);
     }
+    // The engine sends the three over some turns, so the first can have its answer ahead of the last one's send.
+    let reply = loaded(3).reply(&counts(8, 3, 8, 0), true);
+    let each: Vec<_> = pairs(&reply)["gets"].split(',').collect();
+    assert_eq!(each.len(), 3, "{reply}");
+    assert!(each.iter().all(|get| get.ends_with(":admitted")), "{reply}");
 }
 
 /// The control of the loaded stop's reply: a load the stop met ahead of every turn is no load in flight. The put still waits in its entry and ends `NotStarted`, the get ends `Stopped` with no admission, and the reply fails with `check:put` over counts that pass. A load whose put ahead of it was not published fails with `check:prepared`, whatever its requests read.
@@ -1164,7 +1172,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
     let unprepared = Loaded {
         handle,
         prepared: "Expired".to_owned(),
-        put: Err(Refusal::Busy),
+        put: Err(Unsent::Refused(Refusal::Busy)),
         gets: Vec::new(),
         sent: true,
     };
@@ -1294,6 +1302,28 @@ fn a_concurrent_step_makes_no_get_behind_its_deadline() {
     let gate = Arc::default();
     let runtime = roomy(&gate);
     let (handle, mut service) = (runtime.handle(), Service::default());
+    let shut = gate.stall();
+    let fill = thread::scope(|scope| {
+        let (service, asking) = (&mut service, &handle);
+        let filling = scope.spawn(move || step(service, asking, "fill --seed 7 --limit-ms 50"));
+        let began = Instant::now();
+        while handle.counters().entries_in_use == 0 {
+            assert!(began.elapsed() < PROMPT, "the fill's first put is lent");
+            thread::yield_now();
+        }
+        let lent_us = handle.now_us();
+        while handle.now_us() < lent_us + 50_000 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(shut);
+        filling.join().expect("the fill returns")
+    });
+    assert_eq!(
+        pairs(&fill).get("fill").copied(),
+        Some("1.7:NotStarted,2.7:Unsubmitted,3.7:Unsubmitted,4.7:Unsubmitted"),
+        "the fill's limit of 50 milliseconds passed while its first put stood queued and the polling thread \
+         waited at the shut gate: that put ends unstarted, and each put behind it is not submitted: {fill}"
+    );
     let line = "concurrent-gets --seed 7 --threads 4 --gets 4000 --limit-ms 1";
     let reply = step(&mut service, &handle, line);
     assert!(
@@ -1575,6 +1605,103 @@ fn a_step_whose_asker_left_is_not_run() {
             "the miss of the asker that left"
         );
     });
+    let mut service = Service::default();
+    let (asker, stream) = UnixStream::pair().expect("a pair of streams");
+    let mut leaving = Some(asker);
+    READ.set(Some(Box::new(move || drop(leaving.take()))));
+    let put = Ask::of("put --seed 7 --cycle 3 --place 0 --limit-ms 30000").expect("a put's line");
+    let answer = service.answer(put, &handle, &Asker::of(&stream));
+    drop(READ.take());
+    let Answer::Reply(reply) = answer else {
+        panic!("a put asks for no stop");
+    };
+    let (key, _) = derived(100, SEED + CYCLE, 30_000);
+    let deadline_us = handle.now_us() + 30_000_000;
+    let get = handle.get(key, handle.now_us(), deadline_us);
+    let read = match handle.wait(get.expect("the table takes the get").ticket) {
+        Taken::Done(completion) => Some(completion.outcome()),
+        Taken::Pending | Taken::Gone => None,
+    };
+    assert_eq!(
+        (
+            reply.starts_with("failed code=check:put "),
+            pairs(&reply).get("put").copied(),
+            read
+        ),
+        (true, Some("100.10:Unsubmitted"), Some(Outcome::Missing)),
+        "(the reply fails by its put, the put's fact, a get of the put's key): the asker left between the \
+         word's dispatch and its first submit, so the word submitted nothing and the owner holds no such \
+         object: {reply}"
+    );
+    assert!(
+        reaches(|| handle.counters().entries_in_use == 0),
+        "premise: the table holds no entry ahead of the fill"
+    );
+    let (asker, stream) = UnixStream::pair().expect("a pair of streams");
+    let shut = gate.stall();
+    let fill = thread::scope(|scope| {
+        let (service, handle, stream) = (&mut service, &handle, &stream);
+        let fill = Ask::of("fill --seed 7 --limit-ms 30000").expect("a fill's line");
+        let filling = scope.spawn(move || service.answer(fill, handle, &Asker::of(stream)));
+        let began = Instant::now();
+        while handle.counters().entries_in_use < 2 {
+            assert!(began.elapsed() < PROMPT, "the fill's second put is lent");
+            gate.step();
+        }
+        drop(asker);
+        drop(shut);
+        filling.join().expect("the fill returns")
+    });
+    let Answer::Reply(fill) = fill else {
+        panic!("a fill asks for no stop");
+    };
+    assert_eq!(
+        pairs(&fill).get("fill").copied(),
+        Some("1.7:Published,2.7:Published,3.7:Unsubmitted,4.7:Unsubmitted"),
+        "the asker left once the fill's second put stood in the table beside the first put's completion: \
+         the two puts that were sent are awaited and publish, and the two behind them are not submitted: \
+         {fill}"
+    );
+    assert!(
+        reaches(|| handle.counters().entries_in_use == 0),
+        "premise: the table holds no entry ahead of the loaded stop"
+    );
+    let stop = "loaded-stop --seed 7 --gets 1 --limit-ms 30000";
+    let stop = Ask::of(stop).expect("a loaded stop's line");
+    let replied = |answer: Answer| match answer {
+        Answer::Reply(reply) => Some(reply),
+        Answer::Stop(_) => None,
+    };
+    let (asker, stream) = UnixStream::pair().expect("a pair of streams");
+    let shut = gate.stall();
+    let unloaded = thread::scope(|scope| {
+        let (service, handle, stream) = (&mut service, &handle, &stream);
+        let stopping = scope.spawn(move || service.answer(stop, handle, &Asker::of(stream)));
+        let began = Instant::now();
+        while handle.counters().entries_in_use == 0 {
+            assert!(
+                began.elapsed() < PROMPT,
+                "the loaded stop's publish is lent"
+            );
+            thread::yield_now();
+        }
+        drop(asker);
+        drop(shut);
+        replied(stopping.join().expect("the loaded stop returns"))
+    });
+    let (asker, stream) = UnixStream::pair().expect("a pair of streams");
+    drop(asker);
+    let unasked = replied(service.answer(stop, &handle, &Asker::of(&stream)));
+    assert_eq!(
+        (unloaded.as_deref(), unasked.as_deref()),
+        (
+            Some("failed code=check:put prepared=Published put=Unsubmitted"),
+            Some("failed code=check:prepared prepared=Unsubmitted put=Unsubmitted")
+        ),
+        "(the reply of a loaded stop whose asker left once its publish stood in the table, the reply of \
+         one whose asker had left ahead of it): each submits nothing behind its asker's end and asks \
+         for no stop"
+    );
     drop(runtime);
 }
 
@@ -2085,6 +2212,93 @@ fn the_socket_s_bind_removes_nothing_through_a_staging_name_it_did_not_make() {
     assert!(!state.join(SOCKET).exists(), "no socket was bound");
 }
 
+/// A tally of wrong answers names a fixed count of them and counts the rest together: over more distinct readings than a frame could name, every get is counted, the first readings keep their own counts, and the text fits a frame.
+#[test]
+fn a_tally_of_ever_new_readings_names_a_fixed_count_of_them_and_loses_no_get() {
+    let reading = |get: u32| format!("o4:Complete:241011.{get:032x}");
+    let mut tally = BTreeMap::new();
+    for get in (0..1_000).chain(0..4) {
+        tallied(&mut tally, &reading(get), 1);
+    }
+    assert_eq!(tally.len(), READINGS + 1);
+    assert_eq!(tally.values().sum::<u32>(), 1_004);
+    assert_eq!([0, 3, 4].map(|get| tally[&reading(get)]), [2, 2, 1]);
+    assert_eq!(tally[OTHERS], 1_000 - READINGS as u32);
+    let text = joined(tally.iter().map(|(fact, gets)| format!("{fact}:{gets}")));
+    assert!(text.len() < super::FRAME / 2, "{}", text.len());
+    // The maps of the workers go together under the same bound.
+    let mut merged = tally.clone();
+    for (fact, gets) in &tally {
+        tallied(&mut merged, fact, *gets);
+    }
+    assert_eq!(
+        (merged.len(), merged.values().sum::<u32>()),
+        (READINGS + 1, 2_008)
+    );
+}
+
+/// The removal of an earlier start's staging directory asks which mount it stands on: one that another mount put there stands with its socket, and the same directory on the state directory's own mount goes.
+#[test]
+fn a_staging_directory_on_another_mount_stands() {
+    use crate::bind::MOUNTED;
+    let scratch = Scratch::new("words");
+    let state = scratch.path("state");
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&state).unwrap();
+    let (staging, socket) = (state.join(STAGING), state.join(STAGING).join(SOCKET));
+    private.create(&staging).unwrap();
+    drop(UnixListener::bind(&socket).unwrap());
+    MOUNTED.set(Some((7, 3)));
+    let refusal = unstaged(&held(&state), rule()).expect_err("another mount's directory");
+    assert!(refusal.contains(STAGING), "{refusal}");
+    assert!(
+        MOUNTED.take().is_none(),
+        "premise: the removal compared the two mounts"
+    );
+    assert!(
+        std::fs::symlink_metadata(&socket).is_ok(),
+        "the directory stands with its socket"
+    );
+    unstaged(&held(&state), rule()).expect("control: on its own mount it goes");
+    assert!(!staging.exists(), "control: the same directory went");
+}
+
+/// The removal of an earlier start's staging directory asks who owns it: one of mode 0700 that holds nothing, or its socket alone, goes under the rule that trusts its owner and stands whole under a rule that trusts another. Of the empty one the directory's own owner is all that the rule can ask. Root is trusted by every rule, so a case that root runs gives the directory to another user.
+#[test]
+fn a_staging_directory_of_an_owner_the_rule_does_not_trust_stands() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path("state");
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&state).unwrap();
+    let (staging, socket) = (state.join(STAGING), state.join(STAGING).join(SOCKET));
+    private.create(&staging).unwrap();
+    let user = std::fs::metadata(&state).unwrap().uid();
+    let stranger = || match user {
+        0 => {
+            std::os::unix::fs::chown(&staging, Some(1), None).unwrap();
+            Trusted::read(0).unwrap()
+        }
+        user => Trusted::read(user + 1).unwrap(),
+    };
+    let refusal = unstaged(&held(&state), stranger()).expect_err("another owner's directory");
+    assert!(refusal.contains(STAGING), "{refusal}");
+    assert!(staging.is_dir(), "the empty directory stands");
+    drop(UnixListener::bind(&socket).unwrap());
+    let refusal = unstaged(&held(&state), stranger()).expect_err("another owner's directory");
+    assert!(refusal.contains(STAGING), "{refusal}");
+    assert!(
+        std::fs::symlink_metadata(&socket).is_ok(),
+        "the directory stands with its socket"
+    );
+    if user == 0 {
+        std::os::unix::fs::chown(&staging, Some(0), None).unwrap();
+    }
+    unstaged(&held(&state), rule()).expect("control: its own owner's rule removes it");
+    assert!(!staging.exists(), "control: the same directory went");
+}
+
 /// Before containment, `status` reports the expired `miss` as `ok miss=255.7:Expired`. After `shell.contain()`, every step, including `status`, returns `failed code=check:contained`. `Loaded::reply` returns the same error even when `Loaded::put` holds a pending ticket from `handle.get`.
 #[cfg_attr(
     miri,
@@ -2124,7 +2338,7 @@ fn every_step_of_a_contained_runtime_replies_the_one_contained_error() {
         handle: handle.clone(),
         prepared: "Published".to_owned(),
         put: Ok(pending),
-        gets: vec![Err(Refusal::Contained)],
+        gets: vec![Err(Unsent::Refused(Refusal::Contained))],
         sent: true,
     };
     assert_eq!(loaded.reply(&counts(8, 3, 8, 0), true), contained);

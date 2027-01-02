@@ -1580,18 +1580,22 @@ fn a_committed_wave_runbook_names_the_owner_whose_roll_refusal_does_not_clear_by
     anchored(&words("RB-wave", ROLL, "anchor"));
 }
 
+/// The words from the first step's heading to the next section. The steps of a runbook stand in one section, so a step
+/// behind that section is refused: its words would escape the count.
 fn steps_words(text: &str) -> Result<usize, String> {
-    let (mut inside, mut count) = (false, 0);
+    let (mut inside, mut closed, mut count) = (false, false, 0);
     for (_, line, block) in readiness::blocked(text) {
         if block.is_none() {
-            if inside && line.starts_with("## ") {
-                break;
-            }
-            inside |= line
+            closed |= inside && line.starts_with("## ");
+            let opens = line
                 .strip_prefix("### Step ")
                 .is_some_and(|rest| word_length(rest) > 0);
+            if opens && closed {
+                return Err(format!("a step stands behind the steps' section: {line}"));
+            }
+            inside |= opens;
         }
-        if inside {
+        if inside && !closed {
             count += line.split_whitespace().count();
         }
     }
@@ -1615,6 +1619,9 @@ fn the_count_of_a_runbook_s_steps_takes_each_line_from_the_first_step_to_the_nex
     let headed = plain.replace("four five", "four five\n\n### Notes\n\nseven");
     assert_eq!(steps_words(&headed), Ok(18));
     assert!(steps_words("# T\n\n## What the code does\n\nx y\n").is_err());
+    let split = plain.replace("### Step 2: b", "## Recovery\n\nw\n\n### Step 2: b");
+    let refused = steps_words(&split).unwrap_err();
+    assert!(refused.ends_with("### Step 2: b"), "{refused}");
 }
 
 #[test]

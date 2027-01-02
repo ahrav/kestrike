@@ -821,7 +821,8 @@ pub(super) fn a_resume_and_a_reopen_end_the_refusal_of_a_name_past_the_bound_on_
 /// The replaced gate holds `MAX_KEPT` recorded owners when a takeover halts it, so a logged row of one shard
 /// more refuses its rebuild `Length`, and the rebuild of the reopened gate returns the same refusal. A `Resume`
 /// returns `Accepted` on the reopened gate, and the gate of a reopen over the resumed gate takes the row and
-/// admits a restart.
+/// admits a restart where its rebuild takes no record of the gate before it. A rebuild that takes one refuses the
+/// row `Conflict`, since that record does not hold it.
 #[test]
 fn a_resume_and_a_reopen_end_a_length_refusal_for_the_recorded_owners_of_a_halted_gate() {
     let baseline = |at: u32| {
@@ -887,6 +888,12 @@ fn a_resume_and_a_reopen_end_a_length_refusal_for_the_recorded_owners_of_a_halte
         (vec![Decision::Accepted], None)
     );
     let mut anew = Gate::succeeding(bounds(), &kept);
+    assert_eq!(
+        anew.clone()
+            .rebuild([more], [], kept.handover(), world.now_us),
+        Err(RebuildError::Conflict(more.id)),
+        "the record of the resumed gate does not hold the row"
+    );
     world.put(sixth);
     assert_eq!(anew.rebuild([more], [], None, world.now_us), Ok(()));
     world.later(20);
@@ -3840,6 +3847,8 @@ fn a_restart_that_resumed_in_place_and_that_a_rebuild_ended_is_read_once_for_its
                 (ALARMED, vec![Decision::Refused(Reason::Inventory)]),
                 "a tick refused at the bound reads the takeover under the store halt and refuses the resume"
             );
+            // The fitting tick reads no takeover itself, so it can halt only on the one that the refused tick kept.
+            world.entry(1).recovery.kind = None;
             world.omitted.clear();
         }
         world.later(1);

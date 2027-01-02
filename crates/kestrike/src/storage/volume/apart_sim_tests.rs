@@ -553,6 +553,44 @@ fn a_parked_expiry_settles_its_unit_apart_when_service_retired_the_park_first() 
     parked_expiry(true);
 }
 
+/// Service retires a parked expiry onto `T`, where a claim is refused, and the expiry's mark then moves the unit to
+/// the charge apart. That opens `T` and frees no unit. The uploads that wait for room look again where `take_room`
+/// says that room came back, and the wrong form leaves that word clear.
+#[test]
+fn the_mark_of_a_parked_expiry_that_moves_its_unit_off_the_allowance_reads_as_a_return_of_room() {
+    use super::suffix_sim_tests::{RETIREMENT_BARRIER, hold_pool_gate_from_the_retirement};
+    let storage: &'static Storage<TestPlatform> =
+        Box::leak(Box::new(storage_with(1, Some(marks(1, 8, 1)))));
+    let buffers = Box::leak(Box::new(arena_with(4, 9)));
+    let mut dev = tenure(storage, buffers, 16);
+    doomed(storage, &mut dev, 1..=1);
+    let free = charges(storage).2;
+    let holder = hold_pool_gate_from_the_retirement(storage);
+    storage.pool().ask_sweep();
+    let parked = storage.expire_step(&mut generous()).unwrap();
+    RETIREMENT_BARRIER
+        .with(|cell| cell.borrow().clone().unwrap())
+        .wait();
+    holder.join().unwrap();
+    assert!(parked.mark_pending, "premise: {parked:?}");
+    serve(storage);
+    assert_eq!(
+        (
+            charges(storage),
+            reserved(storage, &key(11), &[11; 40]).err()
+        ),
+        ((1, 0, free), Some(FillReserveError::RetiredPressure)),
+        "premise: the unit stands on T and a claim is refused for it"
+    );
+    let _ = storage.take_room();
+    storage.evict_step(&mut generous(), |_, _| false).unwrap();
+    assert_eq!(
+        (charges(storage), storage.take_room()),
+        ((0, 1, free), true)
+    );
+    drop(reserved(storage, &key(12), &[12; 40]).expect("a claim passes at the open allowance"));
+}
+
 #[test]
 fn negative_control_a_right_held_unit_returned_early_is_caught() {
     let storage = storage_with(1, Some(marks(1, 4, 1)));

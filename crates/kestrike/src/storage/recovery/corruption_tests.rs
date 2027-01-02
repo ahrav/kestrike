@@ -99,6 +99,7 @@ labels! {
         FormatMismatch => "root-format",
         TiedRoots => "root-tied",
         StaleSession => "root-stale-session",
+        RecordBehind => "root-record-behind",
         Unfenced(_) => OUTSIDE,
         EntropyUnavailable => OUTSIDE,
         MetadataFailed => OUTSIDE,
@@ -927,6 +928,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "volume::warm::read_tests",
         include_str!("../volume/warm_read_tests.rs"),
+    ),
+    (
+        "volume::warm::read_tests::floor_tests",
+        include_str!("../volume/floor_tests.rs"),
     ),
     (
         "volume::warm::read_tests::lost_unit_tests",

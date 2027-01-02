@@ -833,7 +833,12 @@ documentation states what each returns and where it panics:
 
 `World::judged_history` runs the first two alone, and `World::judged_group` the
 second over one group, so a history judged by either is held to no monitor and
-to no leg. A published cut whose entries were its tenure's at no point of its
+to no leg. `World::judged` returns at the first judgment that fails. A history
+that declares a violation of its rows therefore also compares the lines of
+`World::every_judgment`, which runs every judgment and the write guard's checks
+and gives one line for each that fails, with the lines of that violation. The
+rows name the first violation of each key group, so a second one behind it is
+not seen. A published cut whose entries were its tenure's at no point of its
 pass joins `World::off_walk`, which the fleet's retention check reads and
 `World::judged` does not.
 

@@ -425,12 +425,14 @@ fn two_puts_that_wait_on_a_busy_capture_mutex_leave_a_get_served_and_publish_onc
                 let get = scene.get(1, request(0, 1), 12);
                 scene.inject(1, &get);
                 scene.turns(6);
-                let replies: Vec<_> = (scene.sent(1).into_iter())
-                    .filter(|reply| reply.request == get.request)
+                let replies: Vec<_> = (scene.sent_whole(1).into_iter())
+                    .filter(|(reply, _)| reply.request == get.request && reply.kind != Kind::Parked)
+                    .map(|(reply, body)| (reply.kind, reply.key, reply.index, body))
                     .collect();
-                assert!(
-                    !replies.is_empty() && replies.iter().all(|reply| reply.kind != Kind::Error),
-                    "{lock:?}: a GET is answered beside the two waiting PUTs: {replies:?}"
+                assert_eq!(
+                    replies,
+                    [(Kind::Data, key(12), 0, named(12))],
+                    "{lock:?}: a GET reads the resident object whole beside the two waiting PUTs"
                 );
                 assert_eq!(
                     scene.owner.put_report().published,

@@ -14,7 +14,7 @@
 //!   For a different pair, a log that opened and holds no pair, or a log opened over a layout the volume does not admit, `stage_delta` ends the metadata with `MetadataFailed` before it settles a poisoned capture mutex, which closes the log, and before taking the parked result from `self.metadata.delta`.
 //! - NO-BYTE-READ: the bootstrap fills the range of each root probe and each survey read with a pattern ahead of the submit. A read that completes with a block still holding that pattern is submitted once more, over a later pattern that no block of the read holds. A block that holds the second pattern counts as not transferred, and so does such a block of a first read whose blocks hold every later pattern: the probe then ends as a failed read does, and the survey marks the block's unit for the clear.
 //! - The probe reads slot A and then slot B and writes nothing before both reads ended; on a cold bootstrap a read of a root slot or of the scan that ends in a failure or a refusal for good while the device stays live, or that a stop ends within a tick, refuses `SlotUnreadable`, and so does a warm bootstrap's read of a wider root or of a slot B candidate ahead of its gate's outcome; a failed read among the cold root reads of a scan still running behind a refused load stores a false `WarmReport::cold_root` and ends the bootstrap with the load's refusal where that call's `Word::withhold_loading` moves the readiness word; a submit refused `DeviceLost` or `DeviceGone` loses the volume and keeps the outcome, except during an atomic area's scan, where the stop that the loss brings reports `SlotUnreadable` at slot B.
-//! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit. A wider slot A whose crc32c checks sends the next read to slot B at the byte of that unit, and the pair ends with its validation refusal. Any other slot A sends the bootstrap through each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome. A pair with a valid root takes the two nominal reads, except one that `warm_gate_under` refuses `OtherDevice` under a committed label, which goes through the same scan, and where it passes the gate under a committed label `again` reads a second time each nominal block whose first read returned no valid root; a second read that fails or returns bytes of another crc32c ends the bootstrap `SlotUnreadable` at that slot. Under a committed label a pair that ends `OtherDevice` or `BlankDevice` takes the same second read of each block whose first read returned no valid root, the scan's blocks among them, before that end. On a sealed area, a warm load that ends refused with the cause `Saved` or `Limit` and no unread unit or block, over a pair that passed the gate and that the cold decision would write under, or whose slot A records a longer unit beside a slot B whose read returned a block, waits while the bootstrap reads the pair as a cold bootstrap reads it: slot A at its recorded length, slot B and each slot B candidate, each charged to the recovery I/O share. Those reads decide `WarmReport::cold_root`: a refusing pair, a whole root at a candidate or a failed read among them stores `false`. Where none of them stores `false`, the bootstrap submits a confirming read of slot A's first block behind the last candidate. An answer is stored, and the bootstrap ends with the load's refusal, only by the call whose `Word::withhold_loading` moves the readiness word; a call that finds the word moved stops the bootstrap with the outcome `Bootstrapping`. A confirming read that completes whole stores `true` while the serving machine admits a checkpoint-root command and the volume reads no device loss behind that admission; where the machine denies it, the bootstrap withholds readiness and stops with the outcome `Bootstrapping`. A confirming read that fails or completes short stores `false`. A volume close or an observed device loss before the answer stops the bootstrap with the outcome `Bootstrapping`, and a device loss the volume observes later clears a stored answer. On an atomic area under `Labeled::Shared`, the gate stores the cold decision over two valid roots; beside a nominal block that decoded no valid root, a pair that the cold decision would write under takes the same wait behind such a refused load: the bootstrap reads slot A and slot B again, compares each with its first read, and submits the confirming read. Under `Labeled::Shared`, a load that opens makes the gate's two root reads alone. On an atomic area under a label other than `Labeled::Shared`, two invalid nominal slots, a pair that passes the gate and, under a committed label, a pair the gate refuses `OtherDevice` send the bootstrap to check the root area's other blocks before it ends with the gate's outcome or goes on to the load; that check can end the bootstrap with its own refusal, and every other refused pair ends on the two nominal reads.
+//! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit. A wider slot A whose crc32c checks sends the next read to slot B at the byte of that unit, and the pair ends with its validation refusal. Any other slot A sends the bootstrap through each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome. A pair with a valid root takes the two nominal reads, except one that `warm_gate_under` refuses `OtherDevice` under a committed label, which goes through the same scan, and where it passes the gate under a committed label `again` reads a second time each nominal block whose first read returned no valid root; a second read that fails or returns bytes of another crc32c ends the bootstrap `SlotUnreadable` at that slot. Under a committed label a pair that ends `OtherDevice` or `BlankDevice` takes the same second read of each block whose first read returned no valid root, the scan's blocks among them, before that end. On a sealed area, a warm load that ends refused with the cause `Saved` or `Limit` and no unread unit or block, over a pair that passed the gate and that the cold decision would write under, or whose slot A records a longer unit beside a slot B whose read returned a block, waits while the bootstrap reads the pair as a cold bootstrap reads it: slot A at its recorded length, slot B and each slot B candidate, each charged to the recovery I/O share. Those reads decide `WarmReport::cold_root`: a refusing pair, a whole root at a candidate or a failed read among them stores `false`. Where none of them stores `false`, the bootstrap submits a confirming read of slot A's first block behind the last candidate. An answer is stored, and the bootstrap ends with the load's refusal, only by the call whose `Word::withhold_loading` moves the readiness word; a call that finds the word moved stops the bootstrap with the outcome `Bootstrapping`. A confirming read that completes whole stores `true` while the serving machine admits a checkpoint-root command and the volume reads no device loss behind that admission; where the machine denies it, the bootstrap withholds readiness and stops with the outcome `Bootstrapping`. A confirming read that fails or completes short stores `false`. A volume close or an observed device loss before the answer stops the bootstrap with the outcome `Bootstrapping`, and a device loss the volume observes later clears a stored answer. On an atomic area under `Labeled::Shared`, the gate stores the cold decision over two valid roots; beside a nominal block that decoded no valid root, a pair that the cold decision would write under takes the same wait behind such a refused load: the bootstrap reads slot A and slot B again, compares each with its first read, and submits the confirming read. Under `Labeled::Shared`, a load that opens makes the gate's two root reads, and a second one of a slot that showed no valid root, alone. On an atomic area under a label other than `Labeled::Shared`, two invalid nominal slots, a pair that passes the gate and, under a committed label, a pair the gate refuses `OtherDevice` send the bootstrap to check the root area's other blocks before it ends with the gate's outcome or goes on to the load; that check can end the bootstrap with its own refusal, and every other refused pair ends on the two nominal reads.
 //! - FIRST-FORMAT-GUARD: When `first_format_check` returns `Some`, `format_from` returns the current outcome before write staging. A failed signature-place read yields `Looked::Unread`, which `first_format_check` maps to `HeldBack::Unread`.
 //! - Every bootstrap that ends without opening closes the storage's admission through [`Storage::close`](super::super::Storage::close), so fills refuse `Closed`: a refusal names its cause in the outcome, and a clear or RESET write that a stop ends, a volume close or the volume's loss keeps the outcome it had, `Bootstrapping` or `Unformatted`, because an interrupted write's persistence remains uncertain. During an atomic area's scan, a stop, a volume close or the volume's loss reports `SlotUnreadable` at slot B, and the BOOTSTRAP-DEADLINE hold then writes back `Bootstrapping`.
 //! - BOOTSTRAP-DEADLINE: Each accepted metadata `submit` clears its command's stamp while the bootstrap runs. When `pick_drained` holds and the sample is at or above `sample_floor`, `metadata_step` checks outstanding commands for expiry. If the sample exceeds any stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`], `metadata_step` polls the table once more; a loss the table recorded loses the volume and halts the bootstrap; with no loss recorded, where that pick ran with room, returned no completion and its driver stated its queue empty, `metadata_step` withholds readiness and stops the bootstrap, preserving its outcome (`Bootstrapping` during an atomic area's scan), and otherwise the command stays outstanding. Otherwise, `metadata_step` stamps every unstamped outstanding command with the sample, starting each command's deadline interval.
@@ -46,7 +46,7 @@ use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::records::{Label, LabelState, ShardRecord};
 use crate::storage::store::Read;
 
-/// The root cell: the bootstrap's probes and RESET writes.
+/// The root cell: the bootstrap's probes and RESET writes, and on an open volume the root of its warm tenure.
 pub(super) const ROOT: usize = 0;
 /// The journal cell: one suffix block write at a time on an open volume.
 pub(super) const JOURNAL: usize = 1;
@@ -231,6 +231,8 @@ pub(super) struct Metadata<'a> {
     pub(super) gate_since: u64,
     pub(super) outcome: MetadataOutcome,
     pub(super) format: Option<FormatId>,
+    /// The root the warm tenure owes ahead of its first suffix block, until that root persisted (the `floor` module).
+    pub(super) floor: Option<Box<super::floor::Floor>>,
     /// The warm source the attach carried, which the first metadata step after the root gate's pass begins reading.
     pub(super) warm_source: Option<Box<(super::warm::WarmSource, super::warm::Planned)>>,
     /// A warm bootstrap's read, from its begin until the load finished.
@@ -706,6 +708,7 @@ impl<'a> Metadata<'a> {
             gate_since: 0,
             outcome: MetadataOutcome::Bootstrapping,
             format: None,
+            floor: None,
             warm_source: None,
             reading: None,
             warm_layout: None,
@@ -775,7 +778,9 @@ impl<'a> Metadata<'a> {
     /// The slots the unit cells claim: one for each checkpoint-unit command they hold, staged or outstanding
     /// (UNIT-BESIDE-JOURNAL).
     pub(super) fn unit_claim(&self) -> u32 {
-        self.unit_commands().count() as u32
+        // The open tenure's root claims its slot beside the journal as a unit does, since its write can have no end.
+        let root = self.is_open() && self.commands[ROOT].is_some();
+        self.unit_commands().count() as u32 + u32::from(root)
     }
 
     pub(super) fn unit_commands(&self) -> impl Iterator<Item = &Command<'a>> {
@@ -1278,7 +1283,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (outstanding, slot_reads, units) = (metadata.commands.iter().flatten())
             .filter(|command| command.buffer.is_none())
             .fold((0u32, 0u32, 0u32), |(all, slots, units), command| {
-                let unit = unit_failed(command.target).is_some();
+                let root = command.target == Target::Delta(super::floor::FLOOR);
+                let unit = root || unit_failed(command.target).is_some();
                 (
                     all + 1,
                     slots + u32::from(command.target == Target::Slot),
@@ -1419,7 +1425,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if let Target::Delta(lsn) = target {
                     self.report.write_errors += 1;
                     // The block stays queued with its payload; the next stage takes it again.
-                    metadata.delta = Some((lsn, false));
+                    metadata.delta_ended(lsn, false);
                     return 0;
                 }
                 if target == Target::Slot {
@@ -1766,7 +1772,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 };
                 metadata.commands.clear(cell);
                 drop(ended);
-                metadata.delta = Some((lsn, again == Again::Persisted));
+                metadata.delta_ended(lsn, again == Again::Persisted);
                 metadata.delta_shut |= matches!(again, Again::Shut | Again::Unsent | Again::Lost);
                 if again == Again::Lost {
                     self.lost = true;
@@ -2115,18 +2121,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Some(outcome) => self.end(outcome),
                 None => {
                     self.metadata.format = warm_format(&a, &probed, label);
+                    self.metadata.floor = self.floor_over(&a, &probed);
                     // A cold probe reads slot A at its recorded length, so the cold pair decides the stored answer.
                     let wider = self.metadata.wide_gate && probed.is_some();
-                    self.metadata.cold_owed = sealed && (writes || wider);
-                    if checks {
-                        return match sealed {
-                            true => self.again((a, probed), 0, None),
-                            false => self.scan((a, probed), Slot::B.block()),
-                        };
-                    }
+                    // Behind a slot that showed no root a former owner's write can still land, so a refusal asks again.
                     let settled = self.metadata.copies.unsettled(0).is_none();
-                    self.metadata.cold_owed |= writes && !settled;
-                    self.rooted(!sealed && writes && settled);
+                    self.metadata.cold_owed = sealed && wider || writes && (sealed || !settled);
+                    // READ-TWICE (the `floor` module): a slot that showed no root is read again.
+                    match checks && !sealed {
+                        true => self.scan((a, probed), Slot::B.block()),
+                        false => self.again((a, probed), 0, None),
+                    }
                 }
             }
             return;
@@ -2298,6 +2303,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ScanEnd::Confirm => self.confirm(),
             ScanEnd::Refused(outcome) => self.end(outcome),
             ScanEnd::Rooted => {
+                if let Some(outcome) = self.record_behind(&pair.0, &pair.1) {
+                    return self.end(outcome);
+                }
                 let writes = !matches!(
                     decide_under(
                         &pair.0,
@@ -2500,12 +2508,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         *slot = first.other();
     }
 
-    /// Returns true on an open volume exactly when `JOURNAL` and the `UNITS` cells are empty; returns true in every other
-    /// volume state. On an open volume `JOURNAL` holds suffix block writes and `UNITS` checkpoint-unit commands.
+    /// Returns true on an open volume exactly when `ROOT`, `JOURNAL` and the `UNITS` cells are empty, and in every other
+    /// volume state.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn journal_settled(&self) -> bool {
         let empty = |cell: usize| self.metadata.commands[cell].is_none();
-        !self.metadata.is_open() || (empty(JOURNAL) && UNITS.into_iter().all(empty))
+        !self.metadata.is_open() || [ROOT, JOURNAL].into_iter().chain(UNITS).all(empty)
     }
 
     /// Stops a running bootstrap, or marks an open volume's shared words `halted` and fails its staged or unwound checkpoint-unit command.
@@ -2574,6 +2582,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             | MetadataOutcome::FormatMismatch
             | MetadataOutcome::TiedRoots
             | MetadataOutcome::StaleSession
+            | MetadataOutcome::RecordBehind
             | MetadataOutcome::EntropyUnavailable
             | MetadataOutcome::MetadataFailed
             | MetadataOutcome::Collided

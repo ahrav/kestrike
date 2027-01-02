@@ -167,19 +167,48 @@ fn a_marked_stage_in_a_store_with_no_watermark_and_no_shard_record_refuses_the_r
     super::staged(&held.join("bind.lock"), b"");
     super::staged(&held.join("mappings.tmp"), b"abc");
     let stage = store.join("watermark.tmp");
-    super::staged(&stage, &marks(&root));
+    let marks = marks(&root);
+    super::staged(&stage, &marks);
+    let second = root.join("second");
     let runs = [
         (0o600, "it holds marks"),
         (0o644, "it stands at mode 0644, so its marks go unread"),
+        (0o600, "it has 2 names, so its marks go unread"),
+        (
+            0o600,
+            "its bytes are no table that this build stages, so its marks go unread",
+        ),
+        (
+            0o600,
+            "no build stages a watermark under that spelling, so its marks go unread",
+        ),
     ]
     .map(|(mode, holds)| {
         fs::set_permissions(&stage, fs::Permissions::from_mode(mode)).unwrap();
-        (holds, run_move(&held), (names(&held), names(&store)))
+        if holds.contains("names") {
+            fs::hard_link(&stage, &second).unwrap();
+        }
+        if holds.contains("no table") {
+            fs::write(&stage, &marks[..marks.len() - 1]).unwrap();
+        }
+        if holds.contains("spelling") {
+            fs::remove_file(&stage).unwrap();
+            super::staged(&store.join("watermark.TMP"), &marks);
+        }
+        let ended = run_move(&held);
+        if second.exists() {
+            fs::remove_file(&second).unwrap();
+        }
+        (holds, ended, (names(&held), names(&store)))
     });
     fs::remove_dir_all(&root).unwrap();
     for (holds, ended, after) in runs {
+        let name = match holds.contains("spelling") {
+            true => "watermark.TMP",
+            false => "watermark.tmp",
+        };
         let cause = format!(
-            "left the staging entry \"watermark.tmp\" in {store:?}: {holds}, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark; {}",
+            "left the staging entry {name:?} in {store:?}: {holds}, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark; {}",
             crate::bind::ESCALATE
         );
         assert_eq!(
@@ -193,7 +222,7 @@ fn a_marked_stage_in_a_store_with_no_watermark_and_no_shard_record_refuses_the_r
                 ["bind.lock", "mappings.tmp", STORE_DIR]
                     .map(OsString::from)
                     .to_vec(),
-                vec![OsString::from("watermark.tmp")]
+                vec![OsString::from(name)]
             ),
             "a refused run renames nothing in either directory: {holds}"
         );
