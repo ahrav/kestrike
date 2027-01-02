@@ -552,9 +552,12 @@ impl<'a> Tree<'a> {
 
     /// Starts `record` over the install at `prefix` and holds that the script takes it: it ends at 0
     /// and leaves the record as `stood`, the three lines the case wrote, with the install's lineage
-    /// behind them and no line more.
+    /// behind them and no line more. The lineage is the one the install's build record held ahead of
+    /// the call, and behind the call that file holds the bytes it held.
     #[track_caller]
     fn record_takes(&self, prefix: &Path, stood: &str) {
+        let held = build_record(prefix);
+        let expected = format!("{stood}{}", lineage(&held));
         let ran = self.install_sh(&["record", shown(prefix)]);
         assert!(
             ran.status.success(),
@@ -564,21 +567,30 @@ impl<'a> Tree<'a> {
         );
         assert_eq!(
             fs::read_to_string(self.record_file()).expect("the record reads"),
-            format!("{stood}{}", lineage(prefix)),
-            "record leaves the record's three lines and the lineage of the install at {}",
+            expected,
+            "record leaves the record's three lines and the lineage that the install at {} held \
+             ahead of the call",
+            prefix.display()
+        );
+        assert_eq!(
+            build_record(prefix),
+            held,
+            "record leaves the build record of the install at {} as it stood",
             prefix.display()
         );
     }
 
     /// Starts `record` over the install at `prefix` and holds that the script turns it down: it ends
     /// at another status than 0, names the record's digest `recorded` and the install's digest
-    /// `install`, which is another, and leaves the record as `stood`.
+    /// `install`, which is another, and leaves the record as `stood` and the install's build record
+    /// as it held it ahead of the call.
     #[track_caller]
     fn record_refuses(&self, prefix: &Path, stood: &str, recorded: &str, install: &str) {
         assert_ne!(
             install, recorded,
             "premise: the install's headers digest otherwise than the record's"
         );
+        let held = build_record(prefix);
         let ran = self.install_sh(&["record", shown(prefix)]);
         let refusal = said(&ran);
         assert!(
@@ -599,14 +611,24 @@ impl<'a> Tree<'a> {
             stood,
             "a refused install leaves the record as it was"
         );
+        assert_eq!(
+            build_record(prefix),
+            held,
+            "a refused install keeps its build record as it stood, at {}",
+            prefix.display()
+        );
     }
 }
 
-/// The lineage of the install at `prefix`, which is two lines: the `Source` line and the `Patches`
-/// line of its build record, as that file holds them.
-fn lineage(prefix: &Path) -> String {
-    let build = fs::read_to_string(prefix.join("share/spdk-sys/build.txt"))
-        .expect("the install's build record reads");
+/// The text of the build record of the install at `prefix`.
+fn build_record(prefix: &Path) -> String {
+    fs::read_to_string(prefix.join("share/spdk-sys/build.txt"))
+        .expect("the install's build record reads")
+}
+
+/// The lineage that a build record of the text `build` gives, which is two lines: its `Source` line
+/// and its `Patches` line, as the record holds them.
+fn lineage(build: &str) -> String {
     let line = |name: &str| {
         let mut held = build
             .split_inclusive('\n')
