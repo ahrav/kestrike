@@ -2332,17 +2332,15 @@ impl Polling {
         if refused > 0 {
             shell.refused(refused);
         }
-        // THE PERIOD IS CHOSEN AHEAD OF THE SECOND READING: the thread's period and the time this turn returns are worked out here, from the turn's own time and the driver's returned time, so the second reading of the clock and its fold are the turn's last act and nothing stands behind them but the hand-back of this value.
+        // A TURN'S LENGTH ENDS AT ITS RETURN: the turn's last act reads the clock once, behind its publication, its wakes and its count of refused reports, and folds the length from its own time, which the drain read, into the longest turn the snapshot states. The length ends at the reading, so the fold's section, with a wait for the report's lock, is in no turn's length. The reading, the fold's section of the report's lock, its compare and its stores stand behind every other act of the turn, so nothing is added between the drain's reading of the clock and its second read of the word. The reclaim the loop owes the port, the look at the port and the thread's wait stand behind this return and in no turn's length.
+        shell.turned(now_us, shell.lock.now_us());
         let period = if self.outstanding.is_empty() {
             self.idle_sleep_us
         } else {
             OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)
         };
         let within = now_us.saturating_add(period);
-        let until_us = due_us.map_or(within, |due_us| due_us.min(within));
-        // A TURN'S LENGTH ENDS AT ITS RETURN: the turn's last act reads the clock once, behind its publication, its wakes and its count of refused reports, and folds the length from its own time, which the drain read, into the longest turn the snapshot states. The length ends at the reading, so the fold's section, with a wait for the report's lock, is in no turn's length. The reading, the fold's section of the report's lock, its compare and its stores stand behind every other act of the turn, so nothing is added between the drain's reading of the clock and its second read of the word. The reclaim the loop owes the port, the look at the port and the thread's wait stand behind this return and in no turn's length.
-        shell.turned(now_us, shell.lock.now_us());
-        Some(until_us)
+        Some(due_us.map_or(within, |due_us| due_us.min(within)))
     }
 
     /// The planted stop: publishes `NotStarted` for each put the driver holds with no terminal, over the buffer the put's start came with, which this side kept aside.

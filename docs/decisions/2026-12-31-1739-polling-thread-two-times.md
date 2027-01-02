@@ -153,13 +153,3 @@ not map (`crates/kestrike/src/native/hosted/boundary/calls.rs`).
 
 Limits: this entry records what the code holds and changes none of it.
 No run was made for it, and it states no measured figure.
-
-2027-01-02. [The decision on a closing snapshot](2027-01-02-0531-a-closing-snapshot-ends-its-span.md)
-gives the handle a third call of the counters, `Handle::counters_closing()`,
-and changes one order that this entry states. Where the entry says of a
-turn that the call folds the length and "then chooses the thread's
-period and returns the time to which the thread waits at the latest",
-the turn now chooses the period and that time first, then makes its
-second reading of the clock and folds the length, and hands the time
-back: the same value, with the reading and its fold as the last act of
-the call. Every other sentence of this entry stands as it reads.
