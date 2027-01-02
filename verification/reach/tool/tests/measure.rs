@@ -1865,6 +1865,44 @@ fn each_start_of_the_supervisor_is_of_the_one_that_the_script_built() {
     }
 }
 
+/// The script asks the supervisor for the sweeps of `cluster-long` and of `cluster-extent`
+/// whatever the worker lists. The supervisor here refuses a profile that the worker does not list,
+/// so a worker that lists one of the two stops the script at the freeze of the other, ahead of
+/// any batch, and no run goes on without the profile.
+#[test]
+fn a_worker_that_lists_no_profile_of_a_counted_sweep_stops_the_script_at_its_freeze() {
+    let refusing = CAMPAIGN.replacen(
+        "mkdir -p \"$root/manifests\"\n",
+        "for profile in $(echo \"$profiles\" | tr , ' '); do\n  \
+         case \" upload $REACH_LIVE \" in *\" $profile \"*) ;; *) exit 2 ;; esac\n\
+         done\n\
+         mkdir -p \"$root/manifests\"\n",
+        1,
+    );
+    assert_ne!(refusing, CAMPAIGN, "premise: the supervisor refuses");
+    for (live, freeze) in [
+        ("cluster-long cluster-extent", None),
+        ("cluster-long", Some("extent")),
+        ("cluster-extent", Some("long")),
+    ] {
+        let host = Host::new("unlisted");
+        host.stand_in("campaign", &refusing);
+        let output = host
+            .measure("count", None)
+            .env("REACH_LIVE", live)
+            .output()
+            .expect("the script runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let code = if freeze.is_some() { 2 } else { 0 };
+        assert_eq!(output.status.code(), Some(code), "{live}: {stderr}");
+        if let Some(freeze) = freeze {
+            let line = format!("measure.sh: the {freeze} freeze exited 2");
+            assert!(stderr.lines().any(|said| said == line), "{live}: {stderr}");
+            assert!(!host.root.join("given").exists(), "{live}: a batch ran");
+        }
+    }
+}
+
 /// The launcher waits in a command substitution for a child that sleeps
 /// 120 seconds. The filename in `held` identifies the sleeping child
 /// because `exec` preserves the shell's PID.
