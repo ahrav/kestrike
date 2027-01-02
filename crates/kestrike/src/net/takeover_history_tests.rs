@@ -7074,9 +7074,10 @@ fn control_a_chain_rewrite_that_drops_its_oldest_suffix_is_refused_and_a_dropped
 /// payload unit until its removal record is durable belongs to the owner's suffix writer, which this history does
 /// not run, so no implementation rule is varied here. The test writes the state that rule excludes: A's
 /// removal record of object 3 never reached the media, and object 3's payload unit holds another key's record, as
-/// a fill that reused the unit would leave it. The cut still holds object 3, its read fails the header check with
-/// no byte surfaced, and the history fails "a retained entry outside every damage set was never served after host
-/// loss".
+/// a fill that reused the unit would leave it. The block that A's log sealed, which the history lands nowhere,
+/// decodes as that removal: one record, the eviction of the entry that the cut captured for object 3. The cut still
+/// holds object 3, its read fails the header check with no byte surfaced, and the history fails "a retained entry
+/// outside every damage set was never served after host loss".
 #[test]
 fn a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved() {
     let unserved = "a retained entry outside every damage set was never served after host loss";
@@ -7086,6 +7087,17 @@ fn a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entr
         (&None, 1),
         "premise: A's suffix is recorded and its log sealed the removal of object 3 in one block, which the history \
          lands nowhere"
+    );
+    let (lsn, sealed) = &appended.blocks[0];
+    let recorded = restart_tests::shard_now(&world.records).ancestry;
+    let own = recorded.as_slice().last().expect("A's suffix is recorded");
+    let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(3));
+    let eviction = crate::storage::warm_sim::removal_of(captured.expect("object 3 is captured"));
+    assert_eq!(
+        crate::storage::warm_sim::whole_block_records(sealed, own.session, *lsn),
+        Some(vec![eviction]),
+        "premise: the sealed block decodes as one record of A's suffix, the removal by eviction of the entry that \
+         the cut captured for object 3"
     );
     let ((_, freed), (_, other)) = (world.units(3), world.units(4));
     world.land(freed, &world.unit(other));
