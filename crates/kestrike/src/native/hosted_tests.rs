@@ -16,6 +16,7 @@ use std::io::{BufRead, Write};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
@@ -834,11 +835,11 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 ///
 /// A word whose value was left out ahead of another word of its step, at the head of a start's line, in its middle and ahead of its last word, and in a request word's line, is named itself, with the word that stands in the value's place.
 ///
-/// A line names every word it lacks in one sentence, in the usage's order: one word, two, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. A line that lacks a word and holds another outside its grammar is refused for the word it lacks, whichever of the two stands first.
+/// A line names every word it lacks in one sentence, in the usage's order: one word, two, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. That refusal stands behind the step that cuts the line into words and ahead of the words' values. A line that lacks words is refused for its word that is no word of the step, for its word that is no text, for its last word with no value and for its word with a word of the step in its value's place, and a start's line and a `check requests`'s for the `--` behind `--state /s`; a request word's line with that `--` names the words it lacks. A line that lacks a word and holds `--page 4K`, or `--page` twice, is refused for the word it lacks.
 ///
-/// Each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, under `serve` and under `start-fail`, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides, and so is a pool of four buffers of 1 GiB each: the parse returns a `serve` of that page size and that one pool, by its count and its length. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
+/// Each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, under `serve` and under `start-fail`, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length with a leading zero, which the word's grammar does not take, reaches no validator: the word's reader refuses it with the value. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides, and so is a pool of four buffers of 1 GiB each: the parse returns a `serve` of that page size and that one pool, by its count and its length. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
 ///
-/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone, of several or of exactly two; a parse that holds the words' buffer configuration to no validator, or to the validator under `serve` alone, which takes each line of a refused pool as a start; a parse with a bound of its own for a pool's length, which knows no page size but one; and a parse with a bound of its own on the pools' bytes below the validator's, or one that changes a length it takes, which refuses or bends the four buffers of 1 GiB. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
+/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone, of several or of exactly two; a parse that names a missing word ahead of a word the step does not know, ahead of a word of the step in a value's place or ahead of a start's `--`, and one that names a repeated or malformed word ahead of a missing one; a parse that holds the words' buffer configuration to no validator, or to the validator under `serve` alone, which takes each line of a refused pool as a start; a parse with a bound of its own for a pool's length, which knows no page size but one; a reader that takes a length in another spelling than the grammar's, which gives the validator a number the line did not spell; and a parse with a bound of its own on the pools' bytes below the validator's, or one that changes a length it takes, which refuses or bends the four buffers of 1 GiB. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
 ///
 /// # Panics
 ///
@@ -883,7 +884,7 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
             "--pool: the `ReadResponse` pool's buffers of {bytes} bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`"
         )
     };
-    let rows: [(&str, Vec<OsString>, String); 20] = [
+    let rows: [(&str, Vec<OsString>, String); 29] = [
         (
             "a value left out at the head of a start's line",
             unvalued("--state"),
@@ -935,6 +936,45 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
             "--seed, --cycle, --threads and --gets are required".to_owned(),
         ),
         (
+            "a word that is no word of the step in a line that lacks words",
+            line(&["serve", "--state", "/s", "--verbose", "1"]),
+            "--verbose is no word of this step".to_owned(),
+        ),
+        (
+            "a word that is no text in a line that lacks words",
+            {
+                let mut words = line(&["serve", "--state", "/s"]);
+                words.push(OsString::from_vec(vec![0xff]));
+                words
+            },
+            "a word is not UTF-8".to_owned(),
+        ),
+        (
+            "a last word with no value in a line that lacks words",
+            line(&["serve", "--state"]),
+            "--state takes a value".to_owned(),
+        ),
+        (
+            "a word of the step in a value's place in a line that lacks words",
+            line(&["serve", "--state", "--mappings"]),
+            "--state takes a value, not the word --mappings".to_owned(),
+        ),
+        (
+            "a start's line that lacks words, with -- behind --state /s",
+            line(&["serve", "--state", "/s", "--"]),
+            "serve takes no words behind --".to_owned(),
+        ),
+        (
+            "a check requests that lacks words, with -- behind --state /s",
+            line(&["check", "requests", "--state", "/s", "--"]),
+            "check takes no words behind --".to_owned(),
+        ),
+        (
+            "a request word's line that lacks words, with -- behind --state /s",
+            line(&["fill", "--state", "/s", "--"]),
+            "--seed and --limit-ms are required".to_owned(),
+        ),
+        (
             "the line that lacks a word behind a word outside its grammar",
             {
                 let mut words = without(&["--no-iommu"]);
@@ -943,6 +983,20 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
                 words
             },
             "--no-iommu is required".to_owned(),
+        ),
+        (
+            "the line that lacks a word behind a word given twice",
+            {
+                let mut words = without(&["--no-iommu"]);
+                words.extend(["--page", "2M"].map(OsString::from));
+                words
+            },
+            "--no-iommu is required".to_owned(),
+        ),
+        (
+            "a pool's length with a leading zero",
+            over("serve", &["read-response:8x016384"], "2M"),
+            "--pool does not take \"read-response:8x016384\"".to_owned(),
         ),
         (
             "a pool's kind given twice",
