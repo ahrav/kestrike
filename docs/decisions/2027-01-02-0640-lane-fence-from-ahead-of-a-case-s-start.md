@@ -1,6 +1,6 @@
-# 2027-01-02. The hardware lane fences a host from ahead of a case's start until the end of the ending step lifts the fence, its kill point reads the files it made, and a read that fails proves neither a stop nor an absence
+# 2027-01-02. The hardware lane fences a host from ahead of a case's start until the end of the ending step lifts the fence, its kill point reads the files it made, a read that fails proves neither a stop nor an absence, and no case starts behind a hold
 
-Three decisions on the hardware lane's stop of a case, under
+Four decisions on the hardware lane's stop of a case, under
 `crates/kestrike-tools/src/`. Nothing of them was run on a device.
 
 ## One fence for the device, from ahead of the start
@@ -19,10 +19,11 @@ In the boot that the file records, the lane takes it away in the six
 ways of this list and in no other.
 Behind a started case one place does it: `settle`, the last act of the
 ending step (`Lane::end`), for the first four. They are the lane's four
-reasons to take the file away and not four proofs that a device
-stopped: an acknowledgement is the controller's word, a sent kill hands
-the hold on to its marker, which is read back, and the fourth shows no
-stop at all. The last two are
+reasons to take the file away, and the lane takes each for a shown
+stop: an acknowledgement is the controller's word, a sent kill hands
+the hold on to its marker, which is read back, a clean close is the
+case's own answer to the lane's signal, and the fourth is the leader's
+own exit 0 with nothing left of its group. The last two are
 removals outside `settle`, each as before, and show nothing of a
 device.
 
@@ -32,9 +33,15 @@ device.
   from `acknowledged` of the `containment` in the case's record, at the
   return of the containment (`contained` of `hardware_run/close.rs`);
   the case's handle keeps it from there, and `settle` reads the handle.
-- A close read the case clean, the leader's exit 0 inside its grace
-  behind SIGTERM with no other member read in its group and no kill
-  withheld, and the ending step passed and holds no row for the group.
+- A close read the case clean: the leader's exit 0 inside its grace,
+  behind the close's SIGTERM, with no other member read in its group.
+  No kill was withheld, by the watch or by the kill itself, the leader
+  had not ended at the close's read ahead of its signal, and the case's
+  output, which the close reads once behind the exit, holds no custody
+  notice and gives its text. The ending step then passed, holds no row
+  for the group and read no member of it at any of its reads; the start
+  wrote the group's marker; and that marker holds nothing by the
+  judgment that an admission gives it.
 - The lane sent the case's kill at the role's kill point, and the kill
   marker `killed-<episode>.json` reads back, to the reader by which a
   sweep's admission judges a marker (`holds_with_no_group` of
@@ -44,11 +51,12 @@ device.
   does neither file hold. Where the kill marker is missing, does not
   read or records another boot, the fence stays with a row that says
   which.
-- No close and no containment was attempted, and the ending step passed
-  and holds no row for the group: a case that ended by itself and left
-  no member, as before. A case that died by a signal, failed or went
-  unwatched and left no member is among them, and such an end shows no
-  stop.
+- The case ended by itself: the watch read the leader's exit 0 with no
+  other member left in its group, the entry holds no `stop`, and no
+  close and no containment was attempted. The ending step then passed,
+  holds no row for the group and read no member of it at any of its
+  reads; the start wrote the group's marker; and that marker holds
+  nothing by the judgment that an admission gives it.
 - A start that made no process removes the file it wrote.
 - A sweep that finds a role's process dead writes
   `supervisor-<pid>.json` and then removes the file, on the return of
@@ -59,12 +67,26 @@ Every other
 road leaves the fence, with no act at that road: an error of a clock, a
 census, a send, a wait or a proof; members that still run at the limit
 of a stop proof; no controller, or one that did not acknowledge; a hold
-that failed; a withheld kill. The lane then holds one row
+that failed; a withheld kill; an exit with another status than 0, as a
+case gives that fails its own assertion; a death by a signal; a core
+that the kernel dumped; a watch that failed; a kill that the lane did
+not send since the group had ended at its read, whatever the leader's
+status; a stop of the watch behind which no close was claimed; a member
+that the ending step read once behind the leader's end; a member that
+the start recorded and that lives in another group; and a group's
+marker that the start did not write. The lane then holds one row
 under group 0, ahead of each row of the case's group, and the role ends
 with exit 4 where its lines are written. The row reads
 `unknown: the stop of the case's device functions is unproven: <cause>; <the port and the PCI functions of the entry's mappings>; the host is left for an operator`.
 An ending step that unwinds does not reach `settle`: the file stands
-as the start wrote it, and the lane holds no row for it.
+as the start wrote it, and the lane holds no row for it. The sweep that
+ran the role reads the file behind the role's end.
+
+Where a controller is configured, a case that exits with another
+status than 0 asks it for the containment through `contain_or_hold`,
+as a case that exits with a member left does, and its acknowledgement
+lifts the fence: the role then ends by its ordinary failure. A core
+that the kernel dumped and a watch that failed ask nothing.
 
 The cause is words and no part of the fence. A road that knows why the
 stop is not shown leaves its cause with the case's handle, and the
@@ -76,8 +98,10 @@ left members running, or that no controller acknowledged; an error of
 the close ahead of those; the clean close that the ending step did not
 confirm; the hold of the ending step that returned an error; and the
 kill marker that did not read back. `settle` writes the row's text into
-the fence as its `custody`. Where the cause is the grace that a ready
-case outlived, the file carries the `release`
+the fence as its `custody`, with the member `held`, by which a lane of
+another process takes the file for a hold also while its writer lives.
+Where the cause is the grace that a ready
+case outlived and the start wrote the group's marker, the file carries the `release`
 `the case's device functions are shown stopped or the host is contained`,
 as the marker of that timeout carried it; with every other cause the
 file names no `release`, and a reading of the custody directory gives
@@ -134,53 +158,143 @@ a close with no controller; and a writer of the marker that failed
 throughout. With the fence the host is held unless an end of that list
 takes the file away, and a road of the lane that nobody wrote a line
 for leaves the file standing. The invariant it
-keeps: no start of a sweep's role in one boot behind a case whose end
-showed nothing of its device functions, with one exception, which
-`main` has as well and which an issue holds: the fourth reason of the
-list. A case that dies by a
-signal, ends with another status than 0, or whose watch fails, and that
-leaves no member of its group, takes no close, and its fence is lifted
-where the ending step passes, though such an end shows no stop. Two further roads reach the same end: a
-kill that the lane did not send since the group had ended at its read,
-and an error of the kill or of the close ahead of its claim, where the
-ending step then reads a leader that ended with an empty group.
+keeps: no case and no role starts on a host while an earlier case of
+this boot may still hold a real device, and only what shows a stop
+lifts the hold. The section "No start behind a hold" below says where
+that judgment is made and what it leaves open.
 
 What it costs: a host is held, until an operator removes the file or
 the host boots anew, behind ends that say nothing of a device: a case
+that fails its own assertion or dies by a signal; a case
 that a deadline or a lane signal stopped and that no controller
-contains, and an error of the close or of the ending step that has
+contains; and an error of the close or of the ending step that has
 nothing to do with the device. A role whose case so ended exits 4 where
-it exited by its failure alone.
+it exited by its failure alone. No lane of the tree configures a
+controller: no file sets `KESTRIKE_HARDWARE_CONTROLLER`, and the FIS
+lane passes no `--controller` to its roles. So on every lane of the
+tree a case that fails its own assertion holds its host until an
+operator removes `starting-<pid>.json` or the host boots anew, and the
+sweep that ran it ends with 4 and starts no further role.
 
 What an operator and a sweep see: the role prints the row on a custody
-line and exits 4, or 1 where a line of its output cannot be written. A
+line and exits 4, also where a line of its output cannot be written. A
 sweep reads the custody directory it was given and no other, so every
 call has to name the same resolved directory: the next sweep that names
 it refuses before any role with `custody held on this host` and names
-the file, with the condition of its removal.
+the file, with the condition of its removal. The sweep that ran the
+role reads the directory behind the role's end and behind each batch of
+its roles, and a lane reads it ahead of each case's start.
 
-Limits, each as on `main`; the fence holds on none of them. A case that
-dies by a signal, ends with another status than 0, or whose watch
-fails, and that leaves no member of its group, takes no close, so its
-fence is lifted where the ending step passes, as the sentinel was
-before; so is that of the two further roads named above. An ending
+Limits of the fence itself. An ending
 step, a close, a containment or a kill that unwinds does not reach the
 place that holds the row: the file stands, and the role does not exit 4
-by it. A sweep asks its admission once, ahead of its first role, and
-reads no file between two roles: within one sweep the exit 4 of a role
-sends SIGTERM to each role that the sweep has started and keeps every
-role behind them unrun, and a role whose exit is not 4, by an unwind or
-because it could not write its lines, stops none of the roles behind
-it. A sweep or a role reads the custody directory its command names and
-no other. A role that is run with no sweep asks no admission, and a
-later such process that takes the role's process ID writes the same
-file's name anew at its start and can remove it at its end. The fence's name is the
+by it; the sweep that ran the role takes the role for held by the file.
+A sweep or a role reads the custody directory its command names and
+no other. The fence's name is the
 supervising role's process ID, so the cases of one role share it, and
-the lane starts no next case while it stands. The sentence
+the lane starts no next case while it stands. A start never writes
+over a file that stands at that name in the running boot: it judges
+the file as an admission does, leaves one that holds and is refused,
+and makes its own file exclusively; a file of an older boot there
+holds nothing and goes, as an admission removes it. The sentence
 `<case> was starting when its supervisor ended`, which the start writes
 and a sweep's marker for a dead supervisor repeats, stands in the file
 through the case as well: a supervisor that ends while its case runs
 leaves it, and the case it names was then running.
+
+## No start behind a hold
+
+No case and no role starts on a host while an earlier case of this boot
+may still hold a real device. The fence and the markers are the files
+that say so, and the judgment of them is made where a case starts and
+where a sweep goes on.
+
+- **The start's own read.** Inside the lane, behind the write of the
+  case's fence and straight ahead of the spawn, the lane reads the
+  custody directory by the strict judgment of an admission and removes
+  nothing (`holding_ahead` of `hardware_run/supervise.rs`, through
+  `holding_custody` of `hardware_host/custody.rs`). A file that holds
+  the host refuses the start: the lane takes its own fence away again,
+  holds a row for the file, and the role ends with 4. A directory that
+  cannot be read refuses as well. Two kinds of file do not refuse: the
+  start's own fence, and the files of a live peer, which are a fence
+  that carries no `held` and whose `supervisor` the process table shows
+  alive under the start time that the fence records
+  (`supervisor_started`), and the marker of a process group that names
+  that supervisor. So a role that is run by hand, a role's next case,
+  a role beside a held one, a role that a sweep signalled behind its
+  last check, and a caller of the library are each refused by the file
+  and not by a parent that read an exit. The kill marker of a role's
+  own profile is no peer's file: in the committed manifest the one
+  profile with a kill point, `host-pair-two-owners-sigkill`, declares
+  one case a role, and none starts behind its kill.
+- **An entry is taken fresh.** A start refuses an entry that holds a
+  `containment`, as it refuses one that holds a readiness: an
+  acknowledgement that stood in the entry ahead of the start answers no
+  request of this case.
+- **A group's marker is its case's.** The write of a group's marker at
+  the start makes the file. A file at the name that holds the host, as
+  the marker of an earlier group of the same number whose recorded
+  member lives, stays with its bytes, and the write fails as a marker
+  that could not be written. A later write of the same case adds the
+  members it finds to the ones that the start recorded and replaces
+  none. The removal behind a passing end reads the file first and takes
+  it away only where it names this supervisor, this episode and this
+  case.
+- **A sweep reads the directory behind each role and behind every
+  batch.** Behind the end of a role, the sweep reads the custody
+  directory by its admission's judgment and removes nothing. A file
+  that holds the host and names the role's process as its `supervisor`
+  makes the role count as held whatever its exit: the sweep sends
+  SIGTERM to the roles beside it, starts nothing further and ends with
+  4. The marker of the role's own kill is the hold that its profile
+  declares and ends no role beside it. A file of a role that still runs
+  names another process and is not judged there. Behind every batch,
+  the last among them and one that failed, each role of the batch has
+  ended, and every file that holds is then a hold of this host: the
+  sweep starts no later batch and ends with 4. A directory that cannot
+  be read counts as held at either read. The kill marker and the
+  controller's marker name their writer as `supervisor`. A 4 that the
+  sweep read once stays its result: no later line that cannot be
+  written and no later batch turns it into another number. A sent kill
+  holds this host until its file is released; a receipt that cannot be
+  read holds nothing by itself.
+
+What this leaves, each by its name.
+
+- A case whose read passed in the moment in which a peer's end was
+  still open started beside a running case, as the roles of one batch
+  run.
+- Another custody directory. A lane and a sweep read the directory
+  that their command names. A custody directory belongs to one host: a
+  marker names a boot and no host, so two hosts that share one
+  directory judge each other's files by their own boot, and one of them
+  removes the other's fence as a file of another boot. Open, as on
+  `main`.
+- A launcher that ends ahead of its roles. The FIS campaign waits for
+  the command that it starts as its lane. Its default is the lane
+  itself, which waits for its roles; another command behind `--lane`
+  that ends while a role of it still prepares leaves that role to
+  write its fence behind the campaign's read. Open.
+- Another view of the process table. The judgment of a group's marker
+  reads the recorded members in the reader's process table. A reader
+  that sees another table than the marker's writer, or another offset
+  of start times, can take a living member for gone. Open.
+- A case that kills the holder of a device itself. The declaration of
+  the warm cycle whose parent kills its device-owning child and then
+  exits 0 is pending and runs on no host. Before such a case is made to
+  run, its exit 0 must not count as the leader's own exit 0 of the
+  list above. Open.
+- A member born between the listing of a group and the removal of its
+  marker loses its marker, as on `main`; no second listing is made.
+  Open.
+- The channel's `contain-endpoint`. Its outcome is joined behind the
+  end of the ending step, so an endpoint containment that failed does
+  not keep the fence of a case that exited 0 with no member left. Open.
+- No write of a marker is followed by a sync of the file system: a
+  host that loses power keeps no more of the custody directory than its
+  file system wrote, and a new boot judges a file of the old one that
+  reads and is not marked durable as holding nothing.
 
 ## The kill point holds each stream it reads to the file the lane made
 
@@ -205,7 +319,10 @@ hand does. No second way to hold a file against the one that was made
 is built.
 
 Limits. What this holds is the one read on the turn the kill falls due:
-that turn reads both streams by the files the lane holds. The readiness
+that turn reads both streams by the files the lane holds. A close that
+reads a case clean makes the same read once more, behind the leader's
+exit, and a notice or an output that gives no text there makes the
+close no clean one. The readiness
 search, whose line dates the kill point, and the relay of observations
 still read a stream by its name, and so does the channel's read of a
 census (`transcript` of `hardware_run/lane.rs`): a file put at a
@@ -277,16 +394,18 @@ A close that met an error between its SIGTERM and the end of the grace
 returned it with nothing said of the device.
 
 Limits. The reader that gives nothing for every failed read,
-`stat_fields`, keeps three callers. `dumping` of `hardware_host/stop.rs`
-reads a member's `status` for the flag `CoreDumping`, where a status
-that cannot be read counts as one with no flag, and behind the flag the
+`stat_fields`, keeps two callers: the two reads of the silent controller's
+marker in `hardware_run/controller.rs`, of the controller group's own
+record and of the holders of its pipes, which can leave a process out of that
+marker's list; the marker names no process group and holds the host
+whatever it lists. `dumping` of `hardware_host/stop.rs`
+reads a member's `status` for the flag `CoreDumping`: a status
+that fails to read with an error that is no absence is an error of the
+read, so the watch fails and sends no kill, and the stop proof is
+refused. Behind the flag it reads the
 member's `stat` record for the number of the signal, where a record
 that cannot be read gives the number 0; the member itself is listed by
-the strict read ahead of both. The two reads of the silent controller's
-marker in `hardware_run/controller.rs`, of the controller group's own
-record and of the holders of its pipes, can leave a process out of that
-marker's list; the marker names no process group and holds the host
-whatever it lists. A record of any process of the table that cannot be
+the strict read ahead of both. A record of any process of the table that cannot be
 read refuses every stop proof and keeps every group's marker, until the
 record reads or is gone. A marker can still be taken away though a
 successor of its group was born behind the listing.

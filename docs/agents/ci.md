@@ -4068,20 +4068,28 @@ The lane's fence holds the host from ahead of a case's start: the entry
 `starting-<pid>.json`, which the lane writes under the process ID of the role
 that supervises the case and which names no process group. Behind a started
 case the end of the case's ending step alone takes it away, for four reasons,
-none of which proves that a device stopped: the controller
+each of which the lane takes for a shown stop: the controller
 acknowledged the case's containment; a close read the ready case's exit 0
-inside its grace behind SIGTERM and no other member of its group, behind no
-withheld kill, and the ending step passed and holds no row for the group; the
+inside its grace behind its SIGTERM and no other member of its group, behind no
+withheld kill and with no custody notice in the case's output; the
 lane sent the case's kill and read its kill marker back as one that holds the
-host in the present boot; or no close and no containment was attempted, and
-the ending step passed and holds no row for the group, as behind a case that
-died, failed or went unwatched and left no member. Two more removals show
+host in the present boot; or the case ended by itself, the watch having read
+the leader's exit 0 with no other member left and the entry holding no `stop`.
+The second and the fourth hold only where the ending step passed, holds no row
+for the group and read no member of it, and the group's marker, which the
+start wrote, holds nothing by the judgment of an admission. Two more removals show
 nothing of a device: a start that made no process removes the file it wrote,
 and a sweep that finds a role's process dead writes `supervisor-<pid>.json`
 and then removes the file. Behind every other end
-it stands, with the first cause the lane knew written into its `custody` where
+it stands, a case that fails its own assertion or dies by a signal among them,
+with the first cause the lane knew written into its `custody` where
 that write passes; where that write fails, the file holds the host all the
-same, whether a sweep can read it or not. A close that meets an error between
+same, whether a sweep can read it or not. No lane of the tree configures a
+controller, so a failed assertion holds its host until an operator removes the
+file or the host boots anew. A lane reads the custody directory ahead of each
+case's start and starts none over a file that holds, the files of a live peer
+apart; a sweep reads it behind each role's end and behind every batch, and ends
+with 4 for a file that holds. A close that meets an error between
 its SIGTERM and the end
 of the grace does not know the outcome of the grace: it asks no controller and
 returns that error, and the fence's text says that the outcome is not known

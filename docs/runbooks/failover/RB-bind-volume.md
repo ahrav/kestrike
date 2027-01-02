@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 197 |
+| Revision | 198 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2776,14 +2776,16 @@ What the read does not see:
   start whose write of it fails starts no case. The entry records the episode, the profile, the role and the
   case and names no process group, so the end of the case's processes removes nothing of it, a clean exit
   inside the grace included. Behind a started case the lane takes it away in one place, at the end of the
-  case's ending step, for four reasons, none of which proves that a device stopped: the controller it asked
-  acknowledged the case's containment; the close read the ready case's exit 0 inside its grace behind
-  SIGTERM and no other member of its group, behind no withheld kill, and the ending step passed and holds
-  no row for the case's group; the lane sent the case's kill at its kill point and read
+  case's ending step, for four reasons, each of which the lane takes for a shown stop: the controller it asked
+  acknowledged the case's containment; the close read the ready case's exit 0 inside its grace behind its
+  SIGTERM and no other member of its group, behind no withheld kill and with no custody notice in the case's
+  output; the lane sent the case's kill at its kill point and read
   `killed-<episode>.json` back as a marker that holds the host in the present boot with no process group,
-  which then holds in the entry's place; or the lane attempted no close and no containment of the case, and
-  the ending step passed and holds no row for the case's group, as behind a case that died, failed or went
-  unwatched and left no member of its group. Two more removals show nothing of a device: a start that made
+  which then holds in the entry's place; or the case ended by itself, the lane's watch having read its
+  leader's exit 0 with no other member of its group left, and the lane attempted no close and no containment
+  of it. The second and the fourth hold only where the ending step passed, holds no row for the case's group
+  and read no member of it, and the marker of that group, which the start wrote, holds nothing by the
+  judgment of a sweep's admission. Two more removals show nothing of a device: a start that made
   no process removes the entry it wrote, and a sweep that finds the role's process dead writes
   `supervisor-<pid>.json` and then removes the entry. A removal that
   failed leaves the file, and the file still holds. Behind every other end the entry stands, and where the
@@ -2794,15 +2796,27 @@ What the read does not see:
   unknown; the containment of the case's process group ended with an error, left members running at the
   limit of its stop proof, or was acknowledged by no controller; the close read the ready case clean and the
   ending step failed or held the group; the ending step did not prove the stop of the case's process group;
-  or the kill marker did not read back. Where that write fails, the entry holds the host all the same,
+  the kill marker did not read back; the case ended by itself with another status than 0, as a case does
+  that fails its own assertion, died by a signal or had its core dumped, or the lane's watch of it failed;
+  the lane sent no kill at the kill point, or claimed no close behind a stop of its watch; or a member of
+  the case's group was read behind its leader's end, lives under the identity that the start recorded, or
+  has no marker of its group since the start could not write one. No lane of the repository configures a
+  controller, so a case that fails its own assertion holds its host by this entry, its role ends with exit 4
+  and its sweep starts no further role; what ends the hold is an operator's removal of the entry under the
+  condition that a sweep's admission prints for it, or a boot of the host anew. Where that write fails, the
+  entry holds the host all the same,
   whether a sweep can read it or not. The entry stands, and its release is the one that a sweep's
   admission prints for it. A sweep
   reads the custody directory its command names and no other, so every call of the lane, a role's and a
   sweep's, has to name the same resolved directory. While the entry is judged held there, a sweep of the
   lane starts no role on the host and prints `custody held on this host`; a marker that a sweep cannot
-  read, and each marker while the host's boot identity cannot be read, is judged held as well. A role of
+  read, and each marker while the host's boot identity cannot be read, is judged held as well. A lane reads
+  the custody directory ahead of each case's start and starts no case over an entry that is judged held
+  there, its own and those of a live role beside it apart; the sweep that ran a role reads the directory
+  behind the role's end and behind each batch of its roles and ends with exit 4 for an entry that is judged
+  held. A role of
   the lane that still holds a row at its end, for this entry or for a process group, ends with exit 4,
-  the lane's status of a held host, where its lines are written, and with exit 1 where a line of its
+  the lane's status of a held host, also where a line of its
   output could not be written. An entry
   whose `boot` is the present boot's is the lane's own record that the custody of the invocation it names is
   not shown ended, whatever that invocation's exit, and is a veto on the release. A custody directory that
