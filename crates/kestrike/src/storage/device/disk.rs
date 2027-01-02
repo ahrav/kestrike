@@ -465,6 +465,13 @@ pub unsafe trait Disk {
     /// A read named `FOLLOWING` is a volume's following read: an `hdd` driver whose queue grant fits the parts of its whole table sends it as one command, and one with a shorter grant cuts it as any other read.
     /// A read of another name is a warm start's read of its checkpoint or its journal: an `hdd` driver of the larger grant sends it in the base parts of a write, where an uncrowded large hit leaves in shorter ones.
     fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
+
+    /// Whether a write named by a lane, a fill's, finds a place at the device now. A driver whose attach facts hold shares (`Shares` of the `parts` module) answers from the rule by which its submit refuses such a write as `QueueFull`, so a write that is answered `true` and then refused so found the queue full. The answer changes nothing at the device and stands until the driver's next submit or pick.
+    /// The default, and every driver without shares, answers `true`: the submit gives its own refusal.
+    /// An implementation that wraps another driver forwards the question; one that does not answers `true` for a driver with shares as well, so a fill that finds no place is presented and refused as `QueueFull`, which ends the submits of the tick that presented it.
+    fn fill_has_place(&mut self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

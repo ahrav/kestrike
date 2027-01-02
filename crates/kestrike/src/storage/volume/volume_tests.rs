@@ -312,8 +312,20 @@ pub(super) fn device_reporting(
     seed: u64,
     facts: crate::storage::AttachFacts,
 ) -> (SimDisk, SimControl) {
+    device_queued(seed, facts, u32::from(DEPTH))
+}
+
+/// A device that reports `facts` behind a queue of `entries` commands.
+pub(super) fn device_queued(
+    seed: u64,
+    facts: crate::storage::AttachFacts,
+    entries: u32,
+) -> (SimDisk, SimControl) {
     crate::storage::device::sim::sim_attached(
-        sim_config(seed, CAPACITY),
+        SimConfig {
+            queue_depth: entries,
+            ..sim_config(seed, CAPACITY)
+        },
         crate::storage::device::sim::media(CAPACITY),
         facts,
     )
@@ -373,6 +385,17 @@ pub(super) fn attach_over<'s, 'a>(
     authority: crate::storage::ServingAuthority,
     device: (SimDisk, SimControl),
 ) -> (TestVolume<'s, 'a>, SimControl) {
+    attach_over_at(storage, arena, (tick, DEPTH), authority, device)
+}
+
+/// [`attach_over`] with a command table of `depth` slots.
+pub(super) fn attach_over_at<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    (tick, depth): (TickConfig, u16),
+    authority: crate::storage::ServingAuthority,
+    device: (SimDisk, SimControl),
+) -> (TestVolume<'s, 'a>, SimControl) {
     let (disk, control) = device;
     let mut budget = EngineBudget::new(1 << 24);
     let mut volume = Volume::attach(
@@ -381,7 +404,7 @@ pub(super) fn attach_over<'s, 'a>(
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         authority,
-        DEPTH,
+        depth,
         tick,
         &mut budget,
     )

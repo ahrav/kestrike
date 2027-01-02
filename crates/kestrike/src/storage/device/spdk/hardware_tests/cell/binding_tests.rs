@@ -1857,6 +1857,10 @@ const LIST_HEAD: &str = concat!(
     "        fn write_lane(&mut self, lane: Option<(u32, u64)>) {\n",
     "            self.disk.write_lane(lane);\n",
     "        }\n",
+    "\n",
+    "        fn fill_has_place(&mut self) -> bool {\n",
+    "            self.disk.fill_has_place()\n",
+    "        }\n",
     "    };\n",
 );
 

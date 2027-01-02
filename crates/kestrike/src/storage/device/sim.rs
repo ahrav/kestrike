@@ -60,6 +60,8 @@
 //! [`sim_on`] and [`sim_attached_on`] expose `config.capacity` bytes of the medium starting at `base`. [`Slice::place`] checks the submitted range against `config.capacity` and maps its device-relative start offset `start` to medium offset `base + start`. Commands, cache journal records, faults, damage records, cut sectors, and the control half's byte accessors use device-relative offsets. [`SimControl::shared_media`] returns the whole medium.
 //!
 //! The `fidelity_tests` table lists behavioral differences between this device and the production driver.
+//!
+//! SHARES-APPLIED: a device whose attach facts hold shares (`Shares` of the `parts` module) applies them to its queue as the production driver does. A named write that `Shares::of_write` gives no place is refused as `QueueFull`, counted as the model's refusal, and [`Disk::fill_has_place`] answers from the same reading; a read above the read part takes the parts that `Shares::of_read` gives it. The reading counts the read commands that stand at the device, a read in parts once and at most the shares' `gets`, and the queue entries that hold neither a command nor a part. The device cuts no write by the shares: a named write that has a place takes the parts that the device gives every write of its length. [`SimControl::share`] sets the shares in place of those of the facts, and [`SimControl::promise_places`] plants an answer that promises every fill a place while the submit still holds the shares.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
@@ -77,7 +79,7 @@ use super::disk::{
 };
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
-use super::parts::{self, PartEnd, Parts};
+use super::parts::{self, PartEnd, Parts, Shares};
 use super::profile::PersistenceProfile;
 use super::spdk::Slice;
 use super::status::{Classification, DeviceStatus};
@@ -762,6 +764,10 @@ struct Core {
     long: Vec<Long>,
     part_ordinal: u64,
     refuse_part: Option<(u32, SubmitRefusal)>,
+    /// The shares of the attach facts, which the device applies to its queue (SHARES-APPLIED).
+    shares: Option<Shares>,
+    /// A lying answer: the device promises every fill a place while its submit still applies the shares.
+    promises_places: bool,
 }
 
 #[derive(Debug)]
@@ -1200,6 +1206,8 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         long: Vec::new(),
         part_ordinal: 0,
         refuse_part: None,
+        shares: None,
+        promises_places: false,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -1281,6 +1289,7 @@ fn attached(
         core.block_size = identity.sector_size;
         core.attached = true;
         core.profile = PersistenceProfile::derive(&facts).ok();
+        core.shares = facts.identify.shares();
         let vwc = std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, vwc);
         core.reports_cache = facts.identify.raw().controller()[vwc] & 1 == 1;
         if core.reports_cache {
@@ -1687,23 +1696,23 @@ impl Core {
             Operation::Read => self.read_part,
             Operation::Write => self.write_part,
         };
-        let cut = match whole > transfer {
-            true => parts::Cut::at_most(whole, transfer),
-            false if word < self.part => parts::Cut::fine(whole, word),
-            false => parts::Cut::at_most(whole, self.part),
+        // SHARES-APPLIED: a read within the transfer limit takes the parts that the shares give it.
+        let shared = match (op, self.shares) {
+            (Operation::Read, Some(shares)) if whole <= transfer => {
+                Some(shares.of_read(self.reading(shares.gets)))
+            }
+            _ => None,
+        };
+        let cut = match (shared, whole > transfer) {
+            (Some(parts), _) => parts::Cut::within(whole, parts, self.part),
+            (None, true) => parts::Cut::at_most(whole, transfer),
+            (None, false) if word < self.part => parts::Cut::fine(whole, word),
+            (None, false) => parts::Cut::at_most(whole, self.part),
         };
         let count = cut.parts;
         let full = self.device_records() + count as usize > self.room();
         if !self.gone && (full || !self.parts.room()) {
-            self.calls += 1;
-            let reason = RefusalReason::QueueFull;
-            self.refused[origin_slot(Origin::Model)] += 1;
-            self.log(Event::Refused {
-                token,
-                reason,
-                origin: Origin::Model,
-            });
-            return Err(SubmitRefusal { reason, code: None });
+            return Err(self.refuse_full(token));
         }
         let mut taken = Vec::with_capacity(count as usize);
         let mut refused = None;
@@ -1759,6 +1768,49 @@ impl Core {
     fn parent_of(&self, part: CommandToken) -> Option<CommandToken> {
         let holds = |long: &&Long| long.parts.contains(&part);
         self.long.iter().find(holds).map(|long| long.parent)
+    }
+
+    /// Refuses `token` as the model refuses a command that finds no queue entry: `QueueFull`, counted and logged as
+    /// the device's own refusal.
+    fn refuse_full(&mut self, token: CommandToken) -> SubmitRefusal {
+        self.calls += 1;
+        let reason = RefusalReason::QueueFull;
+        self.refused[origin_slot(Origin::Model)] += 1;
+        self.log(Event::Refused {
+            token,
+            reason,
+            origin: Origin::Model,
+        });
+        SubmitRefusal { reason, code: None }
+    }
+
+    /// What the shares read of the queue (SHARES-APPLIED): the read commands that stand at the device, at most
+    /// `gets`, and the queue entries that hold neither a command nor a part.
+    fn reading(&self, gets: u32) -> (u32, u32) {
+        let pending = (self.pending.iter())
+            .filter(|command| command.op == Operation::Read)
+            .map(|command| command.token);
+        let posted = self.posted.iter().filter_map(|posted| {
+            let read = matches!(
+                posted.provenance,
+                Provenance::Device {
+                    op: Operation::Read,
+                    ..
+                }
+            );
+            read.then_some(posted.completion.token)
+        });
+        let reads: BTreeSet<u64> = pending
+            .chain(posted)
+            .map(|token| self.parent_of(token).unwrap_or(token).raw())
+            .collect();
+        let free = self.room().saturating_sub(self.device_records());
+        ((reads.len() as u32).min(gets), free as u32)
+    }
+
+    /// The parts that `shares` give a fill's write at the queue as it stands, or `None` where it finds no place.
+    fn fill_parts(&self, shares: Shares) -> Option<u32> {
+        shares.of_write(self.reading(shares.gets))
     }
 
     fn room(&self) -> usize {
@@ -2456,6 +2508,12 @@ unsafe impl Disk for SimDisk {
     ) -> Result<(), SubmitRefusal> {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
+        // SHARES-APPLIED: the shares hold back a named write on a device that takes commands.
+        let takes = !core.gone && !matches!(core.reach, Reach::Withheld(..) | Reach::Lapsed);
+        let place = |shares| core.fill_parts(shares).is_some();
+        if core.lane.is_some() && takes && !core.shares.is_none_or(place) {
+            return Err(core.refuse_full(token));
+        }
         if len > core.write_part && len <= core.long_write.max(core.config.max_transfer) {
             core.submit_long(Operation::Write, token, device, memory)?;
         } else {
@@ -2621,6 +2679,12 @@ unsafe impl Disk for SimDisk {
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.0.borrow_mut().lane = lane;
+    }
+
+    fn fill_has_place(&mut self) -> bool {
+        let core = self.0.borrow();
+        let place = |shares| core.fill_parts(shares).is_some();
+        core.gone || core.promises_places || (core.shares).is_none_or(place)
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
@@ -3483,6 +3547,18 @@ impl SimControl {
     pub(crate) fn set_fine(&self, (read, write): (u32, u32)) {
         let mut core = self.0.borrow_mut();
         (core.read_part, core.write_part) = (read, write);
+    }
+
+    /// Sets the shares that the device applies to its queue from its next submit on (SHARES-APPLIED), in place of
+    /// those of its attach facts; `None` applies none.
+    pub(crate) fn share(&self, shares: Option<Shares>) {
+        self.0.borrow_mut().shares = shares;
+    }
+
+    /// Makes the device answer that every fill has a place, whatever its shares give, while its submit still
+    /// refuses a named write that they give none: an answer that the production driver's one rule for both excludes.
+    pub(crate) fn promise_places(&self) {
+        self.0.borrow_mut().promises_places = true;
     }
 
     pub(crate) fn parts(&self, token: CommandToken) -> Vec<CommandToken> {

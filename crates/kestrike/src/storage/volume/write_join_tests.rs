@@ -1640,6 +1640,72 @@ fn a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts() {
     held_matches_census(&volume, "the terminals");
 }
 
+/// A fill that waits for a place of the shares ends no submit of its tick (FILL-WAITS of the `write` module). The device applies the shares of a queue of 48 commands, which keep 12 commands and count 8 reads, to its own queue of eight entries, so no fill finds a place. The tick presents neither run and no submit is refused; the Report, the staged unit read and the reads of the read share leave, as in a tick with no open run. The runs wait whole: once the device applies no shares, the next tick submits both.
+#[test]
+fn a_fill_that_waits_for_a_place_of_the_shares_ends_no_submit_of_its_tick() {
+    waiting_crowd(false);
+}
+
+/// The control, planted: a device whose answer promises every fill a place while its submit still holds the shares. The flush presents the first run, the device refuses it as full, and the tick submits nothing more.
+#[test]
+#[should_panic(
+    expected = "behind the runs that wait for a place the tick submits the Report, the unit read and the reads, and no submit is refused"
+)]
+fn negative_control_a_run_presented_where_the_shares_give_no_place_is_refused_and_ends_the_tick_s_submits()
+ {
+    waiting_crowd(true);
+}
+
+/// The history of [`a_fill_that_waits_for_a_place_of_the_shares_ends_no_submit_of_its_tick`]; with `promised`, over a device that answers every fill a place.
+fn waiting_crowd(promised: bool) {
+    use super::volume_tests::refused;
+    let storage = crowd_storage();
+    let arena = super::gate_fixture::arena_with(8, 8);
+    let (mut volume, control, registry, sets) = crowded(&storage, &arena, TICK);
+    let shares = crate::storage::AttachShape::shares(crate::bind::DeviceKind::Hdd, 48);
+    assert_eq!(
+        shares.map(|shares| (48 - shares.shared, shares.gets)),
+        Some((12, 8)),
+        "premise: the shares of a queue of 48 commands keep 12 and count 8 reads, more than the queue's 8 entries"
+    );
+    control.share(shares);
+    if promised {
+        control.promise_places();
+    }
+    let (before, refusals) = (
+        crowd_counts(&volume, &control, &registry),
+        (refused(&control), registry.borrow().refusals),
+    );
+    let mut out = Vec::with_capacity(16);
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (
+            (refused(&control), registry.borrow().refusals),
+            crowd_submits(&volume, &control, &registry, before)
+        ),
+        (refusals, (1, 1, READ_SHARE as usize, 0)),
+        "behind the runs that wait for a place the tick submits the Report, the unit read and the reads, and \
+         no submit is refused"
+    );
+    assert_eq!(report.submitted, 2 + READ_SHARE, "{report:?}");
+    assert_eq!(volume.open_runs.len(), 2, "the runs wait whole");
+    held_matches_census(&volume, "the waiting runs");
+    control.share(None);
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        crowd_submits(&volume, &control, &registry, before),
+        (1, 1, READ_SHARE as usize, 2),
+        "with no shares applied the next tick submits both runs"
+    );
+    assert_eq!(report.submitted, 2, "{report:?}");
+    super::super::volume_fixture::settle(&mut volume, &control);
+    for index in [0, 2] {
+        let progress = volume.write_progress(sets[index].1).expect("live");
+        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
+    held_matches_census(&volume, "the terminals");
+}
+
 /// The device queue refuses the tick's periodic Report as full, behind the flush that submitted both runs. The tick attempts no further submit: the staged unit read and the reads wait, and the next tick submits the Report, the unit read and the read share's reads.
 #[test]
 fn a_full_device_queue_at_the_report_ends_the_ticks_submit_attempts() {

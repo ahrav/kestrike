@@ -21,8 +21,9 @@
 //!
 //! `a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_command_its_place`:
 //! A staged command keeps its place in a tick as well as its slot. On an `hdd` volume whose attach facts hold the
-//! shares of a short queue, a fill run that the driver holds back ends the flush alone, and the same poll submits
-//! the staged unit read (SHARE-HELD, the `write` module).
+//! shares of a short queue, a fill run that the shares give no place waits unpresented, and the same poll submits
+//! the staged unit read (FILL-WAITS, the `write` module). A run that is presented and refused, by the device queue
+//! or by the table, ends the poll's submits.
 //!
 //! `a_run_refused_ahead_of_a_longer_segment_goes_out_once_at_the_next_poll_in_the_order_of_its_place`:
 //! A run that the device queue refuses in the flush ahead of a segment longer than the join stays sealed with its
@@ -365,16 +366,22 @@ impl super::authority::ServingClock for RefusingBehind {
     }
 }
 
-/// An `hdd` volume whose attach facts hold the shares of a queue of 48 commands, polled under `tick`.
+/// The commands of the queue that the fixture's shares were formed for.
+const SHARED_QUEUE: u32 = 48;
+
+/// An `hdd` volume whose attach facts hold the shares of a queue of `commands` commands, polled under a tick
+/// configuration and over a command table of so many slots, over a device whose queue has `entries` entries. The
+/// device applies the shares to its own queue as the driver does (SHARES-APPLIED of the simulated device).
 fn attach_with_shares<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
-    tick: super::TickConfig,
+    table: (super::TickConfig, u16),
+    (commands, entries): (u32, u32),
 ) -> (TestVolume<'s, 'a>, SimControl) {
     use super::super::device::DeviceAcceptance;
     use super::super::device::identify_fixture::HDD_8061;
     use super::super::volume_fixture::facts_modelled;
-    use super::volume_tests::{CAPACITY, attach_over, device_reporting};
+    use super::volume_tests::{CAPACITY, attach_over_at, device_queued};
     use crate::bind::DeviceKind;
     let facts = facts_modelled(HDD_8061.model, CAPACITY, BUFFER);
     let (address, model) = (String::new(), String::new());
@@ -386,21 +393,31 @@ fn attach_with_shares<'s, 'a>(
         facts,
         true,
     );
-    (facts.identify).share(crate::storage::AttachShape::shares(DeviceKind::Hdd, 48));
-    assert!(
-        facts.identify.shares().is_some(),
-        "premise: a queue of 48 commands is short for the kind, so the attach facts hold shares"
+    let shares = crate::storage::AttachShape::shares(DeviceKind::Hdd, commands);
+    (facts.identify).share(shares);
+    assert_eq!(
+        shares.map(|shares| (commands - shares.shared, shares.gets)),
+        Some((12, 8)),
+        "premise: a queue of {commands} commands is short for the kind, so the attach facts hold shares: 12 \
+         commands kept for the journal and a pass, and 8 reads counted"
     );
     let layout = default_prefix_layout();
     let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
-    attach_over(storage, arena, tick, authority, device_reporting(7, facts))
+    attach_over_at(
+        storage,
+        arena,
+        table,
+        authority,
+        device_queued(7, facts, entries),
+    )
 }
 
-/// Two polls of an `hdd` volume whose attach facts hold the shares of a queue of 48 commands, with two fill runs
-/// open and one unit read staged, under a submit burst of `burst`. The device accepts `behind` writes of the polls
-/// and then answers its next `refusals` submits with `QueueFull`: the driver's word for a fill that the shares
-/// hold back and for a command that finds the queue full. Returns what each poll did, and whether each run's unit
-/// holds its own bytes once every command has ended.
+/// Two polls of an `hdd` volume whose attach facts hold the shares of a queue of 48 commands, over a queue of that
+/// length, with two fill runs open and one unit read staged, under a submit burst of `burst`. The shares give each
+/// run a place: the table's eight commands leave 40 entries free. The device accepts `behind` writes of the polls
+/// and then answers its next `refusals` submits with `QueueFull`, the word of a queue that has no entry for a
+/// command. Returns what each poll did, and whether each run's unit holds its own bytes once every command has
+/// ended.
 fn held_back_polls(burst: u32, (behind, refusals): (usize, usize)) -> ([Polled; 2], bool) {
     use super::super::volume_fixture::{device_byte, settle};
     use super::volume_tests::{queue_full, storage_changed};
@@ -411,7 +428,12 @@ fn held_back_polls(burst: u32, (behind, refusals): (usize, usize)) -> ([Polled; 
         submit_burst: burst,
         ..TICK
     };
-    let (mut volume, control) = attach_with_shares(&storage, &arena, tick);
+    let (mut volume, control) = attach_with_shares(
+        &storage,
+        &arena,
+        (tick, DEPTH),
+        (SHARED_QUEUE, SHARED_QUEUE),
+    );
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
         default_prefix_layout(),
@@ -489,7 +511,12 @@ fn table_refused_polls() -> ([(u64, Polled); 2], bool) {
     use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
     let storage = storage_changed(READS, |config| config.write_join = BUFFER).expect("valid");
     let arena = arena_with(2, 17);
-    let (mut volume, control) = attach_with_shares(&storage, &arena, TICK);
+    let (mut volume, control) = attach_with_shares(
+        &storage,
+        &arena,
+        (TICK, DEPTH),
+        (SHARED_QUEUE, SHARED_QUEUE),
+    );
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
         default_prefix_layout(),
@@ -561,14 +588,92 @@ fn table_refused_polls() -> ([(u64, Polled); 2], bool) {
     (polls, whole)
 }
 
-/// A fill that the shares of a short queue hold back leaves the tick's other commands their places. The driver
-/// refuses such a fill with `QueueFull` while it keeps commands free for the journal and a checkpoint pass, so the
-/// poll that meets one refusal at its first run still submits the staged unit read, which leaves by the metadata
-/// step as a journal write and a pass's command do. The refused run stands first again with its bytes: the next
-/// poll submits it ahead of the run behind it. With no refusal, the control, one poll submits both runs and the
-/// unit read. Where the queue is full, the unit read's own submit is refused next and the poll submits nothing.
-/// The runs a flush sends are not counted against the submit burst: under a burst of one, a poll whose first run
-/// leaves and whose second is held back still submits the unit read, and the held run leaves at the next poll.
+/// Four polls of an `hdd` volume whose attach facts hold the shares of a queue of 48 commands, over a queue of 21
+/// entries: one more than the 12 that the shares keep and the 8 reads that they count, so an idle queue gives a
+/// fill a place and a queue that holds one write gives it none. Two fill runs are open and one unit read is staged.
+/// The device ends every command that it holds between the second poll and the third. Returns what each poll did,
+/// and whether each run's unit holds its own bytes once every command has ended.
+fn waiting_polls() -> ([Polled; 4], bool) {
+    use super::super::volume_fixture::{device_byte, settle};
+    use super::volume_tests::storage_changed;
+    use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
+    let storage = storage_changed(READS, |config| config.write_join = BUFFER).expect("valid");
+    let arena = arena_with(2, 9);
+    let (mut volume, control) =
+        attach_with_shares(&storage, &arena, (TICK, DEPTH), (SHARED_QUEUE, 21));
+    let possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        default_prefix_layout(),
+        None,
+    );
+    assert!(
+        volume.stage_unit_read(&possible, (0, 0)).is_ok(),
+        "premise: a unit read stages"
+    );
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
+    let runs = [0, 2];
+    for index in runs {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, 1),
+            Ok(())
+        );
+    }
+    assert_eq!(volume.waiting_runs(), 2, "premise: two runs wait");
+    let start = |index: usize| device_byte(&storage, sets[index].0.locator());
+    control.clear_capture();
+    let mut out = Vec::with_capacity(16);
+    let mut polled = 0;
+    let polls = [(); 4].map(|()| {
+        if polled == 2 {
+            control.tick(64);
+        }
+        polled += 1;
+        let refused = super::volume_tests::refused(&control);
+        let writes = accepted_writes(&control).len();
+        let commands = accepted_commands(&control).len();
+        let unit_reads = volume.report().metadata_submitted;
+        let _ = volume.poll_storage(0, &mut out);
+        let fills = accepted_writes(&control)[writes..]
+            .iter()
+            .map(|&(at, _)| {
+                (runs.iter().position(|&index| start(index) as u64 == at))
+                    .expect("each write the device accepted is one of the two runs")
+            })
+            .collect();
+        Polled {
+            refused: super::volume_tests::refused(&control) - refused,
+            fills,
+            unit_reads: volume.report().metadata_submitted - unit_reads,
+            commands: accepted_commands(&control).split_off(commands),
+        }
+    });
+    settle(&mut volume, &control);
+    let whole = runs.iter().all(|&index| {
+        let unit = control.device(start(index), IO_UNIT);
+        unit.iter().all(|&byte| byte == paint(index))
+            && (volume.write_progress(sets[index].1)).is_some_and(|progress| progress.is_ready())
+    });
+    drop(out);
+    drop(volume);
+    drop(sets);
+    (polls, whole)
+}
+
+/// A fill that the shares of a short queue give no place leaves the tick's other commands their places, and no
+/// submit is refused for it. The shares keep commands free for the journal and a checkpoint pass and count the
+/// reads that may come, and the flush asks them ahead of each run's submit. Over a queue of 21 entries the first
+/// run leaves, the second finds no place behind it and is not presented, and the same poll submits the staged unit
+/// read, which leaves by the metadata step as a journal write and a pass's command do. The run waits through the
+/// next poll, and through the poll that picks the ends of the write and the read behind its flush, and leaves at
+/// the poll after that one.
+///
+/// A run that is presented and refused ends the poll's submits, whichever volume it is. The rows below run over a
+/// queue of 48 entries, where the shares give every run a place, and the device answers a presented run with
+/// `QueueFull`. With no refusal, the control, one poll submits both runs and the unit read. With one, the poll
+/// submits nothing more and the next poll submits the runs in the order of their places and the unit read. With
+/// two, the second refusal meets the next poll's first run, and that poll submits nothing either. The runs a flush
+/// sends are not counted against the submit burst: under a burst of one, a poll whose first run leaves and whose
+/// second is refused submits no unit read, and the next poll sends the run and the unit read.
 /// Where the command table refuses the run, the second control, the poll submits nothing more, though table
 /// slots come free behind its flush.
 #[test]
@@ -595,9 +700,9 @@ fn a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_co
     // the first and the second poll do.
     let rows = [
         (8, (0, 0), [sent(0, &[0, 1], 1), sent(0, &[], 0)]),
-        (8, (0, 1), [sent(1, &[], 1), sent(0, &[0, 1], 0)]),
-        (8, (0, 2), [sent(2, &[], 0), sent(0, &[0, 1], 1)]),
-        (1, (1, 1), [sent(1, &[0], 1), sent(0, &[1], 0)]),
+        (8, (0, 1), [sent(1, &[], 0), sent(0, &[0, 1], 1)]),
+        (8, (0, 2), [sent(1, &[], 0), sent(1, &[], 0)]),
+        (1, (1, 1), [sent(1, &[0], 0), sent(0, &[1], 1)]),
     ];
     for (burst, (behind, refusals), polls) in rows {
         assert_eq!(
@@ -607,6 +712,20 @@ fn a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_co
              unit whole at the end"
         );
     }
+    assert_eq!(
+        waiting_polls(),
+        (
+            [
+                sent(0, &[0], 1),
+                sent(0, &[], 0),
+                sent(0, &[], 0),
+                sent(0, &[1], 0)
+            ],
+            true
+        ),
+        "the second run finds no place: the four polls with no submit refused, the unit read in the first, and \
+         each run's unit whole at the end"
+    );
     assert_eq!(
         table_refused_polls(),
         ([(1, sent(0, &[], 0)), (0, sent(0, &[0, 1], 1))], true),
@@ -632,7 +751,12 @@ fn refused_ahead_of_a_longer_segment(refusals: usize) -> (Result<(), Refusal>, [
     let unit = IO_UNIT as u32;
     let storage = storage_changed(READS, |config| config.write_join = 2 * unit).expect("valid");
     let arena = arena_with(2, 9);
-    let (mut volume, control) = attach_with_shares(&storage, &arena, TICK);
+    let (mut volume, control) = attach_with_shares(
+        &storage,
+        &arena,
+        (TICK, DEPTH),
+        (SHARED_QUEUE, SHARED_QUEUE),
+    );
     let units = [1, 1, 1, 3];
     let sets = adjacent(&storage, &mut volume, &units);
     for index in [2, 0] {

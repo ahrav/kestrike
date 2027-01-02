@@ -280,6 +280,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.write_lane(lane);
     }
+
+    fn fill_has_place(&mut self) -> bool {
+        self.disk.fill_has_place()
+    }
 }
 
 pub(crate) struct Relayed<D> {
@@ -431,5 +435,9 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.write_lane(lane);
+    }
+
+    fn fill_has_place(&mut self) -> bool {
+        self.disk.fill_has_place()
     }
 }

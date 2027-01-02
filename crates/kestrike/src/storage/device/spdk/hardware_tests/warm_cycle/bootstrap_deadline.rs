@@ -498,6 +498,10 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.disk.write_lane(lane);
     }
+
+    fn fill_has_place(&mut self) -> bool {
+        self.disk.disk.fill_has_place()
+    }
 }
 
 trait Start<'a>: CellRig<'a> {

@@ -394,6 +394,10 @@ unsafe impl<D: Disk> Disk for Timed<D> {
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.write_lane(lane);
     }
+
+    fn fill_has_place(&mut self) -> bool {
+        self.disk.fill_has_place()
+    }
 }
 
 /// What the record of a tenure that was given `late` states of its late terminals: the timeout they are counted

@@ -374,6 +374,10 @@ unsafe impl<D: Disk> Disk for Late<D> {
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.write_lane(lane);
     }
+
+    fn fill_has_place(&mut self) -> bool {
+        self.disk.fill_has_place()
+    }
 }
 
 pub(crate) struct Kept<W> {

@@ -1144,6 +1144,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
+    /// Whether the driver gives a fill's write a place now; see [`Disk::fill_has_place`]. A table that admits no submit answers `true` and asks the driver nothing: its own refusal meets the write.
+    pub fn fill_has_place(&mut self) -> bool {
+        !custody::admits_submit(self.admission) || self.disk.fill_has_place()
+    }
+
     pub fn geometry(&self) -> ValidDeviceGeometry {
         self.geometry
     }

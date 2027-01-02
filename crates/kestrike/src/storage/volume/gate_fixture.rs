@@ -1261,6 +1261,10 @@ unsafe impl Disk for Reserving {
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.inner.write_lane(lane);
     }
+
+    fn fill_has_place(&mut self) -> bool {
+        self.inner.fill_has_place()
+    }
 }
 
 /// The Report tally by issuing pair refuses a table that logged a command with no issuer: counted over that table,

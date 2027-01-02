@@ -2674,6 +2674,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.disk.write_lane(lane);
     }
+
+    fn fill_has_place(&mut self) -> bool {
+        self.disk.fill_has_place()
+    }
 }
 
 /// The gated owner's second adapter. It hands the cache the driver of its inner adapter with [`HoldAt`] inside the

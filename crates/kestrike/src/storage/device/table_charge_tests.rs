@@ -407,6 +407,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         self.live("write_lane");
         self.0.write_lane(lane);
     }
+    fn fill_has_place(&mut self) -> bool {
+        self.live("fill_has_place");
+        self.0.fill_has_place()
+    }
 }
 
 #[test]

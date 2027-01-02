@@ -694,6 +694,13 @@ const _: () = {
         let member = MEMBER_UNITS * super::super::IO_UNIT as u32 + KEPT_MAX as u32;
         assert!(facts.write_parts > 0 && facts.read_parts.is_multiple_of(facts.write_parts));
         assert!(member <= facts.transfer / facts.write_parts);
+        // A kind that takes shares, which needs its `part_bytes`, counts no read toward a rewrite: the volume's
+        // rewrite step has no rule for a tick in which a fill waits for a place of the shares (FILL-WAITS of the
+        // volume's `write` module).
+        assert!(
+            AttachShape::part_bytes(kinds[at]).is_none() || !facts.read_count,
+            "a kind with shares is never rewritten: the rewrite step has no rule for a fill that waits for its share"
+        );
         at += 1;
     }
 };

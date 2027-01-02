@@ -3184,6 +3184,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         refusal(RefusalReason::DeviceGone, code)
     }
 
+    /// The parts that `shares` give a fill's write at the queue as it stands, or `None` where the fill finds no place. The refusal of a named write in `submit_long` and the answer of [`Disk::fill_has_place`] both read this one rule, so a fill that is answered a place is not refused by the shares.
+    fn fill_parts(&mut self, shares: Shares) -> Option<u32> {
+        shares.of_write(self.staging().reading(shares.gets))
+    }
+
     /// Whether `whole_beside` other reads or more are at the device, a following read not counted: gets that wait beside each other are what one command a read helps, and behind a part a whole read ends far later than in parts.
     fn crowded(&mut self) -> bool {
         let most = AttachShape::whole_beside(self.facts.kind);
@@ -3259,7 +3264,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
                 Some(Cut::within(whole, parts, part))
             }
             (Data::Write, Some(shares)) if self.lane.is_some() => {
-                let parts = shares.of_write(self.staging().reading(shares.gets));
+                let parts = self.fill_parts(shares);
                 parts.map(|parts| Cut::within(whole, parts, part))
             }
             // An `st1` volume answers a small read soon behind one command of 262,144 bytes and late behind parts of 32,768.
@@ -4158,6 +4163,15 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.lane = lane;
+    }
+
+    fn fill_has_place(&mut self) -> bool {
+        // A driver that stopped running, or that read a loss, answers `true`: its submit refuses the write as gone.
+        let running = self.state == State::Running && self.holder.loss_seen().is_none();
+        match self.facts.identify.shares() {
+            Some(shares) if running => self.fill_parts(shares).is_some(),
+            _ => true,
+        }
     }
 
     /// Starts the controller disable on the first call, reporting `Failed`
