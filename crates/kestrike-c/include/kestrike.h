@@ -156,6 +156,26 @@ extern "C" {
  * token. The start is spent, and the process stays alive until the host or
  * the device is confirmed contained from outside.
  *
+ * These contained-result and stay-alive obligations remain binding. The
+ * end that the decision of 2027-01-02 names, "A hosted start whose
+ * native initialization was entered and failed ends contained, whatever
+ * its network function reads": the hosted start claimed its function and
+ * entered native initialization; its probe ran or may have run, its
+ * environment stage returned no environment, no port showed control and
+ * no subsequent reset was read back. NOT KEPT here are safe leave on an
+ * earlier environment-stage refusal and the promised ordinary refusal
+ * when bus mastering reads off and Transactions Pending then reads
+ * clear. The changed linked start returns contained instead. Both
+ * promises remain owed; no obligation on a contained start is withdrawn.
+ * If this end cannot be ruled out, keep the process and its remaining
+ * memory alive until the host or the device is confirmed contained from
+ * outside. The return is not confirmation. The failed-client history
+ * comes from the code and a scripted card, not a run on a device. This
+ * build retains the boot mark and the mappings' directory lock at this
+ * end, even if the release ran to its end. The notice at
+ * KESTRIKE_START_STAGE_ENVIRONMENT below states the end, both promises
+ * and what runs showed.
+ *
  * KESTRIKE_START_CONFIG_RECORD and the numbers KESTRIKE_START_CONFIG_*: the
  * configuration was refused ahead of any native step, and this call did not
  * spend the process's start. It does not show that the start is free: the
@@ -182,6 +202,52 @@ extern "C" {
  * environment, with the function's reset read back as well where that
  * refusal is a page hold that left the environment live and not ready,
  * and otherwise by reads where the library made no write.
+ *
+ * This is the warning of the end that the decision of 2027-01-02 names.
+ * This warning applies when the hosted start claimed its function,
+ * entered native initialization, and its environment stage failed
+ * without handing back an environment. The probe ran or may have run; no
+ * port of this start shows control and no subsequent reset was read
+ * back. A missing probe line, even in a nonempty log, is not proof that
+ * the probe did not run. The native call may itself have failed, or it
+ * may have succeeded before the timers or core check failed.
+ * NOT KEPT for this end: an environment-stage refusal does not establish
+ * that the process may safely end. On the quiet pair of readings the
+ * guide (docs/agents/hosted-client.md) promises the ordinary refusal. At
+ * this end the changed linked Rust start returns StartError::Contained {
+ * held }; the C call returns KESTRIKE_START_CONTAINED (4) and writes the
+ * completed stages and no usable token. This is a return, but not the
+ * promised refusal on those readings. Where the earlier check failed,
+ * containment was required already. Both the refusal and safe leave to
+ * end remain owed; neither promise is withdrawn. If this end cannot be
+ * ruled out, keep the process and its remaining memory alive until the
+ * host or the device is confirmed contained from outside. The return is
+ * not that confirmation.
+ * At this end the ordinary refusal is promised on the quiet pair of
+ * readings. When the affected earlier library checked the function, it
+ * returned this stage's number only if a valid command-register read
+ * showed bus mastering off and Transactions Pending then read clear. It
+ * could also return the number without either stop reading: the native
+ * call had failed, no page hold had been refused in that call, and the
+ * nonempty captured log lacked a probe line for the claimed function. An
+ * empty log did not select that path. On the unchecked path the number
+ * established neither non-entry into native initialization nor the
+ * readings stated above.
+ * As the decision of 2026-12-26, amended 2026-12-29, records, an owner's
+ * ENA on a host without an IOMMU kept writing the owner's memory after
+ * its bus-master clear read back, until its own reset. No device run
+ * recorded by this project shows those writes at a hosted client's
+ * failed environment stage with no environment returned; that history
+ * rests on the code and a scripted card.
+ * At this end this library's stop check writes nothing to the function.
+ * It attempts one read of the command register and, if that read shows
+ * bus mastering off, waits for Transactions Pending to read clear. This
+ * build retains the boot mark and the mappings' directory lock at this
+ * end, even if the release ran to its end. A completed release on the
+ * earlier ordinary-refusal path could give back the lock and attempt to
+ * lift the mark. A start that did not enter native initialization keeps
+ * its existing return and acquires no new hold.
+ *
  * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
@@ -198,6 +264,25 @@ extern "C" {
  * states, each row by its own ground. Where a number's ground cannot be
  * shown, kestrike_start returns no stage's number: it returns
  * KESTRIKE_START_CONTAINED, as below.
+ *
+ * NOT KEPT on the end that the notice at
+ * KESTRIKE_START_STAGE_ENVIRONMENT above names: this permission is not
+ * established there. This end: the hosted start claimed its function and
+ * entered native initialization; its probe ran or may have run, its
+ * environment stage returned no environment, no port showed control and
+ * no subsequent reset was read back. NOT KEPT here are safe leave on an
+ * earlier environment-stage refusal and the promised ordinary refusal
+ * when bus mastering reads off and Transactions Pending then reads
+ * clear. The changed linked start returns contained instead. Both
+ * promises remain owed; no obligation on a contained start is withdrawn.
+ * The earlier library can also return the environment-stage number at
+ * this end without either stop reading. If this end cannot be ruled out,
+ * keep the process and its remaining memory alive until the host or the
+ * device is confirmed contained from outside. The return is not that
+ * confirmation. The failed-client history comes from the code and a
+ * scripted card, not a run on a device. That notice states the end, both
+ * promises and what runs showed.
+ *
  * No number says that the release ran to its end. One that is held keeps
  * the memory of the held stage and of every stage behind it for the life
  * of the process, and returns its stage's number too: the number does not
@@ -992,6 +1077,34 @@ uint32_t kestrike_version(void);
  *                               Where neither
  *                               holds, the call returns
  *                               KESTRIKE_START_CONTAINED
+ *
+ * NOT KEPT on the end that the notice at
+ * KESTRIKE_START_STAGE_ENVIRONMENT names, in the text on the numbers:
+ * the permission in this row is not established for a return at that
+ * end. This end: the hosted start claimed its function and entered
+ * native initialization; its probe ran or may have run, its environment
+ * stage returned no environment, no port showed control and no
+ * subsequent reset was read back. NOT KEPT here are safe leave on an
+ * earlier environment-stage refusal and the promised ordinary refusal
+ * when bus mastering reads off and Transactions Pending then reads
+ * clear. The changed linked start returns contained instead. Both
+ * promises remain owed; no obligation on a contained start is withdrawn.
+ * At this end this library's stop check writes nothing to the function.
+ * It attempts one read of the command register and, if that read shows
+ * bus mastering off, waits for Transactions Pending to read clear. This
+ * build retains the boot mark and the mappings' directory lock at this
+ * end, even if the release ran to its end. A completed release on the
+ * earlier ordinary-refusal path could give back the lock and attempt to
+ * lift the mark. An environment-stage number from the earlier library
+ * does not distinguish this end from a refusal before native
+ * initialization. If this end cannot be ruled out, the same stay-alive
+ * rule applies. Keep the process and its remaining memory alive until
+ * the host or the device is confirmed contained from outside; the return
+ * is not that confirmation. The failed-client history comes from the
+ * code and a scripted card, not a run on a device. A refusal before
+ * entry into native initialization is unchanged. That notice states the
+ * end, both promises and what runs showed.
+ *
  *     KESTRIKE_START_STAGE_REGISTRATION through
  *     KESTRIKE_START_STAGE_DRIVER, by their numbers
  *                               may end: the network function's bus
@@ -1124,6 +1237,37 @@ uint32_t kestrike_version(void);
  * passed the teardown watchdog's deadline. That binds the process the same
  * way, also where the controller supervisor read its acknowledgement and
  * the release then ran on.
+ *
+ * The contained result and the duties on receipt of 4 are KEPT. NOT KEPT
+ * at the end named at KESTRIKE_START_STAGE_ENVIRONMENT are safe leave on
+ * the earlier environment-stage refusal and the promised ordinary
+ * refusal on quiet readings. This end: the hosted start claimed its
+ * function and entered native initialization; its probe ran or may have
+ * run, its environment stage returned no environment, no port showed
+ * control and no subsequent reset was read back. The changed linked
+ * start returns contained instead. Both promises remain owed; no
+ * obligation on a contained start is withdrawn. If this end cannot be
+ * ruled out, keep the process and its remaining memory alive until the
+ * host or the device is confirmed contained from outside. The return is
+ * not confirmation. The failed-client history comes from the code and a
+ * scripted card, not a run on a device. The library also contains a
+ * start at that end, even where bus mastering reads off and Transactions
+ * Pending then reads clear: no port of its environment shows control and
+ * no subsequent reset is read back. At this end this library's stop
+ * check writes nothing to the function. It attempts one read of the
+ * command register and, if that read shows bus mastering off, waits for
+ * Transactions Pending to read clear. The call returns on the
+ * containment notice and joins nothing. This build retains the boot mark
+ * and the mappings' directory lock at this end, even if the release ran
+ * to its end. The contained result names the stages completed when
+ * containment was told; it does not report what a release already gave
+ * back. The process keeps what remains. The result proves neither that
+ * the arena is still mapped nor that a port's stop stage ran. The host
+ * remains under the containment escalation, for the platform-reset
+ * recovery, with no timeout authorizing process exit. A start that did
+ * not enter native initialization keeps its return. The notice at
+ * KESTRIKE_START_STAGE_ENVIRONMENT states the end, both promises and
+ * what runs showed.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's

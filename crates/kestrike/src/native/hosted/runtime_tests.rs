@@ -1656,7 +1656,7 @@ fn a_start_refused_behind_its_environment_s_probe_is_contained_though_its_functi
     });
 }
 
-/// The control of the case above: a start whose environment's stage refuses ahead of its native initialization's call, by its pre-init hook, keeps its return and takes no hold, over the same register, the same access and the same card. It returns its stage's refusal behind its arena's release, asks its stages nothing, gives the lock of its mappings' directory back and lifts the mark of the boot.
+/// The control of the case above: a start whose environment's stage refuses ahead of its native initialization's call, by its pre-init hook, keeps its return and gets no network-custody hold from the rule, over the same register, the same access and the same card. It returns its stage's refusal behind its arena's release, asks its stages nothing, gives the lock of its mappings' directory back and lifts the mark of the boot.
 ///
 /// The case rejects a start that is contained behind every refusal of its environment's stage, one that never entered the initialization among them, and one that asks a function it never probed.
 #[cfg_attr(

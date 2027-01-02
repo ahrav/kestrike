@@ -402,6 +402,47 @@ line:
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
 
+This warning is of the end that the decision of 2027-01-02 names, "A hosted start whose native
+initialization was entered and failed ends contained, whatever its network function reads".
+This warning applies when the hosted start claimed its function, entered native initialization,
+and its environment stage failed without handing back an environment. The probe ran or may have
+run; no port of this start shows control and no subsequent reset was read back. A missing probe
+line, even in a nonempty log, is not proof that the probe did not run. The native call may itself
+have failed, or it may have succeeded before the timers or core check failed.
+NOT KEPT for this end: an environment-stage refusal does not establish that the process may
+safely end. On the quiet pair of readings the guide (`docs/agents/hosted-client.md`) promises the
+ordinary refusal. At this end the changed linked Rust start returns
+`StartError::Contained { held }`; the C call returns `KESTRIKE_START_CONTAINED` (4) and writes the
+completed stages and no usable token. This is a return, but not the promised refusal on those
+readings. Where the earlier check failed, containment was required already. Both the refusal and
+safe leave to end remain owed; neither promise is withdrawn. If this end cannot be ruled out,
+keep the process and its remaining memory alive until the host or the device is confirmed
+contained from outside. The return is not that confirmation.
+Through the C interface the environment stage's number is 202. At this end the ordinary refusal
+is promised on the quiet pair of readings. When the affected earlier library checked the
+function, it returned this stage's number only if a valid command-register read showed bus
+mastering off and Transactions Pending then read clear. It could also return the number without
+either stop reading: the native call had failed, no page hold had been refused in that call, and
+the nonempty captured log lacked a probe line for the claimed function. An empty log did not
+select that path. On the unchecked path the number established neither non-entry into native
+initialization nor the readings stated above.
+As the decision of 2026-12-26, amended 2026-12-29, records, an owner's ENA on a host without an
+IOMMU kept writing the owner's memory after its bus-master clear read back, until its own reset.
+No device run recorded by this project shows those writes at a hosted client's failed environment
+stage with no environment returned; that history rests on the code and a scripted card.
+The changed `kestrike-client` program does not exit at this end: its starter attempts the `end`
+record unless it unwinds before the attempt, and parks whether or not a record was published. The
+park makes at most one best-effort attempt at its two lines; neither line need appear. At this
+end this library's stop check writes nothing to the function. It attempts one read of the command
+register and, if that read shows bus mastering off, waits for Transactions Pending to read clear.
+The boot mark and the mappings' directory lock stay, even behind a completed release. The
+paragraph beginning "A start that its registration or its port's attach refuses" describes a live
+environment. Its held `PortStop` and mapped arena do not describe this end. Here a published
+`end` record names the environment stage as refused; that record does not clear the host. The
+stop is unresolved. Leave a running process as it is. Follow "A client's stop is unresolved where
+it parked" and the reads and escalation of RB-bind-volume step 3. A refusal before entry into
+native initialization is unchanged.
+
 A start that its registration or its port's attach refuses, or whose
 environment a refused page hold left live and not ready, has its network
 function shown stopped, and then reset through its port with the reset read
