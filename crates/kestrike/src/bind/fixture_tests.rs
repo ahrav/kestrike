@@ -534,34 +534,101 @@ fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
     });
 }
 
+/// The mount point of the mount `id` and whether that mount carries the option `noexec`, by `table`, the bytes
+/// of a `mountinfo` file: the line whose first field is `id` in decimal digits holds the mount point as its
+/// fifth field and the mount's options as its sixth, split at commas. `None` where no line begins with `id`, or
+/// that line ends ahead of its sixth field.
+///
+/// The table is read as bytes and as no text. The kernel writes a mount point's bytes as they are, but for a
+/// space, a tab, a newline and a backslash, which it writes in octal: a line can hold bytes that are no UTF-8,
+/// and no field holds a space. The options behind the line's ` - ` are the file system's and not the mount's.
+///
+/// The function's text is that of the measurement cell's binding cases
+/// (`storage/device/spdk/hardware_tests/cell/binding_tests.rs`), and a case of this module holds the two texts
+/// equal. The two modules cannot share the function: no file of the cell's directory but its binding file names
+/// an item of this module (`cell/start-commit-recipe.md`), and this module cannot name an item of the cell's.
+fn mounted_at(table: &[u8], id: u64) -> Option<(&[u8], bool)> {
+    let id = id.to_string();
+    let mut fields = (table.split(|byte| *byte == b'\n'))
+        .map(|line| line.split(|byte| *byte == b' '))
+        .find_map(|mut fields| (fields.next() == Some(id.as_bytes())).then_some(fields))?;
+    let (point, options) = (fields.nth(3)?, fields.next()?);
+    let noexec = (options.split(|byte| *byte == b',')).any(|option| option == b"noexec");
+    Some((point, noexec))
+}
+
 /// The mount point of the mount that `dir` stands on, where that mount carries the option `noexec`, and `None`
 /// where it carries none. The kernel starts no file of a `noexec` mount, whoever wrote the file and whatever its
-/// mode. A case that starts a file it wrote under `dir` therefore asks this first and ends through [`not_run`]
-/// with a line that names the mount: there a refused start says nothing of the file or of its writer.
+/// mode. A case that starts a file it wrote under `dir` therefore asks this of that directory first and ends
+/// through [`not_run`] with a line that names the mount: there a refused start says nothing of the file or of
+/// its writer.
 ///
-/// The mount is the one whose ID `statx` reports for `dir`, and its point and options are the fifth and sixth
-/// fields of that ID's line in the calling thread's `mountinfo`.
+/// The mount is the one whose ID `statx` reports for `dir`, and [`mounted_at`] reads that ID's line in the
+/// calling thread's `mountinfo`.
 ///
 /// # Panics
 ///
 /// If `dir` cannot be opened, `statx` reports no mount ID for it, or the thread's `mountinfo` cannot be read or
 /// holds no line of that ID.
-fn noexec_mount(dir: &Path) -> Option<String> {
+fn noexec_mount(dir: &Path) -> Option<std::ffi::OsString> {
     use std::os::fd::AsFd;
+    use std::os::unix::ffi::OsStringExt;
     const PREMISE: &str =
         "premise: /proc/thread-self/mountinfo holds a line of the mount ID statx reports";
     let held = fs::File::open(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
     let id = crate::scratch::mount_of(held.as_fd()).expect(PREMISE);
-    let table = fs::read_to_string("/proc/thread-self/mountinfo").expect(PREMISE);
-    let line = (table.lines())
-        .find(|line| {
-            let first = line.split(' ').next();
-            first.is_some_and(|first| first.parse() == Ok(id))
-        })
-        .expect(PREMISE);
-    let mut fields = line.split(' ');
-    let (point, options) = (fields.nth(4).expect(PREMISE), fields.next().expect(PREMISE));
-    (options.split(',').any(|option| option == "noexec")).then(|| point.to_owned())
+    let table = fs::read("/proc/thread-self/mountinfo").expect(PREMISE);
+    let (point, noexec) = mounted_at(&table, id).expect(PREMISE);
+    noexec.then(|| std::ffi::OsString::from_vec(point.to_vec()))
+}
+
+/// The text of the function `mounted_at` in `source`, from its signature's line to its last line.
+fn reader_text(source: &str) -> &str {
+    let from = source
+        .find("\nfn mounted_at(")
+        .expect("the signature's line");
+    let length = source[from..].find("\n}\n").expect("the last line") + 2;
+    &source[from..from + length]
+}
+
+/// This module's `mounted_at` has the text of the measurement cell's, line for line, so what the case of the
+/// reader over bytes shows of this module's copy holds for the cell's while the two texts are equal.
+#[test]
+fn the_fixture_tests_reader_of_a_mount_s_line_has_the_text_of_the_cell_s() {
+    let here = reader_text(include_str!("fixture_tests.rs"));
+    let cell = reader_text(include_str!(
+        "../storage/device/spdk/hardware_tests/cell/binding_tests.rs"
+    ));
+    assert_eq!(here, cell);
+}
+
+/// [`mounted_at`] reads a mount's line from a table of bytes that is no text. The table's second line holds a
+/// mount point with the byte `0xFF`: the reader gives that point as it stands and no `noexec`, and it reads the
+/// lines behind it. It takes `noexec` from the mount's options alone, so a line whose file system's options
+/// hold the word gives none, and it finds a mount by the whole of the line's first field, so an ID that is the
+/// beginning of another, or that stands as a line's parent alone, gives no line. A line that ends ahead of its
+/// options gives none either. A reader that took the table as text would give no line of this table.
+#[test]
+fn the_reader_of_a_mount_s_line_reads_a_table_of_bytes_that_is_no_text() {
+    let table: &[u8] = b"21 1 0:21 / /a rw,noexec shared:1 - tmpfs a rw\n\
+        22 21 0:22 / /b\xff rw,nosuid - ext4 b rw\n\
+        23 21 0:23 / /c rw,nosuid,noexec,relatime - tmpfs c rw\n\
+        24 21 0:24 / /d rw - tmpfs d rw,noexec\n\
+        25 21 0:25 / /e\n";
+    let read = [21, 22, 23, 24, 25, 2, 1].map(|id| mounted_at(table, id));
+    assert_eq!(
+        read,
+        [
+            Some((&b"/a"[..], true)),
+            Some((&b"/b\xff"[..], false)),
+            Some((&b"/c"[..], true)),
+            Some((&b"/d"[..], false)),
+            None,
+            None,
+            None,
+        ],
+        "the mount point and noexec of the mounts 21 to 25, 2 and 1"
+    );
 }
 
 /// A copy forked while this process has a file open for writing keeps that descriptor past this process's
@@ -570,28 +637,33 @@ fn noexec_mount(dir: &Path) -> Option<String> {
 /// copy lives that the call's step forked ahead of the writer's start, since that copy holds no descriptor
 /// of the file.
 ///
-/// The second copy lives through that start. The step forks it while the case holds a descriptor of its own
-/// open, and behind the end of the file's run the copy's list of descriptors holds that descriptor and none
-/// of the file. A copy that ended ahead of the start would hold neither, and its list is unread: the case
-/// reads an unread list as such, and never as a copy that holds no descriptor of the file.
+/// The second copy holds no descriptor of the file ahead of the file's start, and it lives through that
+/// start. The step forks it while the case holds a descriptor of its own open, the marker. Behind the end of
+/// the file's run the copy's list of descriptors holds the marker, holds none of the file, and holds the
+/// marker again: the marker is the witness of the copy's life, and it is read behind the scan that finds no
+/// descriptor of the file as well as ahead of it. A copy that ended ahead of the start would hold neither,
+/// and its list is unread or empty: the case reads an unread list as such, and a list without the marker
+/// never as a copy that holds no descriptor of the file.
 ///
-/// Both files start from a directory under the fixture's base. Where the mount of that base carries `noexec`,
-/// no file of it starts, whoever wrote it, and the case ends as not run with a line that names the mount.
+/// Both files start from the case's scratch, which the case's child makes. Where the mount of that directory
+/// carries `noexec`, no file of it starts, whoever wrote it, and the child ends through [`not_run`] with a line
+/// that names the mount; the case then ends as not run as well, and fails where the run asks for its body.
 #[test]
 fn a_copy_forked_during_this_process_s_write_busies_that_file_and_one_forked_ahead_of_the_writer_s_start_busies_not_the_writer_s_file()
  {
     let id = "bind::fixture_tests::a_copy_forked_during_this_process_s_write_busies_that_file_and_one_forked_ahead_of_the_writer_s_start_busies_not_the_writer_s_file";
-    let base = super::fixture::temp_base();
-    if let Some(mount) = noexec_mount(&base) {
-        return not_run(&format!(
-            "the case starts files it writes under {}, which stands on the mount at {mount}, and that mount \
-             carries noexec",
-            base.display()
-        ));
-    }
-    crate::exact_child::run(id, Duration::from_secs(60), || {
+    run_body(id, Duration::from_secs(60), || {
         const TEXT: &str = "#!/bin/sh\nexit 7\n";
-        let scratch = crate::scratch::own_dir(&base, "stand-in", 0o700);
+        let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in", 0o700);
+        if let Some(mount) = noexec_mount(&scratch) {
+            fs::remove_dir_all(&scratch).unwrap();
+            return not_run(&format!(
+                "the case starts files it writes under {}, which stands on the mount at {}, and that mount \
+                 carries noexec",
+                scratch.display(),
+                Path::new(&mount).display()
+            ));
+        }
         let started = |file: &Path| {
             let ended = status_quiet(&mut Command::new(file));
             ended
@@ -614,9 +686,11 @@ fn a_copy_forked_during_this_process_s_write_busies_that_file_and_one_forked_ahe
         let kept = fs::File::create(&own).unwrap();
         let mut copy = None;
         executable_beside(&by_child, TEXT, || copy = Sleeper::forked());
+        let forked = copy.is_some();
+        let holds = copy.as_ref().is_some_and(|copy| copy.holds(&by_child));
         let free = started(&by_child);
         let listed = copy.as_ref().map(|copy| {
-            [&own, &by_child].map(|file| {
+            [&own, &by_child, &own].map(|file| {
                 (copy.lists(file))
                     .map_err(|error| format!("the copy's list of descriptors is unread: {error}"))
             })
@@ -631,12 +705,17 @@ fn a_copy_forked_during_this_process_s_write_busies_that_file_and_one_forked_ahe
              ended the copy, the file's start behind the copy's end)"
         );
         assert_eq!(
-            (free, listed, ended),
-            (Ok(Some(7)), Some([Ok(true), Ok(false)]), true),
-            "(the start of the file the writer wrote, beside the copy forked ahead of the writer's start; \
-             whether the copy's list of descriptors, read behind the end of that file's run, holds the \
-             descriptor the case kept open across the fork, and whether it holds the file; the kill ended \
-             the copy)"
+            (forked, holds, free, ended),
+            (true, false, Ok(Some(7)), true),
+            "(a copy was forked beside the writer, the copy holds the file the writer wrote, that file's start \
+             beside the copy, the kill ended the copy)"
+        );
+        assert_eq!(
+            listed,
+            Some([Ok(true), Ok(false), Ok(true)]),
+            "whether the copy's list of descriptors, read behind the end of the run of the file the writer \
+             wrote, holds [the marker the case kept open across the fork, that file, the marker behind the \
+             scan for the file]"
         );
     });
 }
@@ -704,15 +783,16 @@ fn the_stand_in_writer_opens_no_file_of_the_stand_in_s_directory_in_this_process
     );
 }
 
-/// Whether the calling thread has a child that it has yet to reap, running or ended: `waitid` over the thread's
-/// own children (`__WNOTHREAD`), which takes none (`WNOWAIT`) and waits for none (`WNOHANG`), fails with
-/// `ECHILD` where the thread has no child.
+/// Whether this process has a child that it has yet to reap, running or ended, whichever of its threads started
+/// the child: `waitid` over the children of every thread, which takes none (`WNOWAIT`) and waits for none
+/// (`WNOHANG`), fails with `ECHILD` where the process has no child. The answer is of the whole process, so the
+/// caller is a case that runs alone in its process.
 ///
 /// # Panics
 ///
 /// If `waitid` fails with another error.
 fn a_child_stands() -> bool {
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD;
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     // SAFETY: all-zero bytes are a valid `siginfo_t`, and `found` is writable for the one record the call writes.
     let answer = unsafe {
         let mut found: libc::siginfo_t = std::mem::zeroed();
@@ -726,49 +806,68 @@ fn a_child_stands() -> bool {
     answer == 0
 }
 
-/// The step of [`executable_beside`] runs ahead of the start of the writer's child: where the step runs, the
-/// calling thread has no child, and neither the stand-in nor the new file beside it stands; the stand-in stands
-/// once the call has returned. So what the step forks lives beside the child from the child's start to its end.
+/// The step of [`executable_beside`] runs ahead of the start of the writer's child: where the step runs, this
+/// process has no child, and neither the stand-in nor the new file beside it stands; the stand-in stands once
+/// the call has returned. So what the step forks lives beside the child from the child's start to its end.
 ///
-/// The thread has a child from the child's start until the thread reaps it, so a launcher that started its child
-/// ahead of the step would show one there, however late the child opened the new file. The control is such a
-/// launcher: it starts the writer's child ahead of the same look, which reads the child. A step run behind the
-/// child's end would find the new file or the stand-in.
+/// The case runs alone in a child of the test executable, and the look is of that whole process: it has no
+/// child where the case begins, and it has one from the start of a child by any of its threads until the
+/// child is reaped. So a launcher that started its child ahead of the step, on the calling thread or on
+/// another, would show one there, however late the child opened the new file. The control is such a launcher:
+/// it starts the writer's child on another thread, which lives through the same look, and the look reads the
+/// child. A look at the calling thread's own children would read none there. A step run behind the child's end
+/// would find the new file or the stand-in.
 #[test]
 fn the_step_of_executable_beside_runs_ahead_of_the_start_of_the_writer_s_child() {
-    const TEXT: &str = "#!/bin/sh\n";
-    let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in-step", 0o700);
-    let mut behind = None;
-    written_by_a_child(&scratch.join("control"), TEXT, |writer| {
-        let quiet = spawn_quiet();
-        let child = writer
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        drop(quiet);
-        behind = Some(a_child_stands());
-        child?.wait_with_output()
+    let id = "bind::fixture_tests::the_step_of_executable_beside_runs_ahead_of_the_start_of_the_writer_s_child";
+    run_body(id, Duration::from_secs(60), || {
+        const TEXT: &str = "#!/bin/sh\n";
+        let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in-step", 0o700);
+        let begun = a_child_stands();
+        let mut behind = None;
+        written_by_a_child(&scratch.join("control"), TEXT, |writer| {
+            thread::scope(|scope| {
+                let (started, child) = mpsc::channel();
+                let (looked, look) = mpsc::channel::<()>();
+                scope.spawn(move || {
+                    let quiet = spawn_quiet();
+                    let spawned = writer
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn();
+                    drop(quiet);
+                    started.send(spawned).unwrap();
+                    // The thread lives until the look is made: the sender's drop ends this wait.
+                    let _ = look.recv();
+                });
+                let child = child.recv().unwrap();
+                behind = Some(a_child_stands());
+                drop(looked);
+                child?.wait_with_output()
+            })
+        });
+        let path = scratch.join("stand-in");
+        let mut ahead = None;
+        executable_beside(&path, TEXT, || {
+            let files = [&path, &path.with_added_extension("staged")].map(|file| file.exists());
+            ahead = Some((a_child_stands(), files));
+        });
+        let stands = path.exists();
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            (begun, behind),
+            (false, Some(true)),
+            "premise: (this process has a child where the case begins, the look reads a child that another \
+             thread of this process started ahead of it)"
+        );
+        assert_eq!(
+            (ahead, stands),
+            (Some((false, [false, false])), true),
+            "(where the step runs: a child of this process stands, the stand-in and the new file beside it \
+             stand; the stand-in stands behind the call)"
+        );
     });
-    let path = scratch.join("stand-in");
-    let mut ahead = None;
-    executable_beside(&path, TEXT, || {
-        let files = [&path, &path.with_added_extension("staged")].map(|file| file.exists());
-        ahead = Some((a_child_stands(), files));
-    });
-    let stands = path.exists();
-    fs::remove_dir_all(&scratch).unwrap();
-    assert_eq!(
-        behind,
-        Some(true),
-        "premise: the look reads a child that this thread started ahead of it"
-    );
-    assert_eq!(
-        (ahead, stands),
-        (Some((false, [false, false])), true),
-        "(where the step runs: a child of this thread stands, the stand-in and the new file beside it stand; \
-         the stand-in stands behind the call)"
-    );
 }
 
 /// Expiry tests use `BRIEF` as the wait bound.

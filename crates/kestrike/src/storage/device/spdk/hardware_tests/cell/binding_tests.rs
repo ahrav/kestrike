@@ -9148,47 +9148,98 @@ fn executable(path: &std::path::Path, text: &str) {
     stand_in::written_by_a_child(path, text, output_quiet);
 }
 
+/// The mount point of the mount `id` and whether that mount carries the option `noexec`, by `table`, the bytes
+/// of a `mountinfo` file: the line whose first field is `id` in decimal digits holds the mount point as its
+/// fifth field and the mount's options as its sixth, split at commas. `None` where no line begins with `id`, or
+/// that line ends ahead of its sixth field.
+///
+/// The table is read as bytes and as no text. The kernel writes a mount point's bytes as they are, but for a
+/// space, a tab, a newline and a backslash, which it writes in octal: a line can hold bytes that are no UTF-8,
+/// and no field holds a space. The options behind the line's ` - ` are the file system's and not the mount's.
+///
+/// The bind module's fixture tests hold a second copy of this function, and a case there holds the two texts
+/// equal and reads tables of bytes through its copy. The two modules cannot share the function: no file of this
+/// directory but the binding file names an item of the bind module (`cell/start-commit-recipe.md`), and the
+/// bind module's cases cannot name an item of this one.
+fn mounted_at(table: &[u8], id: u64) -> Option<(&[u8], bool)> {
+    let id = id.to_string();
+    let mut fields = (table.split(|byte| *byte == b'\n'))
+        .map(|line| line.split(|byte| *byte == b' '))
+        .find_map(|mut fields| (fields.next() == Some(id.as_bytes())).then_some(fields))?;
+    let (point, options) = (fields.nth(3)?, fields.next()?);
+    let noexec = (options.split(|byte| *byte == b',')).any(|option| option == b"noexec");
+    Some((point, noexec))
+}
+
 /// The mount point of the mount that `dir` stands on, where that mount carries the option `noexec`, and `None`
 /// where it carries none. The kernel starts no file of a `noexec` mount, whoever wrote the file and whatever its
 /// mode, so there a refused start says nothing of the file or of its writer. The mount is the one whose ID
-/// `statx` reports for `dir`, and its point and options are the fifth and sixth fields of that ID's line in the
-/// calling thread's `mountinfo`.
-fn noexec_mount(dir: &std::path::Path) -> Option<String> {
+/// `statx` reports for `dir`, and [`mounted_at`] reads that ID's line in the calling thread's `mountinfo`.
+fn noexec_mount(dir: &std::path::Path) -> Option<std::ffi::OsString> {
     const PREMISE: &str =
         "premise: /proc/thread-self/mountinfo holds a line of the mount ID statx reports";
     let (_, _, id) = super::device::viewed(dir).expect(PREMISE);
-    let table = std::fs::read_to_string("/proc/thread-self/mountinfo").expect(PREMISE);
-    let line = (table.lines())
-        .find(|line| {
-            let first = line.split(' ').next();
-            first.is_some_and(|first| first.parse() == Ok(id))
-        })
-        .expect(PREMISE);
-    let mut fields = line.split(' ');
-    let (point, options) = (fields.nth(4).expect(PREMISE), fields.next().expect(PREMISE));
-    (options.split(',').any(|option| option == "noexec")).then(|| point.to_owned())
+    let table = std::fs::read("/proc/thread-self/mountinfo").expect(PREMISE);
+    let (point, noexec) = mounted_at(&table, id).expect(PREMISE);
+    noexec.then(|| std::ffi::OsString::from_vec(point.to_vec()))
 }
 
-/// A stand-in that [`executable`] writes over a file this process holds open for writing starts while the
-/// handle is open: the helper puts a new file in place, and this process holds no descriptor that writes
-/// that file. A helper that wrote through `path` would rewrite the held file, whose start the kernel refuses
-/// with `ETXTBSY`. A helper that wrote a new file in this process and renamed it would pass.
+/// Ends a case whose body this host cannot run. It prints a line that begins `not run: ` and holds `reason`.
+/// Where the environment holds `KESTRIKE_REQUIRE_BODY`, with any value, it fails the case with `reason`
+/// instead, as `not_run` of the bind module's fixture does for that module's cases: a run that asks for each
+/// case's body learns that this one did not run.
 ///
-/// The stand-in starts from the case's scratch. Where the mount of that directory carries `noexec`, no file of
-/// it starts, whoever wrote it, and the case ends as not run with a line that names the mount.
+/// The function names items of `std` alone, so it compiles in each tree that holds this directory. The cell's
+/// cases cannot call the bind module's function: no file of this directory but the binding file names an item
+/// of that module (`cell/start-commit-recipe.md`).
+fn not_run(reason: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+    );
+    eprintln!("not run: {reason}");
+}
+
+/// A stand-in that [`executable`] writes over a file this process holds open for writing is another file than
+/// the held one, and it starts while the handle is open: the helper puts a new file in place, and this process
+/// holds no descriptor that writes that file. A helper that wrote through `path` would rewrite the held file,
+/// whose start the kernel refuses with `ETXTBSY`. A helper that wrote a new file in this process and renamed it
+/// would pass.
+///
+/// The case first compares the device and inode of the held file with those of the file at `path`, so a helper
+/// that wrote through `path` fails it on every mount. The stand-in then starts from the case's scratch. Where
+/// the mount of that directory carries `noexec`, no file of it starts, whoever wrote it: the case ends there
+/// through [`not_run`] with a line that names the mount, and fails where the run asks for the case's body.
 #[test]
 fn a_stand_in_written_over_a_file_held_open_for_writing_starts_while_the_handle_is_open() {
+    use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
-    if let Some(mount) = noexec_mount(scratch.path()) {
-        return eprintln!(
-            "not run: the case starts a file it writes under {}, which stands on the mount at {mount}, and that \
-             mount carries noexec",
-            scratch.path().display()
-        );
-    }
     let path = scratch.path().join("stand-in");
     let held = std::fs::File::create(&path).unwrap();
     executable(&path, "#!/bin/sh\nexit 7\n");
+    let identity = |found: io::Result<std::fs::Metadata>| {
+        found
+            .map(|found| (found.dev(), found.ino()))
+            .map_err(|error| error.kind())
+    };
+    let (kept, published) = (
+        identity(held.metadata()),
+        identity(std::fs::metadata(&path)),
+    );
+    assert!(
+        kept.is_ok() && published.is_ok() && kept != published,
+        "the file this process holds open and the file at the stand-in's path are two files: their devices \
+         and inodes read {kept:?} and {published:?}"
+    );
+    if let Some(mount) = noexec_mount(scratch.path()) {
+        drop(held);
+        return not_run(&format!(
+            "the case starts a file it writes under {}, which stands on the mount at {}, and that mount \
+             carries noexec",
+            scratch.path().display(),
+            std::path::Path::new(&mount).display()
+        ));
+    }
     let started = output_quiet(&mut std::process::Command::new(&path));
     drop(held);
     assert_eq!(
@@ -9244,28 +9295,108 @@ fn a_stand_in_s_text_is_written_by_no_write_of_the_thread_that_calls_the_helper(
     );
 }
 
-/// This process opens no file of a stand-in's directory across a call of [`executable`]: a watch of the
-/// directory reads two events of an open or a close there, the open and the close of the new file by the
-/// writer's child. The kernel queues an event for an open or a close by any process and joins two events only
-/// where they are the same and follow each other, so an open by this process adds an event between or behind
-/// the child's two. A helper that let its child write all but the text's last byte and appended that byte to
-/// the stand-in itself would write fewer bytes on this thread than the text holds and leave the whole text,
-/// and the watch would read its open and its close of the stand-in.
+/// A fanotify group over one directory. It reports each open of a file of the directory and each close of one
+/// that was open for writing, and each event names a process.
 ///
-/// The premise is this process's own write of a file of the directory, which the watch reads as an open and a
-/// close.
+/// A group that a process without `CAP_SYS_ADMIN` makes names, in an event, the process that made it where
+/// that process is the group's own, and no process otherwise; a group made with the capability names every
+/// process. Either way an event names this process where this process opened or closed the file, and there
+/// alone.
+struct Doers(std::fs::File);
+
+impl Doers {
+    /// # Errors
+    ///
+    /// The error of `fanotify_init` or of `fanotify_mark`. A kernel older than 5.13 and a system call policy
+    /// refuse the group to a process without `CAP_SYS_ADMIN`, and a file system that gives no file handle
+    /// refuses the mark.
+    fn over(dir: &std::path::Path) -> io::Result<Self> {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let flags =
+            libc::FAN_CLOEXEC | libc::FAN_NONBLOCK | libc::FAN_CLASS_NOTIF | libc::FAN_REPORT_FID;
+        // SAFETY: `fanotify_init` takes flags alone and returns a new descriptor or -1.
+        let group = unsafe { libc::fanotify_init(flags, libc::O_RDONLY.cast_unsigned()) };
+        if group < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `group` is an open descriptor that this function alone owns.
+        let group = unsafe { std::fs::File::from_raw_fd(group) };
+        let name = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+        let mask = libc::FAN_OPEN | libc::FAN_CLOSE_WRITE | libc::FAN_EVENT_ON_CHILD;
+        let (fd, add) = (group.as_raw_fd(), libc::FAN_MARK_ADD);
+        // SAFETY: `name` owns its NUL-terminated string for the duration of the call.
+        let marked = unsafe { libc::fanotify_mark(fd, add, mask, libc::AT_FDCWD, name.as_ptr()) };
+        if marked < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(group))
+    }
+
+    /// Drains the queue and returns two sets of the bits `FAN_OPEN` and `FAN_CLOSE_WRITE`: those of the
+    /// events that name this process, and those of the events that name another process or none.
+    fn taken(&mut self) -> [u64; 2] {
+        use std::io::Read;
+        // An event begins with its length in bytes, holds its mask at byte 8 and its process at byte 20, and
+        // its fixed part ends at byte 24.
+        const FIXED: usize = 24;
+        let own = std::process::id().cast_signed();
+        let (mut sets, mut buffer) = ([0; 2], [0_u8; 4096]);
+        loop {
+            let read = match self.0.read(&mut buffer) {
+                Ok(0) => return sets,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return sets,
+                Err(error) => panic!("{error}"),
+            };
+            let mut at = 0;
+            while at < read {
+                let event = &buffer[at..at + FIXED];
+                let length = u32::from_ne_bytes(event[..4].try_into().unwrap()) as usize;
+                let mask = u64::from_ne_bytes(event[8..16].try_into().unwrap());
+                let process = i32::from_ne_bytes(event[20..].try_into().unwrap());
+                assert!(length >= FIXED, "an event of {length} bytes");
+                sets[usize::from(process != own)] |=
+                    mask & (libc::FAN_OPEN | libc::FAN_CLOSE_WRITE);
+                at += length;
+            }
+        }
+    }
+}
+
+/// This process opens no file of a stand-in's directory across a call of [`executable`], by two watches of the
+/// directory.
+///
+/// The first counts: it reads two events of an open or a close there, the open and the close of the new file by
+/// the writer's child. The kernel queues an event for an open or a close by any process and joins two events
+/// only where they are the same and follow each other, so an open by this process adds an event between or
+/// behind the child's two. A helper that let its child write all but the text's last byte and appended that byte
+/// to the stand-in itself would write fewer bytes on this thread than the text holds and leave the whole text,
+/// and the watch would read its open and its close of the stand-in. The premise is this process's own write of
+/// a file of the directory, which the watch reads as an open and a close.
+///
+/// The second names the process of each event ([`Doers`]): across the call no open and no close of a file
+/// open for writing names this process, and an open and such a close name another process or none, the
+/// child's. A helper that opened the new file itself and handed the descriptor to its child would leave the
+/// count at one open and one close, and its open would name this process. The control is the same write by
+/// this process, whose open and close name this process and no other. Where the kernel gives this process no
+/// such group, the case has judged the count alone: it ends through [`not_run`] with the kernel's error, and
+/// fails where the run asks for the case's body.
 #[test]
 fn the_helper_opens_no_file_of_a_stand_in_s_directory_in_this_process() {
     const TEXT: &str = "#!/bin/sh\nexit 7\n";
+    const WRITTEN: u64 = libc::FAN_OPEN | libc::FAN_CLOSE_WRITE;
     let scratch = Scratch::new();
     let dir = scratch.path().join("dir");
     std::fs::create_dir(&dir).unwrap();
     let mut watch = Opens::with(&[&dir], libc::IN_OPEN | libc::IN_CLOSE);
+    let mut doers = Doers::over(&dir);
+    let mut named = || doers.as_mut().ok().map(Doers::taken);
     std::fs::write(dir.join("other"), TEXT).unwrap();
-    let here = watch.taken();
+    let (here, named_here) = (watch.taken(), named());
     let path = dir.join("stand-in");
     executable(&path, TEXT);
-    let by_the_helper = watch.taken();
+    let (by_the_helper, named_across) = (watch.taken(), named());
     let stands = std::fs::read_to_string(&path).is_ok_and(|stands| stands == TEXT);
     assert_eq!(
         here, 2,
@@ -9276,6 +9407,25 @@ fn the_helper_opens_no_file_of_a_stand_in_s_directory_in_this_process() {
         (2, true),
         "(the opens and closes of a file of the directory across the helper's call, the stand-in holds the \
          text)"
+    );
+    if let Err(error) = &doers {
+        return not_run(&format!(
+            "the case asks which process opened a file of {}, and the kernel gives this process no fanotify \
+             group over that directory: {error}",
+            dir.display()
+        ));
+    }
+    assert_eq!(
+        named_here,
+        Some([WRITTEN, 0]),
+        "premise: [the opens and closes for writing that name this process, those that name another or \
+         none] across this process's write of a file of the directory"
+    );
+    assert_eq!(
+        named_across,
+        Some([0, WRITTEN]),
+        "[the opens and closes for writing that name this process, those that name another or none] across \
+         the helper's call"
     );
 }
 
