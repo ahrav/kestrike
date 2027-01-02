@@ -1393,7 +1393,10 @@ fn a_list_of_a_shallow_base_s_ends_that_lost_a_line_gives_the_range_no_verdict()
 /// verdict. The second gives the second listing without its last byte, the line feed, and
 /// the third gives every listing so: the range has no verdict, in the line on a line's
 /// form, where a reader that takes a last line with no line feed for a whole one gives the
-/// verdict both times. A file in the scratch directory tells a stand-in that it listed the
+/// verdict both times. The fourth gives the listing without the last digit of its last
+/// line, which is the merge's second parent: the range has no verdict, in the same line,
+/// where a reader that holds a line's commit and its first parent alone to the form of an
+/// id lists the range. A file in the scratch directory tells a stand-in that it listed the
 /// range once.
 #[test]
 fn a_second_listing_that_lost_a_parent_or_a_listing_with_no_line_feed_gives_no_verdict() {
@@ -1437,6 +1440,8 @@ fn a_second_listing_that_lost_a_parent_or_a_listing_with_no_line_feed_gives_no_v
     let cut = r#"printf '%s' "$(git "$@")""#;
     assert_eq!(since(&later(cut)), Err(form.to_owned()));
     assert_eq!(since(cut), Err(form.to_owned()));
+    let short = r#"git "$@" | sed '$s/.$//'"#;
+    assert_eq!(since(short), Err(form.to_owned()));
 }
 
 const FIELDS_GIT: &str = r#"#!/bin/sh
