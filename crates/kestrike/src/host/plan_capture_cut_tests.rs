@@ -1,6 +1,7 @@
-//! Power cuts inside a capture pass of the plan's owner on an `ebs` volume. The pass writes its checkpoint in runs of
+//! Power cuts over a capture pass of the plan's owner on an `ebs` volume. The pass writes its checkpoint in runs of
 //! several units, one device command a run, and reads each run back ahead of its Publish. Until that Publish the shard
-//! record names another slot, so a restart loads the checkpoint of that slot, whatever the cut left of a run.
+//! record names another slot, so a restart loads the checkpoint of that slot, whatever the cut left of a run. Behind it a
+//! restart loads the pass's own checkpoint.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -10,13 +11,15 @@ use std::sync::atomic::Ordering;
 
 use super::super::{
     LAB, PUBLISHED, Plan, Round, Upload, Volume, get, holding_mib, journal_at_rest, on_threads,
-    page_of, planned_on, put, shared_table, tenure_under,
+    page_of, planned_on, put, shared_table, tenure_over, tenure_under,
 };
 use super::{configured, key, object, volume_of};
 use crate::bind::DeviceKind;
-use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT, Record};
+use crate::failover::fresh::tests::shard_now;
+use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT, Namespace, Record, ShardRecord};
 use crate::host::Exit;
 use crate::host::config::Config;
+use crate::host::lane::{Lane, PASS_HOOK};
 use crate::host::recover::Role;
 use crate::host::serve::loop_tests::journal_units;
 use crate::net::owner_tests::OWNER;
@@ -26,7 +29,8 @@ use crate::storage::device::sim::{Attempt, Captured, Fault, HeldCommand, SimCont
 use crate::storage::device::{CommandToken, DeviceRange, Operation};
 use crate::storage::page_coverage::decode_entries;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::store::Key;
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::{Client as StoreClient, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::warm_read::walk_at;
 use crate::storage::{CacheVersion, IO_UNIT, SECTOR};
 
@@ -265,21 +269,34 @@ fn journal_open(round: &Round<'_, '_>) -> bool {
     round.storage.with_suffix(|log| log.is_open()) == Ok(true)
 }
 
-/// A volume whose next pass writes over an earlier checkpoint of as many units, and what stands on it.
+/// A volume over bytes, a store and a reservation table of its own, which hold what those of `volume` hold.
+fn forked(volume: &Volume) -> Volume {
+    let held = volume.registry.borrow();
+    let registry = shared_table(held.entries.clone());
+    registry.borrow_mut().rtype = held.rtype;
+    Volume {
+        media: Rc::new(RefCell::new(volume.media.borrow().clone())),
+        registry,
+        ..volume.copied()
+    }
+}
+
+/// A volume of `objects` keys whose next pass writes over an earlier checkpoint of as many units, and what stands on it.
 struct Scene {
     config: Config,
     plan: Plan,
+    objects: u64,
     volume: Volume,
     standing: Standing,
 }
 
 impl Scene {
-    fn new() -> Self {
+    /// The volume of `sized` behind a fresh tenure that takes `objects` objects and three restarts that replace `replaced`
+    /// of them each.
+    fn new(sized: Config, (objects, replaced): (u64, usize)) -> Self {
         let config = Config {
             endpoint: OWNER.endpoint,
-            keys_max: 2_880,
-            volume_bytes: 64 << 20,
-            ..configured()
+            ..sized
         };
         let plan = planned_on(&config, DeviceKind::Ebs).expect("the sizing plans");
         let run = plan.maintenance_bytes() as usize / IO_UNIT;
@@ -288,33 +305,42 @@ impl Scene {
         let mut scene = Self {
             config,
             plan,
+            objects,
             volume,
             standing: Standing::new(),
         };
-        scene.settled(Role::Fresh, (0..OBJECTS).map(|n| (n, Some(1))).collect());
+        let first = (0..objects).map(|n| (n, Some(1)));
+        scene.settled(Role::Fresh, first.collect(), false);
         for version in 2..LAST {
-            let changed = (0..OBJECTS).filter(|n| n % 8 == version);
-            scene.settled(Role::Restart, changed.map(|n| (n, Some(version))).collect());
+            let changed = (0..objects).filter(|n| n % 8 == version);
+            let changed = changed.map(|n| (n, Some(version)));
+            scene.settled(Role::Restart, changed.collect(), false);
             let given = scene.standing.values().filter(|held| **held == version);
             let held = (scene.standing.len() as u64, given.count());
-            assert_eq!(held, (OBJECTS, 354), "premise: version {version}");
+            assert_eq!(held, (objects, replaced), "premise: version {version}");
         }
         scene
     }
 
-    /// Runs a tenure that makes each of `changes`, and ends it behind a Publish of its own with the journal at rest.
-    fn settled(&mut self, role: Role, changes: Vec<Change>) {
+    /// Runs a tenure that makes each of `changes`, and ends it behind a Publish of its own with the journal at rest. With
+    /// `above` the changes wait for that Publish, so each of them stands above the checkpoint that the record names.
+    fn settled(&mut self, role: Role, changes: Vec<Change>, above: bool) {
         let (mut ledger, mut next) = (self.ledger(), changes.iter().copied());
-        let ahead = self.volume.shard().checkpoint;
+        let (ahead, mut under) = (self.volume.shard().checkpoint, None);
         let script = &mut |round: &mut Round<'_, '_>| {
             round.control.clear_capture();
             if !journal_open(round) {
                 return;
             }
+            let named = self.volume.shard().checkpoint;
+            if above && named == ahead {
+                return;
+            }
+            under = under.or(Some(named));
             let change = ledger.flying.is_none().then(|| next.next()).flatten();
             ledger.turn(round, change);
             let rests = ledger.changes.len() == changes.len() && journal_at_rest(round);
-            if rests && self.volume.shard().checkpoint != ahead {
+            if rests && named != ahead {
                 round.stop.store(true, Ordering::Relaxed);
             }
         };
@@ -322,6 +348,8 @@ impl Scene {
         let (exit, _) = tenure_under(&self.plan, bytes, held, (1, Some(LAB)), script);
         assert_eq!(exit, Exit::Stopped);
         assert!(ledger.changes == changes, "premise: each change is made");
+        let last = under == Some(self.volume.shard().checkpoint);
+        assert!(!above || last, "premise: no Publish follows the changes");
         self.standing = ledger.standing(usize::MAX);
     }
 
@@ -329,18 +357,6 @@ impl Scene {
         Ledger {
             start: self.standing.clone(),
             ..Ledger::default()
-        }
-    }
-
-    /// The volume over bytes, a store and a reservation table of its own.
-    fn forked(&self) -> Volume {
-        let held = self.volume.registry.borrow();
-        let registry = shared_table(held.entries.clone());
-        registry.borrow_mut().rtype = held.rtype;
-        Volume {
-            media: Rc::new(RefCell::new(self.volume.media.borrow().clone())),
-            registry,
-            ..self.volume.copied()
         }
     }
 
@@ -367,7 +383,7 @@ impl Scene {
     /// `removes` one of them is an INVALIDATE whose coverage page the store takes, and whose acknowledgment the client
     /// has, while the pass walks.
     fn cut(&self, (nth, cut): (usize, Cut), removes: bool) -> Left {
-        let volume = self.forked();
+        let volume = forked(&self.volume);
         let slots = FIRST_SLOT_UNIT..journal_units(&self.plan.layout()).start;
         let record = volume.shard();
         let named = record.checkpoint.expect("an earlier Publish").slot;
@@ -495,11 +511,11 @@ impl Scene {
         }
     }
 
-    /// Restarts over the volume of `left` and returns the version that each key is served at, and whether the bring-up read
-    /// the checkpoint slot that the record names and no byte of another. A GET that ends neither missing with no byte nor
-    /// with the whole object of a version counts as version 0, which no PUT wrote.
-    fn served(&self, left: &Left) -> (Standing, bool) {
-        let (cut, mut named) = (left.volume.shard().checkpoint, None);
+    /// Restarts over `volume`, as a cut left it, and returns the version that each key is served at, and whether the
+    /// bring-up read the checkpoint slot that the record names and no byte of another. A GET that ends neither missing with
+    /// no byte nor with the whole object of a version counts as version 0, which no PUT wrote.
+    fn served(&self, volume: &Volume) -> (Standing, bool) {
+        let (cut, mut named) = (volume.shard().checkpoint, None);
         let layout = self.plan.layout();
         let slots = FIRST_SLOT_UNIT..journal_units(&layout).start;
         let slot = cut.and_then(|named| layout.prefix_unit(named.slot, 0));
@@ -509,7 +525,7 @@ impl Scene {
         let (mut served, mut fetch, mut next) = (Standing::new(), None, 0);
         let script = &mut |round: &mut Round<'_, '_>| {
             if named.is_none() {
-                named = Some(left.volume.shard().checkpoint);
+                named = Some(volume.shard().checkpoint);
                 let capture = round.control.capture();
                 assert!(!capture.overflow, "premise: the capture holds each command");
                 read.extend(capture.events.iter().filter_map(|event| match event {
@@ -522,7 +538,7 @@ impl Scene {
                 }));
                 read.retain(|device| meets(*device, &slots));
             }
-            if next == OBJECTS {
+            if next == self.objects {
                 round.stop.store(true, Ordering::Relaxed);
                 return;
             }
@@ -538,7 +554,7 @@ impl Scene {
             }
             next += 1;
         };
-        let (bytes, held) = (self.config.volume_bytes, (Role::Restart, &left.volume));
+        let (bytes, held) = (self.config.volume_bytes, (Role::Restart, volume));
         let (exit, warm) = tenure_under(&self.plan, bytes, held, (1, Some(LAB)), script);
         assert_eq!((exit, warm), (Exit::Stopped, true));
         assert_eq!(named, Some(cut), "the restart's record names the cut's");
@@ -573,7 +589,12 @@ struct Counts {
 }
 
 fn cuts_of_a_pass(removes: bool) -> Counts {
-    let scene = Scene::new();
+    let sized = Config {
+        keys_max: 2_880,
+        volume_bytes: 64 << 20,
+        ..configured()
+    };
+    let scene = Scene::new(sized, (OBJECTS, 354));
     let mut counts = Counts::default();
     for at in (0..2).flat_map(|nth| CUTS.map(|cut| (nth, cut))) {
         let left = scene.cut(at, removes);
@@ -589,7 +610,7 @@ fn cuts_of_a_pass(removes: bool) -> Counts {
         if ledger.begun {
             counts.flying[usize::from(ledger.published)] += 1;
         }
-        let judged = caught(|| scene.served(&left)).and_then(|(served, alone)| {
+        let judged = caught(|| scene.served(&left.volume)).and_then(|(served, alone)| {
             ledger.judge(left.covered, &served)?;
             let other = || "reads another slot than the record names".to_owned();
             alone.then_some(()).ok_or_else(other)
@@ -645,4 +666,369 @@ fn a_restart_passes_with_the_put_in_flight_only_behind_its_publication_and_witho
         println!("published {published}, covered {covered}, {served:?}: {judged:?}");
         assert_eq!(judged.is_ok(), passes, "{published}, {covered}, {served:?}");
     }
+}
+
+/// The objects of the small pass: a checkpoint of 3 units, which one command carries.
+const FEW: u64 = 56;
+/// The keys of the small pass whose INVALIDATE was acknowledged, and the one of them that a later PUT took again.
+const GONE: [u64; 2] = [9, 17];
+const AGAIN: u64 = 17;
+/// The key whose PUT stays in flight over the small pass: the device holds its write.
+const HELD: u64 = 3;
+/// The most writes that may wait at one cut, each set of which is tried.
+const MOST: usize = 4;
+
+/// A place of a cut over the small pass. Turn 0 of the owner's loop is the one that begins the pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Behind(u64),
+    /// The pass is about to make its transition of this turn.
+    Inside(u64),
+    /// The store is about to take the write of the Publish.
+    AheadOfPublish,
+    /// The store has taken that write, and no turn has adopted its reply.
+    BehindPublish,
+}
+
+type Strike = (Place, Box<dyn FnOnce()>);
+
+thread_local! {
+    /// The cut that waits for the owner's turn to come to its place.
+    static STRIKE: RefCell<Option<Strike>> = const { RefCell::new(None) };
+}
+
+/// Runs the cut that waits, where `here` says that the turn stands at its place.
+fn reached(here: fn(Place) -> bool) {
+    let strike = STRIKE.with_borrow_mut(|strike| strike.take_if(|(place, _)| here(*place)));
+    if let Some((_, cuts)) = strike {
+        cuts();
+    }
+}
+
+/// The hook of a pass, which tells [`STRIKE`] of each turn that stands ahead of its pass's transition.
+struct Hook;
+
+impl Hook {
+    fn held() -> Self {
+        PASS_HOOK.set(Some(&|_, _| {
+            reached(|place| matches!(place, Place::Inside(_)));
+            false
+        }));
+        Self
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        PASS_HOOK.set(None);
+        STRIKE.set(None);
+    }
+}
+
+/// The store double, which tells [`STRIKE`] of the two sides of a write that names another checkpoint.
+struct Told(Shared);
+
+impl Store for Told {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        let publishes = match (key, write) {
+            (Key::Shard(_), Write::Exact { value, .. }) => {
+                let next = ShardRecord::decode(value).expect("a written shard record decodes");
+                next.checkpoint != shard_now(&self.0).checkpoint
+            }
+            _ => false,
+        };
+        if !publishes {
+            return self.0.write(key, write);
+        }
+        reached(|place| place == Place::AheadOfPublish);
+        let outcome = self.0.write(key, write);
+        reached(|place| place == Place::BehindPublish);
+        outcome
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
+}
+
+/// What a power cut over the small pass finds.
+struct Struck {
+    /// The volume with no byte of a write that waits.
+    volume: Volume,
+    waiting: Vec<Attempt>,
+    /// The writes and the read-backs of its checkpoint that the pass had sent.
+    sent: [usize; 2],
+    ended: bool,
+}
+
+impl Struck {
+    /// Cuts the power over `volume`, whose device has captured each command since the pass began.
+    fn of(volume: &Volume, control: &SimControl, slots: &Range<u64>, ended: bool) -> Self {
+        let (capture, held) = (control.capture(), control.held());
+        assert!(!capture.overflow, "premise: the capture holds each command");
+        assert_eq!(PUBLISHED.get().0, 0, "premise: the PUT stays in flight");
+        let (mut waiting, mut sent) = (Vec::new(), [0; 2]);
+        for event in &capture.events {
+            let Captured::Submitted {
+                token,
+                operation,
+                device,
+                ..
+            } = *event
+            else {
+                continue;
+            };
+            let writes = operation == Operation::Write;
+            sent[usize::from(!writes)] += usize::from(meets(device, slots));
+            let waits = |held: &HeldCommand| held.token == token && !held.moved;
+            if writes && held.iter().any(waits) {
+                let bytes = control.submitted(token).expect("premise: it waits");
+                waiting.push(Attempt {
+                    start: device.start(),
+                    bytes,
+                });
+            }
+        }
+        let waits = |held: &&HeldCommand| held.operation == Operation::Write && !held.moved;
+        assert_eq!(
+            waiting.len(),
+            held.iter().filter(waits).count(),
+            "premise: the capture holds each write that waits"
+        );
+        let volume = forked(volume);
+        control.cut(0);
+        Self {
+            volume,
+            waiting,
+            sent,
+            ended,
+        }
+    }
+}
+
+impl Scene {
+    /// Cuts the power at `place` over the first pass of a restart, which begins at the restart's open. The client sends one
+    /// PUT, and the device holds its write from the submission on, so no cut finds that PUT published.
+    fn struck(&self, place: Place) -> Struck {
+        let volume = Rc::new(forked(&self.volume));
+        let layout = self.plan.layout();
+        let slots = FIRST_SLOT_UNIT..journal_units(&layout).start;
+        let left = Rc::new(RefCell::new(None));
+        let (mut upload, mut turn) = (None, None::<u64>);
+        let _hook = Hook::held();
+        let script = &mut |round: &mut Round<'_, '_>| {
+            if left.borrow().is_some() {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            let control = round.control.clone();
+            let passes = walk_at(round.storage).is_some();
+            turn = match turn {
+                Some(turn) => Some(turn + 1),
+                None => passes.then_some(0),
+            };
+            if turn.is_none_or(|turn| turn == 0) {
+                control.clear_capture();
+            }
+            for event in &control.capture().events {
+                if let Captured::Submitted {
+                    token,
+                    operation: Operation::Write,
+                    device,
+                    ..
+                } = *event
+                    && device.start() >= layout.units * IO_UNIT as u64
+                {
+                    control.hold(token);
+                }
+            }
+            if journal_open(round) {
+                let (named, object) = ((key(HELD), LAST), object(HELD, LAST));
+                let client = &mut round.clients[0];
+                let (outcome, _) = put(client, &mut upload, named, &object, round.now);
+                assert_eq!(outcome, None, "premise: the PUT of key {HELD} has no end");
+            }
+            let cuts = {
+                let (left, volume, slots) = (Rc::clone(&left), Rc::clone(&volume), slots.clone());
+                move |ended| {
+                    left.replace(Some(Struck::of(&volume, &control, &slots, ended)));
+                }
+            };
+            let here = match place {
+                Place::Behind(at) => turn == Some(at),
+                Place::Inside(at) => turn.map(|turn| turn + 1) == Some(at),
+                Place::AheadOfPublish | Place::BehindPublish => turn.is_some(),
+            };
+            match place {
+                _ if !here => {}
+                Place::Behind(_) => cuts(!passes),
+                _ => STRIKE.set(Some((place, Box::new(move || cuts(false))))),
+            }
+        };
+        let (bytes, held) = (self.config.volume_bytes, (Role::Restart, &*volume));
+        tenure_over(
+            &self.plan,
+            bytes,
+            held,
+            (1, Some(LAB)),
+            script,
+            |_, _, storage| {
+                let store = Told(volume.store.clone());
+                let client = StoreClient::open(store, MemLog::default());
+                Lane::inline(client.unwrap(), storage)
+            },
+            None,
+        );
+        let struck = left.take();
+        struck.unwrap_or_else(|| panic!("premise: a turn comes to {place:?}"))
+    }
+
+    /// Restarts over `volume`, and holds what the restart serves to the whole ledger and its bring-up to the slot that the
+    /// record names.
+    fn judged(&self, volume: &Volume) -> Result<(), String> {
+        let (served, alone) = caught(|| self.served(volume))?;
+        let differs = |n: &u64| served.get(n) != self.standing.get(n);
+        match (0..self.objects).filter(differs).count() {
+            0 if alone => Ok(()),
+            0 => Err("reads another slot than the record names".to_owned()),
+            keys => Err(format!("serves {keys} keys otherwise than the ledger")),
+        }
+    }
+}
+
+/// What the cuts over the small pass met.
+#[derive(Debug, Default)]
+struct Tried {
+    /// The turns of the pass, from the one that began it to the one that ended it.
+    turns: u64,
+    cuts: usize,
+    /// The sets of waiting writes that landed, each with a restart of its own.
+    sets: usize,
+    /// The cuts by how far the pass had come, and by the number of writes that waited.
+    stages: BTreeMap<&'static str, usize>,
+    waiting: BTreeMap<usize, usize>,
+    /// The cuts whose record named the checkpoint from ahead of the pass, and those whose record named the pass's own.
+    named: [usize; 2],
+    failed: Vec<String>,
+}
+
+const AHEAD: &str = "ahead of the command";
+const UNREAD: &str = "between the command and its read-back";
+const READ: &str = "behind the read-back's submission";
+const NAMED: &str = "behind the Publish";
+const ENDED: &str = "behind the pass's end";
+
+impl Tried {
+    /// Cuts the power at `place`, and restarts on each set of the writes that waited there. Returns whether the pass had
+    /// ended.
+    fn cut(&mut self, scene: &Scene, place: Place) -> bool {
+        let struck = scene.struck(place);
+        let named = struck.volume.shard().checkpoint != scene.volume.shard().checkpoint;
+        let stage = match (struck.ended, named, struck.sent) {
+            (true, ..) => ENDED,
+            (_, true, _) => NAMED,
+            (.., [0, _]) => AHEAD,
+            (.., [writes, reads]) if writes > reads => UNREAD,
+            _ => READ,
+        };
+        let waits = struck.waiting.len();
+        assert!(
+            waits <= MOST,
+            "{place:?}: {waits} writes wait, and the case tries each set of {MOST} at the most"
+        );
+        self.cuts += 1;
+        *self.stages.entry(stage).or_default() += 1;
+        *self.waiting.entry(waits).or_default() += 1;
+        self.named[usize::from(named)] += 1;
+        for set in 0..1_usize << waits {
+            let volume = forked(&struck.volume);
+            for (at, write) in struck.waiting.iter().enumerate() {
+                if (set >> at) & 1 == 1 {
+                    write.land(&volume.media);
+                }
+            }
+            self.sets += 1;
+            if let Err(failure) = scene.judged(&volume) {
+                let failed = format!("{place:?}, {stage}, set {set:b} of {waits}: {failure}");
+                self.failed.push(failed);
+            }
+        }
+        struck.ended
+    }
+}
+
+/// The wrong form is a start that loads the checkpoint named ahead of the last Publish and replays the journal from the cut
+/// of that Publish on, so it misses what the journal held between the two. The control gives a restart a record of that
+/// form.
+#[test]
+fn a_power_cut_behind_each_turn_of_a_small_pass_restarts_on_the_whole_ledger_under_each_set_of_waiting_writes()
+ {
+    let sized = Config {
+        keys_max: 64,
+        object_bytes: 1 << 10,
+        volume_bytes: 4 << 20,
+        ..configured()
+    };
+    let mut scene = Scene::new(sized, (FEW, 7));
+    let older = scene.standing.clone();
+    let replaced = (0..FEW).filter(|n| n % 8 == LAST);
+    let changes = (replaced.map(|n| (n, Some(LAST))))
+        .chain(GONE.map(|n| (n, None)))
+        .chain([(AGAIN, Some(LAST))]);
+    scene.settled(Role::Restart, changes.collect(), true);
+    let differs = |n: &u64| older.get(n) != scene.standing.get(n);
+    let above = (0..FEW).filter(differs).count();
+    assert_eq!(
+        (above, scene.standing.get(&GONE[0])),
+        (9, None),
+        "premise: nine keys changed above the checkpoint that the record names, and one of them is gone"
+    );
+    let mut tried = Tried::default();
+    while !tried.cut(&scene, Place::Behind(tried.turns)) {
+        tried.turns += 1;
+        assert!(tried.turns < 100, "premise: the pass ends: {tried:?}");
+        tried.cut(&scene, Place::Inside(tried.turns));
+    }
+    tried.turns += 1;
+    let ended = tried.cut(&scene, Place::Behind(tried.turns));
+    assert!(ended, "premise: no second pass begins: {tried:?}");
+    tried.cut(&scene, Place::AheadOfPublish);
+    tried.cut(&scene, Place::BehindPublish);
+    println!("a small pass: {tried:?}");
+    assert!(
+        tried.failed.is_empty(),
+        "a restart behind a cut over a small pass serves another set than the whole ledger, or reads another slot than its \
+         record names: {tried:?}"
+    );
+    let met = |stage| tried.stages.contains_key(stage);
+    let reached = [AHEAD, UNREAD, NAMED, ENDED].into_iter().all(met);
+    let waited = tried.waiting.keys().any(|waits| *waits > 1);
+    let named = tried.named.iter().all(|cuts| *cuts > 0);
+    assert!(reached && waited && named, "premise: {tried:?}");
+
+    let volume = scene.struck(Place::BehindPublish).volume;
+    let record = ShardRecord {
+        checkpoint: scene.volume.shard().checkpoint,
+        ..volume.shard()
+    };
+    let (key, mut store) = (Key::Shard(record.shard), volume.store.clone());
+    let stored = store.read(&key).expect("the store answers");
+    let write = Write::Exact {
+        expect: stored.expect("a shard record").version,
+        value: record.encode(),
+    };
+    assert!(matches!(store.write(&key, &write), Outcome::Committed(_)));
+    assert_eq!(
+        scene.judged(&volume),
+        Err("serves 8 keys otherwise than the ledger".to_owned()),
+        "control: the eight keys of the later PUTs are off, and the removed key misses by its coverage page"
+    );
 }
