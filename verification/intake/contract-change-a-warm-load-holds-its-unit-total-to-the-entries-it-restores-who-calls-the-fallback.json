@@ -1,9 +1,9 @@
 {
   "id": "contract-change-a-warm-load-holds-its-unit-total-to-the-entries-it-restores-who-calls-the-fallback",
   "kind": "contract-change",
-  "changed": "One sentence joins the invariant of a-warm-load-holds-its-unit-total-to-the-entries-it-restores, and every sentence that stood there stands by its words. The clause \"and its fallback, which the crate's test build alone calls, holds on the cause\" stands, and behind its sentence stands now: \"Only a test build or a lab build calls that fallback.\" By reading of the source the older clause leaves out the lab builds, and no case shows that: outside test code, settle of crates/kestrike/src/host/incarnation.rs is the one caller of fall_back outside its module, and incarnate of the same file, which reaches it, takes a HostGate from each of its callers. No build with neither the test cfg nor the lab cfg constructs one. No code and no test changes.",
+  "changed": "Two sentences join the invariant of a-warm-load-holds-its-unit-total-to-the-entries-it-restores, and every sentence that stood there stands by its words. The clause \"and its fallback, which the crate's test build alone calls, holds on the cause\" stands, and behind its sentence stand now: \"This history uses the test gate. Source observation, not an outcome of this case: `HostGate::lab` also makes the call through `settle` reachable in a lab build.\" Outside test code, settle of crates/kestrike/src/host/incarnation.rs is the one caller of fall_back outside its module, and incarnate of the same file, which reaches it, takes a HostGate from each of its callers. No build with neither the test cfg nor the lab cfg constructs one. No case shows the call of a lab build. No code and no test changes.",
   "property_action": {
     "action": "none",
-    "reason": "The record gains the lab builds beside the test build and gives up no word. No test, control, judgment or test outcome changes."
+    "reason": "The record gains the lab builds beside the test build, as an observation of the source, and gives up no word. No test, control, judgment or test outcome changes."
   }
 }

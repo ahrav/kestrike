@@ -1,9 +1,9 @@
 {
   "id": "contract-change-suffix-closed-admission-model-drained-entry-in-the-result-of-a-replay",
   "kind": "contract-change",
-  "changed": "One clause joins the invariant of suffix-closed-admission-model with this row, and the clause that it narrows stands by its words. Behind \"a recovery loads each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses that Retained admits (DrainedEntryRetained)\" stands now: \"the result of a replay holds each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses that Retained admits (DrainedEntryRetained), which says nothing of the load behind that replay: a load that is refused there installs nothing\". The property reads the result of the replay, also where the load behind it is refused, so the older clause says more than the check holds; no case shows such a load with a drained entry. The model, its comments, its checks, its bounds and its controls are unchanged, and no code and no test changes.",
+  "changed": "Three sentences on evidence join the invariant of suffix-closed-admission-model with this row, and the requirement that they speak of stands by its words: \"a recovery loads each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses that Retained admits (DrainedEntryRetained)\". Behind its sentence stand now: \"Evidence for the preceding load requirement is limited: `DrainedEntryRetained` checks membership in the replay result. It does not check installation; a refused load installs nothing. No cited case exhibits refusal with such a drained entry.\" They limit what the check shows and not what the record asks. The model, its comments, its checks, its bounds and its controls are unchanged, and no code and no test changes.",
   "property_action": {
     "action": "none",
-    "reason": "The record gains what the property reads, beside the older clause. Of a refused load the model's own safety holds that it installs nothing."
+    "reason": "The record gains what its check reads, and the requirement on the load stands. Of a refused load the model's own safety holds that it installs nothing."
   }
 }

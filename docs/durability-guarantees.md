@@ -352,8 +352,9 @@ A cell's list is not the whole of what its guarantee rests on. It holds what the
 what the rules on the warm load, on the volume and the published checkpoint, on a second write of one place, and on the END premises give.
 What the other rules give holds beside every list it applies to and is written in no cell:
 GATE-BEFORE-MEDIUM, RESTORE where the store was rolled back, the model's lineage registrant set, the three rows that a planned handoff's
-rule names, and the crash column's premises for an outgoing owner's restart. That rule names a fourth row beside
-the three, EQUAL-EFFECTIVE-LIMITS. The rules on the END premises also
+rule names, and the crash column's premises for an outgoing owner's restart.
+EQUAL-EFFECTIVE-LIMITS concerns whether the target can take the transfer and complete the warm load. It is not a
+fourth condition on the membership comparison for a completed, undamaged load. The rules on the END premises also
 give a cell across a crash premises that no cell holds. Where the restart takes its lineage arm, END-foreign
 and NEW-EXCLUSION hold beside the list for the other host whose key that arm preempts. Where the crashed
 tenure began by a takeover or by the lineage arm, the premises of that fence hold beside the list.
@@ -432,10 +433,13 @@ head of this record gives to every guarantee, holds beside every list as well.
   NEW-EXCLUSION for a later command. Where such an end is missing no transfer goes out: a tenure with a write that
   ended otherwise sets its own roll at a transfer request. A cell of this column whose recovery loads the outgoing
   owner's checkpoint or suffix rests beside its list on TRANSFER-KEEPS-MANIFEST, CUT-EVIDENCE-CURRENT and
-  HANDOFF-BUILDS.
-  [Not kept: `a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger_lands_and_starts_the_target_cold`.]
-  It rests on EQUAL-EFFECTIVE-LIMITS beside them. The owner compares the target's limits with its own only where the
-  target's pair states them, so toward a pair that states none the deployment owes that last row.
+  HANDOFF-BUILDS. EQUAL-EFFECTIVE-LIMITS concerns whether the target can take the transfer and complete the warm
+  load. It is not a fourth condition on the membership comparison for a completed, undamaged load. The owner
+  compares the target's limits with its own only where the target's pair states them, so toward a pair that states
+  none the deployment owes that row. With no target limits in the pair, the transfer can land on a target with a
+  larger reserve. In the cited case the warm load refuses `Units` with cause `Limit`; after the clear the next start
+  opens cold. The case is
+  `a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger_lands_and_starts_the_target_cold`.
 - A cell that rests on the preservation model's fence rests on the model's lineage registrant set as well, a
   premise with no row, which the section on END in `docs/storage-assumptions.md` names; the head of that record
   says how a claim cites it.
@@ -1402,7 +1406,7 @@ Independently of the 2026-12-16 decision in `docs/DECISIONS.md` that opens "A re
 completed, undamaged handoff load is compared with the withdrawal membership less live-only bindings, versions
 excluded by fenced coverage, and permanently expired pairs (a reading of the production source as test builds
 compose it, with these external assumptions: DURABLE, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK,
-STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL, COMPLETED-LANDS-NO-LATER and S2 for the handoff cells, TRANSFER-KEEPS-MANIFEST, CUT-EVIDENCE-CURRENT and HANDOFF-BUILDS beside them, EQUAL-EFFECTIVE-LIMITS as well, GATE-BEFORE-MEDIUM
+STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL, COMPLETED-LANDS-NO-LATER and S2 for the handoff cells, TRANSFER-KEEPS-MANIFEST, CUT-EVIDENCE-CURRENT and HANDOFF-BUILDS beside them, GATE-BEFORE-MEDIUM
 for the reads, RESTORE on rollback, CLOCK-PROVIDER and ONE-CONTRACT for warm conversion, and
 DEPLOYED-COMPOSITION for deployment). For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.

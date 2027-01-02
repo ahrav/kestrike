@@ -1,9 +1,9 @@
 {
   "id": "contract-change-replay-pin-remove-of-a-later-tenures-identity-counts-one-pair",
   "kind": "contract-change",
-  "changed": "One clause joins the invariant of replay-pin-remove-of-a-later-tenures-identity, and every clause that stood there stands by its words. The clause \"and the report equals a default report beside its exclusion, so it holds no damage hole\" stands with a mark that it is not kept, which names the record's own test: that test asserts a count of one for the excluded insert's present expiry pair, and clears it ahead of its comparison with a default report. Behind the mark stands now: \"and the report equals a default report beside its exclusion and its count of one for the excluded insert's present expiry pair, so it holds no damage hole\". No code and no test changes.",
+  "changed": "One sentence and one mark join the invariant of replay-pin-remove-of-a-later-tenures-identity, and every sentence that stood there stands by its words. Behind the sentence that ends \"and the report equals a default report beside its exclusion, so it holds no damage hole.\" stands the mark \"[not kept of the equal report: beside its exclusion the report also counts the excluded insert's present pair, by storage::recovery::delta_replay_tests::pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_identity_and_names_no_damage; that it holds no damage hole is kept]\", and behind the mark: \"In that case the report equals a default report beside its exclusion and its count of one for the excluded insert's present expiry pair, so it holds no damage hole.\" The named test asserts the count of one and clears it ahead of its comparison with a default report. No code and no test changes.",
   "property_action": {
     "action": "none",
-    "reason": "The record gains the one count that its test asserts, beside the older clause and its mark. The history, the loss of the later tenure's entry and the report's silence on damage stand as they stood, and no test, control, judgment or test outcome changes."
+    "reason": "The record gains the one count that its test asserts, beside the older sentence and its mark. The history, the loss of the later tenure's entry and the report's silence on damage stand as they stood, and no test, control, judgment or test outcome changes."
   }
 }
