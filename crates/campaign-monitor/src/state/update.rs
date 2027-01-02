@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::fetched::same_observation;
 use super::{App, Tab};
 use crate::source::shell_quote;
 use crate::state::derived::Derived;
@@ -254,6 +253,7 @@ impl App {
             self.notify(Level::Info, "paused: snapshots are fetched but not shown");
         } else {
             self.notify(Level::Info, "resumed");
+            self.holding = false;
             if let Some(held) = self.held.take() {
                 // The latest source failure survives the held snapshot swap.
                 let failure = self.latest_failed.then(|| self.error.clone()).flatten();
@@ -270,18 +270,12 @@ impl App {
     }
 
     /// Whether the snapshot held while paused is another observation than the
-    /// one shown, newer or older, or the same one with other signals. A source
-    /// that gives the shown one again is held as well, and a resume then shows
-    /// the same one.
+    /// one shown, newer or older, or the same one with other signals, failure
+    /// groups or findings. A source that gives the shown one again is held as
+    /// well, and a resume then shows the same one. [`App::apply`] compares the
+    /// two once, when it holds the snapshot, so a frame does not read the lists.
     pub fn holding(&self) -> bool {
-        let held = self
-            .held
-            .as_ref()
-            .and_then(|held| held.result.as_ref().ok());
-        held.is_some_and(|held| {
-            self.derived()
-                .is_none_or(|shown| !same_observation(shown, held) || shown.signals != held.signals)
-        })
+        self.holding
     }
 
     pub(super) fn yank(&mut self) -> Effect {

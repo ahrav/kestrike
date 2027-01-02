@@ -1709,6 +1709,58 @@ fn the_workload_detail_compares_the_variants_of_one_profile_and_build() {
     }
 }
 
+/// Two variants of one profile on one build that differ in `actors` alone, with
+/// `disk_depth` equal, and then a third one beside them, which differs from the
+/// first in `turns` and from the second in both. Rejects a fixed key beside the
+/// five common ones, and a comparison with one other variant alone.
+#[test]
+fn the_workload_detail_names_each_count_in_which_any_other_variant_differs() {
+    let counts = |actors: u64, turns: u64| {
+        json!({"actors": actors, "bytes": 16_777_216, "disk_depth": 8,
+               "no_progress": 5000, "records": 65_536, "same_time": 400, "turns": turns})
+    };
+    let (few, many, long) = (counts(16, 20_000), counts(4, 20_000), counts(16, 30_000));
+    let rest = "bytes=16777216 no_progress=5000 records=65536 same_time=400";
+    for (all, lines) in [
+        (
+            vec![few.clone(), many.clone()],
+            vec![
+                format!("actors=16 {rest} turns=20000"),
+                format!("actors=4 {rest} turns=20000"),
+            ],
+        ),
+        (
+            vec![few, many, long],
+            vec![
+                format!("actors=16 turns=20000 {rest}"),
+                format!("actors=4 turns=20000 {rest}"),
+                format!("actors=16 turns=30000 {rest}"),
+            ],
+        ),
+    ] {
+        let mut variants = json!({});
+        let jobs = (all.iter().enumerate())
+            .map(|(n, counts)| {
+                let variant = (n + 1).to_string().repeat(64);
+                variants[&variant] = counts.clone();
+                let mut row = job(n, "upload", "pass");
+                row["build"] = json!("b".repeat(64));
+                row["variant"] = json!(variant);
+                row
+            })
+            .collect();
+        let mut app = app(jobs, json!({"variants": variants}));
+        app.tab = Tab::Profiles;
+        for wanted in lines {
+            let shown = screen(&app, 180, 40);
+            let pane = &shown[shown.find(" workload ").unwrap()..];
+            let line = pane.lines().find(|line| line.contains("bytes=")).unwrap();
+            assert_eq!(line.trim_matches(['│', ' ']), wanted, "{shown}");
+            key(&mut app, KeyCode::Down.into());
+        }
+    }
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();
@@ -2009,7 +2061,7 @@ fn r_shows_a_pending_refresh_until_a_later_fetch_returns() {
     assert_eq!(pressed, crate::state::Effect::Refresh);
     let header = |app: &App| screen(app, 120, 40).lines().next().unwrap().to_owned();
     assert!(header(&app).contains("refresh pending"));
-    app.apply(earlier);
+    app.take(earlier);
     assert!(header(&app).contains("refresh pending"));
     let shown = app.shown();
     app.feed(shown, Duration::ZERO);
@@ -2384,6 +2436,75 @@ fn a_repeat_with_another_signal_is_noted_while_paused() {
 }
 
 const SIZES: [(u16, u16); 4] = [(60, 16), (80, 24), (120, 40), (200, 55)];
+
+/// The source gives the shown observation again with the same signals, and what
+/// the Findings tab says to do next differs: the other finding of the group is
+/// the open one, the open one has a decision, its replay has a result, or a
+/// resolved group lists its findings in another order. Rejects a comparison of
+/// the stamps and the signals alone, a note for each repeat, and a comparison
+/// that a frame makes again: the last frame meets lists that differ, and says
+/// what the receipt of the repeat found.
+#[test]
+fn a_repeat_with_another_target_decision_or_evidence_is_noted_while_paused() {
+    let finding = |id: &str, resolved: bool| {
+        json!({"id": id, "resolved": resolved, "triage": null, "dispositions": [],
+               "verified": {"kind": "violation", "admission": {"job": {"experiment": {
+                   "profile": "get", "run": 0}}}}})
+    };
+    let read = |findings: [&Value; 2], members: [&str; 2]| {
+        let open = findings.iter().filter(|row| row["resolved"] == false);
+        parsed(json!({
+            "findings": findings,
+            "failure_groups": [{
+                "kind": "violation", "identity": "02aa", "cause": "violation, violating Progress",
+                "findings": members, "profiles": ["get"], "runs": [0],
+                "unresolved": open.count()}],
+        }))
+    };
+    let (a, b) = (finding("a-0001", false), finding("b-0001", true));
+    let (a_resolved, b_open) = (finding("a-0001", true), finding("b-0001", false));
+    let (mut decided, mut replayed) = (a.clone(), a.clone());
+    decided["dispositions"] = json!([{"decision": "harness"}]);
+    replayed["triage"] = json!({"stalled": false, "limit_hit": null,
+                                "latest": {"state": "complete", "status": "reproduced"}});
+    let order = ["a-0001", "b-0001"];
+    let top = |app: &App| screen(app, 180, 24).lines().next().unwrap().to_owned();
+    for (shown, others) in [
+        (
+            read([&a, &b], order),
+            vec![
+                read([&a_resolved, &b_open], order),
+                read([&decided, &b], order),
+                read([&replayed, &b], order),
+            ],
+        ),
+        (
+            read([&a_resolved, &b], order),
+            vec![read([&a_resolved, &b], ["b-0001", "a-0001"])],
+        ),
+    ] {
+        let mut app = Monitor::new();
+        app.feed(shown.clone(), Duration::ZERO);
+        key(&mut app, KeyCode::Char('p').into());
+        for other in others {
+            let signals = &app.derive(other.clone()).signals;
+            assert_eq!(signals, app.signals(), "premise: the signals are equal");
+            for (again, noted) in [(&shown, false), (&other, true), (&shown, false)] {
+                app.feed(again.clone(), Duration::ZERO);
+                let top = top(&app);
+                assert!(top.contains("PAUSED"), "{top}");
+                assert_eq!(
+                    top.contains("PAUSED other held"),
+                    noted,
+                    "{:?}: {top}",
+                    again.findings
+                );
+            }
+        }
+        app.data_mut().snapshot.findings.clear();
+        assert!(!top(&app).contains("other held"), "{}", top(&app));
+    }
+}
 
 /// Every tab draws at the minimum, a default and two wide sizes with both
 /// glyph sets, keeps the summary bar and its content, and in ASCII draws

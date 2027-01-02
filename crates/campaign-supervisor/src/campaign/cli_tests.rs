@@ -756,8 +756,9 @@ fn a_root_setting_is_refused_in_the_same_words_by_each_command_that_takes_settin
 
 /// A held `dispatch` says to raise `backlog`, and `configure` is given that
 /// key alone, then the whole map with one key misspelt, one corpus limit
-/// alone or two unknown keys. The map that `show` prints stays as it was.
-/// Rejects a sentence that names no key, and keys filled in from the old map.
+/// alone, two unknown keys or a `backlog` of zero. The map that `show` prints
+/// stays as it was. Rejects a sentence that names no key, keys filled in from
+/// the old map, and a zero that reads as a key which is missing.
 #[test]
 fn configure_names_each_key_that_is_missing_or_not_known() {
     let case = Case::new();
@@ -825,6 +826,13 @@ fn configure_names_each_key_that_is_missing_or_not_known() {
         );
         assert_eq!(shown(), present);
     }
+    let refused = configure(&[&whole[..], &["backlog=0"]].concat()).err();
+    let line = "configuration requires every positive dispatch setting and paired corpus limits";
+    assert!(
+        matches!(&refused, Some(Error::Rejected(found)) if found == line),
+        "{line}: {refused:?}"
+    );
+    assert_eq!(shown(), present);
 }
 
 /// A sweep whose totals carry a verdict exits 1 where its standard output

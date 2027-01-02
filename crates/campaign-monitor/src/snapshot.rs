@@ -404,7 +404,7 @@ pub struct Sim {
     pub held: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct FindingRow {
     pub id: String,
     #[serde(default)]
@@ -461,20 +461,21 @@ impl FindingRow {
         self.triage.as_ref()?["limit_hit"].as_str()
     }
 
-    /// The triage column: `none`, `held`, `pending`, `waiting`, a `diverged` or
+    /// The triage column: `none`, `held`, `pending`, a `diverged` or
     /// `unreproduced` latest status, `stalled`, then the latest step's
-    /// status, `interrupted`, or `unknown`. A replay that shows
+    /// status, `interrupted`, `waiting`, or `unknown`. A replay that shows
     /// nondeterminism outranks a stall. A latest step with an unrecognized
     /// state or status label is `unknown`. A finding that automatic triage
     /// starts no further step for is `waiting`, and its record gives the
     /// `reason`. A triage record outside the producer's shapes is `held`: a
-    /// verified row without a `triage` member, a wait without a string `reason`
-    /// or behind a latest step in another state than `complete` or
-    /// `interrupted`, a latest step, also of a wait, without a string `state`,
-    /// or with another status than a string for a `complete` state, null for an
-    /// `interrupted` state and one of the two for any other state, and a record
-    /// that does not wait without a boolean `stalled` or a string or null
-    /// `limit_hit`.
+    /// verified row without a `triage` member, a wait without a string `reason`,
+    /// a latest step without a string `state`, or with another status than a
+    /// string for a `complete` state, null for an `interrupted` state and one of
+    /// the two for any other state, and a record without a boolean `stalled` or
+    /// a string or null `limit_hit`. The supervisor writes those two to no wait,
+    /// so a wait stands without them where it has no latest step or an
+    /// `interrupted` one or a `complete` one with a recognized status; a saved
+    /// wait that holds both reads as the record that they belong to.
     pub fn triage_state(&self) -> &str {
         let Some(triage) = &self.triage else {
             return if self.verified.is_some() {
@@ -514,14 +515,15 @@ impl FindingRow {
             }
             (Some("interrupted"), Some(Value::Null)) => "interrupted",
             (Some("complete" | "interrupted"), _) => return "held",
-            (Some(_), Some(Value::String(_) | Value::Null)) if !waits => "unknown",
+            (Some(_), Some(Value::String(_) | Value::Null)) => "unknown",
             _ => return "held",
         };
-        if waits {
-            return "waiting";
-        }
         let Some(stalled) = triage["stalled"].as_bool().filter(|_| limit) else {
-            return "held";
+            return if waits && status != "unknown" {
+                "waiting"
+            } else {
+                "held"
+            };
         };
         match status {
             "diverged" | "unreproduced" => status,
@@ -530,7 +532,7 @@ impl FindingRow {
         }
     }
 }
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct FailureGroup {
     #[serde(default)]
     pub kind: String,

@@ -2123,7 +2123,10 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    configuration installs when its budgets cover its slots, as the table
    states for `cores`, `memory` and the `artifact_*` keys. Custody enforces
    one CPU, `tree_memory` bytes and `processes` pids on each attempt, so an
-   attempt that exceeds its share ends in its own limit class.
+   attempt that exceeds its share ends in its own limit class. This command is
+   the first setup; for a state that stands, take the verified map that
+   `campaign show` prints at `config.verified.config`, carry every setting on
+   and change the one that is meant.
 
    ```sh
    campaign configure --state "$STATE" \
@@ -2483,10 +2486,10 @@ campaign dispose --state "$STATE" --finding <finding> \
 campaign report --state "$STATE" | jq '{release_blockers, regression_candidates}'
 ```
 
-A replay runs the build that failed and refuses each other one. A run
-number on another build does not repeat the choices of the run that failed,
-so a pass there shows nothing of a fix. Show a fix by a regression test or a
-scripted history that fails at its parent and passes on it, as
+Replaying this failure tests the recorded build. Reusing its run number on a
+new build does not guarantee the old choices; a pass there alone is no
+evidence of the fix. Show a fix by a regression test or a scripted history
+that fails at its parent and passes on it, as
 [Prove a bug](../../docs/agents/simulation.md#prove-a-bug) directs.
 
 `report` prints one JSON object of many members; read it by member, as

@@ -2129,30 +2129,52 @@ fn pending_held_entries_preserve_intact_findings_and_unbound_watchdogs_are_visib
 /// that fails at its parent and passes on it. A replay runs the build that
 /// failed and refuses each other one, and a run number on another build gives
 /// another run, so neither can be that evidence. Rejects an example that names
-/// no commit or no case, and a paragraph that turns either sentence round. A
-/// case whose name holds `replay` is as good as another.
+/// no commit or no case, a token that is longer than a commit's name, and a
+/// paragraph that turns either sentence round. A case whose name holds `replay`
+/// or the path of its module is as good as another.
 #[test]
 fn the_guide_s_evidence_of_a_fix_is_a_case_that_fails_at_its_parent() {
+    let hex = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+    let word = |letter: u8| matches!(letter, b'0'..=b'9' | b'a'..=b'z' | b'_');
+    let proves = |evidence: &str| {
+        let named = evidence
+            .strip_suffix(" fails at its parent and passes on it")
+            .and_then(|proof| proof.strip_prefix("fixed in ")?.split_once("; "));
+        named.is_some_and(|(commit, case)| {
+            (7..=40).contains(&commit.len())
+                && commit.bytes().all(hex)
+                && (case.split("::")).all(|name| !name.is_empty() && name.bytes().all(word))
+        })
+    };
+    let (whole, longer) = ("3f2a9c1d".repeat(5), "3f2a9c1d".repeat(25));
+    for (commit, case, taken) in [
+        ("3f2a9c1d", "late_ack_is_refused", true),
+        ("3f2a9c1d", "queue::late_ack_is_refused", true),
+        ("3f2a9c1d", "replay_refuses_late_ack", true),
+        (&whole, "late_ack_is_refused", true),
+        (&format!("{whole}a"), "late_ack_is_refused", false),
+        (&longer, "late_ack_is_refused", false),
+        ("", "late_ack_is_refused", false),
+        ("3f2a9c1d", "", false),
+        ("3f2a9c1d", "queue::", false),
+        ("3f2a9c1d", "the replay", false),
+    ] {
+        let evidence = format!("fixed in {commit}; {case} fails at its parent and passes on it");
+        assert_eq!(proves(&evidence), taken, "{evidence}");
+    }
     let guide = include_str!("../../README.md");
     let (_, block) = guide
-        .split_once("  --disposition resolved \\\n  --evidence \"fixed in ")
-        .expect("the guide resolves a finding with a commit");
+        .split_once("  --disposition resolved \\\n  --evidence \"")
+        .expect("the guide resolves a finding");
     let (evidence, below) = block.split_once('"').expect("the evidence ends");
-    let (commit, case) = evidence
-        .strip_suffix(" fails at its parent and passes on it")
-        .and_then(|proof| proof.split_once("; "))
-        .expect("the evidence names a commit and a case of both results");
-    let hex = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
-    assert!(commit.len() >= 7 && commit.bytes().all(hex), "{commit:?}");
-    let word = |letter: u8| matches!(letter, b'0'..=b'9' | b'a'..=b'z' | b'_');
-    assert!(!case.is_empty() && case.bytes().all(word), "{case:?}");
+    assert!(proves(evidence), "{evidence:?}");
     let (_, below) = below.split_once("```\n\n").expect("the block ends");
     let (words, _) = below.split_once("\n\n").expect("the paragraph ends");
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     for sentence in [
-        "A replay runs the build that failed and refuses each other one. ",
-        "A run number on another build does not repeat the choices of the run that failed, so a \
-         pass there shows nothing of a fix. ",
+        "Replaying this failure tests the recorded build. ",
+        "Reusing its run number on a new build does not guarantee the old choices; a pass there \
+         alone is no evidence of the fix. ",
         "[Prove a bug](../../docs/agents/simulation.md#prove-a-bug)",
     ] {
         assert!(words.contains(sentence), "lacks {sentence:?}: {words}");

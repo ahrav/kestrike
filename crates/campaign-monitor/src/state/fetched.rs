@@ -10,6 +10,17 @@ use crate::poll::{Fetch, poll_wait};
 use crate::state::derived::Derived;
 
 impl App {
+    /// Takes the end of a fetch that returned at `completed`, which answers a
+    /// refresh asked for before it. The run loop calls this once for each fetch,
+    /// in the order of its messages: [`App::apply`] installs the snapshot with
+    /// the frame that shows it, and a refresh asked between the two waits for
+    /// the next fetch.
+    pub fn returned(&mut self, completed: Instant) {
+        if self.refresh_asked.is_some_and(|asked| completed >= asked) {
+            self.refresh_asked = None;
+        }
+    }
+
     /// Applies one poller result. A snapshot replaces the shown one,
     /// re-resolves the active focus and those on the back stack, and keeps
     /// each tab's selection on the first item with the same identity, else
@@ -29,12 +40,6 @@ impl App {
     pub fn apply(&mut self, mut fetch: Fetch) -> Option<Arc<Derived>> {
         self.fetch_ms = Some(millis(fetch.awake));
         self.latest_failed = fetch.result.is_err();
-        if self
-            .refresh_asked
-            .is_some_and(|asked| fetch.completed >= asked)
-        {
-            self.refresh_asked = None;
-        }
         if let Err(error) = &fetch.result {
             self.error = Some(error.clone());
             return None;
@@ -42,6 +47,7 @@ impl App {
         if self.paused {
             if let Ok(derived) = &fetch.result {
                 self.error = derived.history_error.clone();
+                self.holding = (self.derived.as_ref()).is_none_or(|shown| !alike(shown, derived));
                 if let Some(held) = &self.held
                     && let Ok(first) = &held.result
                     && same_observation(first, derived)
@@ -154,6 +160,16 @@ impl App {
 /// other observation between, the age counts from the first.
 pub(super) fn same_observation(a: &Derived, b: &Derived) -> bool {
     a.snapshot.observed_ms == b.snapshot.observed_ms
+}
+
+/// Whether `a` and `b` are one observation that gives the same signals and the
+/// same failure groups and findings, and with them the same target, decision and
+/// evidence on the Findings tab.
+fn alike(a: &Derived, b: &Derived) -> bool {
+    same_observation(a, b)
+        && a.signals == b.signals
+        && a.snapshot.failure_groups == b.snapshot.failure_groups
+        && a.snapshot.findings == b.snapshot.findings
 }
 
 pub(super) fn millis(duration: Duration) -> u64 {

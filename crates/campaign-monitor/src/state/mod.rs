@@ -94,9 +94,11 @@ pub struct App {
     pub(crate) flash: Option<Flash>,
     /// Whether snapshot swaps are paused; `held` keeps the newest snapshot
     /// fetched meanwhile, which a resume applies, and `resumed` the one that
-    /// resume replaced, until the loop takes it to free.
+    /// resume replaced, until the loop takes it to free. `holding` says whether
+    /// the held one differs from the one shown.
     pub(crate) paused: bool,
     held: Option<Fetch>,
+    holding: bool,
     resumed: Option<Arc<Derived>>,
 }
 
@@ -134,6 +136,7 @@ impl App {
             flash: None,
             paused: false,
             held: None,
+            holding: false,
             resumed: None,
         }
     }

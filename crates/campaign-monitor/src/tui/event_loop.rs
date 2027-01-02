@@ -483,6 +483,7 @@ fn handle(
         Msg::InputError(error) => return Err(error),
         Msg::Terminate(signal) => Handled::Quit(Some(signal)),
         Msg::Fetched(fetch) => {
+            app.returned(fetch.completed);
             arrived.push(fetch);
             changed(false)
         }

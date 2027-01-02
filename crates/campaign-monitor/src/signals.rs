@@ -474,10 +474,12 @@ fn settled<'a>(context: &'a Context) -> impl Iterator<Item = &'a (&'a Job, Outco
         .filter(|(job, _)| job.state == JobState::Settled)
 }
 
-/// A job of class `control`, which fails on purpose. Only a calibration
-/// admits one, and its verdict judges each of its runs.
+/// A control of a calibration, which fails on purpose, and whose runs the
+/// verdict of that calibration judges. The supervisor keeps the campaign
+/// `calibration` for them and admits the class `control` in no other, so a row
+/// of that class in another campaign contradicts itself and is no control here.
 fn is_control(job: &Job) -> bool {
-    job.class.as_deref() == Some("control")
+    job.class.as_deref() == Some("control") && job.campaign == "calibration"
 }
 
 /// Whether `job` is a control that ended `unsuccessful` as it has to. No
@@ -499,10 +501,11 @@ fn planted(job: &Job, outcome: &Outcome) -> bool {
 }
 
 /// Emits a signal for each workload whose settled runs end in more than one
-/// outcome. A control has to fail and can fail in two ways under two seeds, so
-/// two failures of one raise nothing. Where one of its runs passed, the signal
-/// is a warning of that pass, which no other one reports. A workload is a
-/// control here where each of the runs compared is one.
+/// outcome. A control has to fail and can fail in two ways in two runs, so two
+/// failures of one raise nothing. An inconclusive run shows no failure, so it
+/// keeps the signal. Where one of its runs passed, the signal is a warning of
+/// that pass, which no other one reports. A workload is a control here where
+/// each of the runs compared is one.
 fn seed_sensitive(context: &Context) -> Vec<Signal> {
     type Workload<'a> = (&'a str, &'a str, &'a str, &'a str);
     type Runs<'a> = (bool, BTreeMap<&'a Outcome, BTreeSet<u64>>);
@@ -525,7 +528,9 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
     }
     let mut signals = Vec::new();
     for ((campaign, profile, build, variant), (control, outcomes)) in by_workload {
-        if outcomes.len() < 2 || control && !outcomes.keys().any(|outcome| outcome.is_pass()) {
+        let passed = outcomes.keys().any(|outcome| outcome.is_pass());
+        let inconclusive = outcomes.keys().any(|outcome| outcome.is_inconclusive());
+        if outcomes.len() < 2 || control && !passed && !inconclusive {
             continue;
         }
         let domain = outcomes
@@ -533,7 +538,7 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
             .filter_map(|outcome| outcome.domain)
             .min()
             .unwrap_or(Domain::Simulator);
-        let severity = if control || domain == Domain::Service {
+        let severity = if control && passed || domain == Domain::Service {
             Severity::Warning
         } else {
             Severity::Info
@@ -544,10 +549,21 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
             .collect::<Vec<_>>()
             .join("; ");
         let (title, meant) = if control {
-            (
-                format!("control {profile} passed under one seed and failed under another"),
-                "a control has to fail, so its pass was not meant; ",
-            )
+            let failed = outcomes
+                .keys()
+                .any(|outcome| !outcome.is_pass() && !outcome.is_inconclusive());
+            let seen = match (passed, failed) {
+                (true, true) => "passed in one run and failed in another",
+                (true, false) => "passed in one run and was inconclusive in another",
+                (false, true) => "failed in one run and was inconclusive in another",
+                (false, false) => "was inconclusive in two ways",
+            };
+            let meant = if passed {
+                "a control has to fail, so its pass was not meant; "
+            } else {
+                "a control has to fail, and an inconclusive run does not show that it did; "
+            };
+            (format!("control {profile} {seen}"), meant)
         } else {
             (format!("{profile} changes outcome with the seed"), "")
         };

@@ -993,9 +993,11 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     assert_eq!(signals[0].title, "oom in 1 job(s)");
 }
 
-/// A job that is no control bears the name of a planted one and ends under the
-/// same rule: its class is `live`, or its row has none. Rejects silence by the
-/// name and the rule alone.
+/// A job bears the name of a planted control and ends under the same rule. It is
+/// that control where its class is `control` and its campaign `calibration`; its
+/// class can be `live`, null or missing, and its campaign another one. Rejects
+/// silence by the name and the rule alone, by the class or by the campaign
+/// without the other, and for a row of a calibration that gives no class.
 #[test]
 fn a_job_named_like_a_planted_control_keeps_its_service_warning() {
     for (profile, rule) in [
@@ -1008,13 +1010,21 @@ fn a_job_named_like_a_planted_control_keeps_its_service_warning() {
             "a key's version counter reached its end",
         ),
     ] {
-        for (class, silent) in [
-            (Some("live"), false),
-            (None, false),
-            (Some("control"), true),
+        for (campaign, class, silent) in [
+            ("c", Some(json!("live")), false),
+            ("c", Some(Value::Null), false),
+            ("c", None, false),
+            ("c", Some(json!("control")), false),
+            ("calibration", Some(json!("live")), false),
+            ("calibration", Some(Value::Null), false),
+            ("calibration", None, false),
+            ("calibration", Some(json!("control")), true),
         ] {
             let mut failed = job("v", profile, 1, "unsuccessful", None);
-            failed["class"] = json!(class);
+            failed["campaign"] = json!(campaign);
+            if let Some(class) = &class {
+                failed["class"] = class.clone();
+            }
             failed["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
             let signals: Vec<_> = detect(&snapshot(json!({"jobs": [failed]})), &[])
                 .into_iter()
@@ -1026,7 +1036,7 @@ fn a_job_named_like_a_planted_control_keeps_its_service_warning() {
                 format!("unsuccessful: {rule} in 1 job(s)"),
             );
             let wanted: Vec<_> = (!silent).then_some(warning).into_iter().collect();
-            assert_eq!(signals, wanted, "{profile}, class {class:?}");
+            assert_eq!(signals, wanted, "{profile} in {campaign}, class {class:?}");
         }
     }
 }
@@ -1073,99 +1083,261 @@ fn a_control_that_ends_under_another_rule_than_its_own_keeps_its_service_warning
     }
 }
 
-/// A control that passes under seed 71 and ends in its violation under seed 72
-/// passed where it had to fail, and no other signal says so. So does one that
-/// ends in a panic that its finding reports, or at a limit of its host. Rejects
-/// silence for each control, words that give the service an outcome that its
-/// seed changes, and a pass that is no warning where its other run failed
-/// outside the service.
+/// One run of the control `profile` that ends in `end`. Each run has a seed of
+/// its own.
+fn control_run(id: &str, profile: &str, run: u64, end: &str) -> Value {
+    let mut row = job(id, profile, run, end, None);
+    row["class"] = json!("control");
+    row["campaign"] = json!("calibration");
+    row["seed"] = json!(70 + run);
+    row
+}
+
+/// A snapshot of `jobs` in which a finding of `kind`, of the attempt `b-0001`,
+/// is disposed `resolved`, with its group.
+fn resolved_beside(jobs: &[Value], kind: &str, profile: &str) -> Snapshot {
+    snapshot(json!({
+        "jobs": jobs,
+        "findings": [{
+            "id": "b-0001", "resolved": true, "triage": null,
+            "verified": {"kind": kind,
+                         "admission": {"job": {"experiment": {"profile": profile}}}}}],
+        "failure_groups": [{
+            "kind": kind, "identity": null, "findings": ["b-0001"], "profiles": [profile],
+            "runs": [2], "unresolved": 0}],
+    }))
+}
+
+/// A control that passes in run 1 and ends in its violation in run 2 passed
+/// where it had to fail, and no other signal says so. So does `panicking` with
+/// its caught panic, and one that ends at a limit of its host, which has a
+/// warning of its own where no finding covers it. Rejects silence for each
+/// control, words that give the service an outcome that its seed changes, a pass
+/// that is no warning where its other run failed outside the service, and one
+/// signal in the place of the two.
 #[test]
 fn a_control_that_passes_under_one_seed_keeps_a_warning_of_that_pass() {
-    let ended = |id: &str, run: u64, end: &str| {
-        let mut row = job(id, "cluster-wrong-owner", run, end, None);
-        row["class"] = json!("control");
-        row["campaign"] = json!("calibration");
-        row["seed"] = json!(70 + run);
-        row
-    };
-    for (end, domain, runs) in [
+    let starved = (
+        Domain::Host,
+        "oom in 1 job(s)",
+        "profiles cluster-wrong-owner",
+    );
+    for (profile, end, finding, domain, runs, beside) in [
         (
+            "cluster-wrong-owner",
             "violation",
+            Some("violation"),
             Domain::Service,
             "pass in runs 1; violation in runs 2",
+            None,
         ),
         (
+            "panicking",
             "engine-failure",
+            Some("panic"),
             Domain::Simulator,
             "engine-failure in runs 2; pass in runs 1",
+            None,
         ),
-        ("oom", Domain::Host, "oom in runs 2; pass in runs 1"),
+        (
+            "cluster-wrong-owner",
+            "oom",
+            Some("violation"),
+            Domain::Host,
+            "oom in runs 2; pass in runs 1",
+            None,
+        ),
+        (
+            "cluster-wrong-owner",
+            "oom",
+            None,
+            Domain::Host,
+            "oom in runs 2; pass in runs 1",
+            Some(starved),
+        ),
     ] {
-        let mut failed = ended("b", 2, end);
-        failed["attempts"][0]["finding"] = json!("b-0001");
-        let jobs = [ended("a", 1, "pass"), failed];
-        let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
+        let mut failed = control_run("b", profile, 2, end);
+        failed["attempts"][0]["finding"] = json!(finding.map(|_| "b-0001"));
+        let jobs = [control_run("a", profile, 1, "pass"), failed];
+        let shown = match finding {
+            Some(kind) => resolved_beside(&jobs, kind, profile),
+            None => snapshot(json!({"jobs": jobs})),
+        };
+        let signals: Vec<_> = detect(&shown, &[])
             .into_iter()
             .map(|signal| (signal.severity, signal.domain, signal.title, signal.detail))
             .collect();
-        assert_eq!(
-            signals,
-            [(
-                Severity::Warning,
-                domain,
-                "control cluster-wrong-owner passed under one seed and failed under another"
-                    .to_owned(),
-                format!(
-                    "a control has to fail, so its pass was not meant; campaign calibration, \
-                     build b1, variant v1: {runs}"
-                )
-            )]
+        let passed = (
+            Severity::Warning,
+            domain,
+            format!("control {profile} passed in one run and failed in another"),
+            format!(
+                "a control has to fail, so its pass was not meant; campaign calibration, \
+                 build b1, variant v1: {runs}"
+            ),
         );
+        let beside = beside.map(|(domain, title, detail)| {
+            let (title, detail) = (title.to_owned(), detail.to_owned());
+            (Severity::Warning, domain, title, detail)
+        });
+        let wanted: Vec<_> = [passed].into_iter().chain(beside).collect();
+        assert_eq!(signals, wanted, "{profile}, {end}");
+    }
+}
+
+/// A control is caught in run 2, and its finding is resolved; its run 1 is an
+/// ordinary inconclusive one, which shows no failure. Rejects silence for each
+/// pair of ends without a pass, words on a pass or a failure that no run had, an
+/// inconclusive run whose contrast is graded by the control and not by its ends,
+/// and two inconclusive ends that raise nothing.
+#[test]
+fn a_control_that_was_inconclusive_in_one_run_keeps_the_contrast_with_its_other_run() {
+    let ledger = "inconclusive, ledger Bound { cut: 1 }";
+    for (profile, end, cause, severity, domain, seen, runs) in [
+        (
+            "cluster-wrong-owner",
+            "violation",
+            None,
+            Severity::Warning,
+            Domain::Service,
+            "failed in one run and was inconclusive in another",
+            "inconclusive in runs 1; violation in runs 2",
+        ),
+        (
+            "panicking",
+            "engine-failure",
+            None,
+            Severity::Info,
+            Domain::Simulator,
+            "failed in one run and was inconclusive in another",
+            "engine-failure in runs 2; inconclusive in runs 1",
+        ),
+        (
+            "cluster-wrong-owner",
+            "pass",
+            None,
+            Severity::Warning,
+            Domain::Simulator,
+            "passed in one run and was inconclusive in another",
+            "inconclusive in runs 1; pass in runs 2",
+        ),
+        (
+            "cluster-wrong-owner",
+            "inconclusive",
+            Some(ledger),
+            Severity::Info,
+            Domain::Simulator,
+            "was inconclusive in two ways",
+            "inconclusive in runs 1; inconclusive: ledger in runs 2",
+        ),
+    ] {
+        let mut other = control_run("b", profile, 2, end);
+        other["attempts"][0]["finding"] = json!("b-0001");
+        other["attempts"][0]["sim"]["cause"] = json!(cause);
+        let jobs = [control_run("a", profile, 1, "inconclusive"), other];
+        let kind = if end == "violation" { end } else { "panic" };
+        let signals = detect(&resolved_beside(&jobs, kind, profile), &[]);
+        let contrast: Vec<_> = of(&signals, "seed-sensitive")
+            .into_iter()
+            .map(|signal| (signal.severity, signal.domain, signal.title.as_str()))
+            .collect();
+        let title = format!("control {profile} {seen}");
+        assert_eq!(
+            contrast,
+            [(severity, domain, title.as_str())],
+            "{signals:?}"
+        );
+        let detail = &of(&signals, "seed-sensitive")[0].detail;
+        assert!(detail.ends_with(&format!(": {runs}")), "{detail}");
+        assert_eq!(signals.len(), 2, "{signals:?}");
+        let inconclusive = of(&signals, "outcome")[0];
+        assert_eq!(inconclusive.title, "inconclusive in 1 job(s)");
+        assert_eq!(inconclusive.severity, Severity::Info);
     }
 }
 
 /// The runs of one workload, of which a part has the class `control` and the
 /// rest none, as where two rows hold unlike facts of one profile. They share
-/// the four names of the workload, and so one signal. Rejects a comparison
-/// within each class alone, two signals under one key, and the words on a
-/// control where a run that is none takes part.
+/// the four names of the workload, and so one signal, in a calibration as in
+/// another campaign. Rejects a comparison within each class alone, two signals
+/// under one key, the words on a control where a run that is none takes part, a
+/// row without a class that counts as a control in a calibration, and a pass
+/// beside a covered failure outside the service that is a warning since one of
+/// the two is a control.
 #[test]
 fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
     let (plain, control) = (None, Some("control"));
-    for runs in [
-        vec![(plain, "pass"), (control, "violation")],
-        vec![(control, "pass"), (plain, "violation")],
-        vec![(plain, "engine-failure"), (control, "violation")],
-        vec![
-            (plain, "pass"),
-            (plain, "violation"),
-            (control, "pass"),
-            (control, "violation"),
-        ],
+    for (runs, severity, ends) in [
+        (
+            vec![(plain, "pass"), (control, "violation")],
+            Severity::Warning,
+            "pass in runs 1; violation in runs 2",
+        ),
+        (
+            vec![(control, "pass"), (plain, "violation")],
+            Severity::Warning,
+            "pass in runs 1; violation in runs 2",
+        ),
+        (
+            vec![(plain, "engine-failure"), (control, "violation")],
+            Severity::Warning,
+            "engine-failure in runs 1; violation in runs 2",
+        ),
+        (
+            vec![
+                (plain, "pass"),
+                (plain, "violation"),
+                (control, "pass"),
+                (control, "violation"),
+            ],
+            Severity::Warning,
+            "pass in runs 1, 3; violation in runs 2, 4",
+        ),
+        (
+            vec![(plain, "pass"), (control, "engine-failure")],
+            Severity::Info,
+            "engine-failure in runs 2; pass in runs 1",
+        ),
+        (
+            vec![(control, "pass"), (plain, "engine-failure")],
+            Severity::Info,
+            "engine-failure in runs 2; pass in runs 1",
+        ),
     ] {
-        let jobs: Vec<Value> = (1..)
-            .zip(&runs)
-            .map(|(run, (class, end))| {
-                let id = format!("j{run}");
-                let mut row = job(&id, "cluster-wrong-owner", run, end, None);
-                row["class"] = json!(class);
-                row["attempts"][0]["finding"] = json!(format!("{id}-0001"));
-                row
-            })
-            .collect();
-        let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
-            .into_iter()
-            .map(|signal| (signal.severity, signal.title, signal.subjects))
-            .collect();
-        assert_eq!(
-            signals,
-            [(
-                Severity::Warning,
-                "cluster-wrong-owner changes outcome with the seed".to_owned(),
-                vec![r#"["c","cluster-wrong-owner","b1","v1"]"#.to_owned()]
-            )],
-            "{runs:?}"
-        );
+        for campaign in ["c", "calibration"] {
+            let jobs: Vec<Value> = (1..)
+                .zip(&runs)
+                .map(|(run, (class, end))| {
+                    let id = format!("j{run}");
+                    let mut row = job(&id, "cluster-wrong-owner", run, end, None);
+                    row["class"] = json!(class);
+                    row["campaign"] = json!(campaign);
+                    row["attempts"][0]["finding"] = json!(format!("{id}-0001"));
+                    row
+                })
+                .collect();
+            let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
+                .into_iter()
+                .map(|signal| {
+                    (
+                        signal.severity,
+                        signal.title,
+                        signal.subjects,
+                        signal.detail,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                signals,
+                [(
+                    severity,
+                    "cluster-wrong-owner changes outcome with the seed".to_owned(),
+                    vec![format!(r#"["{campaign}","cluster-wrong-owner","b1","v1"]"#)],
+                    format!("campaign {campaign}, build b1, variant v1: {ends}")
+                )],
+                "{runs:?}"
+            );
+        }
     }
 }
 
@@ -1271,8 +1443,8 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
 /// replay it, and one whose replay lacks a stored digest waits behind its last
 /// step, which an operator can have started by hand and interrupted. The
 /// supervisor writes these shapes, also once the finding is resolved. It writes
-/// no wait behind a step that completed without a status or that did not end,
-/// and none without a reason. Rejects a triage record of a shape that it writes
+/// no wait behind a step that completed without one of its statuses or that did
+/// not end, and none without a reason. Rejects a triage record of a shape that it writes
 /// that reads as held or as no wait, one of the others that does not read as
 /// held, and a cure that takes the signal of an open group with it.
 #[test]
@@ -1297,6 +1469,11 @@ fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
         ),
         (
             json!({"state": "waiting", "reason": "r", "latest": {"state": "complete"}}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "reason": "r",
+                   "latest": {"state": "complete", "status": "pending"}}),
             true,
         ),
         (
@@ -1334,10 +1511,79 @@ fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
     }
 }
 
+/// A saved row says that its finding waits, and holds the members of a triage
+/// record that does not wait as well. Rejects a wait that hides what those say:
+/// a replay that diverged, a stall, and a last step that has not ended, which is
+/// no held record. A wait whose member of the two is missing or of another type
+/// stands by its last step alone.
+#[test]
+fn a_wait_keeps_what_the_other_members_of_its_triage_record_say() {
+    let complete = |status: &str| json!({"state": "complete", "status": status});
+    let pending = json!({"state": "pending", "status": null});
+    for (stalled, limit, latest, state, open) in [
+        (
+            json!(false),
+            json!(null),
+            complete("diverged"),
+            "diverged",
+            Some(Severity::Critical),
+        ),
+        (
+            json!(true),
+            json!(null),
+            complete("reproduced"),
+            "stalled",
+            Some(Severity::Warning),
+        ),
+        (json!(false), json!(null), pending.clone(), "unknown", None),
+        (
+            json!(false),
+            json!(null),
+            complete("pending"),
+            "unknown",
+            None,
+        ),
+        (
+            json!(null),
+            json!(null),
+            complete("diverged"),
+            "waiting",
+            None,
+        ),
+        (
+            json!(false),
+            json!(7),
+            complete("diverged"),
+            "waiting",
+            None,
+        ),
+    ] {
+        for resolved in [false, true] {
+            let shown = snapshot(json!({"findings": [{
+                "id": "a-0001", "resolved": resolved,
+                "triage": {"state": "waiting", "reason": "r", "stalled": stalled,
+                           "limit_hit": limit, "latest": latest},
+                "verified": {"kind": "violation",
+                             "admission": {"job": {"experiment": {"profile": "get"}}}}}]}));
+            assert_eq!(shown.findings[0].triage_state(), state, "{latest}");
+            let signals: Vec<_> = detect(&shown, &[])
+                .into_iter()
+                .map(|signal| (signal.detector, signal.severity))
+                .collect();
+            let wanted: Vec<_> = (open.filter(|_| !resolved))
+                .map(|severity| ("triage", severity))
+                .into_iter()
+                .collect();
+            assert_eq!(signals, wanted, "{state}, resolved {resolved}");
+        }
+    }
+}
+
 /// Three queues that `dispatch` leaves as they are: free space under the need
 /// of one start, one unresolved failure pin at `backlog` 1, and the job of a
-/// stopped calibration. Rejects advice that tells its reader to start anything
-/// ahead of the report and of the hold, also within the sentence on the lock,
+/// stopped calibration. Rejects advice that tells its reader to start anything,
+/// or to run `campaign dispatch` in whichever words, ahead of the report and of
+/// the hold, also within the sentence on the lock,
 /// which each of the three meets with a start that runs no job, a member of the
 /// report under the limit of another, and advice that turns on who reads the
 /// lock.
@@ -1409,11 +1655,15 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
         let told = advice[0].replace("a job too large to start", "");
         let told = told.to_lowercase();
         let start = told.find("start");
+        let run = told.find("campaign dispatch");
         let last = ["read its report", "clear a hold that still applies"]
             .iter()
-            .all(|step| told.find(step) < start);
+            .all(|step| told.find(step) < start && told.find(step) < run);
         if !in_order || !last || !advice[0].contains(stop) {
-            missed.push(format!("{stop}: {places:?}, {start:?}: {}", advice[0]));
+            missed.push(format!(
+                "{stop}: {places:?}, {start:?}, {run:?}: {}",
+                advice[0]
+            ));
         }
     }
     assert!(missed.is_empty(), "{}", missed.join("\n"));

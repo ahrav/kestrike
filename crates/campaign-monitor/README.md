@@ -119,11 +119,12 @@ that the history is unavailable.
 them end `unsuccessful` where their plant works: `cluster-late-leak` under
 `a healed owner kept the resources of finished work`, and
 `cluster-version-end` under `a key's version counter reached its end`. So
-each of the two is no warning here under its own rule, and a control that
-fails in two ways under two seeds is no seed change. Every other control
-that ended `unsuccessful` keeps its warning, as one whose plant met no check
-or took no effect does, and so does a control that passed under one seed and
-failed under another. One that passed in each of its runs is silent here:
+each of the two is no warning here under its own rule, as a job of class
+`control` in the campaign `calibration`, and a control that fails in two ways
+in two runs is no seed change, unless one of the runs was inconclusive. Every
+other control that ended `unsuccessful` keeps its warning, as one whose plant
+met no check or took no effect does, and so does a control that passed in one
+run and failed in another. One that passed in each of its runs is silent here:
 the verdict of `calibrate` alone tells of it.
 
 The warning that jobs are unsettled and no controller runs reads the same
@@ -161,9 +162,10 @@ group that was resolved in the sample compared and fails again reads `NEW`.
 That is one earlier sample of the history: a group that was resolved and
 came back between two samples can get its `NEW` late, or not at all.
 A failure identity names no build: a rule that fails again on the build of
-its fix joins the group of the old failure. The line of each finding on the
-Findings tab therefore names its build, by the first twelve digits, where the
-pane has room for it.
+its fix joins the group of the old failure. The Findings tab therefore names
+builds, by the first twelve digits: they stand on the first members that fit
+beside the row kept for the remainder, and the results of the members behind
+them stand without builds.
 
 The history key of a joined group names its build with its place or its
 profile, so a group that an earlier sample keyed by its first finding
@@ -190,7 +192,7 @@ Press `?` for the full list on the current tab.
 | `h` `l` | Profiles: older, newer runs |
 | `y` | ask the terminal to copy (see below) |
 | `r` | ask for a snapshot; it keeps the wait of four times the last fetch, and two presses can become one fetch |
-| `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits, or the same one with other signals |
+| `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits, or the same one with other signals, failure groups or findings |
 | `q` | quit |
 
 `y` copies with OSC 52, so it works over ssh in terminals that support it.

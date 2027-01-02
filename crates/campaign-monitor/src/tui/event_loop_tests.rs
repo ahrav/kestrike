@@ -155,15 +155,39 @@ fn input_draws_at_once_and_snapshots_wait_for_the_frame_budget() {
 }
 
 /// A screen in memory. Each frame notes the job that the Jobs pane shows and
-/// queues the next messages of `script` for the loop; the frame behind the last
-/// of them drops the sender, which ends the loop.
+/// whether it names a pending refresh, and queues the next messages of `script`
+/// for the loop, a fetch among them as one that returns then; the frame behind
+/// the last of them drops the sender, which ends the loop.
 struct Scripted {
     terminal: Terminal<TestBackend>,
     script: VecDeque<Vec<Msg>>,
     tx: Option<SyncSender<Msg>>,
     shown: String,
+    pending: Vec<bool>,
     /// Each copied text behind the job that the last frame ahead of it showed.
     copied: Vec<(String, String)>,
+}
+
+/// Runs the loop over `app` and `script` until the script ends.
+fn play(app: &mut App, script: Vec<Vec<Msg>>) -> Scripted {
+    let (tx, rx) = mpsc::sync_channel(2 * CHANNEL_CAPACITY);
+    let mut screen = Scripted {
+        terminal: Terminal::new(TestBackend::new(120, 40)).unwrap(),
+        script: script.into(),
+        tx: Some(tx),
+        shown: String::new(),
+        pending: Vec::new(),
+        copied: Vec::new(),
+    };
+    let ui = Ui {
+        theme: Theme::resolve(ColorDepth::None, Glyphs::Unicode),
+        keymap: Keymap::default_map(),
+        panic_probe: false,
+    };
+    let (refresh, _requested) = mpsc::sync_channel(1);
+    let ended = event_loop(&mut screen, app, &ui, &rx, &refresh);
+    assert!(matches!(ended, Ok(None)), "the script ends the loop");
+    screen
 }
 
 impl Screen for Scripted {
@@ -173,9 +197,13 @@ impl Screen for Scripted {
         let text: String = cells.iter().map(|cell| cell.symbol()).collect();
         let (_, job) = text.split_once("│job ").expect("the pane names its job");
         self.shown = job.split(' ').next().unwrap().to_owned();
+        self.pending.push(text.contains("refresh pending"));
         match (self.script.pop_front(), &self.tx) {
             (Some(messages), Some(tx)) => {
-                for message in messages {
+                for mut message in messages {
+                    if let Msg::Fetched(fetch) = &mut message {
+                        fetch.completed = Instant::now();
+                    }
                     tx.try_send(message).expect("the queue has room");
                 }
             }
@@ -188,6 +216,36 @@ impl Screen for Scripted {
         self.copied.push((self.shown.clone(), text.to_owned()));
         Ok(())
     }
+}
+
+/// `r` asks for a refresh, its fetch returns, and a second `r` stands behind it
+/// in the same batch: that one is still owed a fetch, and the next one that
+/// returns answers it. Rejects a frame that takes the end of the fetch behind
+/// the second `r`, whose answer it then is, and a request that no fetch ends.
+#[test]
+fn a_refresh_asked_behind_a_returned_fetch_waits_for_the_next_one() {
+    let press = |c: char| Msg::Input(Event::Key(KeyEvent::from(KeyCode::Char(c))));
+    let mut app = Monitor::new();
+    let row = json!({"id": "q", "profile": "get", "campaign": "c", "run": 0, "variant": "v",
+                     "state": "queued", "attempts_allowed": 1});
+    let jobs = |observed_ms: u64| parsed(json!({"observed_ms": observed_ms, "jobs": [row]}));
+    app.feed(jobs(10_000_000), Duration::ZERO);
+    for c in ['4', 'f', 'f'] {
+        let key = KeyEvent::from(KeyCode::Char(c));
+        super::press(&mut app, &Keymap::default_map(), key);
+    }
+    let mut fetched = |observed_ms| {
+        Msg::Fetched(Fetch::now(
+            Ok(app.derive(jobs(observed_ms))),
+            Duration::ZERO,
+        ))
+    };
+    let script = vec![
+        vec![press('r')],
+        vec![fetched(10_015_000), press('r')],
+        vec![fetched(10_030_000)],
+    ];
+    assert_eq!(play(&mut app, script).pending, [false, true, true, false]);
 }
 
 /// `settling` is the one job that is not settled, so Jobs lists it alone under
@@ -240,22 +298,7 @@ fn y_copies_the_job_that_the_last_frame_showed() {
                 vec![press('p'), press('y')],
             ],
         };
-        let (tx, rx) = mpsc::sync_channel(2 * CHANNEL_CAPACITY);
-        let mut screen = Scripted {
-            terminal: Terminal::new(TestBackend::new(120, 40)).unwrap(),
-            script: script.into(),
-            tx: Some(tx),
-            shown: String::new(),
-            copied: Vec::new(),
-        };
-        let ui = Ui {
-            theme: Theme::resolve(ColorDepth::None, Glyphs::Unicode),
-            keymap,
-            panic_probe: false,
-        };
-        let (refresh, _requested) = mpsc::sync_channel(1);
-        let ended = event_loop(&mut screen, &mut app, &ui, &rx, &refresh);
-        assert!(matches!(ended, Ok(None)), "{route}");
+        let screen = play(&mut app, script);
         assert_eq!(screen.copied.len(), 2, "{route}");
         for (shown, copied) in &screen.copied {
             assert_eq!(copied, shown, "{route}: {:?}", screen.copied);

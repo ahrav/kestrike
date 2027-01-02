@@ -40,15 +40,22 @@ impl Monitor {
         Arc::new(Derived::observe(snapshot, &mut self.history))
     }
 
-    /// Applies `snapshot` as a fetch that took `elapsed` and returned now.
+    /// Takes `snapshot` as a fetch that took `elapsed` and returned now.
     pub(crate) fn feed(&mut self, snapshot: Snapshot, elapsed: Duration) {
         let derived = self.derive(snapshot);
-        self.app.apply(Fetch::now(Ok(derived), elapsed));
+        self.take(Fetch::now(Ok(derived), elapsed));
     }
 
-    /// Applies a failed fetch that took `elapsed`.
+    /// Takes a failed fetch that took `elapsed`.
     pub(crate) fn fail(&mut self, error: &str, elapsed: Duration) {
-        self.app.apply(Fetch::now(Err(error.into()), elapsed));
+        self.take(Fetch::now(Err(error.into()), elapsed));
+    }
+
+    /// Takes the end of `fetch` and applies it, as the run loop does where no
+    /// message comes between the two.
+    pub(crate) fn take(&mut self, fetch: Fetch) {
+        self.app.returned(fetch.completed);
+        self.app.apply(fetch);
     }
 
     /// The snapshot shown.
