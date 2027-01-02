@@ -17992,6 +17992,154 @@ fn a_gone_write_under_the_shard_s_own_fence_waits_for_each_enrolled_host_that_it
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A live entry that binds no instance has no row to wait for. `SPARE + 2` holds a live entry with its enrolled
+/// pair, so a designation can name it, and the stored entry binds no instance. The gone mark of the last host
+/// that the fence waits for is written under two clean listings and a last listing that are all empty, on a
+/// volume whose record names the asking shard and on one whose record names another shard with a waiting
+/// fence, and the fence then reads complete beside that host. A wait that refuses while such a host stands
+/// holds the mark for a row that no listing can show.
+#[test]
+fn a_gone_write_waits_for_no_row_of_an_enrolled_host_whose_live_entry_binds_no_instance() {
+    use crate::failover::sim::instance_of_host;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let (third, taker) = (host(SPARE), host(SPARE + 2));
+    for named in [Some(sid()), another_shard()] {
+        let store = exit_beside(gate, true, &[SPARE + 2], &[]);
+        name_the_active_volume(&store, named);
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            let seq = next.live(taker).unwrap();
+            let entry = next.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+            next
+        });
+        let held = stored_volume(&store, active);
+        let bound = held.live(taker).and_then(|seq| held.event(seq)?.instance);
+        assert_eq!(bound, None, "{named:?}: the stored entry's instance");
+        assert!(held.enrolled(taker).is_some(), "{named:?}: its pair");
+        let (seq, instance) = (latest_seq(&store, SPARE), instance_of_host(third));
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let timed = [400, 700].map(|at| Listing { at, instances: &[] });
+        let before = commits(&store, Key::Volume(active));
+        let asking = shard_held(&store);
+        let released = reconciler(&store).release_attach(
+            gate,
+            &asking,
+            asking.standby,
+            &[],
+            &witness,
+            &timed,
+            SETTLE,
+            &[],
+            &[],
+            || Ok(Vec::new()),
+        );
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        let complete = stored_volume(&store, active).fenced_beside(taker).is_ok();
+        assert_eq!((released, wrote, complete), (Ok(()), 1, true), "{named:?}");
+    }
+}
+
+/// Each wait of a gone mark under another shard's waiting fence asks for its own host. Both owners stand
+/// marked. In the first scene three hosts hold a live entry with its instance: the asking shard's standby and
+/// the named shard's standby, neither with a pair, and one host with its enrolled pair that no record names.
+/// So each of the three is awaited by one wait alone: the asking shard's own test, the named shard's standby,
+/// and the hosts that a designation can name. In the second scene two hosts hold their enrolled pair and no
+/// record names a standby. Under a last listing that shows every such host the mark is written, and under one
+/// that omits any one of them the call refuses `Stale` with no write. A call that drops one of the three
+/// waits writes in that wait's row, and one that asks the first enrolled host alone writes where the second
+/// is omitted.
+#[test]
+fn a_gone_write_under_another_shard_s_waiting_fence_asks_each_of_its_waits_for_its_own_host() {
+    use crate::failover::sim::instance_of_host;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let other = another_shard().unwrap();
+    let third = host(SPARE);
+    let (first, second) = (host(SPARE + 2), host(SPARE + 3));
+    let planted = host(SPARE + 4);
+    let row_of = |host: Host| instance_of_host(host).as_str().to_owned();
+    type Scene<'a> = (bool, &'a [(&'a str, Host)]);
+    let apart: Scene<'_> = (
+        true,
+        &[
+            ("the host that a designation can name", first),
+            ("the asking shard's standby", second),
+            ("the named shard's standby", planted),
+        ],
+    );
+    let paired: Scene<'_> = (
+        false,
+        &[
+            ("the first host that a designation can name", first),
+            ("the second host that a designation can name", second),
+        ],
+    );
+    for (standbys, awaited) in [apart, paired] {
+        let all: Vec<String> = awaited.iter().map(|&(_, host)| row_of(host)).collect();
+        let omitted = awaited.iter().map(|&(what, host)| (what, Some(host)));
+        for (what, omitted) in [("no host", None)].into_iter().chain(omitted) {
+            let store = match standbys {
+                true => exit_beside(gate, true, &[SPARE + 2], &[SPARE + 3]),
+                false => exit_beside(gate, true, &[SPARE + 2, SPARE + 3], &[]),
+            };
+            if standbys {
+                edit_volume(&store, active, |held| {
+                    let mut next = held.clone();
+                    next.push(EventKind::Attach, planted, ERA).unwrap();
+                    next.events.last_mut().unwrap().instance = Some(instance_of_host(planted));
+                    next
+                });
+                for (shard, standby) in [(sid(), second), (other, planted)] {
+                    let read = client(&store)
+                        .read::<ShardRecord>(Key::Shard(shard))
+                        .unwrap();
+                    let naming = ShardRecord {
+                        standby: Some(standby),
+                        ..*read.value()
+                    };
+                    crate::storage::store_tests::overwrite(&store, &read, &naming);
+                }
+            }
+            let held = stored_volume(&store, active);
+            for &(_, host) in awaited {
+                let paired = !standbys || host == first;
+                assert!(held.live(host).is_some(), "{what}: {host:?}");
+                assert_eq!(held.enrolled(host).is_some(), paired, "{what}: {host:?}");
+            }
+            let (seq, instance) = (latest_seq(&store, SPARE), instance_of_host(third));
+            let witness = Detachable::forged(ZONE, active, third, seq, instance);
+            let timed = [400, 700].map(|at| Listing {
+                at,
+                instances: &all,
+            });
+            let shown = |id: &&String| omitted.is_none_or(|host| **id != row_of(host));
+            let last: Vec<String> = all.iter().filter(shown).cloned().collect();
+            let before = commits(&store, Key::Volume(active));
+            let asking = shard_held(&store);
+            let released = reconciler(&store).release_attach(
+                gate,
+                &asking,
+                asking.standby,
+                &[],
+                &witness,
+                &timed,
+                SETTLE,
+                &[],
+                &[],
+                || Ok(last),
+            );
+            let wrote = commits(&store, Key::Volume(active)) - before;
+            let expected = match omitted {
+                None => (Ok(()), 1),
+                Some(_) => (Err(ReconcileError::Stale), 0),
+            };
+            assert_eq!((released, wrote), expected, "{what} omitted last");
+        }
+    }
+}
+
 #[test]
 fn a_release_keeps_the_slot_of_a_host_whose_exit_under_another_shard_s_name_has_not_reached_its_gone_mark()
  {
