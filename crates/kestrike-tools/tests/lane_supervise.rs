@@ -658,7 +658,8 @@ fn until(what: &str, holds: impl Fn() -> bool) {
 
 /// The tool's line of the stop fails with `EFBIG` on a standard error at its file size limit, and
 /// the stop goes on: the TERM reaches the leader, whose trap writes `stopped`, and the tool exits
-/// 124. A leader that got the KILL and no TERM leaves no such file.
+/// 124. A leader that got the KILL and no TERM leaves no such file. The run also ends inside the
+/// grace on the clock.
 #[test]
 fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
     let case = Case::new();
@@ -696,11 +697,13 @@ fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
             Ok(())
         });
     }
+    let began = Instant::now();
     let status = Tool::started(command).ended();
     assert_eq!(
         (status.code(), status.signal()),
         (Some(i32::from(TIMED_OUT)), None)
     );
+    assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
     assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
     for name in ["leader", "member"] {
         assert!(!running(&case.awaited(name)), "the {name} runs on");
