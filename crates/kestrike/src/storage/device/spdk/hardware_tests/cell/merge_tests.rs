@@ -5519,6 +5519,27 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
     }
 }
 
+/// A merge's record whose refusal states another writer's samples file alone is the merge's own. The next merge refuses
+/// beside the samples file that stands there, whoever wrote it, and both files stay as they were. With no samples file
+/// beside it the record is cleared like every other refusal.
+#[test]
+fn a_record_refused_for_another_writer_s_entry_alone_keeps_both_files_while_a_samples_file_stands()
+{
+    let mut record = golden_merged();
+    (record["exit"], record["samples_sha256"]) = (1.into(), Value::Null);
+    record["refusal"] = format!("{CELL_SAMPLES}: {KEPT}").into();
+    let pair = Pair::golden();
+    let text = format!("{record}\n");
+    refused_keeping(&pair, &text, b"another writer's samples\n", "a file there");
+    std::fs::remove_file(pair.run.path().join(CELL_SAMPLES)).unwrap();
+    let (exit, merged) = pair.merged(None);
+    assert_eq!(
+        (exit, &merged["refusal"]),
+        (0, &Value::Null),
+        "no file there"
+    );
+}
+
 type Changes<'c> = &'c [(usize, &'c str, Value)];
 
 #[test]

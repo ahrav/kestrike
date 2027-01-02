@@ -2030,9 +2030,10 @@ fn the_gate_asks_for_the_successor_s_pair_and_the_device_s_last_block() {
 
 #[test]
 fn a_served_or_unsettled_write_exits_3_whatever_the_publication_answers() {
-    let rows: [(Medium, i32); 4] = [
+    let rows: [(Medium, i32); 5] = [
         (Medium::Serves, 3),
         (Medium::Silent, 3),
+        (Medium::Ends(DeviceStatus::Unsent), 3),
         (Medium::Table, 1),
         (Medium::Ends(DeviceStatus::Nvme(0x1b << 1)), 1),
     ];
@@ -2069,9 +2070,15 @@ fn a_served_or_unsettled_write_exits_3_whatever_the_publication_answers() {
             .any(|fault| fault == "the host showed no instance")
     );
     let mut unended = served.record.clone();
-    unended["write"]["status"] = Value::Null;
-    let verdict = judged(&unended, limits).unwrap();
-    assert_eq!((verdict.exit(), verdict.served), (3, Served::Unknown));
+    for status in [Value::Null, json!({"unsent": true})] {
+        unended["write"]["status"] = status.clone();
+        let verdict = judged(&unended, limits).unwrap();
+        assert_eq!(
+            (verdict.exit(), verdict.served),
+            (3, Served::Unknown),
+            "a write that ended with {status}"
+        );
+    }
 }
 
 #[test]

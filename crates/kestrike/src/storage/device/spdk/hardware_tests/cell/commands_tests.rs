@@ -12102,13 +12102,36 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
 }
 
 /// A record's publication keeps no file open behind its call: not the open record's, the ready record's or the end
-/// record's. A process that runs start behind start would else hold one more file with each. One record that the case
-/// opens itself shows that a held file is found. The ready record's pending line is closed ahead of the final write too,
-/// which would else miss that descriptor at the process's limit. The final line's file is closed as its write returns,
-/// also where the directory's sync behind the rename fails: the command then reads the name again, and no file of its own
-/// write stands open beside that read.
+/// file's at its final name. A process that runs start behind start would else hold one more file with each. One record
+/// that the case opens itself shows that a held file is found. The ready record's pending line is closed ahead of the
+/// final write too, which would else miss that descriptor at the process's limit. The final line's file is closed as its
+/// write returns, also where the directory's sync behind the rename fails: the command then reads the name again, and no
+/// file of its own write stands open beside that read.
+///
+/// That failed sync leaves the final line in place. In the head's form the command confirms it, and in the start's form
+/// it takes the line for another writer's. It says which.
+///
+/// The case runs in a child with no case beside it, and the child closes each descriptor that it inherited.
 #[test]
 fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_published_record_leaves_no_file_of_its_own_open_in_the_process",
+    );
+    super::tools_tests::in_a_child_this_process_reaps(ID, || {
+        let listed = std::fs::read_dir("/proc/self/fd").unwrap();
+        let numbers = listed.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let numbers: Vec<libc::c_int> = numbers.map(|number| number.parse().unwrap()).collect();
+        for number in numbers.into_iter().filter(|number| *number > 2) {
+            // SAFETY: the child runs this case alone and has opened nothing but the listing, which is closed by now. So no
+            // value of it owns or borrows a descriptor behind the three standard ones.
+            let _ = unsafe { libc::close(number) };
+        }
+        published_records_leave_no_file_open();
+    });
+}
+
+fn published_records_leave_no_file_open() {
     use super::binding::{RecordStep, Scripted};
     use std::os::unix::fs::MetadataExt;
     let cell = Cell::new(Opened::Warm).unannounced();
@@ -12135,23 +12158,29 @@ fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     drop(kept);
 
     let digest = loaded_digest();
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
     for synced in [true, false] {
         let mut lines = Vec::new();
         let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             let last = lines.len() == 1;
-            assert_eq!(held(&lines), [], "ahead of the final write");
+            if last {
+                assert_eq!(held(&lines), [], "ahead of the final write");
+            }
+            let fails = last && !synced;
             let act = || put(dir, name, bytes, form);
-            let written = if last && !synced {
-                let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+            let written = if fails {
                 let quiet = Box::new(|_| {});
-                let (written, reached) =
-                    super::owner_tests::scripted(vec![unsynced], quiet, act);
+                let (written, reached) = super::owner_tests::scripted(vec![unsynced], quiet, act);
                 let failed = reached.contains(&(unsynced.0, Some(unsynced.1)));
                 assert!(failed, "premise: the directory's sync failed: {reached:?}");
                 written
             } else {
                 act()
             };
+            let refused = written.as_ref().err().map(std::io::Error::kind);
+            assert_eq!(refused, fails.then_some(eio), "write {}", lines.len() + 1);
             lines.push(identity(&dir.join(name)));
             if last {
                 assert_eq!(held(&lines[1..]), [], "behind the final write");
@@ -12162,13 +12191,21 @@ fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
             &mut publish as super::commands::Publish<'_>,
             &mut (|| true) as super::commands::Admission<'_>,
         );
+        let mut notes = Vec::new();
         let ready = (base, 1, digest.as_str());
-        assert!(super::commands::ready_confirmed(
-            dir,
-            ready,
-            by,
-            &mut Vec::new()
-        ));
+        let made = super::commands::ready_confirmed(dir, ready, by, &mut notes);
+        assert_eq!(made, synced || head_form, "{notes:?}");
+        let name = record_name("ready", 1);
+        let said = |held: &str| format!("{name}'s confirmation: {eio:?}; {name} held {held}");
+        let expected = match (synced, head_form) {
+            (true, _) => vec![],
+            (false, true) => vec![said("Confirmed")],
+            (false, false) => vec![
+                said("Other"),
+                format!("{name} holds an entry of no confirmed publication, which stays"),
+            ],
+        };
+        assert_eq!(notes, expected);
         assert_eq!(lines.len(), 2, "the pending line and the final one");
     }
 }

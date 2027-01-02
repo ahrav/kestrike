@@ -1286,9 +1286,10 @@ pub(crate) enum Served {
 }
 
 impl Served {
+    /// `Unsent` says that the device took and ended a part of the command, so what the write left is unknown.
     fn of(status: Option<DeviceStatus>) -> Self {
         match status {
-            None => Self::Unknown,
+            None | Some(DeviceStatus::Unsent) => Self::Unknown,
             Some(status) if status.classify(BLOCK) == Classification::Success => Self::Yes,
             Some(_) => Self::No,
         }
@@ -1658,7 +1659,7 @@ impl Return {
     }
 }
 
-/// `unsettled` holds for a write that ended in success, that ended with no status, or that is outstanding.
+/// `unsettled` holds for a write that ended in success, that ended with no status or as `Unsent`, or that is outstanding.
 fn unsettled(seen: &Seen) -> bool {
     match seen.write.as_ref().map(|wrote| &wrote.sent) {
         Some(Sent::Outstanding) => true,

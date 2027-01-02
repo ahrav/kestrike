@@ -3310,7 +3310,9 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
         let name = whole.and_then(|_| limit.checked_sub(super::PENDING.len()));
         "v".repeat(name.expect("premise: the scratch path leaves room for the longest name"))
     };
-    for long in [false, true] {
+    // The long name comes first: its premise names a scratch path that leaves it no room, and a path with too little room
+    // for the short name's second one would else fail with no word of it.
+    for long in [true, false] {
         let dir = scratch("raw-volume-settled");
         let name = match long {
             true => longest(&dir),
@@ -3407,7 +3409,8 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
         assert!(placed_below(&way, |_| Ok(())).is_err(), "no output's name");
         std::fs::create_dir(&way).unwrap();
         let blocked = refused(&|| {});
-        assert!(blocked.starts_with(unsettled), "{blocked}");
+        let stands = std::io::Error::from_raw_os_error(libc::EEXIST);
+        assert_eq!(blocked, format!("{unsettled}{stands}"));
         assert_eq!((inode(&samples), inode(&second)), (own, own), "{blocked}");
         assert_eq!(std::fs::read(&samples).unwrap(), LINES, "{blocked}");
         std::fs::remove_dir(&way).unwrap();
@@ -4620,7 +4623,7 @@ fn the_case_s_file_names_no_type_of_the_cache() {
     let named = "use sha2::{Digest, Sha256};
 use super::super::connect;
 use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
-use super::cell::state;
+use super::cell::state::{installed, replaced, unlinked_by_way};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;

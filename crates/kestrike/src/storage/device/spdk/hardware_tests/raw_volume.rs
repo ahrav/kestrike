@@ -219,7 +219,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::connect;
 use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
-use super::cell::state;
+use super::cell::state::{installed, replaced, unlinked_by_way};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
@@ -2126,7 +2126,7 @@ fn named(
     };
     let unsettled =
         |left: &str| format!("the samples file's final name is not settled: {error}; {left}");
-    if state::installed(second, file).is_err() {
+    if installed(second, file).is_err() {
         let synced = match synced(&directory) {
             Ok(()) => "its directory is synced".to_owned(),
             Err(unsynced) => format!("its directory is not synced: {unsynced}"),
@@ -2146,7 +2146,7 @@ fn named(
                 "that name had gone already, and the sync of the directory failed: {unsynced}"
             )),
         },
-        Err(kept) if state::replaced(&kept) => unsettled(
+        Err(kept) if replaced(&kept) => unsettled(
             "another file stands at that name and stays, and the samples file keeps its second name",
         ),
         Err(kept) => unsettled(&format!(
@@ -2157,7 +2157,7 @@ fn named(
 
 /// Removes the entry at `samples` where it is `file`, by the cell's removal of a held file and under the limit
 /// that its doc states, syncs the directory behind it and returns whether it removed one. Another file there stays,
-/// with the error that `state::replaced` reads true for. The removal goes by a name of the file's inode and this
+/// with the error that [`replaced`] reads true for. The removal goes by a name of the file's inode and this
 /// process, whose length does not grow with that of the final name. It ends in [`PENDING`] twice, which neither a
 /// samples file's final name nor its second one can in a directory that takes note of case.
 fn withdrawn(samples: &Path, file: &std::fs::File) -> std::io::Result<bool> {
@@ -2169,7 +2169,7 @@ fn withdrawn(samples: &Path, file: &std::fs::File) -> std::io::Result<bool> {
         file.metadata()?.ino(),
         std::process::id()
     );
-    state::unlinked_by_way(samples.parent().unwrap_or(samples), (name, way), file)
+    unlinked_by_way(samples.parent().unwrap_or(samples), (name, way), file)
 }
 
 /// The case's last act. Where `passed`, the case's verdict behind every check of it, is `Ok`, it holds the samples

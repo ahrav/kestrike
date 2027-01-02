@@ -2312,8 +2312,8 @@ refused open, whatever the owner's exit.
 | `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record, one that does not read, or one of another run, cycle or start |
 | `returned_read` | the record passes beside the peer's two records | the record fails | a refused input | the record states a served or an unsettled write |
 
-A write is served where it ended with a status of success. It is unsettled where it is outstanding or ended
-with no status. A write that ended with any other status than success and the generic 0x83 fails the record
+A write is served where it ended with a status of success. It is unsettled where it is outstanding, or ended
+with no status or as `unsent`, where the device can have written a part of it. A write that ended with any other status than success and the generic 0x83 fails the record
 with exit 1 and its status kept. Such a status does not show whether the block changed. Behind an exit of 3 the caller stops the exercise and keeps both hosts. The owner ends with 3
 for such a write whatever the judge and the publication answer. `returned_start` and `returned_read` print one
 `RETURNED` line with `run`, `cycle`, `ordinal`, `ok`, `served` (true, false, or null for an unsettled write)
@@ -4153,7 +4153,8 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
   the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that
   exits 1 ends the use of A's tenure. B can stay named A's standby, and a request that left ahead of the ask's end can
-  still act, so A is stopped ahead of any other step. The owner looks at the limit ahead of each attempt to send.
+  still act, so A is stopped ahead of any other step. The owner looks at the limit ahead of each attempt to send. A send
+  can cross the limit after its last check; after exit 1 stop A before proceeding.
 - **`handoff_successor`** is the gated `start` of B over the copy, the product's restart of the host that the shard record
   names. B's owner refuses with the code `carried`, ahead of every device step, a store that names no transfer of its own
   checkpoint's tenure to B, a store of another volume and one that enrolls no pair of B's instance. A store of B's volume

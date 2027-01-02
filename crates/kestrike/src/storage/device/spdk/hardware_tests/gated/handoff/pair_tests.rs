@@ -283,6 +283,7 @@ fn overwritten(
     store: &dyn Fn(&Path) -> Result<Stored, String>,
 ) -> (i32, bool) {
     unended(cycle, None);
+    std::fs::remove_file(cycle.dir().join(record_name(ASK, 1))).unwrap();
     let (gone, mut ends) = (AtomicBool::new(false), [other, own].into_iter());
     let mut pause = |_: Duration| {
         let end = ends.next().expect("a wait behind the owner's own end");

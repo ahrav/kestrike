@@ -831,10 +831,19 @@ fn the_owner_of_a_scene_ends_no_get_whose_client_stands_still_ahead_of_its_recei
         // A red shows that the two counts of a phase differ. It does not say how the get ended.
         let lives = &read.records;
         let phases = lives.iter().filter_map(|life| life["phases"].as_array()).flatten();
+        let phases: Vec<&Value> = phases.collect();
+        let counted = |phase: &&Value| {
+            ["client", "owner"].map(|side| phase["turned_away"][side].as_u64())
+        };
+        let counts: Vec<_> = phases.iter().map(counted).collect();
+        assert!(
+            !counts.is_empty() && counts.iter().flatten().all(Option::is_some),
+            "{kind:?}: the phases that were judged, each by two numbers: {counts:?} in {lives:?}"
+        );
         let members = ["phase", "failed", "turned_away", "refused", "owner_refused"];
-        let apart: Vec<_> = phases
-            .filter(|phase| phase["turned_away"]["client"] != phase["turned_away"]["owner"])
-            .map(|phase| members.map(|member| format!("{member}: {}", phase[member])))
+        let apart: Vec<_> = (phases.iter().zip(&counts))
+            .filter(|(_, [client, owner])| client != owner)
+            .map(|(phase, _)| members.map(|member| format!("{member}: {}", phase[member])))
             .collect();
         assert!(
             apart.is_empty(),
