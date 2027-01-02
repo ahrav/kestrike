@@ -295,7 +295,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   incarnation is written to the supervisor's record and is not told to the agent, so an incarnation that ends
   with no held status ends no entry, and a count that stands on the entry runs on behind that end, through
   the supervisor's backoff and into the next run. What ends the entry is what the agent takes: a later status
-  of the volume that is no `Starting` status labelled held, an entry of the next incarnation's own or its final
+  of the volume other than a `Starting` status that carries the label held and no entry, an entry of the next
+  incarnation's own or its final
   held status among them; the end of a count, by the one rule of step D1's Precondition, under which the grace
   counts from the first `Starting` status labelled held that the agent takes, a notice's own count ends the
   latch where the agent takes none within one grace of that notice, and a notice starts a count only while none
