@@ -20,11 +20,6 @@ use kestrike::net::{AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserv
 use super::adapter::{Done, Hosted, Loan, Snapshot, Taken};
 use super::client::Port;
 
-// The handle's two calls behind the seam's two reads of the counters stand in a file of their
-// own, which a case of the library compiles as well and holds to the handle's calls.
-#[path = "spans.rs"]
-mod spans;
-
 /// A row that shows nothing, which fills the slice ahead of the handle's copy: the handle
 /// writes every row it counts or none, so no answer reads this row.
 const BLANK: PeerRow = PeerRow {
@@ -97,11 +92,11 @@ impl Hosted for Handle {
     }
 
     fn opening(&self) -> Snapshot {
-        mapped(&spans::opening(self))
+        mapped(&Handle::counters_opening(self))
     }
 
     fn closing(&self) -> Snapshot {
-        mapped(&spans::closing(self))
+        mapped(&Handle::counters_closing(self))
     }
 
     fn poll_cpu_us(&self) -> Option<u64> {
