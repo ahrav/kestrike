@@ -472,6 +472,123 @@ fn a_wire_that_sends_again_fails_the_one_attempt_check() {
     );
 }
 
+/// The deadline an owner's client is built with in the cases below: its file's listing deadline, which the
+/// owner's periods hold to at most `LISTING_BOUND_US`. With the slack these cases give the wire it stays
+/// below that bound.
+const OWNER_DEADLINE: Duration = Duration::from_millis(300);
+const WIRE_SLACK: Duration = Duration::from_millis(250);
+const _: () = assert!(
+    OWNER_DEADLINE.as_micros() + WIRE_SLACK.as_micros()
+        < kestrike::failover::takeover::LISTING_BOUND_US as u128
+);
+
+/// The instance of the owner that reads its list, and the instance of the owner host it would take over from.
+const OWN: &str = "i-0123456789abcdef0";
+const LOST: &str = "i-0fedcba9876543210";
+
+/// The authored reply with `records`, each an instance and its attachment state, as its whole attachment set.
+fn attached(records: &[(&str, &str)]) -> String {
+    let authored = fixture("describe-volumes-attachments.xml");
+    let start = authored.find("<attachmentSet>").unwrap();
+    let end = authored.find("</attachmentSet>").unwrap() + "</attachmentSet>".len();
+    let items: String = (records.iter())
+        .map(|(instance, state)| {
+            format!("<item><instanceId>{instance}</instanceId><status>{state}</status></item>")
+        })
+        .collect();
+    format!(
+        "{}<attachmentSet>{items}</attachmentSet>{}",
+        &authored[..start],
+        &authored[end..]
+    )
+}
+
+fn owner_s<W: Wire>(wire: W, host: &str) -> Volumes<W, Manual> {
+    Volumes::new(client(wire, host, OWNER_DEADLINE)).unwrap()
+}
+
+/// An owner's read ahead of its takeover, while the provider still lists the lost owner's instance: the list
+/// holds that instance beside the own one in each state the provider gives its record on the way out, so the
+/// takeover's rule, which refuses on any other instance than its own, turns the attempt down. Each read sends
+/// one request of its own, so the next attempt's list is the provider's answer of that moment. A client that
+/// listed attached records alone would hide a record that is detaching, and one that kept a list would show
+/// the next attempt the old one.
+#[test]
+fn a_lost_owner_s_record_lists_beside_the_own_one_in_each_state_and_each_read_asks_again() {
+    let states = ["attached", "detaching", "busy", "detached"];
+    let replies = states.map(|state| ok(&attached(&[(LOST, state), (OWN, "attached")])));
+    let replay = Replay::new(replies);
+    let mut volumes = owner_s(replay.clone(), "fake");
+    for (read, state) in states.iter().enumerate() {
+        assert_eq!(
+            volumes.attachments(&volume()),
+            Ok(vec![LOST.to_owned(), OWN.to_owned()]),
+            "the lost owner's record reads {state}"
+        );
+        assert_eq!(replay.sent().len(), read + 1, "{state}: one request a read");
+    }
+}
+
+/// The read of the attempt that follows, once the provider lists the lost owner no more: the own instance
+/// alone, which the takeover's rule passes.
+#[test]
+fn a_list_that_holds_the_own_record_alone_lists_it_alone() {
+    let replay = Replay::new([ok(&attached(&[(OWN, "attached")]))]);
+    let listed = owner_s(replay.clone(), "fake").attachments(&volume());
+    assert_eq!(listed, Ok(vec![OWN.to_owned()]));
+    assert_eq!(replay.sent().len(), 1);
+}
+
+/// A provider that takes the request and answers nothing gives no list, at the owner's deadline and inside
+/// the wire's slack of it: the read returns `Unlisted` below `LISTING_BOUND_US` and sends one request. A
+/// client that waited for the bound the adapter sets itself, or for the service's own deadline, would hold
+/// its caller past the time the owner's periods count for a listing.
+#[test]
+fn a_provider_that_gives_no_answer_is_unlisted_at_the_owner_s_deadline() {
+    let server = serve(|_| silent(OWNER_DEADLINE * 4));
+    let mut volumes = owner_s(Https::plain(), &server.host());
+    let start = Instant::now();
+    assert_eq!(volumes.attachments(&volume()), Err(Unlisted));
+    let elapsed = start.elapsed();
+    assert!(elapsed >= OWNER_DEADLINE, "{elapsed:?}");
+    assert!(elapsed < OWNER_DEADLINE + WIRE_SLACK, "{elapsed:?}");
+    assert_eq!(server.served.requests(), 1);
+}
+
+/// An answer cut short gives no list, whatever it holds ahead of the cut: a document that ends behind the
+/// own instance's record and ahead of the lost owner's, and an exchange that ended inside the reply. A
+/// client that listed the records it read ahead of the cut would show the own instance alone, the one list
+/// that lets a takeover go on, while the lost owner is still attached. The read behind each lists the whole
+/// reply again.
+#[test]
+fn an_answer_cut_short_is_unlisted_and_lists_no_record_read_ahead_of_the_cut() {
+    let whole = attached(&[(OWN, "attached"), (LOST, "attached")]);
+    let lost = whole.find(&format!("<item><instanceId>{LOST}")).unwrap();
+    let (cut, rest) = whole.split_at(lost);
+    assert!(cut.contains(OWN) && rest.contains("</DescribeVolumesResponse>"));
+    let both = Ok(vec![OWN.to_owned(), LOST.to_owned()]);
+    let replay = Replay::new([
+        ok(cut),
+        ok(&whole),
+        Answer::Lost(LostAt::Exchange, ErrorKind::UnexpectedEof),
+        ok(&whole),
+    ]);
+    let mut volumes = owner_s(replay.clone(), "fake");
+    assert_eq!(
+        volumes.attachments(&volume()),
+        Err(Unlisted),
+        "a cut document"
+    );
+    assert_eq!(volumes.attachments(&volume()), both);
+    assert_eq!(
+        volumes.attachments(&volume()),
+        Err(Unlisted),
+        "a cut exchange"
+    );
+    assert_eq!(volumes.attachments(&volume()), both);
+    assert_eq!(replay.sent().len(), 4);
+}
+
 fn zoned<W: Wire>(client: Client<W, Manual>, pages: u16) -> Volumes<W, Manual, ZoneListing> {
     Volumes::new(client)
         .unwrap()

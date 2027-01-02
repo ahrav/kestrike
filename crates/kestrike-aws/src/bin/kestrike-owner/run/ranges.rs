@@ -11,11 +11,10 @@ use kestrike::bind::{Host, Metadata, NodePages};
 use kestrike::failover::assignment::AuthenticatedAssignment;
 use kestrike::failover::records::VolumeId;
 use kestrike::host::BuiltHere;
-use kestrike::host::config::{ClockSource, Config};
+use kestrike::host::config::ClockSource;
 use kestrike::host::gone::Named;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabHeldDrive, LabRangesStore};
-use kestrike::host::lane::Plane;
 use kestrike::host::link::StatusCell;
 use kestrike::host::owners::Owned;
 use kestrike::host::plan;
@@ -34,6 +33,7 @@ use super::clock::clocks;
 use super::exits::End;
 use super::hold::{Parked, Unproven};
 use super::lines::{Lines, said};
+use super::listed;
 use super::relayed::relayed;
 use super::start::{Words, bound, qualified};
 
@@ -113,6 +113,7 @@ impl Composed<'_> {
         let first = planned.first().ok_or("the process plans no owner")?;
         let count = u8::try_from(planned.len()).map_err(|error| error.to_string())?;
         let (source, call_us) = (first.config.clock, first.config.store_call_us);
+        said(err, listed::Chosen::of(&first.config));
         let store = LabRangesStore::open(ready.lock(), count)?.paced(call_us);
         store.first_records(&several.ranges(), ready.drive())?;
         said(
@@ -141,7 +142,6 @@ impl Composed<'_> {
             let (_, gate, standby) = qualified(assignment, self.here);
             (gate, standby)
         };
-        let plane = |config: &Config, volume: VolumeId| Plane(Box::new(config.listing(volume)));
         let client = |owner: usize| {
             let owner = u8::try_from(owner).map_err(|error| error.to_string())?;
             let (client, (shard, serving, _)) = store.client(owner)?;
@@ -172,7 +172,7 @@ impl Composed<'_> {
                 keys,
                 gates: &gates,
                 client,
-                plane: &plane,
+                plane: &listed::plane,
                 clocks: &made,
                 platform: &|| LinuxPlatform,
                 cells: &cells,

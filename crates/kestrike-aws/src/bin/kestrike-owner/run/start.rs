@@ -119,6 +119,7 @@ use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
+use super::listed::Chosen;
 use super::ranges::{Composed, given_back, undone};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
@@ -1077,6 +1078,7 @@ impl Start<'_> {
                 return short(unnamed.to_owned());
             };
             let first = (&volume, plan.layout());
+            lines.say(Chosen::of(config));
             if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) {
                 return short(refused);
             }

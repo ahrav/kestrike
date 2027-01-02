@@ -141,6 +141,7 @@ pub(in crate::host) fn configured() -> Config {
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
+        region: None,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     }
 }

@@ -608,6 +608,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
+        region: None,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     };
     assert_eq!(Config::load(&path), Ok(expected.clone()));
@@ -837,6 +838,22 @@ fn the_key_store_call_us_is_refused_by_name_outside_a_lab_build() {
     }
     let bare = parse(VALID).expect("the file with no line of the key");
     assert_eq!(bare.store_call_us, 0);
+}
+
+/// A build without the lab cfg reads no list for an owner, so it refuses the key `region` by its name, in the
+/// provider's form as in any other, and a file without the key loads with none. A loader that took the key here
+/// would let a file that names a provider start under a build that asks none.
+#[test]
+fn the_key_region_is_refused_by_name_outside_a_lab_build() {
+    for value in ["eu-west-1", "", "EU"] {
+        assert_eq!(
+            parse(&and(&format!("region={value}"))),
+            Err(ConfigError::Value(Key::Field("region"))),
+            "region={value}"
+        );
+    }
+    let bare = parse(VALID).expect("the file with no line of the key");
+    assert_eq!(bare.region, None);
 }
 
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so

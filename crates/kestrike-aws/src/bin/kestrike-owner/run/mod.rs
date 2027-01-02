@@ -41,7 +41,8 @@
 //! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
 //!    entry before any dataplane acquisition. If the claim succeeds, the stage attaches the volume's controller with the medium
 //!    withheld, and the start's body calls the incarnation function over the Linux platform, the disk, the
-//!    dataplane's transport, the file store, the configured listing, the two clock providers and the boot
+//!    dataplane's transport, the file store, the list of the volume's attachments that its file names
+//!    (`listed`), the two clock providers and the boot
 //!    clock, with the incarnation `N` and the label `LABEL` of the volume's last end.
 //! 7. A SIGTERM sets the stop flag. A tenure ends on it stopped, through its teardown, and a park ends on it
 //!    stopped: status 0. A bring-up ends on it held, status 4: the library withdraws a bring-up's storage on
@@ -68,6 +69,15 @@
 //!   for neither. A run under `fixture` is no evidence for a trusted clock or for expiry across a restart,
 //!   and a change of the word over a volume that is kept goes with a wipe of the volume and a `reset`: no
 //!   record names the provider that wrote a deadline, and no code checks it.
+//! - The list of the volume's attachments a run reads is the one its configuration names, in every place
+//!   that reads one (`listed`): the provider's own under a `region`, asked with the credentials of the host's
+//!   instance role under the file's listing deadline, and the configured listing without one. No reading
+//!   changes the choice, and a provider that gives no answer gives no list. The start says which list it
+//!   reads ahead of its first write of a record. A run under the configured listing is no evidence of what a
+//!   provider reports, and its line says so. Under a `region` a list that holds an instance that no attach or
+//!   ended entry of the volume's record binds retires the owner at the first poll that judges it, which the
+//!   configured listing never showed: the poll's rule stands as it is, and a run under a `region` starts
+//!   behind a comparison of the provider's list with that record.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.
@@ -103,6 +113,7 @@ mod clock;
 mod exits;
 mod hold;
 mod lines;
+mod listed;
 mod ranges;
 mod relayed;
 mod stage;

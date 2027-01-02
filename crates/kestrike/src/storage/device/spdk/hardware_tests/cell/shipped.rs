@@ -368,6 +368,7 @@ impl Plan {
             owners,
             clock: ClockSource::Fixture,
             store_call_us: 0,
+            region: None,
             attachment: instance,
         };
         let facts = AttachShape::facts(drive.kind);

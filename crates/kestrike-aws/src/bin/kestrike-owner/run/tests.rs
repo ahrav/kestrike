@@ -44,6 +44,7 @@ use kestrike::bind::{
     Seating,
 };
 use kestrike::failover::assignment::Content;
+use kestrike::failover::attachments::{ControlPlane, Unlisted};
 use kestrike::failover::records::{CoveragePage, Layout, NamedCheckpoint, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
@@ -78,6 +79,7 @@ use super::lines::{
     Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
     tell_passes,
 };
+use super::listed::{Chosen, plane, service};
 use super::relayed::relayed;
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
@@ -4889,4 +4891,119 @@ fn a_missing_segment_leaves_both_clocks_its_readers_and_the_fixture_stands_in_fo
     let missing = Trust::Untrusted(Untrusted::Missing);
     assert_eq!((restart.trust, attachment.trust), (missing, missing));
     std::fs::remove_dir(&dir).expect("the case's directory holds no entry and is removed");
+}
+
+/// The volume of the cases of the list.
+fn listed_volume() -> VolumeId {
+    VolumeId::new("vol-0123456789abcdef0").expect("a volume ID")
+}
+
+/// The configuration of a lab host's file with `lines` behind it, as the loader reads it.
+fn with_lines(row: &str, lines: &str) -> Result<Config, String> {
+    let (files, state, config) = lab_host(row, None);
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    let path = config.with_file_name("listed.conf");
+    private(&path, &format!("{text}{lines}"));
+    let loaded = Config::load(&path).map_err(|refused| format!("{refused:?}"));
+    removed([files, state]);
+    loaded
+}
+
+/// FILE-CHOOSES and FILE-DEADLINE: a file that names a region chooses the provider's list of that region with
+/// the file's own listing deadline, here the 6,000 us of the lab host's file, and the client's settings hold
+/// that region's EC2 host, that deadline and EC2's body cap. A file without the key chooses the configured
+/// listing. A program that read the configured listing under a region, as every owner did while the file had
+/// no such key, fails the first comparison, and one that built its client with the service's own deadline
+/// fails the settings. Each form of a region that the loader admits builds the client's settings, so the two
+/// rules of a region's form hold one form.
+#[test]
+fn a_file_s_region_chooses_the_provider_s_list_under_the_file_s_deadline() {
+    let named = with_lines("listed-named", "region=eu-west-1\n");
+    let chosen = named.as_ref().map(Chosen::of);
+    let provider = Chosen::Provider {
+        region: "eu-west-1",
+        deadline_us: 6_000,
+    };
+    assert_eq!(chosen, Ok(provider));
+    let settings = service("eu-west-1", 6_000).expect("the client's settings");
+    assert_eq!(settings.host(), "ec2.eu-west-1.amazonaws.com");
+    let shown = format!("{settings:?}");
+    for held in ["name: \"ec2\"", "deadline: 6ms", "body_cap: 4194304"] {
+        assert!(shown.contains(held), "{held}: {shown}");
+    }
+    assert_eq!(
+        provider.to_string(),
+        "the list of the volume's attachments is the provider's, asked of ec2.eu-west-1.amazonaws.com with \
+         each call under listing_deadline_us=6000"
+    );
+    let bare = with_lines("listed-bare", "").expect("the file with no region");
+    assert_eq!(Chosen::of(&bare), Chosen::Configured(&bare));
+    let longest = "a".repeat(32);
+    for region in ["a", "us-gov-east-1", longest.as_str()] {
+        let loaded = with_lines("listed-forms", &format!("region={region}\n"));
+        let loaded = loaded.expect("a region in the loader's form");
+        assert!(
+            service(loaded.region.as_deref().expect("the region"), 6_000).is_some(),
+            "the client takes {region}"
+        );
+    }
+}
+
+/// A start without a region says which list it reads and that the run is no evidence of what a provider
+/// reports, and it says so ahead of its first write of a record: the line's call stands once in each start,
+/// ahead of the first records of one owner and ahead of the open of the ranges' store. The configured listing
+/// then answers each read with the file's own attachment and asks nobody.
+#[test]
+fn a_start_without_a_region_says_ahead_of_its_first_records_that_the_run_is_no_evidence_of_a_provider()
+ {
+    let bare = with_lines("listed-said", "").expect("the file with no region");
+    assert_eq!(
+        Chosen::of(&bare).to_string(),
+        "the list of the volume's attachments is the configured one, the file's own attachment \
+         i-0123456789abcdef0, and no provider is asked: this run is no evidence of what a provider reports"
+    );
+    let own = Ok(vec!["i-0123456789abcdef0".to_owned()]);
+    let mut list = plane(&bare, listed_volume());
+    assert_eq!(list.attachments(&listed_volume()), own);
+    assert_eq!(list.attachments(&listed_volume()), own);
+    let start = tokens(include_str!("start.rs"));
+    let at = |code: &[&str], run: &str| {
+        let run = tokens(run);
+        let found = code.windows(run.len()).position(|held| *held == run);
+        found.unwrap_or_else(|| panic!("{run:?} stands in the source"))
+    };
+    let (said, first) = (
+        "lines.say(Chosen::of(config));",
+        "first_records(lock, &mappings, first, config.store_call_us)",
+    );
+    assert_eq!(stands(&start, said), 1);
+    assert!(at(&start, said) < at(&start, first));
+    let ranges = tokens(include_str!("ranges.rs"));
+    let (said, first) = (
+        "said(err, listed::Chosen::of(&first.config));",
+        "LabRangesStore::open(ready.lock(), count)",
+    );
+    assert_eq!(stands(&ranges, said), 1);
+    assert!(at(&ranges, said) < at(&ranges, first));
+}
+
+/// FILE-CHOOSES, no list in the other's place: a region that the client's own rule refuses, which no loaded
+/// file holds, builds no client, and each read is then `Unlisted`. A program that fell back to the configured
+/// listing would answer with the file's attachment here. The case sends no request: no client stands.
+#[test]
+fn a_region_the_client_refuses_reads_no_list_and_no_configured_one() {
+    let bare = with_lines("listed-refused", "").expect("the file with no region");
+    let odd = Config {
+        region: Some("EU".to_owned()),
+        ..bare
+    };
+    assert_eq!(service("EU", 6_000), None);
+    let mut list = plane(&odd, listed_volume());
+    assert_eq!(list.attachments(&listed_volume()), Err(Unlisted));
+    assert_eq!(list.attachments(&listed_volume()), Err(Unlisted));
+    assert_eq!(
+        Chosen::of(&odd).to_string(),
+        "the list of the volume's attachments is the provider's, whose client takes no region \"EU\" under \
+         listing_deadline_us=6000: every read gives no list"
+    );
 }

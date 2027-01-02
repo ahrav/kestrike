@@ -7,7 +7,8 @@
 //!   transport, and composes no recovery, bring-up or serving loop of its own. The gates come to it from
 //!   its caller, which built them from the qualification of a verified assignment, and the endpoint's caps
 //!   from the plan over the storage the caller initialized (`Plan::owner`). The serving values are the
-//!   plan's (`Plan::serving`), over the configured listing and the configuration's periods. The body builds
+//!   plan's (`Plan::serving`), over the list the configuration names (`listed`) and the configuration's
+//!   periods. The body builds
 //!   no clock provider of its own: the judgment of a planned restart's next start and the volume's
 //!   attachment each take one of the two providers that the start built from the configuration's key
 //!   `clock` (`clock`), the fixture's fixed reading under `fixture` and a reader of the bounded-clock
@@ -140,7 +141,6 @@ use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Single, Stopped,
 };
 use kestrike::host::lab::{LabHanded, LabPending};
-use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Hosted, Plan};
@@ -163,6 +163,7 @@ use kestrike::storage::{
 use super::clock::Clocks;
 use super::hold::Unproven;
 use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
+use super::listed;
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -739,7 +740,7 @@ where
     let volume = inputs.holder().volume;
     let link = Link::default();
     let unbound = |_: Host| None::<InstanceId>;
-    let (mut listing, mut refusals) = (config.listing(volume), Refusals::default());
+    let (mut listing, mut refusals) = (listed::plane(config, volume), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     // The fencer's clock is borrowed for as long as the arena, a lifetime the bring-up chooses for its
     // body. A process starts once, so the clock is allocated once and stays for the process's life.
@@ -845,11 +846,7 @@ where
         budget: dataplane.budget,
         serving: Serving {
             status_us: status.map(|_| STATUS_US),
-            ..plan.serving(
-                Plane(Box::new(config.listing(volume))),
-                config.periods,
-                hosted,
-            )
+            ..plan.serving(listed::plane(config, volume), config.periods, hosted)
         },
         stop,
         witness_us: &mut witness_us,

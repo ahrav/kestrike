@@ -354,12 +354,15 @@ fn a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with
     );
     let refused = "kestrike-owner: run: the start of the owners is refused: Inventory(";
     assert!(
-        status == 1 && told.len() == 5 && told[1] == seat && told[4].starts_with(refused),
+        status == 1 && told.len() == 6 && told[1] == seat && told[5].starts_with(refused),
         "{status}: {lines}"
     );
     assert_eq!(
-        told[2..4],
+        told[2..5],
         [
+            "kestrike-owner: run: the list of the volume's attachments is the configured one, the file's own \
+             attachment i-0123456789abcdef0, and no provider is asked: this run is no evidence of what a \
+             provider reports",
             "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long",
             "kestrike-owner: run: the clock source this start loaded: fixture",
         ]

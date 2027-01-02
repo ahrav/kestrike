@@ -14,7 +14,9 @@
 //!   makes requests on the owner's thread ahead of its lane and behind the lane's end, in its role reads, its sequence
 //!   and its park. While the owner serves, the thread `store-lane` holds the client and makes every request.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
-//!   control plane's listing; `Config::listing` is its one constructor.
+//!   control plane's listing; `Config::listing` is its one constructor. An owner reads it where its file
+//!   names no `region`. Where the file names one, the owner binary reads the provider's own list through its
+//!   client of that list, and this listing stands in for it at no time.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
 //!   as its stop request. Its caller installs it ahead of its first custody of a device and keeps it until its
 //!   last release has ended: the drop tries to put back the action the install replaced and reports no
@@ -74,12 +76,14 @@
 //! stands under the lab cfg there.
 //!
 //! Limits every record of a run under these items states: which clock ran, by the line in which the owner's
-//! start names the clock source it loaded, `fixture` where its file holds no `clock` line; the listing is
-//! configured; a warm restart counts only with the filled keys covered by a published checkpoint. Under the
+//! start names the clock source it loaded, `fixture` where its file holds no `clock` line; which list of the
+//! volume's attachments ran, by the line in which the owner's start names it, the configured listing where its
+//! file holds no `region` line; a warm restart counts only with the filled keys covered by a published checkpoint. Under the
 //! fixture a lab owner's portable deadlines do not advance across a restart, and a volume written under it
 //! is wiped before any use outside the lab. No run under the fixture is evidence for a trusted clock or for
-//! expiry across a restart or a takeover, and no run under these items is evidence for a control plane that
-//! reports the loss of an attachment.
+//! expiry across a restart or a takeover, and no run under the configured listing is evidence for a control
+//! plane that reports the loss of an attachment. A run under a `region` shows what the provider's list held at
+//! the reads its lines name, and nothing of how long that list lags behind an attach or a detach.
 //!
 //! The wipe holds inside the lab as well, wherever the provider changes. A lab owner reads `SegmentV2` where
 //! the key `clock` of its configuration reads `segment`, the soak's bound run reads it in every build, and

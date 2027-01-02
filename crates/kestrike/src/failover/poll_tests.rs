@@ -2492,6 +2492,55 @@ fn an_ended_holder_withdraws_and_an_unbound_instance_retires() {
     );
 }
 
+/// The former owner's entry at the new owner's poll behind a takeover, in the three states the fence and the
+/// release leave it in: ended with its pair behind the fence's mark, ended behind that mark with its pair
+/// dropped, and gone. The poll binds no peer of its own, so each admitted instance comes from the record's
+/// entries, and the fixture's other host stands for the former owner: the poll reads an entry of another host by
+/// its kind and its instance alone. While the entry reads ended, its instance is expected state whether the
+/// listing shows it or not (ENDED-NEVER-RETIRES), so an attachment of the former owner that the control plane
+/// still lists behind the takeover retires nobody. Once the entry reads gone, one listing that shows the
+/// instance again retires the volume on `Attachment(Foreign)`, as an attach that landed late, and a listing
+/// without it continues. A poll that read a marked entry as gone would retire the new owner while the control
+/// plane still lists the former one, and one that admitted a gone entry's instance would serve on beside it.
+#[test]
+fn a_former_owner_s_listed_instance_retires_the_new_owner_only_once_its_entry_reads_gone() {
+    let alone = registered(&[(own_pair(), true)]);
+    let mut marked = with_ended_standby(true);
+    let mut dropped = with_ended_standby(false);
+    for record in [&mut marked, &mut dropped] {
+        let mark = record.push(EventKind::Detach, standby_host(), ERA);
+        assert_eq!(
+            mark,
+            Some(2),
+            "the fence's mark stands behind the ended entry"
+        );
+        assert_eq!(record.events[2].instance, None);
+    }
+    let mut gone = with_ended_standby(false);
+    gone.events[1].kind = EventKind::Gone;
+    let relisted = owner_retired(Trigger::Attachment(Mismatch::Foreign(STANDBY.to_owned())));
+    for (state, record, listed) in [
+        ("ended with its pair, marked", &marked, Verdict::Continue),
+        (
+            "ended with its pair dropped, marked",
+            &dropped,
+            Verdict::Continue,
+        ),
+        ("gone", &gone, relisted),
+    ] {
+        assert_eq!(
+            unbound_verdict(record, &[OWN, STANDBY], &alone),
+            listed,
+            "{state}: its instance listed"
+        );
+        assert_eq!(
+            unbound_verdict(record, &[OWN], &alone),
+            Verdict::Continue,
+            "{state}: its instance not listed"
+        );
+    }
+}
+
 /// ENDED-GRANTS-NOTHING at the owner's poll: an ended or gone own entry under a shard record that names the owner
 /// withdraws with no request. Control: a format-2 detach of the owner, which the events rule judges, retires on
 /// `Trigger::Events`.

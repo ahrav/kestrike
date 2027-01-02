@@ -32,6 +32,16 @@
 //! - STORE-PACED: the key `store_call_us` is the least time, in microseconds, that a lab build gives each request of
 //!   its file store, at most the file's `store_deadline_us`. A file without the key gives none. A build without the
 //!   lab cfg opens no such store and refuses the key by its name.
+//! - PROVIDER-NAMED: the key `region` names the region of the provider whose list of the volume's attachments a
+//!   lab owner reads: 1 to 32 bytes of lowercase ASCII letters, digits and hyphens, the form in which the
+//!   provider's client takes a region, and no credential. A file without the key names no provider, and its
+//!   owner reads the configured listing ([`Config::listing`]). The loader holds the value to that form and
+//!   makes no call: the owner binary builds the client from it, and no other program of the tree reads it.
+//!   A build without the lab cfg reads no list for an owner and refuses the key by its name. A file that names a
+//!   region beside more than one owner is refused as `RegionOfRanges`: the owners of one device each hold a
+//!   range of a drive that the provider lists as no volume, so each read of such an owner would return no
+//!   list. The loader reads no mappings, so it cannot tell a single owner of such a drive, whose file names
+//!   no region by its operator's hand.
 //! - PERIOD-ABOVE-SERVICE: `report_period_us` is at least [`DEVICE_REPORT_PERIOD_FLOOR_US`], twice the service of
 //!   one Report ([`REPORT_SERVICE_US`]).
 
@@ -290,8 +300,8 @@ pub enum ConfigError {
     Repeated(Key),
     /// The key has no line; for `format`, the file's first line is no `format` line.
     Missing(Key),
-    /// The key's value is outside its type, a value that is no text among them; or the key is `store_call_us` in a build
-    /// without the lab cfg.
+    /// The key's value is outside its type, a value that is no text among them; or the key is `store_call_us` or
+    /// `region` in a build without the lab cfg.
     Value(Key),
     /// [`ReservationLimits::new`] refused the values of these keys.
     Limits(&'static [Key], ReservationLimitsError),
@@ -315,6 +325,9 @@ pub enum ConfigError {
     Rates([Key; 2]),
     /// `endpoint + (owners - 1)` exceeds `u32::MAX`. The keys are `endpoint` and `owners`, in that order.
     Endpoints([Key; 2]),
+    /// The file names a `region` beside more than one owner (PROVIDER-NAMED). The keys are `region` and
+    /// `owners`, in that order.
+    RegionOfRanges([Key; 2]),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -385,10 +398,14 @@ pub struct Config {
     /// Between 1 and 255 owners share the configured device. The loader uses [`OWNERS`] when the file omits
     /// the key `owners`.
     pub owners: u8,
+    /// The region of the provider whose list of the volume's attachments a lab owner reads, from the optional
+    /// key `region` (PROVIDER-NAMED); `None` for a file without the key, whose owner reads the configured
+    /// listing ([`Config::listing`]). The value names an endpoint and holds no credential.
+    pub region: Option<String>,
     /// The instance ID of the owner's own attachment record, which stands in for the listing a control plane
-    /// gives for the volume. The loader does not compare it with the assignment's instance: the listing's check
-    /// does, where the listing is read. A run under a configured listing is no evidence that a control plane
-    /// reports the loss of an attachment.
+    /// gives for the volume where the file names no `region`. The loader does not compare it with the
+    /// assignment's instance: the listing's check does, where the listing is read. A run under a configured
+    /// listing is no evidence that a control plane reports the loss of an attachment.
     pub attachment: InstanceId,
 }
 
@@ -425,13 +442,17 @@ const DEFAULTED: [&str; 4] = ["engine_bytes", "owners", "clock", "store_call_us"
 /// The keys `endpoint` and `owners`, which [`ConfigError::Endpoints`] names.
 const ENDPOINTS: [Key; 2] = [Key::Field(FIELDS[3]), Key::Field(DEFAULTED[1])];
 
-/// The keys a file may leave out, in the order [`Config::parse`] reads them: the two rates stated of the volume.
-/// A file holds both or neither. One that holds neither plans the owner as one of this format planned it
-/// before the keys stood.
-const OPTIONAL: [&str; 2] = ["volume_iops", "volume_bytes_per_sec"];
+/// The keys a file may leave out, in the order [`Config::parse`] reads them: the two rates stated of the volume
+/// and the region of the provider whose list a lab owner reads. A file holds both rates or neither. One that
+/// holds neither plans the owner as one of this format planned it before the keys stood, and one that holds no
+/// region reads the configured listing.
+const OPTIONAL: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "region"];
 
 /// The two keys of the volume's rate, which a file states together.
 const RATES: [Key; 2] = [Key::Field(OPTIONAL[0]), Key::Field(OPTIONAL[1])];
+
+/// The keys `region` and `owners`, which [`ConfigError::RegionOfRanges`] names.
+const RANGED: [Key; 2] = [Key::Field(OPTIONAL[2]), Key::Field(DEFAULTED[1])];
 
 /// The two keys [`ReservationLimits::agrees_with`] compares between the limits and the bounds.
 const AGREED: [Key; 2] = [
@@ -494,6 +515,20 @@ fn rate((key, value): Field<'_>) -> Result<Option<u64>, ConfigError> {
     };
     let stated = value.parse().ok().filter(|rate| *rate > 0);
     stated.map(Some).ok_or(ConfigError::Value(Key::Field(key)))
+}
+
+/// The region an optional field names (PROVIDER-NAMED): `None` for an absent field, and `Value` for a value
+/// that is no region's name and for every value in a build without the lab cfg, which reads no list for an
+/// owner.
+fn region((key, value): Field<'_>) -> Result<Option<String>, ConfigError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let letters = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    let named = (1..=32).contains(&value.len()) && value.bytes().all(letters);
+    (cfg!(kestrike_lab) && named)
+        .then(|| Some(value.to_owned()))
+        .ok_or(ConfigError::Value(Key::Field(key)))
 }
 
 /// Whether `path` holds a `..` component, behind which its text no longer names the directories it leads through.
@@ -642,7 +677,10 @@ impl Config {
     /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
     /// clients behind `port`; `Value` for a key of [`DEFAULTED`] that is present and outside its type,
     /// `engine_bytes` ahead of `clock`; `Value` for a rate of the volume that is present and no count above
-    /// zero, then `Rates` for one rate without the other; then `Limits` and `Bounds` from their constructors,
+    /// zero, then `Rates` for one rate without the other; `Value` for a `region` that is present and is no
+    /// region's name, or that stands in a build without the lab cfg, then `RegionOfRanges` for a region beside
+    /// more than one owner; then `Limits` and `Bounds` from their
+    /// constructors,
     /// each with the keys it was handed; `PairCap`, naming `registrant_max`, for bounds whose pair cap is
     /// below `PAIR_CAP_MIN`; `WindowSettle`, naming `window_us`, for a window that reaches the detach settle
     /// floor (`window_reaches`); `DeviceReportPeriod`, naming `report_period_us`, for a period below
@@ -737,7 +775,7 @@ impl Config {
                 call_us.filter(|call_us| cfg!(kestrike_lab) && *call_us <= deadlines.0)
             })?,
         };
-        let [volume_iops, volume_bytes_per_sec] =
+        let [volume_iops, volume_bytes_per_sec, provider] =
             std::array::from_fn(|index| (OPTIONAL[index], optional[index]));
         let volume_iops = rate(volume_iops)?;
         let volume_bytes_per_sec = rate(volume_bytes_per_sec)?;
@@ -745,6 +783,10 @@ impl Config {
         // bind the table by half of what the volume guarantees.
         if volume_iops.is_some() != volume_bytes_per_sec.is_some() {
             return Err(ConfigError::Rates(RATES));
+        }
+        let region = region(provider)?;
+        if region.is_some() && owners != OWNERS {
+            return Err(ConfigError::RegionOfRanges(RANGED));
         }
         let limits = ReservationLimits::new(
             registrant_max,
@@ -801,6 +843,7 @@ impl Config {
             volume_iops,
             volume_bytes_per_sec,
             owners,
+            region,
             attachment,
         })
     }
@@ -824,8 +867,11 @@ impl Config {
         })
     }
 
-    /// The configured listing of `volume`: the listing a lab owner reads in place of a control plane's, which
-    /// names the `attachment` of the configuration it is called on and no other record. That this value is the
+    /// The configured listing of `volume`: the listing a lab owner reads in place of a control plane's where its
+    /// file names no `region`, which
+    /// names the `attachment` of the configuration it is called on and no other record. An owner whose file
+    /// names a `region` reads the provider's own list and builds no configured listing (PROVIDER-NAMED). That
+    /// this value is the
     /// loaded configuration, and not one built around another instance, the host's verified one among them,
     /// is the caller's to hold: the listing's check compares the two.
     #[cfg(kestrike_lab)]
@@ -842,7 +888,9 @@ impl Config {
 /// gives, makes no call and never changes, so it reports no attachment the configuration does not name and no
 /// loss of the one it names: a run under it is no evidence that a control plane reports the loss of an
 /// attachment. Its check against the host's verified instance is the listing's check, where the listing is
-/// read.
+/// read. A lab owner reads it where its file names no `region`, and its start then says that the run is no
+/// evidence of what a provider reports. Under a `region` the owner binary reads the provider's own list, and
+/// this listing stands in for that one at no time: a provider that gives no answer gives no list.
 #[cfg(kestrike_lab)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LabListing {

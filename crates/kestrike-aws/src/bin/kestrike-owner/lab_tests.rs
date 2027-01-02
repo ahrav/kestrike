@@ -170,6 +170,7 @@ fn configured(attachment: &str) -> Config {
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
+        region: None,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }
@@ -1144,6 +1145,54 @@ fn a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline() {
             "{refused}"
         );
     }
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// A lab build loads the key `region` in the form the provider's client takes, and a file without the key names
+/// none. The form holds at its boundaries: one letter, 32 letters, a digit and a hyphen. A longer name, an empty
+/// one and one with a letter outside the form are refused by the key's name. A region beside more than one owner
+/// is refused with both keys: the owners of one device hold ranges of a drive that the provider lists as no
+/// volume.
+#[test]
+fn a_lab_build_loads_the_key_region_in_the_client_s_form_and_refuses_it_beside_several_owners() {
+    let (files, state, config) = lab_host("region-named", None);
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    let loaded = |lines: &str| {
+        let path = config.with_file_name("named.conf");
+        crate::run::tests::private(&path, &format!("{text}{lines}"));
+        let loaded = Config::load(&path).map(|config| config.region);
+        std::fs::remove_file(path).expect("the file's removal");
+        loaded.map_err(|refused| format!("{refused:?}"))
+    };
+    assert_eq!(loaded(""), Ok(None));
+    let longest = "a".repeat(32);
+    for region in ["eu-west-1", "a", "us-gov-east-1", longest.as_str()] {
+        let named = loaded(&format!("region={region}\n"));
+        assert_eq!(named, Ok(Some(region.to_owned())));
+    }
+    let longer = "a".repeat(33);
+    for region in [
+        longer.as_str(),
+        "",
+        "EU-WEST-1",
+        "eu_west_1",
+        "eu west",
+        "eu.west",
+    ] {
+        let refused = loaded(&format!("region={region}\n")).expect_err(region);
+        assert!(
+            refused.contains("Value") && refused.contains("region"),
+            "{refused}"
+        );
+    }
+    let ranged = loaded("region=eu-west-1\nowners=2\n").expect_err("a region beside two owners");
+    assert_eq!(
+        ranged,
+        "RegionOfRanges([Field(\"region\"), Field(\"owners\")])"
+    );
+    assert_eq!(loaded("owners=2\n"), Ok(None));
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
