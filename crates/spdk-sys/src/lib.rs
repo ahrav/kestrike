@@ -27,24 +27,35 @@
 //! `native/install.sh build`, and for `regenerate.sh`: the header digest
 //! reads GCC's form of a listing and refuses, by rows L1 and D1 of the table in
 //! `native/header-digest.sh`, a driver whose probe fails or answers otherwise
-//! than GCC's does, or whose `cc -v` fails or writes no line that opens with
-//! `gcc version `. The rows prove no more of the driver. The digest takes the
+//! than GCC's does, or whose `cc -v` fails, writes more than the row's bound
+//! or writes no line that opens with `gcc version `. The rows prove no more
+//! of the driver. The digest takes the
 //! install's flags in three forms alone: `-I` joined with a path that opens
 //! with a slash, in one word, the word `-include` and its file, and a word
 //! that opens with `-m` and goes on. The build selects its record by the
 //! install's ordered flags ahead of the digest, so an install whose metadata
 //! prints another word, a `-D` among them, fails the build there, with no
-//! record named for its flags, and `native/install.sh record` ends where it
-//! holds those flags to its record's target line. Row C2 of that table
-//! refuses such a word where the
-//! script starts with no record selected: in `regenerate.sh`, which takes
-//! the digest ahead of the record it writes, and in the tool
-//! `start-form-overlays`. By row L7 the build fails for an install whose
+//! record named for its flags. The build's message then names
+//! `regenerate.sh`, and that advice helps where each flag has one of the
+//! three forms: for another word `regenerate.sh`, which takes the digest
+//! ahead of the record it writes, ends at row C2 of that table, as the tool
+//! `start-form-overlays` does, where the script starts with no record
+//! selected. Such an install needs metadata that prints the three forms
+//! alone, or a decision that widens the row. `native/install.sh record`
+//! reads of the flags, ahead of a record's target line, the core that they
+//! name with `-mcpu` or `-march`, by which it names the record's file, and
+//! the include root, which opens the flags, stands among them once and is
+//! the prefix's own `include`. It ends where no record of that name stands,
+//! with the same advice, or where it holds the flags to the record's target
+//! line.
+//! By row L7 the build fails for an install whose
 //! include root, or a further directory its flags name, holds a `bindings.h`
 //! or a `shim.h`. The build script names the include root to Cargo and no
-//! further directory of the flags, so a header of either name that comes to
-//! stand in such a directory reruns nothing, and row L7 judges it at the
-//! script's next run. `CC` selects the
+//! further directory of the flags by itself. A header of either name that
+//! comes to stand in such a directory reruns the script where the directory
+//! lies inside a tree that the script names, the include root's among them,
+//! and reruns nothing elsewhere, where row L7 judges it at the script's
+//! next run. `CC` selects the
 //! compiler of SPDK
 //! alone and does not meet this. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at

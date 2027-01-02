@@ -7670,10 +7670,16 @@ absolute path, and it holds its caller's words, its driver and the listing to th
 Of the words behind the include root it takes three forms, `-I` joined with a path that opens with `/`, the
 word `-include` and its file, and a word that opens with `-m` and goes on, and refuses every other word
 ahead of its first start of the compiler: a response file, a `-D`, an `-include` with no file behind it and
-a forced file with an empty component or a component `.` or `..` among them. The driver answers the
-script's three names as GCC does and writes GCC's line of itself for `cc -v`. The listing is one rule of at
-most 1 MiB, with no name that holds a colon behind its target and a space ahead of each line behind its
-first; a file the words force in is listed under the include root and through no component `..` from it,
+a forced file with a component `.` or `..` or an empty component among them, the component behind a last
+slash counted as empty and the slash that opens an absolute name as none. The driver answers the
+script's three names as GCC does and writes GCC's line of itself for `cc -v`, in at most 64 KiB: the
+script reads one byte past that bound and no further. The listing is one rule of at
+most 1 MiB, with no word that ends in a colon behind its target and a space ahead of each line behind its
+first; a colon inside a name is not judged, so an install that moved under a path with a colon has the
+digest it had. The listing does not say which name a word forced in, so the script judges every listed
+name that is a forced word or ends in a slash and one: each stands under the include root and goes
+through no component `..` below it, one that stays inside the root too, and at least one is listed. A
+listed name that matches no forced word is not judged for a `..`,
 and a listed name that is no absolute
 path is `native/bindings.h` or `native/shim.h`. It refuses a listed absolute name that holds a tab or a
 number sign raw, and an

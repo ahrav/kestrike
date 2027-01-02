@@ -29,9 +29,9 @@
 //! not the selected record's, by the stream the paragraph on the header check
 //! below states, and the check claims no more. The `cc` that `PATH` names must
 //! be GCC, whose form of a listing alone `native/header-digest.sh` reads: the
-//! build fails by row L1 of that script's table for a driver whose probe fails
-//! or answers otherwise than GCC's does, and the row proves no more of the
-//! driver. A change
+//! build fails by row L1 or row D1 of that script's table for a driver whose
+//! probe fails or answers otherwise than GCC's does, and neither row proves
+//! more of the driver. A change
 //! of `PATH` alone, and a header that appears in the crate directory, where a
 //! compiler looks for a forced include first, rerun no script: the script's
 //! next run reads them.
@@ -1161,7 +1161,12 @@ fn select_install(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> s
                 .collect();
             fail(&format!(
                 "no install record names `{wanted}` (recorded for {target}: {lines:?}); \
-                 run crates/spdk-sys/regenerate.sh on a host with this install"
+                 where each flag that the install's metadata prints has one of the three forms \
+                 of row C2 of the table in crates/spdk-sys/native/header-digest.sh (`-I` and a \
+                 path that opens with `/`, `-include` and its file, `-m` and more), run \
+                 crates/spdk-sys/regenerate.sh on a host with this install; that script ends at \
+                 row C2 for any other word, and such an install needs metadata that prints the \
+                 three forms alone, or a decision that widens the row"
             ))
         }
         several => {

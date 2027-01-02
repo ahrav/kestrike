@@ -10338,7 +10338,8 @@ fn the_header_digest_refuses_a_listing_above_its_bound_and_reads_no_further() {
 
 /// The reader of the listing is `head`, and a reader that fails has handed on a part of the
 /// listing. A stand-in GCC lists two headers on one line, and with the host's `head` the script
-/// gives the digest of the two. A stand-in `head` then takes the whole listing, so that the
+/// gives the digest of the two. A stand-in `head` then passes through what the driver writes of
+/// itself, which row D1 reads through `head` as well, takes the whole listing, so that the
 /// compiler ends at status 0, hands on the part that ends behind the first header's name and
 /// exits 1. That part reads as a whole rule of one header, and a script that kept the compiler's
 /// status alone printed the digest of that header: the script ends at status 1, with its line on
@@ -10372,7 +10373,8 @@ fn the_header_digest_ends_where_the_reader_of_its_listing_failed_behind_a_part_o
     assert_eq!(failed.status.code(), Some(3));
     assert!(failed.stdout.is_empty(), "a digest of a failed compiler");
     executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
-    let failing = "cat > /dev/null\ncat \"${0%/*}/part\"\nexit 1\n";
+    let failing = "text=$(cat)\ncase $text in x:*) cat \"${0%/*}/part\"; exit 1 ;; esac\n\
+                   printf '%s\\n' \"$text\"\n";
     executable(&stub, "head", failing);
     let cut = listing_digest(&krate, &stub, &[include.as_os_str()]);
     assert_eq!(cut.status.code(), Some(1));
@@ -10747,7 +10749,10 @@ fn the_header_digest_refuses_a_response_file_behind_an_include_flag() {
 /// directory and `-include` as their last, the header `-M` of that directory is the forced
 /// file, and the compiler, left with `-MT` and no `-M`, fails with no listing. The script
 /// refuses the words by the row ahead of the compiler, with no digest, and names the word where
-/// a script that handed the words on ended at the compiler's complaint.
+/// a script that handed the words on ended at the compiler's complaint. The same words with a
+/// `-M` of their own ahead of `-include`, over which a script that kept no name for a last
+/// `-include` printed the digest of the install's one header with the header `-M` forced in,
+/// are refused as well, by the row and the first of their words outside its forms, the `-M`.
 #[test]
 fn the_header_digest_refuses_flags_that_end_in_an_include_flag_with_no_name() {
     let tree = Tree::new("header-digest-last-include");
@@ -10776,6 +10781,23 @@ fn the_header_digest_refuses_flags_that_end_in_an_include_flag_with_no_name() {
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
         without_a_file("no word")
+    );
+    let words = [
+        include.as_os_str(),
+        OsStr::new(&flag),
+        OsStr::new(&second),
+        OsStr::new("-M"),
+        OsStr::new("-include"),
+    ];
+    let refused = listing_digest(&krate, &stub, &words);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        refused.stdout.is_empty(),
+        "a -M and a last -include: a digest"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        outside_the_forms("-M")
     );
 }
 

@@ -42,14 +42,14 @@
 #
 # | Row | The closed form of the caller's words, of the driver's answers and of the listing |
 # | --- | --- |
-# | C2 | Behind the include root the script takes a word in one of three forms, the forms of a pinned install's flags: `-I` and a path that opens with `/`, in one word; the word `-include` and the word behind it, the forced file; and a word that opens with `-m` and goes on, as `-mcpu=neoverse-v2`, `-march=native` and `-mrtm`. The forced file is not empty, does not open with `-` or with `@`, since GCC reads a word that opens with `@` as a response file wherever it stands, and holds no empty component and no component `.` or `..`: GCC lists a file that it finds in a search directory under the word's spelling, a second name for one header. Every other word is refused by the word, ahead of the first start of the compiler. Such a word can name a target of the listing (`-MT`, `-MQ`), send the listing to a file (`-MF`, `-MD`), name a second source, name a search directory that row L7 does not look in, as `-isystem`, a relative path and `-I` apart from its path do, or force a file in by a spelling that row L6 does not read, as `-Wp,`, `-Xpreprocessor`, a response file and `-imacros` do, and a list of the spellings to refuse misses the next one. An install whose metadata prints another word, a `-D` among them, is refused by that word. |
-# | D1 | `cc -v` exits 0 and writes on standard error a line that opens with `gcc version `, which GCC's driver writes of itself. Another driver is refused by the first line it wrote there. A NUL byte of what the driver wrote is read as a dollar sign (row L5), so a line whose opening words hold one does not open as GCC's. Row L1 asks the same driver by what it preprocesses: each of the two rows refuses a driver that the other takes, and neither proves who made the driver. |
-# | L1 | The listing has GCC's form, which the rows below state. The script asks the driver `cc` to preprocess three names and reads a listing only where the answer is GCC's: a number for `__GNUC__`, and `__clang__` and `__clang_version__` as they stand. The answer refuses Clang, which writes a slash where a name holds a backslash, so that no row below would see such a name, and every driver that answers otherwise. It does not prove who made the driver: one that answers so and lists in another form is read as GCC. |
+# | C2 | Behind the include root the script takes a word in one of three forms, the forms of a pinned install's flags: `-I` and a path that opens with `/`, in one word; the word `-include` and the word behind it, the forced file; and a word that opens with `-m` and goes on, as `-mcpu=neoverse-v2`, `-march=native` and `-mrtm`. The forced file is not empty, does not open with `-` or with `@`, since GCC reads a word that opens with `@` as a response file wherever it stands, and holds no component `.` or `..` and no empty component, the one behind a last slash among them; the one slash that opens an absolute name parts no component: GCC lists a file that it finds in a search directory under the word's spelling, a second name for one header. Every other word is refused by the word, ahead of the first start of the compiler. Such a word can name a target of the listing (`-MT`, `-MQ`), send the listing to a file (`-MF`, `-MD`), name a second source, name a search directory that row L7 does not look in, as `-isystem`, a relative path and `-I` apart from its path do, or force a file in by a spelling that row L6 does not read, as `-Wp,`, `-Xpreprocessor`, a response file and `-imacros` do, and a list of the spellings to refuse misses the next one. An install whose metadata prints another word, a `-D` among them, is refused by that word. |
+# | D1 | `cc -v` exits 0 and writes on standard error at most BANNER_BYTES_MAX bytes, a working value, with a line among them that opens with `gcc version `, which GCC's driver writes of itself. The read ends one byte past the bound, so the script keeps no more of what a driver writes and prints no more of it in a refusal, and a driver that wrote more is refused by the bound, ahead of its status. Another driver is refused by the first line it wrote there. A NUL byte of what the driver wrote is read as a dollar sign (row L5), so a line whose opening words hold one does not open as GCC's. Row L1 asks the same driver by what it preprocesses: each of the two rows refuses a driver that the other takes, and neither proves who made the driver. |
+# | L1 | The listing has GCC's form, which the rows below state. The script asks the driver `cc` to preprocess three names and reads a listing only where the answer is GCC's: a number for `__GNUC__`, and `__clang__` and `__clang_version__` as they stand. The answer refuses Clang, which writes a slash where a name holds a backslash, so that no row below would see such a name, and every driver that answers otherwise. Neither this row nor row D1 proves who made the driver: one that answers both as GCC does and lists in another form is read as GCC. |
 # | L2 | The listing holds at most LISTING_BYTES_MAX bytes, a working value: the listing of a pinned install holds 13,686. Each line counts with its line feed, and a last line that ends in none counts as with one, so a listing of the bound's bytes that ends in no line feed is one above the bound. The read ends one byte past the bound. |
-# | L3 | The listing is one Make rule, and its first line opens with the rule's one target and a colon, `x:`. A listing of no line holds no rule. No name behind the target holds a colon: GCC writes every target ahead of the rule's colon, so a word that ends in one ends a second list of targets, and Make reads a colon inside a word as the end of a list of targets as well, where this script would read one name. A header whose own name holds a colon is refused with it. |
+# | L3 | The listing is one Make rule, and its first line opens with the rule's one target and a colon, `x:`. A listing of no line holds no rule. No word behind the target ends in a colon: GCC writes every target ahead of the rule's colon, so such a word ends a second list of targets, and a header whose own name ends in a colon is refused with it. A colon inside a name is not judged: an install under a prefix that holds one, and a system header under such a path, are listed so, and the headers of an install that moved there have the digest they had. |
 # | L4 | Each line of the rule but its last ends in a space and a backslash, the continuation as GCC writes it, each line behind the first opens with a space, and the rule's last line is the listing's last. A line behind the rule's end is refused: a phony target of `-MP`, a second rule, a blank line, and the rest of a name that holds a line feed. |
 # | L5 | Ahead of its continuation a line holds names parted by spaces, and no backslash and no dollar sign: GCC writes a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. A name with such a byte, or with a backslash of its own, is refused by the name: split at spaces, a name with a space falls into parts, and a name with another of these bytes is listed under another spelling than the file's, so a file at a part's name or at the listed spelling would be hashed in the header's place. A backslash that ends a line with no space ahead of it is the last byte of such a name and no continuation. A tab or a number sign that stands raw inside an absolute name, where GCC writes a backslash ahead of it, is refused by the name as well: Make ends a name at a tab and opens a comment at a number sign, so such a listing names other files to Make than to a reader that parts it at spaces. A NUL byte, which the shell would drop from a text it keeps, is read as a dollar sign in the listing and in the driver's answers of rows L1 and D1, so a name that holds one is refused by this row with a dollar sign in the byte's place. |
-# | L6 | Each file the words force in, the word behind `-include` (row C2), is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a flag forced in: a name outside the include root that is a forced word, or ends in a slash and one, is refused as that include. A forced file whose listed name opens with the include root and goes on through a component `..` is not under the root: the compiler names a file of a search directory `<root>/../vendor` so. The row holds the forced file alone to that, and every other listed name that opens with the root is hashed at the path the listing gives. Row C2 takes no other word that forces a file in. |
+# | L6 | Each file the words force in, the word behind `-include` (row C2), is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a word forced in, so the row judges every listed name that is a forced word or ends in a slash and one, a header that another header includes under that name among them. Such a name outside the include root is refused as that include. So is one that opens with the include root and goes on through a component `..`, whether the path leaves the root, as the compiler names a file of a search directory `<root>/../vendor`, or stays inside it, as `<root>/spdk/../config.h` does. At least one such name stands under the root through no `..`. A listed name that matches no forced word is not judged for a `..` and is hashed at the path the listing gives. Row C2 takes no other word that forces a file in. |
 # | L7 | A listed name that is no absolute path is one of the crate's own two headers, `native/bindings.h` and `native/shim.h`. Any other is a file that the compiler found from the crate directory, under `native/`, in the crate directory itself or through a relative search directory, where an install header is read: this listing and the shim's compile search `native/` ahead of the install's flags and `regenerate.sh` searches it behind them, so a header of one name in both places would be one file to the digest and another to the bindings. The two names the row passes are held apart from the install ahead of the compiler: the script refuses an include root, and a directory that an `-I` of the words names, that holds a `bindings.h` or a `shim.h`, since an install header that includes that name is the crate's file to this listing and that directory's to the regeneration. With the row and that refusal no name of a listing that gives a digest stands both under `native/` and in a directory the words name, and both orders name one file for it. The refusal reads the directory and not the listing, so it also ends an install none of whose headers includes the name. A name that a tab or a number sign leads, which GCC writes behind a backslash, is no absolute path either. |
 #
 # One pipe carries each header's name record and then the header's bytes to
@@ -63,8 +63,9 @@ export LC_ALL=C
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # directory, and Bash prints that path before the digest.
 unset CDPATH
-# The most bytes of a listing (row L2), 1 MiB.
+# The most bytes of a listing (row L2), 1 MiB, and of what `cc -v` writes of the driver (row D1), 64 KiB.
 LISTING_BYTES_MAX=1048576
+BANNER_BYTES_MAX=65536
 # The words behind each refusal of a listing.
 TABLE="of the table of the listing in crates/spdk-sys/native/header-digest.sh)"
 # A relative TMPDIR resolves against the caller's working directory. Bash keeps the path of that directory as it
@@ -115,7 +116,7 @@ for ((word = 0; word < ${#words[@]}; word++)); do
         echo "header-digest.sh: the word -include takes its file from the word behind it, which is not empty and opens with neither \`-\` nor \`@\`, and stands ahead of $behind (row C2)" >&2
         exit 1
       }
-      [[ /${words[word]}/ != */./* && /${words[word]}/ != */../* && ${words[word]} != *//* ]] || {
+      [[ /${words[word]}/ != */./* && /${words[word]}/ != */../* && ${words[word]}/ != *//* ]] || {
         echo "header-digest.sh: the forced file ${words[word]} of the word -include holds an empty component or a component \`.\` or \`..\` (row C2): GCC lists such a file under another name than the word spells, or one header under a second name" >&2
         exit 1
       }
@@ -149,10 +150,20 @@ kept=("PATH=${PATH-}")
 driver=$(env -i "${kept[@]}" cc -E -P -x c - <<<'__GNUC__ __clang__ __clang_version__' | tr '\0' '$') || driver=
 [[ $driver =~ ^[0123456789]+\ __clang__\ __clang_version__$ ]] \
   || { echo "header-digest.sh: cc is not GCC, whose listing alone the digest reads: it preprocesses \`__GNUC__ __clang__ __clang_version__\` to \`$driver\` (row L1 $TABLE" >&2; exit 1; }
-# Row D1. GCC writes what it says of itself on standard error. A NUL byte of it becomes a dollar sign ahead of
-# the capture, as in row L1: the shell would drop the byte, and the words on its two sides would read as one.
-# The pipe ends with the driver's status where `tr` ended at 0.
-banner=$(env -i "${kept[@]}" cc -v 2>&1 > /dev/null | tr '\0' '$') \
+# Row D1. GCC writes what it says of itself on standard error. The read ends one byte past the bound, and a
+# NUL byte becomes a dollar sign ahead of the capture, as in row L1: the shell would drop the byte, and the words
+# on its two sides would read as one. The final `.` keeps the last line feeds, so the count is the driver's
+# own, and the subshell ends with the pipe's status, the driver's where both readers ended at 0. A driver that
+# wrote past the bound can end by the closed pipe, so the bound is judged ahead of that status.
+failed=0
+banner=$(env -i "${kept[@]}" cc -v 2>&1 > /dev/null | head -c "$((BANNER_BYTES_MAX + 1))" | tr '\0' '$'
+  failed=$?
+  echo .
+  exit "$failed") || failed=$?
+banner=${banner%.}
+[ "${#banner}" -le "$BANNER_BYTES_MAX" ] \
+  || { echo "header-digest.sh: \`cc -v\` wrote more than $BANNER_BYTES_MAX bytes, and the script reads no more of its driver (row D1)" >&2; exit 1; }
+[ "$failed" -eq 0 ] \
   || { echo "header-digest.sh: \`cc -v\` failed, so the script cannot tell its driver (row D1)" >&2; exit 1; }
 [[ $'\n'$banner == *$'\n''gcc version '* ]] || {
   echo "header-digest.sh: cc is not GCC, whose dependency listing alone the digest reads (row D1); \`cc -v\` wrote: ${banner%%$'\n'*}" >&2
@@ -189,13 +200,6 @@ bytes=${#listing}
 # root as strings of bytes, in the C locale this script sets, so no byte of a root is read as syntax: a `.` or a
 # `[` in the root stands for itself. A listing with no such file fails.
 relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FORCED="$forced" TABLE="$TABLE" awk '
-  # Whether a forced file that is listed as `name` stands under the include root (row L6).
-  function under(name,    below) {
-    if (index(name, ENVIRON["ROOT"]) == 1) below = substr(name, length(ENVIRON["ROOT"]) + 1)
-    else if (index(name, ENVIRON["PHYSICAL"]) == 1) below = substr(name, length(ENVIRON["PHYSICAL"]) + 1)
-    else return 0
-    return !index("/" below "/", "/../")
-  }
   ended { row = "L4"; what = "cc lists a line behind the end of its one rule: " $0; exit }
   NR == 1 {
     if ($0 !~ /^x:( |$)/) { row = "L3"; what = "cc lists no rule of the one target x on its first line: " $0; exit }
@@ -214,9 +218,9 @@ relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FO
     }
     count = split($0, names, /[ ]/)
     for (i = 1; i <= count; i++) {
-      if (index(names[i], ":")) {
+      if (names[i] ~ /:$/) {
         row = "L3"
-        what = "cc lists a name that holds a colon behind its one target, which Make reads as the end of a list of targets: " names[i]
+        what = "cc lists a name that ends in a colon behind its one target, as a second list of targets ends: " names[i]
         exit
       }
       listed[names[i]] = 1
@@ -238,7 +242,13 @@ relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FO
       found = 0
       for (name in listed) {
         if (name != forced[i] && substr(name, length(name) - length(forced[i])) != ("/" forced[i])) continue
-        if (under(name)) found = 1
+        # Row L6. The name stands under the include root where it opens with the root and the path below it
+        # holds no component `..`.
+        inside = 1
+        if (index(name, ENVIRON["ROOT"]) == 1) below = substr(name, length(ENVIRON["ROOT"]) + 1)
+        else if (index(name, ENVIRON["PHYSICAL"]) == 1) below = substr(name, length(ENVIRON["PHYSICAL"]) + 1)
+        else inside = 0
+        if (inside && !index("/" below "/", "/../")) found = 1
         else {
           row = "L6"
           what = "cc lists the forced include " forced[i] " as " name ", outside the include root"

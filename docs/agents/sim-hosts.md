@@ -2416,7 +2416,9 @@ Prepare the host once, as root unless a step says otherwise:
    prefix, and the build takes the digest with the install's prefix
    replaced by the record's. An install of the same headers under
    another prefix therefore has the record's digest and passes that
-   check. An install stands under a path of plain ASCII that holds no
+   check. The digest script judges no colon inside a name that its
+   compiler lists, so a prefix that holds one stops no digest. An install
+   stands under a path of plain ASCII that holds no
    space: the build reads each answer of `pkg-config` in the one closed
    form that `crates/kestrike-tools/src/tools/native_install/reader.rs`
    states as a table, words
@@ -2428,11 +2430,19 @@ Prepare the host once, as root unless a step says otherwise:
    opens with `-m` and goes on. The build selects its record by the
    install's ordered flags ahead of the digest, so an install whose
    metadata prints another word, a `-D` among them, fails the build there
-   with no record named for its flags, and `install.sh record` ends where
-   it holds those flags to its record's target line. Row C2 of the table in
-   `crates/spdk-sys/native/header-digest.sh` refuses such a word where
-   the script starts with no record selected, in `regenerate.sh` and in
-   the tool `start-form-overlays`. SPDK's libraries name the tree the install was
+   with no record named for its flags. The build's message then names
+   `regenerate.sh`, and that advice helps where each flag has one of the
+   three forms: for another word `regenerate.sh` ends at row C2 of the
+   table in `crates/spdk-sys/native/header-digest.sh`, which refuses such
+   a word where the script starts with no record selected, there and in
+   the tool `start-form-overlays`. Such an install needs metadata that
+   prints the three forms alone, or a decision that widens the row.
+   `install.sh record` reads of the flags, ahead of a record's target
+   line, the core that they name with `-mcpu` or `-march`, by which it
+   names the record's file, and the include root, which opens the flags,
+   stands among them once and is the prefix's own `include`. It ends
+   where no record of that name stands, with the same advice, or where it
+   holds the flags to the record's target line. SPDK's libraries name the tree the install was
    built in, so the `TMPDIR` of `install.sh build` is held to the same
    form, and `build` itself ends ahead of its clone where the build
    tree's path, as spelled or as resolved, holds a byte outside

@@ -5308,8 +5308,13 @@ fn the_digest_starts_its_compiler_in_the_crate_s_directory_in_the_shim_s_form() 
 /// directory that the words spell through a `..` from the include root, `<root>/../vendor`, is
 /// listed under a name that opens with the root and stands beside it: a script that held a
 /// forced file to the root by the lead of its name alone would print a digest, with that file
-/// hashed as a header of the install. The script refuses it by the same words. The row holds
-/// the forced file alone to that: the same header, included and not forced, is hashed at the
+/// hashed as a header of the install. The script refuses it by the same words. The listing does
+/// not say which of its names a word forced in, so the row judges each listed name that is the
+/// forced word or ends in a slash and it: with the install's `rte_config.h` forced in and
+/// included once more as `spdk/../rte_config.h`, one listing holds both names, the second
+/// through a `..` that stays inside the root, and the script refuses the second by the same
+/// words. A name that matches no forced word is not judged for a `..`: the vendor's header,
+/// included and not forced, is hashed at the
 /// path the listing gives, and the digest is the one computed here. A word that spells a
 /// forced file in another form than `-include <file>` is in none of the forms of row C2 and is
 /// refused by that word. Without the second
@@ -5365,6 +5370,20 @@ fn a_forced_include_that_stands_outside_the_include_root_is_refused_by_its_file_
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let listed = stream_of(&root, &["../vendor/config.h", "spdk/version.h"]);
     assert_eq!(step.stdout, format!("{listed}\n"));
+    written(
+        &krate.join("native/bindings.h"),
+        format!("#include <spdk/../rte_config.h>\n{BINDINGS}"),
+    );
+    let step = digested(&lane, &krate, None, &install);
+    refused(
+        &step,
+        &format!(
+            "header-digest.sh: cc lists the forced include rte_config.h as {}/spdk/../rte_config.h, outside the include root{}",
+            shown(&root),
+            row("L6")
+        ),
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
     written(&krate.join("native/bindings.h"), BINDINGS);
     for word in [
         "-includerte_config.h",
@@ -5666,11 +5685,14 @@ fn dotted(file: &str) -> String {
 /// finds in a search directory under the word's spelling, so the stream would hold one header
 /// under a second name, and one that it finds in its working directory without a leading `./`,
 /// another name than the word spells. A file stands at the place that each row's word names
-/// from the crate's directory. Each run exits 1, prints no
+/// from the crate's directory, the last row's without the slash that ends it: the component
+/// behind that slash is empty, and GCC opens no file by such a word. Each run exits 1, prints no
 /// digest, names the word and row C2 and starts the driver not once, where a script that handed
 /// the word on starts the stand-in driver. `spdk/version.h` as a forced
 /// file holds no such component: with the host's `cc` the digest is the one computed here from
-/// that header.
+/// that header. So is the digest for the same header by its absolute path: the slash that
+/// opens the path parts no component, and a script that read an empty component ahead of it
+/// would refuse the word.
 #[test]
 fn a_forced_file_with_a_component_of_one_dot_or_two_is_refused_ahead_of_the_first_start_of_cc() {
     let lane = Lane::new();
@@ -5710,8 +5732,9 @@ fn a_forced_file_with_a_component_of_one_dot_or_two_is_refused_ahead_of_the_firs
         "../rte_config.h",
         "spdk/../rte_config.h",
         "spdk//rte_config.h",
+        "rte_config.h/",
     ] {
-        let place = krate.join(file);
+        let place = krate.join(file.trim_end_matches('/'));
         assert!(place.is_file(), "no file stands at {}", place.display());
         let step = with(file);
         let started = starts.exists();
@@ -5737,10 +5760,11 @@ fn a_forced_file_with_a_component_of_one_dot_or_two_is_refused_ahead_of_the_firs
     fs::remove_file(&driver).unwrap_or_else(|error| panic!("{}: {error}", driver.display()));
     let step = with("spdk/version.h");
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    assert_eq!(
-        step.stdout,
-        format!("{}\n", stream_of(&root, &["spdk/version.h"]))
-    );
+    let listed = stream_of(&root, &["spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+    let step = with(&format!("{spelled}/spdk/version.h"));
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(step.stdout, format!("{listed}\n"));
 }
 
 /// The digest script refuses an include root that does not open with `/`. The compiler reads a
@@ -5865,9 +5889,14 @@ fn the_digest_script_turns_nocasematch_off_ahead_of_its_first_match() {
 /// well. So is a driver that writes a NUL byte inside the opening words of GCC's line: a
 /// script that kept the line in a shell's variable as the driver wrote it would lose the byte,
 /// read GCC's line and print that digest. The refusal names the line with a dollar sign in
-/// the byte's place.
+/// the byte's place. Row D1 bounds what the script reads of the driver: a stand-in that
+/// writes GCC's line and, behind it, a second line that brings what it writes to the bound's
+/// bytes is read and gives that digest, and one that writes a byte more is refused by the
+/// bound, where a script that kept all a driver wrote, or counted it without its last line
+/// feed, would read GCC's line and print the digest.
 #[test]
 fn a_driver_that_is_not_gcc_is_refused_by_the_name_it_gives_itself() {
+    const BANNER_BYTES_MAX: usize = 1 << 16;
     let lane = Lane::new();
     let krate = digest_crate(&lane);
     let install = lane.path("first");
@@ -5929,6 +5958,20 @@ fn a_driver_that_is_not_gcc_is_refused_by_the_name_it_gives_itself() {
     refused(
         &step,
         "header-digest.sh: cc is not GCC, whose dependency listing alone the digest reads (row D1); `cc -v` wrote: gcc ver$sion 11.5.0 (stand-in)\n",
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    // The stand-in writes its banner and one line feed behind it.
+    let lead = format!("{GCC_BANNER}\nConfigured with: ");
+    let fill = BANNER_BYTES_MAX - 1 - lead.len();
+    stand_in_driver(&lane, &format!("{lead}{}", "c".repeat(fill)));
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+    stand_in_driver(&lane, &format!("{lead}{}", "c".repeat(fill + 1)));
+    let step = digested(&lane, &krate, None, &install);
+    refused(
+        &step,
+        "header-digest.sh: `cc -v` wrote more than 65536 bytes, and the script reads no more of its driver (row D1)\n",
     );
     assert_eq!(step.stdout, "", "{}", step.stderr);
 }
@@ -5993,13 +6036,11 @@ fn a_name_that_holds_a_line_feed_is_refused_and_no_file_at_a_cut_name_is_hashed(
 /// root that nothing includes. The third is GCC's where the first of two such targets is spelled
 /// `x:`: the line opens as the script's own rule does, the file that nothing includes is the
 /// first name behind `x: `, and the script's own target is left behind it as the word `x:`. The
-/// fourth names, behind the rule's own names, one of the files whose name ends in a colon, and
-/// the fifth a file of the root whose name holds a colon inside it, which Make reads as the
-/// end of a list of targets where the script would read one name. A
+/// fourth names, behind the rule's own names, one of the files whose name ends in a colon. A
 /// script that read every word of every line, or took `x: ` at the line's start for the whole
 /// test of its target, would hash those files. The script exits 1 and prints no digest: it
 /// names the line behind the rule's end, the rule that does not open with its one target, and
-/// the name that holds a colon behind that target. The rule alone gives the digest computed
+/// the name that ends in a colon behind that target. The rule alone gives the digest computed
 /// here from the headers it names, with the files in place.
 #[test]
 fn a_phony_target_and_a_second_target_are_refused_and_no_file_under_their_names_is_hashed() {
@@ -6011,14 +6052,13 @@ fn a_phony_target_and_a_second_target_are_refused_and_no_file_under_their_names_
         written(&root.join(format!("{name}:")), "#define PHONY 1\n");
     }
     written(&root.join("unread.h"), "#define UNREAD 1\n");
-    written(&root.join("a:b.h"), "#define INSIDE 1\n");
     stand_in_driver(&lane, GCC_BANNER);
     let spelled = shown(&root);
     let unread = format!("{spelled}/unread.h");
     let names = format!("native/bindings.h {spelled}/rte_config.h {spelled}/spdk/version.h");
     let colon = |name: &str| {
         format!(
-            "header-digest.sh: cc lists a name that holds a colon behind its one target, which Make reads as the end of a list of targets: {name}{}",
+            "header-digest.sh: cc lists a name that ends in a colon behind its one target, as a second list of targets ends: {name}{}",
             row("L3")
         )
     };
@@ -6039,10 +6079,6 @@ fn a_phony_target_and_a_second_target_are_refused_and_no_file_under_their_names_
             format!("x: {names} {spelled}/spdk/version.h:\n"),
             colon(&format!("{spelled}/spdk/version.h:")),
         ),
-        (
-            format!("x: {names} {spelled}/a:b.h\n"),
-            colon(&format!("{spelled}/a:b.h")),
-        ),
     ];
     for (listing, reason) in rows {
         written(&lane.path("listing"), &listing);
@@ -6055,6 +6091,45 @@ fn a_phony_target_and_a_second_target_are_refused_and_no_file_under_their_names_
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let listed = stream_of(&root, &["rte_config.h", "spdk/version.h"]);
     assert_eq!(step.stdout, format!("{listed}\n"));
+}
+
+/// An install that moved keeps its digest where the path it moved to holds a colon, and a
+/// header of the compiler's under such a path stops no digest: row L3 of the script's table
+/// judges a word that ends in a colon and no colon inside a name. Two installs hold the same
+/// headers, each naming its own prefix, the first under `first` and the second under `sdk:v2`.
+/// With the host's `cc` the second digests as the first where the call names the two prefixes,
+/// the value computed here from the first's files. A stand-in driver then lists the second's
+/// headers and among them a header under `/usr/lib/gcc:11`, outside the root: the digest is
+/// the same. A script that refused each listed name that holds a colon, as Make would part it
+/// there, turns both installs away.
+#[test]
+fn an_install_that_moved_under_a_path_that_holds_a_colon_keeps_its_digest() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let (first, second) = (lane.path("first"), lane.path("sdk:v2"));
+    let (to, from) = (shown(&first), second.display().to_string());
+    for (install, prefix) in [(&first, &to), (&second, &from)] {
+        let root = plain_install(install);
+        written(&root.join("rte_build_config.h"), build_config(prefix, ""));
+    }
+    let record = summed(&first, None);
+    assert_eq!(digest(&lane, &krate, None, &first), record);
+    assert_ne!(
+        summed(&second, None),
+        record,
+        "the two installs' raw headers digest alike, so they name no prefix"
+    );
+    let moved = digest(&lane, &krate, Some([&from, &to]), &second);
+    assert_eq!(moved, record);
+    stand_in_driver(&lane, GCC_BANNER);
+    written(
+        &lane.path("listing"),
+        format!(
+            "x: native/bindings.h {from}/include/rte_config.h /usr/lib/gcc:11/include/stddef.h \\\n {from}/include/rte_build_config.h {from}/include/spdk/version.h\n"
+        ),
+    );
+    let listed = digest(&lane, &krate, Some([&from, &to]), &second);
+    assert_eq!(listed, record);
 }
 
 /// `padded` is a listing of exactly `length` bytes in GCC's form: the rule's first line, which
