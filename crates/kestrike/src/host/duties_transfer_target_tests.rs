@@ -407,8 +407,8 @@ fn rows(left: &Requested) -> Vec<Row> {
 }
 
 /// The rows of the checkpoint the record names behind the owner's requested tenure, with the premise asserted that
-/// every case which runs a target over the shared media rests on, the four landed histories through `assert_landed`
-/// and the one that calls this itself: the tenure shut down with every accepted command
+/// every case which runs a handoff's target over the shared media rests on, the four landed histories through
+/// `assert_landed` and the one that calls this itself: the tenure shut down with every accepted command
 /// returned, the record names a checkpoint other than `before`, the one it named ahead of the tenure, and that
 /// checkpoint holds one row for each object of `held` and no other. The comparison with `before` shows that the
 /// record's checkpoint changed across the tenure, and not that the tenure's drain published it.
