@@ -1,70 +1,89 @@
-//! A successor that wakes behind two cut recoveries of a later tenure: C, the named standby, takes the retained
-//! volume over from A and sleeps behind its Register or at its preempt, and while it sleeps the reconciler marks C
-//! and attaches, enrolls and designates the fresh host D, D's takeover is cut at its first Report, D's restart is cut
-//! at its second Report or at its lineage preempt, and D's second restart completes. The cases hold that a takeover
-//! sends its preempt only directly behind a read of the shard record that names its own tenure and returns no
-//! capability once the record names a later one (SUPERSEDED-TENURE-PREEMPT and KEY-REUSE-EXPOSURE in
-//! `failover::takeover`), and that a preempt sent late names the key of the superseded holder A and moves no
-//! registration of the later owner D. Every record and registration behind the start scene
-//! comes from the product's own steps over one store and one reservation table: the reconciler's through
-//! `takeover::tests::fence_owner` and `takeover::tests::designate_fresh_host`, and `Takeover::run` and
-//! `Restart::run`. The start scene is a fixture: A's shard record naming C, the volume record with A and C attached
-//! and enrolled, C's local record, the fence of coverage page 0 and A's holding. The doubles are the store (`Shared`
-//! behind one [`Recorder`]), the controller ([`Reservation`] behind [`Card`] and [`Seat`]), the local record sources
-//! and the qualified standby gate, and D's nomination is not played. The cases play no lost volume, no payload, no
-//! process that dies and no race of real threads: a cut is a command that fails, and a sleep is a step that runs
-//! inside a command.
+//! A successor that wakes behind a later tenure: C, the named standby, takes the retained volume over from A and
+//! sleeps behind its Register, behind the read of the volume record that follows its first Report, or at its preempt,
+//! and while it sleeps either the reconciler marks C and reserves, attaches, enrolls and designates the fresh host D,
+//! whose takeover is cut at its first Report, whose restart is cut at its second Report or at its lineage preempt and
+//! whose second restart completes, or C's own restart bumps the record. The cases hold that a takeover sends its
+//! preempt only directly behind a read of the shard record that names its own tenure, by owner and by `E`, and
+//! refuses `Superseded` with no preempt where that read names a later one (SUPERSEDED-TENURE-PREEMPT in
+//! `failover::takeover`), that a preempt sent late (KEY-REUSE-EXPOSURE) names the key of the superseded holder A, and
+//! that in these schedules C gets no capability and, behind its wake, sends no write and leaves the records and the
+//! registrations as the later tenure left them. Every record and registration behind the start scene comes from the
+//! product's own steps over one store and one reservation table: `Takeover::run`, `Restart::run`, and the
+//! reconciler's through `takeover::tests::fence_owner` and `takeover::tests::designate_fresh_host`. The fixtures are
+//! the start scene (A's shard record naming C, the volume record with A and C attached and enrolled, C's local
+//! record, A's holding, the fence of coverage page 0, the second coverage page as the seed lays it with no fence of
+//! A's, and C's census slot, which the reconciler's `reserve` writes over them), D's local record, which the helper
+//! builds under the key the enrollment derives, and the inputs of the reconciler's admission and of each sequence:
+//! the qualified gate, a census cap of one in zone 1, the candidates' host reports, the loss evidence, the instance
+//! bindings, the empty listings of the fence, and the limits and bounds of the neighbours' helpers. The doubles are
+//! the store (`Shared` behind one [`Recorder`], and behind [`Waking`] for C), the controller ([`Reservation`] behind
+//! [`Card`] and [`Seat`]) and the local record sources, and D's nomination is not played. The cases play no lost
+//! volume, no payload, no process that dies and no race of real threads: a cut is a command that fails, and a sleep
+//! is a step that runs inside a command or a read.
 //!
-//! One case lays C's registration into the start scene by hand. No writer of the product registers a named standby
-//! ahead of its takeover: the takeover sends its Register behind its own compare-and-swap (CAS-BEFORE-DEVICE), and
-//! the fresh path and the restart's lineage arm send theirs behind their own bump, each under a tenure of the
-//! registering host. The case is there for a takeover that reads the shard record only where it has just
-//! registered, which passes every case in which C registers itself.
+//! Two cases lay C's registration into the start scene by hand, ahead of A's row, so that Report #1 lists a
+//! registrant that does not hold ahead of the holder. No writer of the product registers a named standby ahead of
+//! its takeover: the takeover sends its Register behind its own compare-and-swap (CAS-BEFORE-DEVICE), and the fresh
+//! path and the restart's lineage arm send theirs behind their own bump, each under a tenure of the registering
+//! host. The two cases are there for a takeover that reads the shard record, or uses what it read, only where it has
+//! just registered, which passes every case in which C registers itself.
 //!
-//! C's late preempt names A's key, which no registrant carries any more, and the cases end that command in two
-//! ways. By NVMe Base Specification 2.1, section 8.1.22.7, as `ReservationCommand::PreemptEnded` cites it, a preempt
-//! whose PRKEY is another key than the holder's ends the registrations under that key and leaves the holder and the
-//! type; the section names no error where no registrant carries the key, so the specification's end reads as
-//! success with nothing changed. The neighbours' double gives that end: `Card`'s preempt removes nothing and returns
-//! `Ok`, and `Registry::execute` of `storage::gate_fixture` states status 0 as its default. The Linux NVMe target
-//! answers Reservation Conflict there, as `Registry::execute` states, and [`AbsentKey::Conflict`] plays that answer.
-//! Neither end is evidence of what the volume's device gives.
+//! C's late preempt names A's key while no registrant carries it: D's lineage preempt has removed A's registration,
+//! and D holds. The cases end that command in two ways, each a double's: [`Card`] ends it with success and changes
+//! nothing, and [`Seat`] under [`AbsentKey::Conflict`] ends it with status `0x83` and changes nothing, behind the
+//! checks of the host ID, the own pair and the own registration that `Card` makes ahead of its own end. Which of the
+//! two a controller gives is a premise about devices, and these runs settle neither.
+//!
+//! The cases leave three things untold. No case reaches the takeover's last read of the shard record, the one ahead
+//! of its capability, so they show no capability in these schedules and not that read's refusal. The same-owner bump
+//! is played behind the Register alone. Where C registers itself its Report #1 lists the holder alone, so for C's
+//! takeover only the two cases with the laid registration tell a holder taken from the Report's first row from the
+//! one the Report marks. The reconciler's requests go to the store direct and stand outside the recorded trace, and
+//! the cases assert their results from the records.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
+use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
+use crate::failover::fresh::tests::registrant;
 use crate::failover::identity::{Exhid, Key as ReservationKey};
-use crate::failover::records::{Host, Record, ShardRecord, VolumeRecord};
+use crate::failover::reconcile::{Reconciler, StandbyGate};
+use crate::failover::records::{Host, Namespace, Record, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{
     self as restart_tests, Stored, host as owner_host, own as owner_pair, shard_now, volume_id,
+    writes,
 };
 use crate::failover::restart::{self, Driver, Failed, Lineage, Local};
 use crate::failover::retire::Target;
+use crate::failover::standbys::{Census, Entry, Population, Zone, tests::roomy};
 use crate::failover::takeover::tests::{
     Card, Reservation, c_host, c_pair, d_host, designate_fresh_host, fence_owner, fence_page_zero,
     holder_of, holds_registered, shard_record, stored_c, takeover_of, volume_now, with_c,
 };
 use crate::failover::takeover::{self, Check, Refused};
+use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{MemLog, Recorder, Request, Shared};
-use crate::storage::store::{Client, Key, Write};
-use crate::storage::store_tests::shard;
+use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Version, Write};
+use crate::storage::store_tests::{client, shard};
 use crate::storage::{DeviceStatus, LineagePreempt, SelfPreempt};
 
 /// NVMe status `0x83`, Reservation Conflict.
 const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+
+/// The zone whose census `takeover::tests::designate_fresh_host` reserves D's slot in.
+const ZONE: Zone = Zone(1);
 
 /// A device command of one sequence: its name in the card's log, and its occurrence among the commands of that name,
 /// counted from one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Command(&'static str, usize);
 
-/// How the controller ends a Preempt-and-Abort whose PRKEY no registrant holds.
+/// How the controller ends a Preempt-and-Abort whose PRKEY no registrant carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AbsentKey {
     /// The command ends with success and changes nothing, as [`Card`] ends it.
     Success,
-    /// The command ends with status `0x83` and changes nothing.
+    /// The command ends with status `0x83` and changes nothing, as [`Seat`] ends it.
     Conflict,
 }
 
@@ -73,20 +92,29 @@ enum AbsentKey {
 enum Sleep {
     /// Behind its Register, ahead of the read of the shard record that precedes the preempt.
     BehindRegister,
-    /// At its preempt, behind that read: the command reaches the controller when C wakes.
+    /// Behind the read of the volume record that follows Report #1, ahead of that read of the shard record: the
+    /// place of a takeover that sends no Register.
+    BehindReread,
+    /// At its preempt, behind that read of the shard record: the command reaches the controller when C wakes.
     AtPreempt,
 }
+
+/// The step that runs while C sleeps.
+type Step = Box<dyn FnOnce()>;
 
 /// One host's seat at the shared controller: a [`Card`] that receives every command, in front of which the seat
 /// cuts one command, runs one step at a sleep, reads the PRKEY of each lineage preempt and ends a preempt of an
 /// absent key as `absent` says.
 struct Seat {
     card: Card,
+    own: Pair,
     reservation: Rc<RefCell<Reservation>>,
+    /// The host ID the sequence set, which the card keeps to itself.
+    host_id: Option<Exhid>,
     /// The command that fails: the card logs and traces it, and it changes nothing.
     cut: Option<Command>,
     /// The step that runs once where the takeover sleeps.
-    sleep: Option<(Sleep, Box<dyn FnOnce()>)>,
+    sleep: Option<(Sleep, Step)>,
     absent: AbsentKey,
     /// The PRKEY of each lineage preempt, read at the command.
     preempted: Vec<ReservationKey>,
@@ -98,7 +126,9 @@ impl Seat {
         card.trace = Some(trace.clone());
         Self {
             card,
+            own,
             reservation: reservation.clone(),
+            host_id: None,
             cut: None,
             sleep: None,
             absent: AbsentKey::Success,
@@ -121,15 +151,24 @@ impl Seat {
         }
     }
 
-    /// A lineage preempt at the controller: the seat reads its PRKEY, and the card receives the command, stopped
-    /// where the key is absent and the controller ends such a preempt with a conflict.
+    /// A lineage preempt at the controller: the seat reads its PRKEY, and the card receives the command. Where the
+    /// key is absent and the controller ends such a preempt with a conflict, the seat makes the card's three checks
+    /// of the command itself, stops the card at it and answers status `0x83`.
     fn lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
         let key = preempt.preempted();
         self.preempted.push(key);
         let table = self.reservation.borrow();
         let absent = !table.entries.iter().any(|entry| entry.pair.key == key);
+        let registered = table.entries.iter().any(|entry| entry.pair == self.own);
         drop(table);
         if absent && self.absent == AbsentKey::Conflict {
+            assert_eq!(preempt.pair(), self.own, "the preempt names the own pair");
+            assert_eq!(
+                self.host_id,
+                Some(self.own.exhid),
+                "the host ID precedes the preempt"
+            );
+            assert!(registered, "the own pair is registered before its preempt");
             self.card.stop_at = Some(self.card.log.len());
             let stopped = takeover::Device::preempt(&mut self.card, preempt);
             assert_eq!(
@@ -157,7 +196,9 @@ impl takeover::Device for Seat {
 
     fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
         self.arm("host");
-        takeover::Device::set_host_id(&mut self.card, exhid)
+        takeover::Device::set_host_id(&mut self.card, exhid)?;
+        self.host_id = Some(exhid);
+        Ok(())
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
@@ -191,7 +232,9 @@ impl restart::Device for Seat {
 
     fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
         self.arm("host");
-        restart::Device::set_host_id(&mut self.card, exhid)
+        restart::Device::set_host_id(&mut self.card, exhid)?;
+        self.host_id = Some(exhid);
+        Ok(())
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
@@ -214,6 +257,40 @@ impl restart::Device for Seat {
     }
 }
 
+/// C's store: the recorder, with the sleep's step behind one read, named by its key and its occurrence among the
+/// reads of that key, counted from one.
+struct Waking {
+    inner: Recorder,
+    at: (Key, usize),
+    seen: usize,
+    later: Option<Step>,
+}
+
+impl Store for Waking {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        let read = self.inner.read(key);
+        if *key == self.at.0 {
+            self.seen += 1;
+            if let Some(later) = self.later.take_if(|_| self.seen == self.at.1) {
+                later();
+            }
+        }
+        read
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+}
+
 /// The cut of D's first restart. Each row names the command that fails by its name and occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cut {
@@ -224,8 +301,6 @@ enum Cut {
     AtLineagePreempt,
 }
 
-const CUTS: [Cut; 2] = [Cut::AtSecondReport, Cut::AtLineagePreempt];
-
 impl Cut {
     fn command(self) -> Command {
         match self {
@@ -235,8 +310,28 @@ impl Cut {
     }
 }
 
-/// The shard record, the volume record, and each registrant's pair with whether it holds, in the table's order.
-type State = (ShardRecord, VolumeRecord, Vec<(Pair, bool)>);
+/// The controller's table less the order of its rows: the reservation type, and each registrant's row with its
+/// controller, in the order of the keys.
+type Table = (u8, Vec<Registrant>);
+
+/// The shard record, the volume record, the controller's table, and the write requests the store has received.
+type State = (ShardRecord, VolumeRecord, Table, u64);
+
+/// The reservation type, the pairs that hold and the pairs that are registered without holding, each in the order
+/// of the keys.
+fn standing((rtype, rows): &Table) -> (u8, Vec<Pair>, Vec<Pair>) {
+    let of = |holds: bool| {
+        let rows = rows.iter().filter(move |row| row.holder == holds);
+        rows.map(|row| row.pair).collect()
+    };
+    (*rtype, of(true), of(false))
+}
+
+/// `pairs` in the order of their keys.
+fn keyed<const N: usize>(mut pairs: [Pair; N]) -> Vec<Pair> {
+    pairs.sort_by_key(|pair| pair.key.encode());
+    pairs.to_vec()
+}
 
 /// The store, the one recorder that C's and D's requests and device commands pass, and the controller's table.
 #[derive(Clone)]
@@ -248,14 +343,51 @@ struct Scene {
 
 impl Scene {
     /// The start scene: A owns the volume at `E = 4` and holds the reservation, C is the named standby, attached
-    /// and enrolled, coverage page 0 carries A's fence, and `registered` lists the registrants beside A.
-    fn start(registered: &[Pair]) -> Self {
+    /// and enrolled, coverage page 0 carries A's fence, and the census lists C's slot at A's tenure, which the
+    /// reconciler's `reserve` creates here. With `laid`, C's registration stands ahead of A's row.
+    fn start(laid: bool) -> Self {
         let store = restart_tests::store(shard_record(), with_c());
         fence_page_zero(&store);
+        let gate = StandbyGate::qualified();
+        let (cap, bounds) = (Population { cap: 1 }, bounds_of(limits()));
+        let under_a = Target::of(&shard_record());
+        let never = |_: &ShardRecord, _: &VolumeRecord, _: Host| false;
+        let candidate = roomy(c_host());
+        Reconciler::new(client(&store))
+            .reserve(
+                &gate,
+                &cap,
+                &bounds,
+                ZONE,
+                shard(),
+                under_a,
+                &candidate,
+                |_| None,
+                never,
+            )
+            .expect("C's census slot");
+        let slot = Entry {
+            target: under_a,
+            host: c_host(),
+        };
+        assert_eq!(census_slot(&store), (Version::FIRST, Some(slot)));
+        let reservation = if laid {
+            let rows = vec![
+                registrant(c_pair(), 2, false),
+                registrant(owner_pair(), 1, true),
+            ];
+            Rc::new(RefCell::new(Reservation {
+                entries: rows,
+                rtype: 2,
+                ..Reservation::default()
+            }))
+        } else {
+            holds_registered(owner_pair(), &[])
+        };
         Self {
             trace: Recorder::new(&store),
             store,
-            reservation: holds_registered(owner_pair(), registered),
+            reservation,
         }
     }
 
@@ -267,11 +399,11 @@ impl Scene {
         Seat::new(own, &self.reservation, &self.trace)
     }
 
-    fn table(&self) -> Vec<(Pair, bool)> {
+    fn table(&self) -> Table {
         let table = self.reservation.borrow();
-        (table.entries.iter())
-            .map(|entry| (entry.pair, entry.holder))
-            .collect()
+        let mut rows = table.entries.clone();
+        rows.sort_by_key(|row| row.pair.key.encode());
+        (table.rtype, rows)
     }
 
     fn state(&self) -> State {
@@ -279,8 +411,17 @@ impl Scene {
             shard_now(&self.store),
             volume_now(&self.store),
             self.table(),
+            writes(&self.store),
         )
     }
+}
+
+/// The version of the census of [`ZONE`] and the slot it lists for the shard.
+fn census_slot(store: &Shared) -> (Version, Option<Entry>) {
+    let held = store.0.borrow();
+    let item = held.current(&Key::Standbys(ZONE)).expect("the census");
+    let census = Census::decode_owned(item.value.clone()).unwrap();
+    (item.version, census.slot(shard()))
 }
 
 /// The tenure of `owner` at `attempts` in the start scene's generation.
@@ -305,7 +446,7 @@ fn record_under(tenure: Target, standby: Option<Host>) -> ShardRecord {
 
 /// The place in `part` of its one write of the shard record, which names `tenure`.
 fn written(part: &[Request], tenure: Target) -> usize {
-    let writes: Vec<(usize, Target)> = (part.iter().enumerate())
+    let found: Vec<(usize, Target)> = (part.iter().enumerate())
         .filter_map(|(at, request)| match request {
             Request::Write(Key::Shard(_), Write::Exact { value, .. }) => {
                 Some((at, Target::of(&ShardRecord::decode(value).unwrap())))
@@ -313,9 +454,9 @@ fn written(part: &[Request], tenure: Target) -> usize {
             _ => None,
         })
         .collect();
-    let named: Vec<Target> = writes.iter().map(|(_, named)| *named).collect();
+    let named: Vec<Target> = found.iter().map(|(_, named)| *named).collect();
     assert_eq!(named, [tenure], "one write of the shard record");
-    writes[0].0
+    found[0].0
 }
 
 /// The places in `part` of the device command `name`.
@@ -330,16 +471,14 @@ fn sent(part: &[Request], name: &'static str) -> Vec<usize> {
 struct Later {
     /// C's requests and commands ahead of its sleep.
     ahead: Vec<Request>,
-    /// D's pair, which its enrollment returned.
-    d: Pair,
-    /// The state D's whole restart left.
+    /// The state the later tenure left.
     left: State,
 }
 
-/// The later tenure, which runs while C sleeps under its own tenure at `E = 5`: the reconciler's steps for the fresh
-/// host D and C's mark, D's takeover cut at its first Report, D's restart cut at `cut`, and D's whole restart. Each
-/// step asserts the command that was cut, the shard record's owner and `E`, and who holds.
-fn later_tenure(scene: &Scene, cut: Cut) -> Later {
+/// The later tenure of the fresh host D, which runs while C sleeps under its own tenure at `E = 5`: the
+/// reconciler's steps for D and C's mark, D's takeover cut at its first Report, D's restart cut at `cut`, and D's
+/// whole restart. Each step asserts the command that was cut, the shard record's owner and `E`, and who holds.
+fn fresh_host(scene: &Scene, cut: Cut) -> Later {
     let ahead = scene.trace.take();
     let (a, c) = (owner_pair(), c_pair());
     let under_c = tenure(c_host(), 5);
@@ -352,12 +491,22 @@ fn later_tenure(scene: &Scene, cut: Cut) -> Later {
         shard_now(&scene.store),
         record_under(under_c, Some(d_host()))
     );
+    let slot = Entry {
+        target: under_c,
+        host: d_host(),
+    };
+    assert_eq!(
+        census_slot(&scene.store),
+        (Version::FIRST.next().unwrap(), Some(slot)),
+        "D's reservation replaces C's slot in the census it found"
+    );
     let volume = volume_now(&scene.store);
     assert!(volume.fenced(owner_host()), "A's mark stands");
     assert!(volume.fenced(c_host()), "C's mark stands");
     assert!(volume.live(d_host()).is_some(), "D's attach is live");
     assert_eq!(volume.enrolled(d_host()), Some(d));
-    assert_eq!(scene.table(), [(a, true), (c, false)]);
+    let a_holds = (2, vec![a], keyed([c]));
+    assert_eq!(standing(&scene.table()), a_holds);
 
     let mut seat = scene.seat(d);
     seat.cut = Some(Command("report", 1));
@@ -375,12 +524,15 @@ fn later_tenure(scene: &Scene, cut: Cut) -> Later {
     assert_eq!(seat.card.log, ["start", "ready", "host", "report"]);
     assert_eq!(shard_now(&scene.store), record_under(under_d, None));
     assert_eq!(
-        scene.table(),
-        [(a, true), (c, false)],
+        standing(&scene.table()),
+        a_holds,
         "A holds, and D's takeover sent no Register"
     );
     let part = scene.trace.take();
-    written(&part, under_d);
+    let first = part
+        .iter()
+        .position(|sent| matches!(sent, Request::Device(_)));
+    assert!(Some(written(&part, under_d)) < first);
     assert!(sent(&part, "preempt").is_empty());
 
     let restart = restart_tests::restart_of(shard(), holder_of(d_host()));
@@ -395,12 +547,12 @@ fn later_tenure(scene: &Scene, cut: Cut) -> Later {
         Cut::AtSecondReport => (
             Lineage::Confirm(Box::new(restart::Check::SecondReport(Failed(None)))),
             [&to_preempt[..], &["report"]].concat(),
-            vec![(c, false), (d, true)],
+            (2, vec![d], keyed([c])),
         ),
         Cut::AtLineagePreempt => (
             Lineage::Preempt(Failed(None)),
             to_preempt.to_vec(),
-            vec![(a, true), (c, false), (d, false)],
+            (2, vec![a], keyed([c, d])),
         ),
     };
     assert_eq!(
@@ -415,11 +567,12 @@ fn later_tenure(scene: &Scene, cut: Cut) -> Later {
         record_under(under_d, None),
         "{cut:?}"
     );
-    assert_eq!(scene.table(), table, "{cut:?}");
+    assert_eq!(standing(&scene.table()), table, "{cut:?}");
     let part = scene.trace.take();
-    let preempt = sent(&part, "preempt");
-    assert_eq!(preempt.len(), 1, "{cut:?}");
-    assert!(written(&part, under_d) < preempt[0], "{cut:?}");
+    let (register, preempt) = (sent(&part, "register"), sent(&part, "preempt"));
+    assert_eq!((register.len(), preempt.len()), (1, 1), "{cut:?}");
+    assert!(written(&part, under_d) < register[0], "{cut:?}");
+    assert!(register[0] < preempt[0], "{cut:?}");
     assert_eq!(
         part[preempt[0] - 1],
         Request::Read(Key::Shard(shard())),
@@ -442,7 +595,7 @@ fn later_tenure(scene: &Scene, cut: Cut) -> Later {
     assert_eq!(seat.preempted, [a.key][..usize::from(lineage)], "{cut:?}");
     let left = scene.state();
     assert_eq!(left.0, record_under(under_d, None), "{cut:?}");
-    assert_eq!(left.2, [(c, false), (d, true)], "{cut:?}");
+    assert_eq!(standing(&left.2), (2, vec![d], keyed([c])), "{cut:?}");
     let part = scene.trace.take();
     let preempt = sent(&part, "preempt");
     assert_eq!(preempt.len(), 1, "{cut:?}");
@@ -454,8 +607,52 @@ fn later_tenure(scene: &Scene, cut: Cut) -> Later {
             "{cut:?}"
         );
     }
-    Later { ahead, d, left }
+    Later { ahead, left }
 }
+
+/// A later tenure of C's own, which runs while C's takeover sleeps behind its Register: C's same-host restart bumps
+/// the record from `E = 5` to `E = 6`, preempts A through its lineage arm and completes, so the record names the
+/// same owner at a later `E`.
+fn own_restart(scene: &Scene) -> Later {
+    let ahead = scene.trace.take();
+    let (a, c) = (owner_pair(), c_pair());
+    assert_eq!(
+        shard_now(&scene.store),
+        record_under(tenure(c_host(), 5), None)
+    );
+    let mut seat = scene.seat(c);
+    let restarted = restart_tests::restart_of(shard(), holder_of(c_host()))
+        .run(&mut scene.client(), &stored_c(), &mut seat)
+        .unwrap_or_else(|refused| panic!("C's restart refused {refused:?}"));
+    let under_c = tenure(c_host(), 6);
+    assert_eq!(restarted.session().target(), under_c);
+    assert!(restarted.lineage());
+    assert_eq!(
+        seat.card.log,
+        ["start", "ready", "host", "report", "preempt", "report"]
+    );
+    assert_eq!(seat.preempted, [a.key]);
+    let left = scene.state();
+    assert_eq!(left.0, record_under(under_c, None));
+    assert_eq!(standing(&left.2), (2, vec![c], vec![]));
+    let part = scene.trace.take();
+    assert!(written(&part, under_c) < sent(&part, "preempt")[0]);
+    Later { ahead, left }
+}
+
+/// The later tenure that runs while C sleeps. Its name is the row's in each assertion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tenure {
+    /// D's ([`fresh_host`]), with its first restart cut at the row's command.
+    FreshHost(Cut),
+    /// C's own at a later `E` ([`own_restart`]).
+    OwnRestart,
+}
+
+const FRESH_HOST: [Tenure; 2] = [
+    Tenure::FreshHost(Cut::AtSecondReport),
+    Tenure::FreshHost(Cut::AtLineagePreempt),
+];
 
 /// C's takeover after its wake.
 struct Woken {
@@ -469,25 +666,43 @@ struct Woken {
     now: State,
 }
 
-/// Runs C's takeover over the start scene behind A's mark, with the later tenure of `cut` inside its `sleep`.
-/// `registered` puts C's registration into the start scene, and `absent` ends a preempt of an absent key.
-fn wake(cut: Cut, sleep: Sleep, registered: bool, absent: AbsentKey) -> Woken {
-    let scene = Scene::start(&[c_pair()][..usize::from(registered)]);
+/// Runs C's takeover over the start scene behind A's mark, with `later` inside its `sleep`. `laid` puts C's
+/// registration into the start scene, and `absent` ends a preempt of an absent key.
+fn wake(later: Tenure, sleep: Sleep, laid: bool, absent: AbsentKey) -> Woken {
+    let scene = Scene::start(laid);
     fence_owner(&scene.store);
     let mut seat = scene.seat(c_pair());
     seat.absent = absent;
-    let later = Rc::new(RefCell::new(None));
-    let (during, ran) = (scene.clone(), later.clone());
-    let step = move || *ran.borrow_mut() = Some(later_tenure(&during, cut));
-    seat.sleep = Some((sleep, Box::new(step)));
-    let refused = takeover_of(&scene.store, c_host())
-        .run(&mut scene.client(), &stored_c(), &mut seat)
-        .expect_err("C gets no capability");
+    let ran = Rc::new(RefCell::new(None));
+    let (during, slot) = (scene.clone(), ran.clone());
+    let step: Step = Box::new(move || {
+        let ran = match later {
+            Tenure::FreshHost(cut) => fresh_host(&during, cut),
+            Tenure::OwnRestart => own_restart(&during),
+        };
+        *slot.borrow_mut() = Some(ran);
+    });
+    // Step 1 reads the volume record once, so the read that follows Report #1 is the takeover's second.
+    let mut store = Waking {
+        inner: scene.trace.clone(),
+        at: (Key::Volume(volume_id()), 2),
+        seen: 0,
+        later: None,
+    };
+    match sleep {
+        Sleep::BehindReread => store.later = Some(step),
+        place => seat.sleep = Some((place, step)),
+    }
+    let mut client = Client::open(store, MemLog::default()).unwrap();
+    let run = takeover_of(&scene.store, c_host()).run(&mut client, &stored_c(), &mut seat);
+    let refused = run
+        .err()
+        .unwrap_or_else(|| panic!("{later:?}: C got a capability"));
     Woken {
         refused,
         log: seat.card.log,
         preempted: seat.preempted,
-        later: later.take().expect("C slept"),
+        later: ran.take().expect("C slept"),
         behind: scene.trace.take(),
         now: scene.state(),
     }
@@ -495,17 +710,20 @@ fn wake(cut: Cut, sleep: Sleep, registered: bool, absent: AbsentKey) -> Woken {
 
 impl Woken {
     /// C's takeover refused `check` with its own tenure as the recovery hint, and the shard record, the volume
-    /// record and the registrations stand as D's whole restart left them: D owns at `E = 8` and holds.
+    /// record, the controller's table and the count of the store's write requests stand as the later tenure left
+    /// them.
     fn changed_nothing(&self, check: Check, row: &str) {
         let recovery = Some(tenure(c_host(), 5));
         assert_eq!(self.refused, Refused { check, recovery }, "{row}");
         assert_eq!(self.now, self.later.left, "{row}");
-        assert_eq!(self.now.0, record_under(tenure(d_host(), 8), None), "{row}");
-        assert_eq!(
-            self.now.2,
-            [(c_pair(), false), (self.later.d, true)],
-            "{row}"
-        );
+    }
+
+    /// C refused `Superseded` at its read of the shard record, the one request it sent behind its wake, and sent no
+    /// preempt.
+    fn stopped_superseded(&self, row: &str) {
+        self.changed_nothing(Check::Superseded, row);
+        assert_eq!(self.behind, [Request::Read(Key::Shard(shard()))], "{row}");
+        assert!(self.preempted.is_empty(), "{row}");
     }
 
     /// C's one preempt named A's key as PRKEY, and in the joint trace C's read of the shard record is its last
@@ -523,42 +741,15 @@ impl Woken {
             "{row}"
         );
     }
-}
 
-/// C sleeps behind its Register. Its read of the shard record behind its wake shows D's tenure, so C refuses
-/// `Superseded` and sends no preempt.
-#[test]
-fn a_takeover_that_wakes_behind_its_register_refuses_superseded_and_sends_no_preempt() {
-    for cut in CUTS {
-        let row = format!("{cut:?}");
-        let woken = wake(cut, Sleep::BehindRegister, false, AbsentKey::Success);
-        woken.changed_nothing(Check::Superseded, &row);
+    /// The late preempt ended with success: behind its wake C sent the preempt, its second Report and the read of
+    /// the volume record behind that Report, and nothing else, and it refused at that read, which shows C's own
+    /// entry ended.
+    fn ended_with_success(&self, row: &str) {
+        self.preempted_late(row);
+        self.changed_nothing(Check::Local(Local::Ended), row);
         assert_eq!(
-            woken.later.ahead.last(),
-            Some(&Request::Device("register")),
-            "{row}"
-        );
-        assert_eq!(woken.behind, [Request::Read(Key::Shard(shard()))], "{row}");
-        assert_eq!(
-            woken.log,
-            ["start", "ready", "host", "report", "register"],
-            "{row}"
-        );
-        assert!(woken.preempted.is_empty(), "{row}");
-    }
-}
-
-/// C sleeps at its preempt, and the controller ends the late preempt of A's absent key with success. C's second
-/// Report shows D holding, and the volume record C reads behind it shows C's own entry ended, so C refuses there.
-#[test]
-fn a_late_preempt_that_ends_with_success_names_the_superseded_holder_and_changes_nothing() {
-    for cut in CUTS {
-        let row = format!("{cut:?}");
-        let woken = wake(cut, Sleep::AtPreempt, false, AbsentKey::Success);
-        woken.preempted_late(&row);
-        woken.changed_nothing(Check::Local(Local::Ended), &row);
-        assert_eq!(
-            woken.behind,
+            self.behind,
             [
                 Request::Device("preempt"),
                 Request::Device("report"),
@@ -566,6 +757,55 @@ fn a_late_preempt_that_ends_with_success_names_the_superseded_holder_and_changes
             ],
             "{row}"
         );
+    }
+}
+
+/// C sleeps behind its Register. Its read of the shard record behind its wake names D's tenure, or in the last row
+/// C's own at a later `E`, so C refuses `Superseded` and sends no preempt.
+#[test]
+fn a_takeover_that_wakes_behind_its_register_refuses_superseded_and_sends_no_preempt() {
+    for later in FRESH_HOST.into_iter().chain([Tenure::OwnRestart]) {
+        let row = format!("{later:?}");
+        let woken = wake(later, Sleep::BehindRegister, false, AbsentKey::Success);
+        woken.stopped_superseded(&row);
+        assert_eq!(
+            woken.later.ahead.last(),
+            Some(&Request::Device("register")),
+            "{row}"
+        );
+        assert_eq!(
+            woken.log,
+            ["start", "ready", "host", "report", "register"],
+            "{row}"
+        );
+    }
+}
+
+/// C's registration stands in the start scene, laid by hand, so its takeover sends no Register, and C sleeps behind
+/// the read of the volume record that follows Report #1. Its read of the shard record behind its wake names D's
+/// tenure, and C uses what it read: it refuses `Superseded` and sends no preempt.
+#[test]
+fn a_takeover_that_report_1_lists_refuses_superseded_where_its_shard_read_names_a_later_tenure() {
+    for later in FRESH_HOST {
+        let row = format!("{later:?}");
+        let woken = wake(later, Sleep::BehindReread, true, AbsentKey::Success);
+        woken.stopped_superseded(&row);
+        assert_eq!(
+            woken.later.ahead.last(),
+            Some(&Request::Read(Key::Volume(volume_id()))),
+            "{row}"
+        );
+        assert_eq!(woken.log, ["start", "ready", "host", "report"], "{row}");
+    }
+}
+
+/// C sleeps at its preempt, and the controller ends the late preempt of A's absent key with success.
+#[test]
+fn a_late_preempt_that_ends_with_success_names_the_superseded_holder_and_changes_nothing() {
+    for later in FRESH_HOST {
+        let row = format!("{later:?}");
+        let woken = wake(later, Sleep::AtPreempt, false, AbsentKey::Success);
+        woken.ended_with_success(&row);
         assert_eq!(
             woken.log,
             [
@@ -581,9 +821,9 @@ fn a_late_preempt_that_ends_with_success_names_the_superseded_holder_and_changes
 /// of these cases.
 #[test]
 fn a_late_preempt_that_ends_with_a_conflict_names_the_superseded_holder_and_changes_nothing() {
-    for cut in CUTS {
-        let row = format!("{cut:?}");
-        let woken = wake(cut, Sleep::AtPreempt, false, AbsentKey::Conflict);
+    for later in FRESH_HOST {
+        let row = format!("{later:?}");
+        let woken = wake(later, Sleep::AtPreempt, false, AbsentKey::Conflict);
         woken.preempted_late(&row);
         woken.changed_nothing(Check::Preempt(Failed(Some(CONFLICT))), &row);
         assert_eq!(woken.behind, [Request::Device("preempt")], "{row}");
@@ -595,15 +835,15 @@ fn a_late_preempt_that_ends_with_a_conflict_names_the_superseded_holder_and_chan
     }
 }
 
-/// C's registration stands in the start scene, laid by hand, so Report #1 lists C and its takeover sends no
-/// Register. It reads the shard record directly ahead of its preempt all the same.
+/// C's registration stands in the start scene, laid by hand, so its takeover sends no Register, and C sleeps at its
+/// preempt. It read the shard record directly ahead of that preempt all the same, and the late preempt ends with
+/// success.
 #[test]
 fn a_takeover_that_report_1_lists_reads_the_shard_record_directly_ahead_of_its_late_preempt() {
-    for cut in CUTS {
-        let row = format!("{cut:?}");
-        let woken = wake(cut, Sleep::AtPreempt, true, AbsentKey::Success);
-        woken.preempted_late(&row);
-        woken.changed_nothing(Check::Local(Local::Ended), &row);
+    for later in FRESH_HOST {
+        let row = format!("{later:?}");
+        let woken = wake(later, Sleep::AtPreempt, true, AbsentKey::Success);
+        woken.ended_with_success(&row);
         assert_eq!(
             woken.log,
             ["start", "ready", "host", "report", "preempt", "report"],
