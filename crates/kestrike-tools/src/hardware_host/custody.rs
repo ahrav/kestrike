@@ -328,6 +328,11 @@ pub(super) fn marker_at(directory: &Path, name: &str) -> Option<Object> {
 /// The words that say which of these did not hold, for a sentence that names the marker ahead of
 /// them.
 pub fn holds_with_no_group(directory: &Path, name: &str, boot: &Path) -> Result<(), &'static str> {
+    // A name of more than one component names no marker of the directory, which a listing
+    // of the directory would never give.
+    if name.contains('/') {
+        return Err("names no marker of the custody directory");
+    }
     let marker = pure(&directory.join(format!("{name}.json")));
     let Some((record, pgid)) = marker_record(&marker) else {
         return Err(match marker.symlink_metadata() {

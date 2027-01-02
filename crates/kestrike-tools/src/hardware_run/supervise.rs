@@ -131,8 +131,8 @@ pub struct Supervised {
     /// The name of the case's fence: the sentinel that the lane wrote ahead of the start.
     sentinel: String,
     /// Whether the start wrote the group's marker beside the fence. Where it did not, the
-    /// sentinel is the one marker of the case, and an end that lifts a fence leaves the file,
-    /// as the lane did before the fence stood through a case.
+    /// fence is what holds for the case's group: an end that would lift the fence by what
+    /// the lane read of the group leaves the file, with the lane's guard and a row.
     marked: bool,
     /// The count of the lane's held rows at the case's start, where the row of a fence that
     /// stays goes in, ahead of each row that the case's own group took.
@@ -164,8 +164,9 @@ enum Ending {
 pub(super) enum Shown {
     /// Nothing: the value of each case from its start.
     Nothing,
-    /// [`Lane::close`] read the case clean: the leader's exit 0 inside its grace behind
-    /// SIGTERM with no other member read in its group, behind no withheld kill.
+    /// [`Lane::close`] read the case clean: the leader's exit 0 inside its grace behind the
+    /// close's SIGTERM with no other member read in its group, behind no withheld kill, and
+    /// with no custody notice in the case's output at the close's read behind that exit.
     Clean,
     /// The lane sent the case's kill behind the kill marker it wrote, which holds the host
     /// from then on with no lifter in the lane.
@@ -991,15 +992,24 @@ impl<C: Clocks> Lane<'_, C> {
     /// It lifts the fence for what the case's handle was shown and for nothing else:
     ///
     /// - the controller's acknowledgement of the case's containment, whatever `outcome` is;
-    /// - a close that read the case clean, where the step passed and the lane holds no row for
-    ///   the case's group;
+    /// - a close that read the case clean, where the step passed, holds no row for the
+    ///   case's group and read no member of it;
     /// - a kill that the lane sent, where the kill marker reads back from the custody
     ///   directory as one that holds the host in the running boot with no process group
     ///   ([`holds_with_no_group`]): the hold then passes to that marker, which nothing in the
     ///   lane removes behind a sent kill;
     /// - a case that ended by itself with no close and no containment attempted: the watch
     ///   read the leader's exit 0 with no other member left in its group, the entry holds no
-    ///   `stop`, the step passed and the lane holds no row for the case's group.
+    ///   `stop`, and the step passed, holds no row for the case's group and read no member
+    ///   of it.
+    ///
+    /// The second and the fourth lift by what the lane read of the case's group, and two
+    /// more things hold for them. The start wrote the group's marker: where it did not, the
+    /// fence is what holds for the group, and it stays. And the group's marker holds nothing
+    /// by the judgment that an admission gives it ([`held_marker`]): a member that the start
+    /// recorded there and that lives under its recorded start time, in whichever group,
+    /// keeps the marker with a row for the group, and the fence with it. Behind an
+    /// acknowledgement the same judgment keeps the marker and its row, and the fence goes.
     ///
     /// Every other end with no close, no containment and no sent kill shows nothing of the
     /// case's device functions and leaves the fence: an exit other than 0, a death by a
@@ -1017,8 +1027,11 @@ impl<C: Clocks> Lane<'_, C> {
     /// left for an operator`. The cause is the first that a road of the lane left with the
     /// handle. Where none was left it is the kill marker that did not read back, the clean
     /// close that the step did not confirm, the step's error, the group that the step
-    /// holds, or the way the case ended, as the watch returned it. `settle` then writes that text into the fence as its `custody`. Where the cause
-    /// is the grace that a ready case outlived, it writes the `release` `the case's device
+    /// holds, or the way the case ended, as the watch returned it. `settle` then writes that
+    /// text into the fence as its `custody`, with the member `held`, by which a lane of
+    /// another process takes the file for a hold also while this process lives. Where the cause
+    /// is the grace that a ready case outlived and the start wrote the group's marker, it
+    /// writes the `release` `the case's device
     /// functions are shown stopped or the host is contained` beside it, as the marker of that
     /// timeout carried it; with every other cause the file names no `release`, and a reading
     /// of the custody directory gives the condition of the start's file, `its case is

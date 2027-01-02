@@ -119,8 +119,12 @@ impl<C: Clocks> Lane<'_, C> {
     /// `close` writes no marker and removes none. The fence that [`Lane::supervise`] wrote
     /// ahead of the case's start stands through every return of `close`, an error among them,
     /// and [`Lane::end`] lifts it for what `close` leaves with `supervised`: that it read the
-    /// case clean, an exit 0 inside the grace with no member read in the group and no kill
-    /// withheld, or that the controller acknowledged the case's containment. On each other
+    /// case clean, or that the controller acknowledged the case's containment. A clean close
+    /// is an exit 0 inside the grace, behind the close's SIGTERM, with no member read in the
+    /// group. It is none where the watch or [`Lane::kill`] withheld the case's kill, where
+    /// the leader had ended at the close's read ahead of its signal, and where the case's
+    /// output, which `close` reads once behind the exit, holds a custody notice or gives no
+    /// text. On each other
     /// road `close` leaves the first cause it knows for which the stop of the case's device
     /// functions is not shown, for the row of the fence: the kill that the watch withheld, with
     /// what it read; the grace that the case outlived; the grace whose outcome is not known;

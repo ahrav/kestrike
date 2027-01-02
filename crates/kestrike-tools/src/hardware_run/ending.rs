@@ -20,8 +20,10 @@ impl Execution<'_> {
     /// For a started case, `Ok(Some(status))` carries the exit code or negated signal of an exit,
     /// `None` for a close, and the leader's status behind a kill. Where the entry holds `stop`,
     /// `reaped` records the wait status of an ended leader, including one that a held group keeps
-    /// unreaped. `supervised_case` removes the group's marker when every post-start step succeeds
-    /// and the lane holds no row for the group. A case that exits with a member left in its
+    /// unreaped. `supervised_case` removes the group's marker when every post-start step succeeds,
+    /// the lane holds no row for the group and no read of the ending step found a member of
+    /// it. The removal reads the file first and takes it away only where it names this
+    /// process, this episode and this case. A case that exits with a member left in its
     /// group takes [`Lane::contain_or_hold`](super::Lane::contain_or_hold), and so does one
     /// that exits with another status than 0 where a controller is configured.
     #[expect(clippy::too_many_arguments)]

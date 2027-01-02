@@ -1145,13 +1145,17 @@ fn holding(place: &Place) -> [bool; 2] {
 /// Behind the kill both files hold. In the row `stands` the ending step then reads the kill
 /// marker back as one that holds in this boot and takes the fence away, so the kill marker
 /// holds alone and the lane holds no row, as it did before the fence stood through a case. In
-/// the other rows the kill marker does not read back so: it is removed, it holds no record, or
-/// it records another boot. The ending step then leaves the fence, which holds on, with a row
-/// that names the kill marker and says what the reading found.
+/// the other rows the kill marker does not read back so: it is removed, it holds no record,
+/// it records another boot, or it names a process group, as the marker of a group does that
+/// a census removes with the group. The ending step then leaves the fence, which holds on,
+/// with a row that names the kill marker and says what the reading found, and the fence's
+/// file stands in the custody directory.
 ///
 /// The case rejects a hand-over that takes the fence away because the kill was sent, with no
-/// reading of the marker: in the three later rows neither file then holds. Its reading behind
-/// the kill rejects a hand-over at the kill itself, ahead of the ending step.
+/// reading of the marker: in the later rows neither file then holds. Its reading behind
+/// the kill rejects a hand-over at the kill itself, ahead of the ending step. Its row of a
+/// process group rejects a reading that takes each record of this boot at the marker's name
+/// for one that holds: a later census drops a group's marker once the group has gone.
 #[test]
 fn a_sent_kill_passes_the_fence_s_hold_to_a_kill_marker_that_reads_back() {
     let another = "ffffffff-0000-4000-8000-00000000beef";
@@ -1160,6 +1164,7 @@ fn a_sent_kill_passes_the_fence_s_hold_to_a_kill_marker_that_reads_back() {
         ("gone", Some("is missing")),
         ("no record", Some("does not read as a marker")),
         ("another boot", Some("records another boot")),
+        ("a group", Some("names a process group")),
     ] {
         let place = Place::new("kill-hand-over");
         let interrupt = Interrupt::new();
@@ -1186,6 +1191,13 @@ fn a_sent_kill_passes_the_fence_s_hold_to_a_kill_marker_that_reads_back() {
                 let record = fs::read_to_string(&killed).expect("the kill marker reads");
                 assert!(record.contains(BOOT), "{record}");
                 fs::write(&killed, record.replace(BOOT, another))
+                    .expect("the kill marker is written");
+            }
+            "a group" => {
+                let record = fs::read_to_string(&killed).expect("the kill marker reads");
+                let null = "\"pgid\": null";
+                assert!(record.contains(null), "{record}");
+                fs::write(&killed, record.replace(null, &format!("\"pgid\": {pid}")))
                     .expect("the kill marker is written");
             }
             _ => {}
@@ -1216,6 +1228,13 @@ fn a_sent_kill_passes_the_fence_s_hold_to_a_kill_marker_that_reads_back() {
                     "the lane sent the case's kill, and its kill marker killed-e1.json {found}"
                 );
                 assert_eq!(lane.held(), [fenced(&why)], "{row}");
+                // The fence's file stands: it is what holds behind the group's end.
+                let fences = place
+                    .markers()
+                    .iter()
+                    .filter(|name| **name == fence())
+                    .count();
+                assert_eq!(fences, 1, "{row}: {:?}", place.markers());
             }
         }
     }
