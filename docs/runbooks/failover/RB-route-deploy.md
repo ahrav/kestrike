@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 85 |
+| Revision | 86 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -103,16 +103,16 @@ of each.
   [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) on a volume whose stored format
   this build refuses. The readings below are of an entry that names an `entries.tenure` and reads no
   `entries.metadata` `unsupported`, one that a tenure's duties published, of phase `recovering`, `serving`,
-  `withdrawn` or `closing` (`publish` in `host/duties_status.rs`).
-  Read `entries.captures.refused`, `entries.tenure` and `entries.checkpoint` on the report, and compare the last
-  two with those recorded from the first report read for the ticket that still read the flag true, as the row's
-  "Read first" says; a later checkpoint reads a higher `entries.checkpoint.session`, or the same session with a
-  higher `entries.checkpoint.capture`.
-  No such record, as where the flag had cleared by the first read: the comparison is `TBD - BLOCKS EXECUTION`. The
-  alarm record names the row, the series, the time and the severity and carries neither field (`Fired` of the
-  reference evaluator in `failover/report/alarm_tests/mod.rs`), and no read this guide names shows a report
-  earlier than the newest one. Record the alarm record and that the report that fired the alarm was not read.
-  `entries.captures.refused` unavailable on the report: go to step G2, since the row names such an owner in the
+  `withdrawn` or `closing` (`publish` in `host/duties_status.rs`). `closing` is the phase of a serving authority that
+  reads `Closed`; an owner whose authority a planned transfer withdrew reads `withdrawn`. Read
+  `entries.captures.refused`, `entries.tenure` and `entries.checkpoint` on the report, and compare the last two with
+  those recorded from the first report read for the ticket that still read the flag true, as the row's "Read first"
+  says; a later checkpoint reads a higher `entries.checkpoint.session`, or the same session with a higher
+  `entries.checkpoint.capture`. No such record, as where the flag had cleared by the first read: the comparison is
+  `TBD - BLOCKS EXECUTION`. The alarm record names the row, the series, the time and the severity and carries neither
+  field (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`), and no read this guide names
+  shows a report earlier than the newest one. Record the alarm record and that the report that fired the alarm was not
+  read. `entries.captures.refused` unavailable on the report: go to step G2, since the row names such an owner in the
   escalation whatever its checkpoint reads. A count: record the report in the place of the missing one, then read
   `entries.roll_due` on the next reports and the `publication-stuck` row of
   [RB-route-recovery](RB-route-recovery.md) for what the tenure owes.
