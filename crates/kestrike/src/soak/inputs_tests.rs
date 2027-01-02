@@ -352,6 +352,56 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
 }
 
 #[test]
+fn a_path_of_the_inputs_stands_on_one_line_absolute_and_marked_where_it_was_cut_at_512_bytes() {
+    let here = std::env::current_dir().unwrap();
+    let (whole, long) = (
+        "/".to_owned() + &"d".repeat(511),
+        "/".to_owned() + &"d".repeat(512),
+    );
+    // The two bytes of the last character that fits no more stand at 511 and 512.
+    let split = "/".to_owned() + &"d".repeat(510) + "\u{e9}";
+    for (given, printed, kept) in [
+        ("/state/mappings", "/state/mappings".to_owned(), None),
+        (
+            "state/mappings",
+            format!("{}/state/mappings", here.display()),
+            None,
+        ),
+        (
+            "/a\nb/mappings",
+            "/a\\nb/mappings".to_owned(),
+            Some("/a\\u000ab/mappings".to_owned()),
+        ),
+        (&whole, whole.clone(), None),
+        (&long, format!("{whole} [cut from 513 bytes]"), None),
+        (
+            &split,
+            format!("{} [cut from 513 bytes]", &split[..511]),
+            None,
+        ),
+    ] {
+        for name in ["KESTRIKE_MAPPINGS", "KESTRIKE_SOAK_RECEIPT"] {
+            let taken = InForce::soak(None, default(60), default(1), OFF, |read| {
+                (read == name).then(|| given.to_owned())
+            });
+            let line = taken.to_string();
+            assert!(
+                line.ends_with(&format!("; {name}={printed} (given)")),
+                "{line}"
+            );
+            let value = kept.as_ref().unwrap_or(&printed);
+            let line = taken.receipt_line();
+            assert!(
+                line.ends_with(&format!(
+                    ", \"{name}\": {{\"value\": \"{value}\", \"given\": true}}}}}}\n"
+                )),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_receipt_s_inputs_line_names_the_build_by_the_word_that_version_prints_for_it() {
     for (revision, word) in [(Some(REVISION), REVISION), (None, "unrecorded")] {
         assert_eq!(

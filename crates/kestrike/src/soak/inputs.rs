@@ -28,6 +28,12 @@ const INPUT_NAMES: [&str; 14] = [
 
 const BOTH_MODES: [&str; 3] = ["KESTRIKE_MAPPINGS", NO_IOMMU, SELECTOR];
 
+const PATHS: [&str; 2] = ["KESTRIKE_MAPPINGS", "KESTRIKE_SOAK_RECEIPT"];
+
+/// The most bytes of a path's text that the inputs in force keep. At this bound two paths of plain characters leave
+/// the receipt's first write, the inputs' line and the run line, inside the 4,096 bytes of room that its open asks for.
+const PATH_BYTES: usize = 512;
+
 const NEAR: usize = 2;
 
 const LONGEST: usize = {
@@ -162,10 +168,24 @@ pub struct InForce {
     inputs: Vec<(&'static str, Taken)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Taken {
     Number(Given<u64>),
     Switch(Given<bool>),
+    Path(String),
+}
+
+/// The absolute form of `given`, with no link resolved, and a mark with its whole length where it was cut.
+fn shown(given: &str) -> String {
+    let whole = std::path::absolute(given).map_or_else(
+        |_| given.to_owned(),
+        |path| path.to_string_lossy().into_owned(),
+    );
+    if whole.len() <= PATH_BYTES {
+        return whole;
+    }
+    let kept = &whole[..whole.floor_char_boundary(PATH_BYTES)];
+    format!("{kept} [cut from {} bytes]", whole.len())
 }
 
 impl InForce {
@@ -185,6 +205,9 @@ impl InForce {
             let value = crate::bind::canonical_number(bound(input.name())?.as_bytes())?;
             Some((input.name(), Taken::Number(Given { value, given: true })))
         }));
+        inputs.extend(
+            (PATHS.into_iter()).filter_map(|name| Some((name, Taken::Path(shown(&bound(name)?))))),
+        );
         Self {
             mode: "soak",
             revision: Some(revision.unwrap_or(crate::version::UNRECORDED)),
@@ -208,6 +231,7 @@ impl InForce {
                 let (value, given) = match taken {
                     Taken::Number(taken) => (taken.value.to_string(), taken.given),
                     Taken::Switch(taken) => (taken.value.to_string(), taken.given),
+                    Taken::Path(path) => (json_string(path), true),
                 };
                 format!("\"{name}\": {{\"value\": {value}, \"given\": {given}}}")
             })
@@ -233,6 +257,7 @@ impl std::fmt::Display for InForce {
                     if taken.value { "on" } else { "off" }.to_owned(),
                     taken.given,
                 ),
+                Taken::Path(path) => (path.escape_debug().to_string(), true),
             };
             let source = if given { "given" } else { "default" };
             write!(f, "; {name}={value} ({source})")?;

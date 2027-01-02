@@ -189,7 +189,7 @@ fn soak(
     }
     let allow_no_iommu = no_iommu(read("KESTRIKE_ALLOW_NO_IOMMU").as_deref());
     let (config, bound) = configs(seconds.value, seed.value, allow_no_iommu.value);
-    let stated = |name| read(name)?.into_string().ok();
+    let stated = |name| Some(read(name)?.to_string_lossy().into_owned());
     ended(ran(Run {
         mappings,
         receipt: Path::new(&receipt),
@@ -261,13 +261,19 @@ mod tests {
     fn a_run_is_handed_the_inputs_given_and_the_defaults_and_exits_by_its_outcome() {
         const SECONDS: &str = "KESTRIKE_SOAK_SECONDS";
         const SEED: &str = "KESTRIKE_SOAK_SEED";
+        let here = std::env::current_dir().unwrap();
+        let paths = format!(
+            "; KESTRIKE_MAPPINGS={0}/state/mappings (given); KESTRIKE_SOAK_RECEIPT={0}/receipt (given)",
+            here.display()
+        );
         let defaults = (
             Duration::from_secs(60),
             1,
             false,
             "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=1 (default); \
              KESTRIKE_ALLOW_NO_IOMMU=off (default)"
-                .to_owned(),
+                .to_owned()
+                + &paths,
         );
         assert_eq!(asked(&[], (0, None)), (0, Some(defaults)));
         let given = [
@@ -281,7 +287,8 @@ mod tests {
             true,
             "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=9 (given); \
              KESTRIKE_ALLOW_NO_IOMMU=on (given)"
-                .to_owned(),
+                .to_owned()
+                + &paths,
         );
         for outcome in [
             (0, None),
@@ -310,12 +317,15 @@ mod tests {
             }
         }
         let read = |name: &'static str| match name {
-            "KESTRIKE_MAPPINGS" => Some("state/mappings".into()),
-            "KESTRIKE_SOAK_RECEIPT" => Some("receipt".into()),
+            "KESTRIKE_MAPPINGS" => Some("state/mappings"),
+            "KESTRIKE_SOAK_RECEIPT" => Some("receipt"),
             _ => None,
         };
-        let taken =
-            |revision| InForce::soak(revision, default(60), default(1), default(false), |_| None);
+        let taken = |revision| {
+            InForce::soak(revision, default(60), default(1), default(false), |name| {
+                read(name).map(str::to_owned)
+            })
+        };
         assert_ne!(
             taken(Some(BUILT)),
             taken(None),
@@ -323,10 +333,14 @@ mod tests {
         );
         for revision in [Some(BUILT), None] {
             let mut handed = None;
-            let status = soak(read, revision, |run| {
-                handed = Some(run.taken);
-                (0, None)
-            });
+            let status = soak(
+                |name| read(name).map(OsString::from),
+                revision,
+                |run| {
+                    handed = Some(run.taken);
+                    (0, None)
+                },
+            );
             assert_eq!((status, handed), (0, Some(taken(revision))), "{revision:?}");
         }
     }

@@ -2157,16 +2157,20 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
 
 #[test]
 fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_the_help_states() {
-    const LINES: &[u8] = b"kestrike-soak: inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=1 (given); \
+    let stood = b"bytes that stood in the file ahead of the run\n".repeat(20);
+    let dir = scratch("stderr-receipt");
+    let record = dir.join("mappings");
+    let lines = format!(
+        "kestrike-soak: inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=1 (given); \
           KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=off (default); KESTRIKE_N_REG=3 (given); \
           KESTRIKE_N_RESV=2 (given); KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); \
           KESTRIKE_N_RETRY=1 (given); KESTRIKE_SERVING_WINDOW_US=1000 (given); \
-          KESTRIKE_REPORT_PERIOD_US=100 (given); KESTRIKE_CLOCK_ERROR_US=0 (given)\n\
-          kestrike-soak: mappings: Version\n";
-    let stood = b"bytes that stood in the file ahead of the run\n".repeat(20);
-    assert!(stood.len() > LINES.len(), "premise: they outlast its lines");
-    let dir = scratch("stderr-receipt");
-    let record = dir.join("mappings");
+          KESTRIKE_REPORT_PERIOD_US=100 (given); KESTRIKE_CLOCK_ERROR_US=0 (given); \
+          KESTRIKE_MAPPINGS={} (given); KESTRIKE_SOAK_RECEIPT=/dev/stderr (given)\n\
+          kestrike-soak: mappings: Version\n",
+        record.display()
+    );
+    assert!(stood.len() > lines.len(), "premise: they outlast its lines");
     fs::write(&record, b"not a mappings record").unwrap();
     let errors = dir.join("errors");
     fs::write(&errors, &stood).unwrap();
@@ -2175,8 +2179,8 @@ fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_t
         .stderr(stream)
         .output()
         .unwrap();
-    let mut left = LINES.to_vec();
-    left.extend_from_slice(&stood[LINES.len()..]);
+    let mut left = lines.clone().into_bytes();
+    left.extend_from_slice(&stood[lines.len()..]);
     assert_eq!(
         (
             output.status.code(),
@@ -2728,11 +2732,15 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert_eq!(
             stderr.lines().next().unwrap_or_default(),
-            "kestrike-soak: inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=9 (given); \
+            format!(
+                "kestrike-soak: inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=9 (given); \
              KESTRIKE_ALLOW_NO_IOMMU=off (given); KESTRIKE_N_REG=3 (given); KESTRIKE_N_RESV=2 (given); \
              KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); KESTRIKE_N_RETRY=1 (given); \
              KESTRIKE_SERVING_WINDOW_US=1000 (given); KESTRIKE_REPORT_PERIOD_US=100 (given); \
-             KESTRIKE_CLOCK_ERROR_US=0 (given)"
+             KESTRIKE_CLOCK_ERROR_US=0 (given); KESTRIKE_MAPPINGS={} (given); KESTRIKE_SOAK_RECEIPT={} (given)",
+                record.display(),
+                receipt.display()
+            )
         );
         let refusal = after_inputs(&stderr);
         assert!(refusal.starts_with(refused), "{refusal}");

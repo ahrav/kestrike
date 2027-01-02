@@ -129,7 +129,9 @@ edit inserts, removes or replaces one byte, or exchanges two neighbours, and
 a letter's case counts as none. The soak run prints a line `kestrike-soak:
 inputs in force:` on standard error once its receipt opens, and the device
 acceptance mode once it has read the mappings. The line holds each number and
-switch the mode took, marked given or default, and no path. The same inputs
+switch the mode took, marked given or default. Behind them the soak run's line
+holds its two paths, each absolute, with no link resolved, and cut behind 512
+bytes with the mark `[cut from <n> bytes]`. The same inputs
 open the soak run's receipt.
 
 Before the volume attach, `kestrike-soak` checks the attach with
