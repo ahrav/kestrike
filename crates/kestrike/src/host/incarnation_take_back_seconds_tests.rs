@@ -735,21 +735,25 @@ fn nominated(read: &[Second]) -> Option<u64> {
     sent.map(|second| second.at)
 }
 
-/// A's agent first reads its take-back behind the bump of A's next start, two attempts above the nomination it sent.
-/// Such a takeover takes no mark, and the agent judges A as any owner ("The takeover mark" of the runbook
-/// `RB-blocker.md`). So a hold of A turns its host's bit beside the named standby, B's agent nominates, and once A is
-/// fenced B takes the shard over: a second takeover within two minutes of the first.
+/// A's agent first reads its take-back behind the bump of A's next start, two attempts above the nomination it sent,
+/// and it took no status of a served tenure above that nomination's attempt. So it marks the shard on that read ("The
+/// takeover mark" of the runbook `RB-blocker.md`; the decision
+/// `docs/decisions/2027-01-01-0215-takeover-mark-behind-a-later-bump.md`). No start of A serves from there to the end,
+/// so the mark stands. A's host reads healthy over each start that holds, past one restart grace and ten windows of
+/// the detector, B's agent nominates nobody, and B's wait issues no write and no reservation command and lasts to its
+/// stop on [`END`]. The record stays on A beside B, and no start of A finds it naming another host.
 ///
-/// The decision of 2026-12-27 in `docs/DECISIONS.md` that opens "One fault of a shard makes one automatic move" reads
-/// otherwise for this road; the case asserts what the code does today, and B's name is an input that stands for a
-/// loop which was started again.
+/// The control plants the mark out of the agent's reading, and the agent then judges A as any owner. A hold of A turns
+/// its host's bit beside the named standby, B's agent nominates, and once A is fenced B takes the shard over: a second
+/// takeover within two minutes of the first.
 ///
 /// What the helper lays on the seconds is an input and no reading: C's last turn, the second on which each incarnation
 /// of A ends, the designation of B, and the fence of A. The supervisor's core gives the backoff behind each of those
 /// ends. The mark of A's fence starts B's takeover by itself, with no nomination (`Takeover::at_mark`). So the helper
-/// counts the fence from the first nomination of B's agent and lays none where none comes.
+/// counts the fence from the first nomination of B's agent and lays none where none comes. B's name stands for a loop
+/// that was started again.
 ///
-/// The seconds that the case asserts, by the rules that state them:
+/// The seconds that the control asserts, by the rules that state them:
 ///
 /// - 19, the bit falls. A's first start, whose own preempt meets Reservation Conflict, publishes a final status in
 ///   phase `Held`. That status leaves the start's `Starting` row, which carries no hold, so the bit stands while the
@@ -765,15 +769,42 @@ fn nominated(read: &[Second]) -> Option<u64> {
 /// - 87, two seconds behind that takeover: A's next start. It finds B named and waits, to the harness's stop on its
 ///   second view period.
 #[test]
-fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to_its_named_standby()
-{
-    let left = taken_back_on_seconds(laid(Reads::BehindTheBump));
+fn a_host_that_first_reads_its_take_back_behind_the_next_bump_keeps_the_shard_and_the_control_with_no_mark_does_not()
+ {
+    let run = || taken_back_on_seconds(laid(Reads::BehindTheBump));
+    let left = run();
+    let healthy = changes(&left.read, |second| second.healthy);
+    assert_eq!(healthy, [(17, true)], "the health bit of A's host");
+    let first = nominated(&left.read);
+    assert_eq!(first, None, "the nominations of B's agent");
+    let beside: Road = (a_host(), Some(b_host()), 8);
+    let waited = Taken {
+        from: beside,
+        to: beside,
+        issued: Vec::new(),
+        took: Took {
+            exit: Some(Exit::Stopped),
+            tenure: None,
+            class: None,
+            cause: None,
+            device: "unconnected",
+            writes: Vec::new(),
+            recovery: (None, None, None, None),
+        },
+    };
+    assert_eq!(left.third, (waited, END), "the end of B's wait");
+    let record = changes(&left.read, |second| second.record);
+    assert_eq!(record, [(17, beside)], "the shard record");
+    assert_eq!(left.displaced, None, "A's starts behind a successor");
+
+    let (left, fired) = planted("unmarked", || (run(), fired()));
+    assert!(fired, "control: the plant changed a reading of the mark");
     let fenced = left.fenced;
     let healthy = changes(&left.read, |second| second.healthy);
     let turned = [(17, true), (19, false), (fenced + 1, true)];
-    assert_eq!(healthy, turned, "the health bit of A's host");
+    assert_eq!(healthy, turned, "control: the health bit of A's host");
     let first = nominated(&left.read);
-    assert_eq!(first, Some(25), "the first nomination of B's agent");
+    assert_eq!(first, Some(25), "control: the first nomination");
     let waits = changes(&left.read, |second| second.waits);
     let standing = |check| Some((Phase::Standby, check));
     let published = [
@@ -782,16 +813,19 @@ fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to
         (27, standing(Some(RecoveryCheck::Unfenced))),
         (fenced + 2, None),
     ];
-    assert_eq!(waits, published, "the statuses of B's wait");
-    let beside: Road = (a_host(), Some(b_host()), 8);
+    assert_eq!(waits, published, "control: the statuses of B's wait");
     let commands = ["report", "register", "lineage", "report"];
     let completed = Taken::completed((beside, b_host()), &commands);
-    assert_eq!(left.third, (completed, fenced), "the end of B's wait");
+    let third = (completed, fenced);
+    assert_eq!(left.third, third, "control: the end of B's wait");
     let record = changes(&left.read, |second| second.record);
     let moved = [(17, beside), (fenced + 1, (b_host(), None, 9))];
-    assert_eq!(record, moved, "the shard record");
+    assert_eq!(record, moved, "control: the shard record");
     let waited = Some((87, 2));
-    assert_eq!(left.displaced, waited, "A's start behind its successor");
+    assert_eq!(
+        left.displaced, waited,
+        "control: A's start behind its successor"
+    );
 }
 
 /// A's agent reads its take-back between the write and the bump, one attempt above the nomination it sent, and marks
@@ -800,7 +834,8 @@ fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to
 /// stop on [`END`].
 ///
 /// The control plants the mark out of the agent's reading. The bit falls and B's agent nominates, each on the second
-/// that the case of the late read derives, and once A is fenced B's wait takes the shard over as it does there.
+/// that the case of the late read derives for its control, and once A is fenced B's wait takes the shard over as it
+/// does there.
 #[test]
 fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_the_control_with_no_mark_does_not()
  {
@@ -871,7 +906,7 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
 /// - 106, the bit falls. The start of 104 says that it starts under the exit label `fault`, which the product gives the
 ///   tenure's end and which the start's row keeps, and the start of 106 carries the exit label `held` (HOST-HEALTH in
 ///   `host::agent`).
-/// - 112, B's agent nominates, six seconds behind the bit as in the case of the late read.
+/// - 112, B's agent nominates, six seconds behind the bit as in the control of the case of the late read.
 ///
 /// The control plants the mark out of the agent's reading, over the same timeline. The bit falls with the first start
 /// that carries the exit label `held` and rises with the first serving status, and B's agent nominates between them.
