@@ -61,9 +61,11 @@ no case writes.
 What it asks of a case that takes the file: it makes the file ahead of
 every program it starts, since a turn that found the string in a
 transcript ahead of the file has appended the event; and it appends
-whole lines to the file it made, and neither writes it over nor puts
-another file in its place, since the lane opens the file once and reads
-on from where its last turn ended, within the budget of a transcript.
+whole lines to the file it made, and neither writes it over, nor puts
+another file in its place, nor removes it, since the lane opens the file
+once and reads on from where its last turn ended, within the budget of a
+transcript. The lane cannot see a file that was made and gone between
+two of its looks, and it reads such a case from its transcripts.
 
 The manifest check refuses a case or a role's `env` that names the
 variable, as it refuses the two other names the lane sets. The rows of

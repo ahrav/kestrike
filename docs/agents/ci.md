@@ -4070,7 +4070,9 @@ The lane opens the file once, at the first turn that finds a regular file at
 the path, and reads on from that open file at every later turn, from where
 its last turn ended and within the budget of a transcript; what stands at
 the path behind that turn is not read. So a case appends whole lines to the
-file it made, and neither writes it over nor puts another file in its place.
+file it made, and neither writes it over, nor puts another file in its
+place, nor removes it. The lane cannot see a file that was made and gone
+between two of its looks, and it reads such a case from its transcripts.
 A case that moves the print of its milestone to the file keeps on its
 transcript each line that the manifest names among its `witnesses`: the lane
 counts a case's witnesses in its two transcripts and reads none from the
