@@ -1,7 +1,7 @@
 {
   "id": "contract-change-planned-handoff-moves-one-shard-to-its-named-standby-while-the-owners-other-shards-keep-serving-older-clauses-stand-again",
   "kind": "contract-change",
-  "changed": "The record planned-handoff-moves-one-shard-to-its-named-standby-while-the-owners-other-shards-keep-serving. The older form of the checkpoint rule is named as superseded. Superseded on 2027-01-02: that the rule admits one drop of the seeded generation. What showed it wrong: a right owner drops its checkpoint each time a warm load is refused for a saved cause, so a history can hold two drops that each conform, and the older form would fail it. Each drop still has to match a recorded version, tenure and cause of its own. What is lost: a second drop no longer fails a run by its number alone.",
+  "changed": "The record planned-handoff-moves-one-shard-to-its-named-standby-while-the-owners-other-shards-keep-serving. The older form of the checkpoint rule is named as superseded. Superseded on 2027-01-02: that the rule admits one drop of the seeded generation. What showed it wrong: a right owner asks to clear its checkpoint each time a warm load is refused for a saved cause and the gates of the fallback hold, and the store can commit each of those writes, so a history can hold two drops that each conform, and the older form would fail it. Each drop still has to match a recorded version, tenure and cause of its own. What is lost: a second drop no longer fails a run by its number alone.",
   "property_action": {
     "action": "none",
     "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."

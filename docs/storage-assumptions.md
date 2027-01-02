@@ -371,8 +371,12 @@ its journal and each of its checkpoint slots at most once, so the cells of the d
 crash and on the loss of a host rest on neither premise of the row COMPLETED-LANDS-NO-LATER (not kept: the
 code that the row's cell on its places cites lets a journal that may turn write its first blocks again, and
 lets a checkpoint slot that was written before be taken and written again; that is leave in the source, and
-no run shows a second write or a loss by one; the change to one write a place carries it). As the code
-stands, those cells of the guarantees rest on that row.
+simulated runs of a tenure of single reach take it, for the checkpoint slots by
+`a_tenure_of_single_reach_stages_a_slot_it_left_and_one_of_shared_reach_stages_each_slot_once` and for the
+journal by `a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_64_keys`; no run
+shows a loss by it; the change to one write a place carries it). As the code stands, those cells rest on
+that row where they speak of what a used journal block or checkpoint slot holds. The cells on an
+acknowledged invalidation do not: what keeps its versions out is the coverage that the store holds.
 
 **Which attach connects.** The row STOPPED-ENDS-LANDING says that each attach of the driver connects its
 controller ahead of its first read of the medium. That speaks of an attach that connects a controller, and

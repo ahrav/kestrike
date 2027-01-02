@@ -1214,8 +1214,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states how it reads). The `reset` empties the store's records, so no start behind it reads the cleared record or the named
   checkpoint. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is
   cold: at a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
-  of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives
-  up what the refused checkpoint held (not kept: a cold open also misses an entry that only a suffix of that
+  of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives up no
+  more than what the refused checkpoint held (not kept: a cold open also misses an entry that only a suffix of that
   checkpoint's replay ancestry held, by the case
   `host::duties_capture_fallback_tests::a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held`;
   the change by which a start keeps the suffixes of a checkpoint that is given up carries it). As the code stands, it

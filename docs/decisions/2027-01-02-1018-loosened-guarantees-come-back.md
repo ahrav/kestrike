@@ -44,8 +44,9 @@ a marked sentence.
    second time, and a slot that is free again can take another capture. What a start
    brings back from the journal or from a published checkpoint behind such a
    second use then rests on one premise more, COMPLETED-LANDS-NO-LATER: a write that the device reported as done changes the
-   medium no later. That a place is used again is shown by reading, and no loss by
-   it is shown. **The code gives way:** a used place is taken by no second write,
+   medium no later. That a place is used again is shown by simulated runs of a
+   tenure of single reach and by reading for shared reach, and no loss by it is
+   shown. **The code gives way:** a used place is taken by no second write,
    and where no fresh place is left the owner rolls in order or refuses an upload
    ahead of its acknowledgment.
 
@@ -82,7 +83,7 @@ a marked sentence.
    way:** a fill waits, or is refused, while the removal record of its key's
    former entry is not durable.
 
-**Beside these six** the same change says three things more.
+**Beside these six** the same change says more, point by point.
 
 - **The warm start and the memory.** The promise I6 of `docs/promises.md` says
   that a healthy device opens warm when its saved state verifies. It is not kept
@@ -115,12 +116,12 @@ a marked sentence.
   ruled on again behind a run or gets its case back; until then no claim rests on
   the later words of one.
 - **Two records on starts and on waiting reads.** Three readers of three makers
-  ruled on nine older clauses in two sittings. Six stand, and carry the mark that
+  ruled on ten older clauses in two sittings. Seven stand, and carry the mark that
   the code does not keep them: how long a start goes on with its fence behind a
   throttled write, how long it waits there, what it does at a slow table, when a
   retry's clock starts, when the purges of a full page are answered, how narrow a
-  reply ring may be. All come
-  back in the code, each with a cure for the fault that it was turned for. A third
+  reply ring may be, and which writes of a start's fence count as throttled. All
+  come back in the code, each with a cure for the fault that it was turned for. A third
   sitting let one more clause give way, that a GET bound to a read draws no answer:
   no build keeps it beside the rule by which a GET behind a stalled read ends
   complete. Two more give way to stronger
