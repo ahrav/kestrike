@@ -102,6 +102,7 @@ pub(crate) struct Seam<'p> {
     kept: Option<&'p mut Option<(Ledger, Book)>>,
     marked: Option<&'p mut Option<super::boundary::Record>>,
     used: Option<&'p mut Option<Pattern>>,
+    withheld: Option<&'p mut Option<String>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
@@ -111,6 +112,7 @@ impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
             kept: None,
             marked: None,
             used: None,
+            withheld: None,
         }
     }
 }
@@ -128,6 +130,19 @@ impl<'p> Seam<'p> {
             kept: Some(kept),
             marked: None,
             used: None,
+            withheld: None,
+        }
+    }
+
+    /// `withholding` has `checked` exit 0 with its report and its lines also where its rules hold and it can pass no
+    /// start, and leave in `withheld` why it can pass none: a refill of an earlier check, or one of its own that it
+    /// could not record ([`Refilling`]). The caller has to give that cycle no pass. Its own rules can still fail it, by
+    /// what the check read and by the other records of the cycle.
+    #[cfg(test)]
+    pub(crate) fn withholding(self, withheld: &'p mut Option<String>) -> Self {
+        Self {
+            withheld: Some(withheld),
+            ..self
         }
     }
 
@@ -3841,11 +3856,14 @@ fn unrepaired(dir: &Path, last: u64) -> Result<(), String> {
 /// Ahead of the first fill that it hands on it lodges the record `cell-missed.<ordinal>` of the judged start:
 /// the run, the cycle, the ordinal, the session of the start's open, and the keys of `filled`, those whose last
 /// ledger row is a fill, that a read missed. It hands on no fill where the record cannot be lodged, an entry that
-/// stands at the record's name among the causes, and `open` is whether none stood ahead of the first read.
+/// stands at the record's name among the causes, and takes no refill from there. `barred` is why it takes none:
+/// the record that could not be lodged, or an entry that stood ahead of the first read. `before` holds the keys that
+/// such an entry names, as [`missed_before`] reads them.
 struct Refilling<'r, C> {
     call: C,
-    open: bool,
-    at: (&'r Base, u64, Option<u64>),
+    barred: Option<String>,
+    before: BTreeSet<u64>,
+    at: Checked<'r>,
     filled: BTreeSet<u64>,
     missed: Vec<u64>,
     lodged: bool,
@@ -3854,26 +3872,19 @@ struct Refilling<'r, C> {
 impl<C: Call> Call for Refilling<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         if request.op == Op::Fill && !self.lodged {
-            let (base, last, session) = self.at;
-            let name = record_name(MISSED, last);
-            let line = serde_json::json!({
-                "form": FORM,
-                "run": base.run,
-                "cycle": base.cycle,
-                "ordinal": last,
-                "session": session,
-                "keys": self.missed,
-            });
-            state::lodged_first(&base.state, &name, format!("{line}\n").as_bytes()).map_err(
-                |error| {
-                    let path = missed_path(&base.state, last);
-                    let why = format!("{path} is not recorded, {:?}", error.kind());
-                    match unrepaired(&base.state, last) {
-                        Ok(()) => format!("{why}, so this check refills no key"),
-                        Err(stands) => format!("{why}; {stands}"),
-                    }
-                },
-            )?;
+            let name = record_name(MISSED, self.at.1);
+            let line = format!("{}\n", missed_record(self.at, &self.missed));
+            let (base, last, _) = self.at;
+            if let Err(error) = state::lodged_first(&base.state, &name, line.as_bytes()) {
+                let path = missed_path(&base.state, last);
+                let why = format!("{path} is not recorded, {:?}", error.kind());
+                let why = match unrepaired(&base.state, last) {
+                    Ok(()) => format!("{why}, so this check refills no key"),
+                    Err(stands) => format!("{why}; {stands}"),
+                };
+                self.barred = Some(why.clone());
+                return Err(why);
+            }
             self.lodged = true;
         }
         let reply = self.call.call(request)?;
@@ -3885,7 +3896,44 @@ impl<C: Call> Call for Refilling<'_, C> {
     }
 
     fn refills(&self) -> bool {
-        self.open
+        self.barred.is_none()
+    }
+
+    fn missed_before(&self, key: u64) -> bool {
+        self.before.contains(&key)
+    }
+}
+
+/// The start whose check lodges a record of missed keys: its base, its ordinal and the session of its open.
+type Checked<'c> = (&'c Base, u64, Option<u64>);
+
+fn missed_record((base, last, session): Checked<'_>, keys: &[u64]) -> serde_json::Value {
+    serde_json::json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": last,
+        "session": session,
+        "keys": keys,
+    })
+}
+
+/// `missed_before` returns the keys that the record of an earlier check of the start `at` names, of a pattern of `keys`
+/// keys. It returns none where the entry does not read, or is no [`missed_record`] of that start and session.
+fn missed_before(at: Checked<'_>, keys: u64) -> BTreeSet<u64> {
+    let key = keys.to_string().len() + 1;
+    let listed = usize::try_from(keys).map_or(usize::MAX, |keys| keys.saturating_mul(key));
+    let limit = state::TEXT_LIMIT.saturating_add(listed);
+    let entry = state::read_bounded(&at.0.state, &record_name(MISSED, at.1), limit);
+    let record = entry.ok().flatten();
+    let record = record.and_then(|entry| serde_json::from_slice::<serde_json::Value>(&entry).ok());
+    let Some(record) = record else {
+        return BTreeSet::new();
+    };
+    let named = serde_json::from_value::<Vec<u64>>(record["keys"].clone()).unwrap_or_default();
+    match record == missed_record(at, &named) {
+        true => named.into_iter().collect(),
+        false => BTreeSet::new(),
     }
 }
 
@@ -3932,7 +3980,9 @@ pub(crate) fn check_report(
 /// Ahead of the first refill that it sends, `checked` lodges the record `cell-missed.<ordinal>` of the filled
 /// keys that missed ([`Refilling`]). Where an entry stands under that name as its own requests begin, it sends
 /// no refill, and a verdict that holds exits 1 with no `RESULT` and no publication, so an earlier report of the
-/// start stays. A verdict that fails is printed and published as at a first check, unless a refill could turn it.
+/// start stays. So does a verdict that holds where the record cannot be lodged. A verdict that fails is printed and
+/// published as at a first check: the rules read each refill left out as acknowledged and hit, so none turns it. A
+/// caller of [`Seam::withholding`] takes the verdict that holds with that reason in place of the exit.
 ///
 /// Behind its connection and ahead of its first request for a key, `checked` reads the last start again
 /// ([`unsucceeded`]): where another start stands it exits 1 with no `RESULT` and leaves no record, so no refill
@@ -3958,6 +4008,7 @@ pub(crate) fn checked<'p, C: Call>(
         kept,
         marked: stated,
         used,
+        withheld,
     } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
@@ -4071,16 +4122,22 @@ pub(crate) fn checked<'p, C: Call>(
             _ => filled.remove(&line.key),
         };
     }
-    let earlier = unrepaired(dir, last);
-    let mut call = call.map(|call| Refilling {
+    let earlier = unrepaired(dir, last).err();
+    let at = (base, last, opening.session);
+    let before = match &earlier {
+        Some(_) => missed_before(at, exercise.keys),
+        None => BTreeSet::new(),
+    };
+    let mut refilling = call.map(|call| Refilling {
         call,
-        open: earlier.is_ok(),
-        at: (base, last, opening.session),
+        barred: earlier.clone(),
+        before,
+        at,
         filled,
         missed: Vec::new(),
         lodged: false,
     });
-    let call = call.as_mut().map(|call| call as &mut dyn Call);
+    let call = refilling.as_mut().map(|call| call as &mut dyn Call);
     let read = kept.is_some().then(|| ledger.clone());
     let held = (ledger, &mut book);
     match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm) {
@@ -4088,14 +4145,14 @@ pub(crate) fn checked<'p, C: Call>(
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
-            // A verdict that holds can rest on the earlier check's refills. One that fails was read by this check
-            // and stands, but for the two rules that ask for the hit or the row of a refill.
-            let turned = match result["reason_code"].as_str() {
-                Some("check:3") => opening.emptied(),
-                code => result["ok"] == true || code == Some("check:4"),
-            };
-            if let (true, Err(reason)) = (turned, earlier) {
-                return failed(&reason);
+            // A verdict that holds can rest on the earlier check's refills, and on a key whose refill this check
+            // left out. One that fails was read by this check, and no refill turns it: the reason is told beside it.
+            let barred = refilling.and_then(|call| call.barred).or(earlier);
+            match (withheld, barred) {
+                (Some(withheld), barred) => *withheld = barred,
+                (None, Some(reason)) if result["ok"] == true => return failed(&reason),
+                (None, Some(reason)) => told(format_args!("{reason}")),
+                (None, None) => {}
             }
             let published = match publisher {
                 Some(publish) => {

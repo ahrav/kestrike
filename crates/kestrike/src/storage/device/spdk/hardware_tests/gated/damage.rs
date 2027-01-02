@@ -2450,7 +2450,8 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
 ///
 /// It exits 0 behind `RESULT` and `CLOCK`. It exits 2 with no line and no report for a cycle that gets no verdict, as
 /// [`cycled`] and [`judged`] state them, and where the standing check exits 2. It exits 1 where the standing check
-/// does, and where the report or a line cannot be written.
+/// does, where no rule fails a cycle whose start the standing check can pass no more, behind an earlier check's refill
+/// ([`commands::Seam::withholding`]), and where the report or a line cannot be written.
 pub(super) fn checking<C: Call>(
     mut exercise: Exercise,
     (owner, word): (u32, Word),
@@ -2493,7 +2494,8 @@ pub(super) fn checking<C: Call>(
         handed = Some(Handed { name, text });
         Ok(())
     };
-    let seam = commands::Seam::keeping(&mut hold, &mut kept);
+    let mut withheld = None;
+    let seam = commands::Seam::keeping(&mut hold, &mut kept).withholding(&mut withheld);
     let standing = commands::checked(
         &exercise,
         seen,
@@ -2517,6 +2519,13 @@ pub(super) fn checking<C: Call>(
         Ok(judged) => judged,
         Err(why) => return unjudged(why),
     };
+    // The standing check can pass no start, and no rule of the damage fails it: an earlier report stays. A failure is
+    // told with that reason beside it.
+    match withheld {
+        Some(why) if result["ok"] == true => return failed(&why),
+        Some(why) => commands::told(format_args!("{why}")),
+        None => {}
+    }
     if let Err(error) = state::publish(dir, &handed.name, format!("{report}\n").as_bytes()) {
         return failed(&format!("{}: {:?}", handed.name, error.kind()));
     }

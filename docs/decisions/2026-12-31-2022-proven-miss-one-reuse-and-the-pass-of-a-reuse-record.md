@@ -206,8 +206,9 @@ from the owner's own number is built.
 
 **What withholds a pass alone.** A low number, a reuse record that names
 a hit or a miss and is refused or states no `pass`, a miss behind clean
-stops alone that no record proves, and a reservation beside no reuse
-record each leave a failure open and prove
+stops alone that no record proves, a reservation beside no reuse record,
+and a record of the
+keys that an earlier check missed each leave a failure open and prove
 none. They withhold a pass, and a failure of the cell's check, whatever
 its rule, or a counted miss stands beside them with their words under
 `refused`. Reason: that failure was read by the cell's own reads and
@@ -215,6 +216,22 @@ needs none of them, and a cycle that fails a rule and holds such a record
 as well read as no result. The refusals that stood ahead of such a
 failure before this decision, as a reuse record that does not read, still
 do.
+
+**A second check of a start.** A check writes the keys that it missed
+ahead of its first refill, and a later check of that start passes
+nothing. It refills no key, and it still fails. The cell's rules read
+each refill that it leaves out as acknowledged and hit, and the crash
+check and the damage check judge its first reads as they came. A key that
+misses again at its own first read fails where the cycle owes it, and so
+does a miss that an earlier `reuse` recorded. Reason: no refill can
+stand for either, and both read as a failure before this decision. A key
+that the record names as missed and that the second check finds served
+gives no verdict: there a refill can stand for the key, also where the
+earlier check was cut ahead of the refill's row, which the rule on an
+emptied cache read as a hit that nothing explains. A number that alone
+excuses the miss stays ahead of the failure. A check that cannot write
+its record sends no refill and is judged in the same way, and it tells
+the write that failed beside its verdict.
 
 At a named point of the kill a counted miss stands beside the point's
 own refusal. One refusal keeps the older answer: the held block removes
@@ -229,6 +246,64 @@ pattern, as the cell's check held the ledger to it under the ledger's
 lock. Reason: judged by the first round alone, every act of the second
 session read as a later command's row, so a low number left out no act
 of it, and a cycle that lost its last fill passed.
+
+**What turned, by kind of start.** From a pass to no result:
+
+- a miss above the number, read by the judged start's check or by its
+  `reuse`, or by the `reuse` of an earlier recovery at each later start,
+  behind a start that waited for each act, that streamed on, that was cut
+  ahead of the pattern's end, that was held at a payload write or, beside
+  an owner's record, at a named point, or that was given `late`, and the
+  same in a second round;
+- at any start, a reuse record that names a hit or a miss and is refused,
+  that states no `pass`, or whose first count is none that its pass could
+  state, and a reservation beside no reuse record;
+- behind clean stops alone, a recorded miss of a key that an earlier
+  session filled;
+- a check of a start at which the record of an earlier check's missed keys
+  stands, one that misses a filled key and cannot write that record, and
+  one behind whose connection a later start stands.
+
+From a pass to `check:missed-fill`: a recorded miss of a key that its own
+session filled, in the first tenure and behind clean stops alone.
+
+From no result to `check:missed-fill`: a miss inside the number, of the
+judged start or of an earlier recovery, beside a reuse record, a settle
+record or an armed record that does not read, a refused record, a
+coverage that no row backs, an instant that was not reached, a stream
+that was not cut, a session that left no record, and the refusal of a
+named point but the one above; and behind `late` a carried miss where the
+scan did not finish.
+
+From no result to the verdict that the other rules give: a second round
+whose session lacks one row, and a reuse record that reads a key which a
+later row invalidated.
+
+From a failure to no result, each where no record of the cycle proves the
+failure:
+
+- a hit with other bytes or a miss that stands alone in a reuse record
+  that states no `pass`, whose first count is none that its pass could
+  state, or that reads a key whose last row ahead of its pass is an
+  invalidation;
+- behind `late`, a credited key that missed where the row of its refill
+  stands outside the pass: the row is a check's, and the record alone
+  proves no refill;
+- a held start whose coverage only such a row of a check backs, beside
+  `check:3`: the rule on coverage stood ahead of that failure before this
+  decision, and it counts the rows of the pass alone now;
+- the second round's invalidation in flight, whose key missed: the owner
+  may have applied it, and a first round excuses that miss;
+- a hit, with no row of its refill, of a key that the record of an earlier
+  check names as missed, at a start that loaded nothing under an untrusted
+  clock or stands behind a replaced volume: that check can have been cut
+  between the owner's answer and the row;
+- any failure of a check behind whose connection a later start stands: the
+  answers can be that start's;
+- what a second `reuse` behind one start would have recorded, since it is
+  refused.
+
+No failure turned into a pass.
 
 One case that a credited statement cites asks for less:
 `a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_judges_each_miss`.
@@ -322,6 +397,13 @@ do not read are a record that stands.
   fewer rules than in a first round. A miss of its key fails where the act
   is a fill that the recovery owes and the first round stands whole. In
   every other form the miss gives no pass.
+- A second check of a start behind one that refilled a key passes nothing.
+  Where nothing fails the report that the first check left stays. A record
+  of missed keys that does not read names no key, so a hit with no row fails
+  there as on a cache that served it. Where the first check was cut between
+  its record and its refill, no refill was sent, and a hit of such a key
+  gives no verdict in the place of a failure. The cycle is played again, and
+  it never passes.
 - The device cycles that were judged before this decision keep the
   results of the check that judged them. Their reuse records state no
   `pass`, so this check would read each of their cycles as no result,

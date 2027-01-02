@@ -384,6 +384,19 @@ impl Answer {
         })
     }
 
+    /// `refilled` is the answer of a key whose refill at `version` the owner acknowledged and serves, with no reading
+    /// of its time.
+    pub(crate) fn refilled(pattern: &Pattern, key: u64, version: u64) -> Self {
+        Self::Hit(Hit {
+            key,
+            version,
+            seed: pattern.seed,
+            length: pattern.length(key),
+            intact: true,
+            at_us: None,
+        })
+    }
+
     /// The owner's error verdict overrides the byte check and sets `intact` to `false`.
     pub(crate) fn judged(self, error: bool) -> Self {
         match self {

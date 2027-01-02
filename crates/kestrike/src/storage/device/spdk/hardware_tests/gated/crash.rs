@@ -180,8 +180,9 @@
 //!   ([`super::point::ruled`]).
 //! - DOUBT: some evidence withholds a pass and no failure, a standing failure of any rule among them: a miss above
 //!   the low count of an interrupted start, a reuse record that names a hit or a miss and is refused or states no
-//!   `pass`, a miss in a tenure behind clean stops alone that no record proves, and a reservation of `reuse` with
-//!   no record. Where nothing fails the cycle is no result under its
+//!   `pass`, a miss in a tenure behind clean stops alone that no record proves, a reservation of `reuse` with
+//!   no record, and a record of the keys that an earlier check of the judged
+//!   start missed. Where nothing fails the cycle is no result under its
 //!   words, and where anything fails the report names it under `refused`. The refusal of a record that carries
 //!   the miss of an earlier recovery, and a record that does not read, stand ahead of every standing failure but
 //!   those of the rules 1 and 2.
@@ -2270,6 +2271,8 @@ pub(super) struct Reads {
     /// The pattern that the standing check judged the cycle by, once it held the ledger to it under the ledger's
     /// lock.
     pattern: Option<Pattern>,
+    /// Why the standing check can pass the start no more, where its rules hold ([`commands::Seam::withholding`]).
+    withheld: Option<String>,
 }
 
 impl Reads {
@@ -4565,8 +4568,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 ///
 /// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
 ///
-/// A doubt withholds a pass and no failure (DOUBT): what [`changed`] states as one, and a pass of `reuse` that left
-/// a reservation beside no reuse record at a start up to the judged one, which [`cut_short`] reads. Beside a
+/// A doubt withholds a pass and no failure (DOUBT): what [`changed`] states as one, a pass of `reuse` that left
+/// a reservation beside no reuse record at a start up to the judged one, which [`cut_short`] reads, and why the
+/// standing check can pass the start no more ([`Reads::withheld`]). Beside a
 /// standing failure of any rule the verdict stays and the report names the doubt under `refused`, behind an
 /// interrupted start and behind none. Beside a verdict that holds it withholds the result as a reuse record that
 /// does not read does, behind an
@@ -4675,9 +4679,12 @@ pub(super) fn judged(
         _ => 0,
     };
     // What withholds a verdict that holds, and no failure that the standing check read: a doubt that `changed`
-    // states, and a pass that was cut. Beside a standing failure of any rule each is named.
+    // states, a pass that was cut, and an earlier check's refill of the judged
+    // start. Beside a standing failure of any rule each is named.
     let fails = stated == Some(false);
-    let doubts: Vec<String> = [doubt, cut].into_iter().flatten().collect();
+    let withheld = reads.withheld.clone();
+    let doubts = [doubt, cut, withheld].into_iter().flatten();
+    let doubts: Vec<String> = doubts.collect();
     let doubted = (!doubts.is_empty()).then(|| doubts.join("; "));
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
     let armed = Armed::read(dir, base, last).and_then(|armed| {
@@ -4828,7 +4835,11 @@ pub(super) fn judged(
             _ => 0,
         };
         match beside(shown, illegible) {
-            (Some(why), _) => return Err(why),
+            // Where the rules name a reason of their own, a low count among them, the refusal names it too.
+            (Some(why), _) => {
+                let own = verdict.err().filter(|own| !why.contains(own));
+                return Err([why].into_iter().chain(own).collect::<Vec<_>>().join("; "));
+            }
             (None, Some(named)) => {
                 // A settle record that does not read is named by its own refusal. The words of the late
                 // rules on a start that no settle record stands for say more than this check read of it:
@@ -5907,11 +5918,13 @@ pub(crate) fn checking<C: Call>(
     let mut kept = None;
     let mut marked = None;
     let mut used = None;
+    let mut withheld = None;
     let seam = commands::Seam::keeping(publisher, &mut kept)
         .stating(&mut marked)
-        .using(&mut used);
+        .using(&mut used)
+        .withholding(&mut withheld);
     let standing = commands::checked(&exercise, seen, seams, clock, &mut printed, seam);
-    reads.borrow_mut().pattern = used;
+    (reads.borrow_mut().pattern, reads.borrow_mut().withheld) = (used, withheld);
     if unended_fill.get() {
         return 2;
     }
@@ -6053,6 +6066,18 @@ fn concluded(
         judged.map_err(|why| (Some(read), why))
     });
     let name = &handed.name;
+    // The standing check can pass this start no more. Where nothing fails the report that an earlier check left stays,
+    // and a failure is told with that reason beside it.
+    if let Some(withheld) = &reads.withheld {
+        match &judgment {
+            Ok(Some((_, Ok(_)))) => told(format_args!("{withheld}")),
+            Ok(None) => return failed(withheld),
+            Ok(Some((_, Err(why)))) | Err((_, why)) => match why.contains(withheld) {
+                true => return failed(why),
+                false => return failed(&format!("{why}; {withheld}")),
+            },
+        }
+    }
     let mut book = Some(book);
     let mut publish = |report: &str| {
         let published = state::publish(&exercise.base.state, name, report.as_bytes());

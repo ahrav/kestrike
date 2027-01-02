@@ -70,10 +70,11 @@ successor.
 Ahead of the first key that it fills, check writes cell-missed.<ordinal>: the run, the cycle, the judged ordinal,
 the open's session and the keys whose last ledger line is a fill and whose read missed. Behind such a fill a read
 no longer shows what the start lost. Where an entry stands at the judged start's name as check's requests
-begin, whatever it holds, a fill by an earlier check cannot be excluded: check fills no key and judges its first
-reads. A rule that fails there is printed as at a first check, but for rule 4 and for rule 3 under an untrusted
-reading, which ask for the fills. Where one of those fails or the rules hold, check exits 1 with no RESULT, tells
-the entry's path and leaves an earlier report.
+begin, whatever it holds, a fill by an earlier check cannot be excluded: check fills no key, and its rules read
+each fill that it leaves out as acknowledged and hit, and the hit of a key that the entry names as one of such a
+fill. A rule that fails then is printed as at a first check, and the entry's path is told beside it. Where the
+rules hold, check exits 1 with no RESULT, tells that path and leaves an earlier report. A check that cannot write
+the entry fills no key, is judged in the same way and tells the write that failed.
 Behind its connection and ahead of its first read, check reads the last start again: where another start stands,
 it reads and fills no key and exits 1 with no RESULT.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
@@ -2194,7 +2195,10 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
 /// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
 /// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
-/// unread. Over a connection that takes no refill ([`Call::refills`]) it sends none and judges its first reads.
+/// unread. Over a connection that takes no refill ([`Call::refills`]) it sends none, and its rules read each refill
+/// that it left out as acknowledged and hit. They read a hit of a key that an earlier check missed
+/// ([`Call::missed_before`]) as one of an acknowledged refill too. Its count of missed fills holds the keys that
+/// missed, and the caller that refused the refills takes no verdict that holds as a pass.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,
@@ -2251,6 +2255,17 @@ pub(crate) fn judged_under(
         Composition::Fixture => None,
     };
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
+    let mut left: Vec<(u64, u64)> = Vec::new();
+    // The row of a refill that the ledger does not state.
+    let supposed = |ledger: &Ledger, (key, version): (u64, u64)| {
+        open.session.map(|session| Line {
+            seq: ledger.lines.len() as u64,
+            op: Op::Fill,
+            key,
+            version,
+            session,
+        })
+    };
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
         (None, Opened::Refused) => None,
@@ -2299,6 +2314,14 @@ pub(crate) fn judged_under(
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
         }
+        // A key that an earlier check missed and that hits here holds that check's refill, also where no row states it:
+        // the check can end between the owner's answer and the row.
+        for (key, fill) in (0..pattern.keys).zip(&fills) {
+            let hit = matches!(answers[key as usize], Answer::Hit(_)) && theirs[key as usize];
+            if let Some(version) = fill.filter(|_| hit && call.missed_before(key)) {
+                ledger.lines.extend(supposed(&ledger, (key, version)));
+            }
+        }
         unemptied = (scene.event, arm) == (Event::Replace, Arm::Event)
             && super::replace::unemptied(open, &ledger, &answers);
         if !scene.clean {
@@ -2307,17 +2330,28 @@ pub(crate) fn judged_under(
         }
         let tail = ledger.lines.last().map(|line| line.session);
         let own = (open.session).filter(|own| refills && witnessed && rises(tail, *own));
-        let missed: Vec<(u64, u64)> = (0..pattern.keys)
-            .filter(|_| own.is_some() && call.refills())
+        let mut missed: Vec<(u64, u64)> = (0..pattern.keys)
+            .filter(|_| own.is_some())
             .filter(|&key| answers[key as usize] == Answer::Miss)
             .filter(|&key| !emptied || (theirs[key as usize] && Some(key) != cut))
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
-        for &(key, version) in &missed {
+        if !missed.is_empty() && !call.refills() {
+            left = std::mem::take(&mut missed);
+        }
+        for at in 0..missed.len() {
+            let (key, version) = missed[at];
             if let Some(own) = own {
                 book.room(Op::Fill, key, version, own)?;
             }
-            let reply = call.call(asked(pattern, Op::Fill, key, version))?;
+            let reply = match call.call(asked(pattern, Op::Fill, key, version)) {
+                // The connection sent no refill and takes none.
+                Err(_) if !call.refills() => {
+                    left = std::mem::take(&mut missed);
+                    break;
+                }
+                reply => reply?,
+            };
             if reply.replied != Replied::Acked {
                 return Err(format!(
                     "the owner answered {:?} to a refill",
@@ -2330,6 +2364,12 @@ pub(crate) fn judged_under(
         }
         for &(key, _) in &missed {
             answers[key as usize] = read(call, key)?;
+        }
+        // A refill that this check left out shows no failure of a rule that asks for its row or for its hit, so the
+        // rules read each one as acknowledged and hit. What they fail then, no refill turns.
+        for &(key, version) in &left {
+            ledger.lines.extend(supposed(&ledger, (key, version)));
+            answers[key as usize] = Answer::refilled(pattern, key, version);
         }
         for key in gone {
             if answers[key as usize] == Answer::Miss {
@@ -2363,7 +2403,7 @@ pub(crate) fn judged_under(
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": open.format_version,
         "first_hit_ms": since(first_us.flatten()).map(|us| us / 1_000),
-        "refill_s": since(last_us.filter(|_| refills && refilled)).map(|us| us as f64 / 1e6),
+        "refill_s": since(last_us.filter(|_| refills && refilled && left.is_empty())).map(|us| us as f64 / 1e6),
     });
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();

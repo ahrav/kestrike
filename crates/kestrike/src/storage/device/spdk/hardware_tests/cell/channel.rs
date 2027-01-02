@@ -81,9 +81,16 @@ pub(crate) struct Reply {
 pub(crate) trait Call {
     fn call(&mut self, request: Request) -> Result<Reply, String>;
 
-    /// `refills` is whether a check may send a refill over this connection.
+    /// `refills` is whether a check may send its refills over this connection. The check asks it where it has one to
+    /// send: ahead of the first, and behind an error of one, which a connection that took no refill answers.
     fn refills(&self) -> bool {
         true
+    }
+
+    /// `missed_before` is whether the record of an earlier check names `key` as one that it missed. The owner can then
+    /// hold a refill of the key that no row of the ledger states.
+    fn missed_before(&self, _key: u64) -> bool {
+        false
     }
 
     #[cfg(test)]

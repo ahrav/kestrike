@@ -535,6 +535,8 @@ struct Behind {
     live: (i32, String),
     /// The acts that the live check sent.
     sent: BTreeSet<&'static str>,
+    /// Whether a later check finds the record of an earlier check's missed keys.
+    recorded: AtomicBool,
 }
 
 /// A record of the cycle, by its kind and ordinal, with its text behind a change: `None` where it is taken away.
@@ -587,6 +589,7 @@ impl Behind {
             served,
             live,
             sent,
+            recorded: AtomicBool::new(false),
         }
     }
 
@@ -598,14 +601,18 @@ impl Behind {
     }
 
     /// The exit and the reason code of the check under `word` where the owner answers as `served`, over the ledger as
-    /// it stood ahead of the live check and with no record of the keys that an earlier check refilled. A report stands
-    /// behind it exactly where it gave a verdict.
+    /// it stood ahead of the live check, with a record of the keys that an earlier check refilled exactly where
+    /// `recorded` holds. A report stands behind it exactly where it gave a verdict.
     fn judged(&self, word: Word, served: &Served) -> (i32, Option<String>) {
         let dir = self.cycle.dir();
         std::fs::write(dir.join(LEDGER), &self.ledger).unwrap();
         let report = dir.join(record_name("check", self.last));
         let _ = std::fs::remove_file(&report);
-        let _ = std::fs::remove_file(dir.join(record_name("missed", self.last)));
+        let missed = dir.join(record_name("missed", self.last));
+        let _ = match self.recorded.load(Ordering::Acquire) {
+            true => std::fs::write(&missed, b"{}\n"),
+            false => std::fs::remove_file(&missed),
+        };
         let (exit, out) = checked(&self.cycle.exercise, word, |_, _, _| Ok(served.clone()));
         assert_eq!(report.exists(), exit == 0, "{word:?}: {exit} {out}");
         (exit, coded(&out))
@@ -1257,6 +1264,43 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
     };
     let judged = control.changed(&[("status", 2, &dropped)], &control.served);
     assert_eq!(judged, failed("damage-account"));
+}
+
+/// A second check of a damaged cycle, behind the record of an earlier check's missed keys, fails by each rule that its
+/// own reads and the cycle's records fail, as a first check does, and passes none. Behind a damaged unit a key outside
+/// the damage misses, a key of the unit is served, or the start opened cold. Behind a damaged suffix the second start
+/// opened cold and the earlier check can have refilled its keys; a cold start over a checkpoint that the drop left named
+/// fails there.
+#[test]
+fn a_second_check_of_a_damaged_cycle_keeps_each_failure_and_passes_none() {
+    let behind = Behind::of(Left::Slot, Word::CheckpointUnit);
+    let (lost, version) = behind.victim();
+    let (mut kept, mut short) = (behind.served.clone(), behind.served.clone());
+    kept.held.insert(lost, kept.acts.content(lost, version));
+    short.held.pop_last().expect("a fill outside the damage");
+    let cold = |text: &str| {
+        edited(text, |record| {
+            (record["open"], record["reason_code"]) = ("cold".into(), "opened cold".into());
+            record["session"] = ((1_u64 << 32) | 4).into();
+        })
+    };
+    let suffix = Behind::of(Left::Suffix, Word::JournalUncertified);
+    for recorded in [false, true] {
+        let whole = |code: &str| match recorded {
+            true => (1, None),
+            false => (0, Some(code.to_owned())),
+        };
+        behind.recorded.store(recorded, Ordering::Release);
+        assert_eq!(behind.changed(&[], &behind.served), whole("opened warm"));
+        assert_eq!(behind.changed(&[], &short), failed("damage-lost"));
+        assert_eq!(behind.changed(&[], &kept), failed("damage-kept"));
+        let judged = behind.changed(&[("open", 2, &cold)], &behind.served);
+        assert_eq!(judged, failed("damage-open"), "recorded {recorded}");
+        suffix.recorded.store(recorded, Ordering::Release);
+        assert_eq!(suffix.changed(&[], &suffix.served), whole("opened cold"));
+        let judged = suffix.changed(&[("gated", 3, &naming(true))], &suffix.served);
+        assert_eq!(judged, failed("damage-open"), "recorded {recorded}");
+    }
 }
 
 /// P-DM-3, and the check's part of P-DM-4. A journal cycle passes exactly where the start behind the step is refused

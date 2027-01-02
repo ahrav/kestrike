@@ -3218,38 +3218,50 @@ fn a_record_of_missed_keys_that_does_not_read_or_names_another_start_or_session_
     assert_eq!(checks, withheld, "each row's check and the report it left");
 }
 
-/// A check that cannot lodge the record of the keys it missed sends no refill: it exits 1 and tells the record's
-/// path, and the loss stays for the next check to read. The case refuses a check that goes on to its refills behind that failure.
+/// A check that cannot lodge the record of the keys it missed sends no refill: it fails by the miss that its own
+/// first read found, it tells the write that failed and names it in its report, and the loss stays for the next check
+/// to read. Where another key hits with other bytes the same check prints that failure, which its first reads show
+/// too. The case refuses a check that goes on to its refills without the record, and one that hides what it read.
 #[test]
 fn a_check_that_cannot_record_its_missed_keys_refills_none_and_the_next_one_reads_the_loss() {
     use super::super::cell::said::{Deferred, waiting};
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let (first, told, fills, again) = behind_a_cold_recovery(&cycle, |key| {
+    let (first, left, fills, again, other) = behind_a_cold_recovery(&cycle, |key| {
         let fills = Cell::new(0);
         let at_fill = || fills.set(fills.get() + 1);
         let held = dir.join(format!("{}.tmp", record_name("missed", 2)));
         std::fs::write(&held, b"another writer's").unwrap();
         let (loss, said) = (Loss::of([key]), Deferred::begin());
         let first = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
-        let told = waiting();
+        let report = standing_under(dir, 2).expect("the report of the first check");
+        let left = (waiting().join("\n"), report);
         drop(said);
+        let book = Book::open(dir, &exercise.header()).unwrap();
+        let mut changed = Loss::of([key]);
+        changed.1 = Some(filled(&book.expect("the cycle's ledger").0)[1].0);
+        let other = check_of_a_loss(exercise, &changed, &at_fill, &|_, _| Ok(()));
         std::fs::remove_file(&held).unwrap();
         let sent = fills.get();
         let again = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
-        (first, told, sent, again)
+        (first, left, sent, again, other)
     });
-    assert_eq!((first, fills), ((1, String::new()), 0), "the first check");
+    assert_eq!(fills, 0, "the refills of the checks that lodged no record");
+    for ((exit, out), code) in [
+        (first, "check:missed-fill"),
+        (other, "check:1"),
+        (again, "check:missed-fill"),
+    ] {
+        let result = tagged(&out, "RESULT").map(|result| result["reason_code"].clone());
+        assert_eq!((exit, result), (0, Some(json!(code))), "{out}");
+    }
+    let (told, left) = left;
+    let left: Value = serde_json::from_str(left.trim_end()).unwrap();
     let path = dir.canonicalize().unwrap().join(record_name("missed", 2));
-    let path = path.display().to_string();
-    assert!(told.iter().any(|line| line.contains(&path)), "{told:?}");
-    let result = tagged(&again.1, "RESULT").expect("a RESULT line");
-    assert_eq!(
-        (again.0, &result["reason_code"]),
-        (0, &json!("check:missed-fill")),
-        "{}",
-        again.1
-    );
+    let unwritten = format!("{} is not recorded", path.display());
+    for named in [&told, left["refused"].as_str().unwrap_or_default()] {
+        assert!(named.contains(&unwritten), "{told}: {left}");
+    }
 }
 
 /// A connection of a check to start 2, which serves under a session of its own, as the records and the check of
@@ -3354,9 +3366,14 @@ fn a_check_whose_start_gives_way_ahead_of_its_dial_refills_no_key_and_the_next_s
 /// `recorded_emptied` puts the open of start 2 on record as a warm one that loaded nothing under an untrusted
 /// reading of the segment clock. Rule 3 then asks for a refill of each filled key.
 fn recorded_emptied(exercise: &Exercise) {
+    listening(&exercise.base.state);
+    emptied_open(exercise);
+}
+
+/// The records of [`recorded_emptied`], for a start 2 whose records stand.
+fn emptied_open(exercise: &Exercise) {
     use super::super::cell::rules::{CLOCK_MARK, Clock};
     let dir = exercise.base.state.as_path();
-    listening(dir);
     state::publish(dir, CLOCK_MARK, Clock::mark().as_bytes()).unwrap();
     let states = |ordinal: u64, reading: &str, reason: Value, load: Value| {
         let clock = json!({"provider": "segment", "reading": reading, "reason": reason});
@@ -3370,7 +3387,8 @@ fn recorded_emptied(exercise: &Exercise) {
 /// A failure that no refill changes stands beside a record of missed keys. Start 2 lost its filled keys, and in
 /// two rows the first of them hits with other bytes instead. A first check ends at its first refill, which the
 /// owner acknowledged and no row holds. The second one sends none: it prints and publishes `check:1` for the other
-/// bytes, and is no result without them. The case refuses a record that hides the failure, and a rule that fails
+/// bytes, and without them `check:missed-fill` for the keys that its own first read missed again, which no refill
+/// can stand for. The case refuses a record that hides either failure, and a rule that fails
 /// by a refill which the check left out or whose row it does not find.
 #[test]
 fn a_check_behind_a_record_of_missed_keys_prints_the_other_bytes_it_reads_and_fails_by_no_refill_left_out()
@@ -3401,13 +3419,14 @@ fn a_check_behind_a_record_of_missed_keys_prints_the_other_bytes_it_reads_and_fa
         });
         assert!(recorded, "premise: the first check lodged its record");
         let result = tagged(&again.1, "RESULT").map(|result| result["reason_code"].clone());
+        let code = if other {
+            "check:1"
+        } else {
+            "check:missed-fill"
+        };
         assert_eq!(
             (again.0, result, seen),
-            (
-                i32::from(!other),
-                other.then(|| json!("check:1")),
-                (0, other)
-            ),
+            (0, Some(json!(code)), (0, true)),
             "emptied {emptied}, other bytes {other}: {}",
             again.1
         );
@@ -13668,6 +13687,113 @@ fn a_key_lost_above_a_low_count_of_the_second_round_gives_no_verdict_as_in_a_fir
         told.contains(&low) && told.contains("cell-reuse.3"),
         "{told}"
     );
+}
+
+/// A failure that no refill could turn stands at a second check of a start. An earlier check's record of missed keys
+/// stands at start 2, and each key that start 1 filled hits. In the first row start 2 is the one behind a replaced
+/// volume and opened warm, which fails rule 4 by the open alone. In the others it opened warm over a clock that reads
+/// untrusted and loaded nothing. There the earlier check's refill explains the hit of each key that its record names,
+/// with no row in the ledger behind a check that was cut ahead of it: the hit of the one key that the record leaves
+/// out fails rule 3, and where it names each key there is no verdict.
+#[test]
+fn a_second_check_prints_a_failure_that_no_refill_it_left_out_could_turn() {
+    for (event, unnamed, code) in [
+        (Event::Replace, 0, Some("check:4")),
+        (Event::Plain, 1, Some("check:3")),
+        (Event::Plain, 0, None),
+    ] {
+        let acts = Cycle::new().acts.acts();
+        let rows = acts
+            .iter()
+            .map(|act| (act.op, act.key, act.version, SESSION));
+        let cycle = written_cycle(&rows.collect::<Vec<_>>());
+        cycle.ended(1);
+        let second = (2, SESSION + 2);
+        written_start(&cycle, second, Opened::Warm);
+        if event == Event::Plain {
+            emptied_open(&cycle.exercise);
+        }
+        let (base, held) = (cycle.base(), filled(&cycle.ledger()));
+        let keys: Vec<u64> = held.iter().skip(unnamed).map(|fill| fill.0).collect();
+        let record = json!({
+            "form": super::super::cell::owner::FORM, "run": base.run, "cycle": base.cycle, "ordinal": 2,
+            "session": second.1, "keys": keys,
+        });
+        // A replace is checked once, so no earlier report stands there.
+        let report = (event != Event::Replace).then(|| ("check", json!({"stays": 1})));
+        for (kind, record) in [("missed", record)].into_iter().chain(report) {
+            let name = record_name(kind, 2);
+            state::publish(cycle.dir(), &name, format!("{record}\n").as_bytes()).unwrap();
+        }
+        let exercise = Exercise {
+            event,
+            ..cycle.exercise.clone()
+        };
+        let (exit, result, report) = check_written((&cycle, &exercise), second, &[]);
+        assert_eq!(
+            (exit, result["reason_code"].as_str()),
+            (i32::from(code.is_none()), code),
+            "{unnamed}: {report}"
+        );
+        assert_eq!(report.get("stays").is_some(), code.is_none(), "{report}");
+    }
+}
+
+/// A miss that no refill of an earlier check can stand for fails a second check, and the record of that check's
+/// missed keys withholds a pass alone. Start 1 filled key 0 and was cut. The key misses at the second check's own
+/// first read, or the `reuse` of start 2 read the miss and the key is served again: each fails where start 1 owed the
+/// fill. Where its record leaves the fill out of its debt, and where no read but the earlier check's missed the key,
+/// there is no verdict, and the earlier check's report stays.
+#[test]
+fn a_second_check_fails_by_a_miss_that_no_refill_stands_for_and_gives_no_verdict_on_a_served_key() {
+    use super::super::cell::said::{Deferred, waiting};
+    let of = |start: u64| (start, SESSION + 2 * (start - 1));
+    let low = "start 1 is an answer that counts 0 owed acts";
+    type Row<'r> = (&'r str, u64, bool, &'r [u64], Option<&'r str>);
+    let rows: [Row<'_>; 5] = [
+        ("missed again", 1, false, &[0], None),
+        ("read by an earlier reuse", 1, true, &[], None),
+        ("missed again above the count", 0, false, &[0], Some(low)),
+        ("read by a reuse above the count", 0, true, &[], Some(low)),
+        ("served", 1, false, &[], Some("cannot be excluded")),
+    ];
+    for (what, owed, carried, lost, withheld) in rows {
+        let cycle = written_cycle(&[(Op::Fill, 0, 1, SESSION)]);
+        let dir = cycle.dir();
+        written_count(&cycle, of(1), (1, owed));
+        written_start(&cycle, of(2), Opened::Warm);
+        let last = if carried { 3 } else { 2 };
+        if carried {
+            let mut pass = reuse_record(0, 0);
+            (pass.missed, pass.exact, pass.pass) = (vec![0], 0, [1; 2]);
+            let name = record_name("reuse", 2);
+            state::publish(dir, &name, line(&pass).as_bytes()).unwrap();
+            cycle.ended(2);
+            written_start(&cycle, of(3), Opened::Warm);
+        }
+        let stands = record_name("missed", last);
+        std::fs::write(dir.join(&stands), b"{}\n").unwrap();
+        let earlier = json!({"an earlier check's": "report"});
+        let name = record_name("check", last);
+        state::publish(dir, &name, format!("{earlier}\n").as_bytes()).unwrap();
+        let said = Deferred::begin();
+        let (exit, result, report) = check_written((&cycle, &cycle.exercise), of(last), lost);
+        let told = waiting().join("\n");
+        drop(said);
+        let code = result["reason_code"].as_str();
+        let Some(words) = withheld else {
+            let failed = (0, Some("check:missed-fill"));
+            assert_eq!((exit, code), failed, "{what}: {report}");
+            let named = report["refused"].as_str().unwrap_or_default();
+            assert!(named.contains(&stands), "{what}: {report}");
+            continue;
+        };
+        assert_eq!((exit, code), (1, None), "{what}: {told}");
+        assert_eq!(report, earlier, "{what}: the earlier report stays");
+        for words in [words, &stands] {
+            assert!(told.contains(words), "{what}: {told}");
+        }
+    }
 }
 
 /// A miss above a low count that the `reuse` of an earlier recovery recorded is no evidence against a later

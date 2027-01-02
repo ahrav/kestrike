@@ -2397,7 +2397,8 @@ What a verdict of `check` rests on, beside the rules above:
 - **What withholds a pass and no failure.** Some evidence proves no failure and leaves one open: a miss above a
   low number outside the hold at a journal write, a reuse record that names a hit or a miss and is refused or
   states no `pass`, a miss behind clean
-  stops alone that no record proves, and a reservation beside no reuse record. Where nothing fails, each of
+  stops alone that no record proves, a reservation beside no reuse record,
+  and a record of keys that an earlier check missed. Where nothing fails, each of
   them gives the cycle no result. Where a rule of the cell fails, `check:3`, `check:4`, `check:open` or another,
   or a counted miss does, that failure stands, and the report names the evidence under `refused`. A reuse
   record that does not read, and the refusal of one that carries the miss of an earlier recovery, still stand
@@ -2407,16 +2408,21 @@ What a verdict of `check` rests on, beside the rules above:
   the ledger's lock, it writes `cell-missed.<ordinal>`: the run, the cycle, the judged start's ordinal, the
   session of its open and the filled keys that missed. No command of a cycle removes that entry, and every
   case that runs the cell's check follows it. Where an entry stands there as a `check` of the start begins its
-  requests, whatever it holds, a refill by an earlier check cannot be excluded. That check refills no key and
-  judges its first reads. A rule of the cell that fails there, as by a hit with other bytes, is judged as at a
-  first check, but for rule 4 and for rule 3 under an untrusted reading, which ask for the refills. Where one
-  of those fails or the rules hold, the check exits 1 with no `RESULT` and no report of its own and tells the
-  entry's path; the report that an earlier check left stays.
+  requests, whatever it holds, a refill by an earlier check cannot be excluded. That check refills no key, and
+  the rules of the cell read each refill that it leaves out as acknowledged and hit, so a rule that fails there is
+  judged as at a first check. They read the hit of a key that the entry names as one of the earlier check's refill,
+  also where that check was cut ahead of the refill's row. The rules of the crash check and of the damage step are
+  held to the first reads as they came. So a filled key that misses again at the second check's own first read, or
+  that an earlier `reuse` missed, fails with `check:missed-fill` as at a first check, and a start of the damage
+  step by its own rules. Where nothing fails, a key that the entry names and that is served now among them, and
+  where a low number alone excuses a miss, the check exits 1 with no `RESULT` and no report of its own and tells
+  the entry's path; the report that an earlier check left stays. Beside a failure the path is told as well, and
+  the crash check's report names it under `refused`.
   The entry binds the start of its name alone: a later start of the cycle gets its own verdict. So behind its
   connection and ahead of its first read the check reads the last start again, as a `reuse` does, and where
   another start stands it reads and refills no key, leaves no entry and exits 1. A check that cannot write the
-  record refills no key, exits 1 and tells the record's path, and where no entry stands there the next one
-  reads the same misses.
+  record refills no key and is judged in the same way, with the write that failed in the place of the entry's path.
+  Where no entry stands there the next check reads the same misses.
 - **Where the count shows no miss.** The count rests on the rules that place the ledger's rows: two starts
   under one session, a row under a session that no accepted open names, an interrupted start at an instant
   of the capture pass, rows that cannot be placed against a record's acknowledged acts, a clean start that

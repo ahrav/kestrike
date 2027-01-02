@@ -665,8 +665,18 @@ impl Filled {
         &self,
         open: &Opening,
         arm: Arm,
-        mut b: Disk<'_>,
+        b: Disk<'_>,
     ) -> (Result<Value, String>, HashMap<u64, u64>) {
+        let (judged, b) = self.checked_over(open, arm, b);
+        (judged, b.held)
+    }
+
+    fn checked_over<C: Call>(
+        &self,
+        open: &Opening,
+        arm: Arm,
+        mut b: C,
+    ) -> (Result<Value, String>, C) {
         let header = Header::new(&self.base.run, self.base.cycle, SEED, KEYS);
         let (ledger, mut book) = Book::open(self.scratch.path(), &header).unwrap().unwrap();
         let scene = Scene {
@@ -685,7 +695,7 @@ impl Filled {
             &mut || Some(1),
             arm,
         );
-        (judged.map(|(result, _, _)| result), b.held)
+        (judged.map(|(result, _, _)| result), b)
     }
 
     fn key_of(&self, fate: Fate) -> u64 {
@@ -755,6 +765,54 @@ fn a_key_invalidated_on_the_former_device_that_answers_at_its_covered_version_re
     let b = opening(Opened::Cold, 2, 1);
     let (result, _) = filled.checked(&b, Arm::Event, HashMap::from([(gone, 1)]));
     assert_eq!(verdict(&result), (false, "check:2"));
+}
+
+/// A check that may send no refill reads rule 4 by the open and by the hits that no refill explains. The open of the
+/// former's generation fails it. Under the next generation the keys that missed show no failure, which the caller
+/// that refused the refills has to read as no pass. A key that hits with no row of its refill fails it, as on a
+/// device that kept the key, but for a key that an earlier check missed: that check's refill put it there. Another
+/// version than the refill's fails rule 1 there too.
+#[test]
+fn a_check_that_sends_no_refill_fails_rule_4_by_the_open_and_by_no_key_that_missed() {
+    struct Refusing<'d>(Disk<'d>, Option<u64>);
+    impl Call for Refusing<'_> {
+        fn call(&mut self, request: Request) -> Result<Reply, String> {
+            assert_eq!(request.op, Op::Get, "no refill is sent");
+            self.0.call(request)
+        }
+
+        fn refills(&self) -> bool {
+            false
+        }
+
+        fn missed_before(&self, key: u64) -> bool {
+            self.1 == Some(key)
+        }
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let (failed, passed) = ((false, "check:4"), (true, "Open"));
+    for (generation, attempts, hit, named, read) in [
+        (1, 2, None, false, failed),
+        (2, 1, None, false, passed),
+        (2, 1, Some(1), false, failed),
+        (2, 1, Some(1), true, passed),
+        (2, 1, Some(2), true, (false, "check:1")),
+    ] {
+        let filled = filled_on_a((1, 1));
+        let open = opening(Opened::Cold, generation, attempts);
+        let once = filled.key_of(Fate::Once);
+        let device = Disk {
+            pattern: &filled.pattern,
+            session: session(generation, attempts),
+            held: hit.map(|version| (once, version)).into_iter().collect(),
+            forgets: false,
+            returns: None,
+        };
+        let device = Refusing(device, named.then_some(once));
+        let (result, _) = filled.checked_over(&open, Arm::Event, device);
+        let row = (generation, hit, named);
+        assert_eq!(verdict(&result), read, "{row:?}");
+    }
 }
 
 #[test]
