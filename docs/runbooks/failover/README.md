@@ -35,10 +35,13 @@ the guide's decision table, which names that procedure's index id.
 - **Observe before you act.** Read-only steps come first and each mutating
   step names the observation that licenses it (its target proof).
 - **An unknown fact blocks.** A command, threshold, output or approver that
-  the merged code and the owner have not fixed reads `TBD - BLOCKS EXECUTION`.
+  the merged code and a reviewed change of the runbook have not fixed reads
+  `TBD - BLOCKS EXECUTION`.
   Stop at such a step and escalate to the contact the runbook's Escalation row
   names, with the evidence read so far: the procedure cannot run past it, and a
-  game-day package that exercises it cannot run.
+  game-day package that exercises it cannot run. The failover operations lead
+  rules such a fact in a reviewed change of the runbook, and the failover
+  readiness lead takes it over.
 - **A blocked shared read blocks the step.** A step whose target proof or
   action needs a read that a section of [the shared observations](#shared-observations)
   marks `TBD - BLOCKS EXECUTION` stops at that read, as a step that carries the
@@ -1740,9 +1743,11 @@ resolves for that one.
 
 A row lifts no block. `{handoff_deadline}`, `{restart_wait}`, `{return_batch}`
 and the three controller names read `TBD - BLOCKS EXECUTION` in their runbooks
-until the owner sets the deadline, the supervisor's rerun period and the batch
-size and fixes the controller's contract: none has a value before that, and a
-step that needs one stops.
+until a reviewed change of those runbooks sets the deadline, the supervisor's
+rerun period and the batch size and fixes the controller's contract: none has a
+value before that, and a step that needs one stops. The failover operations
+lead rules each in such a change, and the failover readiness lead takes it
+over.
 
 | Parameter | What it is | Kept |
 | --- | --- | --- |
