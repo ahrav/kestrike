@@ -10,7 +10,8 @@
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
 //! object id. [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
 //! runs the weakened-test scan of each range through [`scan_range`], with standard error as its report
-//! stream, the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
+//! stream, the comparison of each tip's workload files with the files that they list, which [`input_rows`]
+//! states, the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
 //! standard error as both of its streams, the chaos record guard, and each tip's checks in a worktree of
 //! the tip that the run adds and removes. The tool prints every failure as `pre-push: failed: <failure>`
 //! at the end.
@@ -86,7 +87,8 @@
 //! under that name, which matches by prefix, and names the remote-tracking ref in full, so a local
 //! branch or tag named `origin/main` decides nothing. Where the listing holds a line equal to the full
 //! name, a `git merge-base` that exits 1 with no output names no base; where it holds none, each answer
-//! of `git merge-base`, a commit or that exit 1, is a refusal with exit 2. 120 is a
+//! of `git merge-base`, a commit or that exit 1, is a refusal with exit 2. 3 is a tip whose workload
+//! files, or the files that they list, do not read, as [`input_rows`] states. 120 is a
 //! failed write to standard error; 101 a panic in either scan; and
 //! `128 + n` the first signal `n` that [`cancel`] records, regardless of its inherited disposition. The
 //! tool checks the signal record after reading the scratch directory's status, after reading standard
@@ -124,6 +126,7 @@ mod cancel;
 mod clock;
 mod devices;
 mod figures;
+mod input_rows;
 mod lock;
 mod piped;
 mod place;
@@ -355,6 +358,8 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
         }
     }
     failures.extend(figures::failures(&plan, &unbased)?);
+    let (rows, behind) = input_rows::judged(&plan, &unbased)?;
+    failures.extend(rows);
     let stderr = io::stderr();
     for commit in plan.sent() {
         let said = say(&format!(
@@ -378,8 +383,11 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     for (tip, checks) in plan.checks() {
         failures.extend(worktree::run_checks(&plan, top, tip, &checks)?);
     }
-    for failure in &failures {
-        let said = say(&format!("pre-push: failed: {failure}"));
+    let failed = failures
+        .iter()
+        .map(|failure| format!("pre-push: failed: {failure}"));
+    for line in failed.chain(behind) {
+        let said = say(&line);
         cancel::check()?;
         said?;
     }

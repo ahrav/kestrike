@@ -85,7 +85,7 @@ fn changes_pages(environ: &Environ, base: &Text, tip: &Text) -> Result<bool, Fai
 
 /// `main_fork` returns the merge base of `refs/remotes/origin/main` and `tip`. It returns `None` in a clone that
 /// lists no ref of that full name and where the two share no history.
-fn main_fork(environ: &Environ, tip: &Text) -> Result<Option<Text>, Failure> {
+pub(super) fn main_fork(environ: &Environ, tip: &Text) -> Result<Option<Text>, Failure> {
     let listed = read(environ, &["for-each-ref", "--format=%(refname)", MAIN])?;
     if !listed.lines().any(|name| name == MAIN) {
         return Ok(None);

@@ -5287,9 +5287,45 @@ the form of a row, the two lines and the bounds.
 A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
 commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between
 two seals a change to a file that a row names leaves that row off its file until the rows are
-stated again, and no lane and no hook row starts the tool. The cases
+stated again. No lane and no hook row starts the tool; the pre-push tool runs its comparison on
+each pushed range and refuses a push for a row that the range itself left off its file, as
+[the pre-push checks](ci.md#pre-push-checks) state. The cases
 of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
 trees and repositories they make, and none runs it over the checkout's own workload files.
+
+### The table of later digests
+
+A change of a file that a workload file lists answers for each list that names it, in the same push:
+
+- Where the kind's entry lets a row be recorded anew, record the row at the file's new SHA-256.
+- Where a seal holds the list, leave the list as it stands and state the file's new digest in
+  `verification/measurement/targets/later-digests.tsv`.
+
+A change of a file in a sealed list is therefore possible and never silent. It costs its writer one
+more line in that push. No program reads whether a seal holds a list, so the writer reads it in the
+kind's entry in `docs/DECISIONS.md` and its rules under `verification/measurement/targets/`.
+
+The table holds one line for a file, whatever number of lists name it: its path, a tab and the
+SHA-256 that it has now, in the order of the paths' bytes. So two changes meet on a line only where
+both turn one file, and the merge then states the digest of the merged file. A push refused for want
+of a line prints the line. Take a line out only in the change that brings its file back to its rows, or
+that records the last row that was off: a push that takes it out earlier is refused. A change of a file
+that `workload-io2.json` lists also states the digest in the table of the kind's own case, which the
+library's tests hold.
+
+The case `the_checkout_s_table_states_each_listed_file_that_is_off_a_row` of
+`tools::pre_push_checks::input_rows::tests` holds the table of the checkout's commit to its lists: it
+fails on a listed file that is off a row with no line, and on a line that is off its file. So behind a
+landing that turned a listed file and stated nothing, the tools' cases are red until the line lies. The
+failure prints each missing line, and this command lays them into the table, each in the place of an
+older line for its file. It reads the commit, so commit a merge ahead of it:
+
+```sh
+cargo test -p kestrike-tools --lib -- the_checkout_s_table_states |
+  grep -P '^\S+\t[0-9a-f]{64}$' |
+  LC_ALL=C sort -s -u -t "$(printf '\t')" -k1,1 -o verification/measurement/targets/later-digests.tsv \
+    - verification/measurement/targets/later-digests.tsv
+```
 
 ## The tool cargo-config
 

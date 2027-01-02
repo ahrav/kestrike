@@ -13,6 +13,7 @@ pub(crate) mod file_size;
 mod functions;
 mod guard;
 mod guarded;
+mod input_rows;
 mod lines;
 mod main_ref;
 pub(crate) mod push;

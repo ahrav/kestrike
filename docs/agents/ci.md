@@ -8397,6 +8397,47 @@ named by the same command behind `scripts/`, with `--head TIP` in it and each id
 in full. [Figures of a run](writing.md#figures-of-a-run) gives the rule
 and the marks.
 
+Behind the document-figure scans, the tool compares the workload files
+`verification/measurement/targets/workload-*.json` of each pushed tip with the
+files that they list, by the comparison of
+[the tool workload-inputs](tools.md#the-tool-workload-inputs), called inside the
+tool. It reads commits through Git alone, makes no worktree and writes nothing.
+Where the range FROM..TIP changes no workload file, no listed file and not the
+table `verification/measurement/targets/later-digests.tsv`, it prints nothing.
+Otherwise it prints each row of `inputs` that is off its file at the tip, as
+`pre-push: TIP: WORKLOAD: PATH: the file holds SHA256, and the row states SHA256: END`,
+or with `no file stands at the path` for an absent file, and the same for each
+line of the table that is off. END is one of three:
+
+- `later-digests.tsv states it`: the table states the digest that the file has at
+  the tip. The row passes.
+- `no record, and off in the same way at COMMIT`: FROM, or the tip's merge base
+  with `refs/remotes/origin/main`, holds the same row off with the same
+  digests, so the range did not move it. The row or the line passes. In a clone
+  without that ref, and for a tip that shares no history with it, FROM alone is
+  read.
+- `refused`: a failed check, named `WORKLOAD: PATH: ...` by the same words. The
+  word goes on `, since its line at COMMIT is gone` where the table of FROM or of
+  the merge base stated the file's digest and the tip's table does not: the file
+  is still off its row, so the line has to stay.
+
+Behind the rows it prints `PATH changed in the range: ` for each listed file that
+the range changed, and what states its digest now: its rows, the table, or the
+rows that it went back to, with its line gone. Behind the list of failures it
+prints once how a refused row is cured, and each line that the table lacks, ready
+to be laid. [The table of later digests](tools.md#the-table-of-later-digests) says
+what a writer does. A tip with no comparison base has no range: each row that is
+off then needs its line.
+
+A workload file or a table that does not read at a tip ends the push with exit 3
+and one `pre-push: ` line that names the file, ahead of the later scans and every
+check. A second line of the table for one file, a line out of the order of the
+paths, a line for a file that no workload file names, and a link or a submodule
+at a listed path end it in the same way. This holds also where the range did not
+turn the file. The line then says so where FROM or the merge base holds the file
+with the same fault, and the repair is another writer's to make. A base that holds
+such a fault lets no row pass, and the tool says so.
+
 Behind those scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
 `scan-research-artifacts`, called inside the tool with the push's environment
@@ -8611,7 +8652,8 @@ exits nonzero reads as a clone with no remote of that name, and the commits
 the push sends are then bounded by the destination's remote-tracking refs
 beside the line's remote commit, and a
 removal that
-Git refuses is a warning. 120 is a failed write to standard error, or to
+Git refuses is a warning. 3 is a tip's workload file, listed file or table of
+later digests that does not read, as stated above. 120 is a failed write to standard error, or to
 standard output of a row's output or of a tip's captured output. Where a
 row that holds the lock of `target/tools` has ended its checks or its
 worktree's removal with exit 1 or 2 behind a written line, that exit stands
