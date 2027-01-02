@@ -6113,7 +6113,8 @@ fn a_line_whose_helper_cannot_block_the_write_signals_is_not_written() {
 /// What the two steps of a handoff's case share.
 #[derive(Default)]
 struct Order {
-    /// The kernel's ID of the helper's thread, and 0 until its write ran.
+    /// The number of the helper's thread as the mounted `/proc` shows it
+    /// ([`own_task`]), and 0 until its write ran.
     helper: AtomicI32,
     /// The thread that ran the stream's write.
     writer: Mutex<Option<std::thread::ThreadId>>,
@@ -6121,6 +6122,41 @@ struct Order {
     sending: AtomicBool,
     /// Whether the starter's wait has ended.
     waited: AtomicBool,
+    /// THE HELPER'S OWN WORD OF ITS EXIT: whether the helper's thread has
+    /// dropped its thread-local values ([`Exit`]), which it does behind
+    /// its closure's return, and so behind its send, while its task still
+    /// stands under `/proc`.
+    exited: AtomicBool,
+}
+
+/// Says, where it is dropped, that its thread has come to its exit.
+struct Exit(Arc<Order>);
+
+impl Drop for Exit {
+    fn drop(&mut self) {
+        self.0.exited.store(true, Ordering::SeqCst);
+    }
+}
+
+thread_local! {
+    /// The helper's word of its exit, which its stream's write sets on the
+    /// helper's thread and that thread drops at its exit.
+    static EXIT: std::cell::RefCell<Option<Exit>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The number of the calling thread in the view of the mounted `/proc`:
+/// the last part of the link `/proc/thread-self`, which names the
+/// thread's directory under its process's `task` there. A thread's own
+/// `gettid` is its number in its own PID namespace, and a `/proc` mounted
+/// from another need not show the thread under that number, or can show
+/// another thread under it.
+fn own_task() -> std::io::Result<i32> {
+    let link = std::fs::read_link("/proc/thread-self")?;
+    let task = link.file_name().and_then(|task| task.to_str());
+    task.and_then(|task| task.parse().ok()).ok_or_else(|| {
+        let unnamed = format!("no thread's number ends {link:?}");
+        std::io::Error::new(std::io::ErrorKind::InvalidData, unnamed)
+    })
 }
 
 /// A stream that takes every byte and tells, where it is dropped, which
@@ -6139,8 +6175,8 @@ impl std::io::Write for Handed {
             return Ok(bytes.len());
         };
         *order.writer.lock().unwrap() = Some(std::thread::current().id());
-        // SAFETY: `gettid` takes no argument.
-        let helper = unsafe { libc::gettid() };
+        let helper = own_task()?;
+        EXIT.set(Some(Exit(Arc::clone(&order))));
         order.helper.store(helper, Ordering::SeqCst);
         HANDOFF.set(Some(Box::new(move || {
             order.sending.store(true, Ordering::SeqCst);
@@ -6171,38 +6207,57 @@ fn thread_state(thread: i32) -> std::io::Result<Option<char>> {
 }
 
 /// The state of the thread whose `stat` stands at `stat`, a file of a
-/// thread's directory under a process's `task`: the letter behind the
-/// thread's name, and `None` for a thread that has exited. A thread has
-/// exited where its state reads `Z` or `X`, and where its directory is
-/// gone while `task` stands: the open then answers `ENOENT`, and the read
-/// of a file opened ahead of the exit `ESRCH`.
+/// thread's directory under a process's `task`: the one character
+/// behind the thread's name ([`state_of`]), and `None` where the task is
+/// missing: its directory is gone while `task` stands, so the open
+/// answers `ENOENT`, and the read of a file opened ahead of the exit
+/// `ESRCH`. A MISSING TASK AND A FAILED READ ARE TWO THINGS, and neither
+/// is an exit by itself: a missing task is one that has exited or one
+/// the path never named.
 ///
 /// # Errors
 ///
 /// The error of every other read that failed, and `InvalidData` for a
-/// text that holds no state behind a name. Neither shows a thread that
-/// has exited: what was not read is not known.
+/// text that holds no state of one character behind a name. What was
+/// not read is not known.
 fn state_at(stat: &Path) -> std::io::Result<Option<char>> {
-    let text = match std::fs::read_to_string(stat) {
-        Ok(text) => text,
+    match std::fs::read_to_string(stat) {
+        Ok(text) => state_of(&text).map(Some),
         Err(error) => {
             let absent = error.kind() == std::io::ErrorKind::NotFound
                 || error.raw_os_error() == Some(libc::ESRCH);
             let tasks = stat.parent().and_then(Path::parent);
-            return match absent && tasks.is_some_and(Path::is_dir) {
+            match absent && tasks.is_some_and(Path::is_dir) {
                 true => Ok(None),
                 false => Err(error),
-            };
+            }
         }
-    };
-    let state = text
-        .rsplit_once(") ")
-        .and_then(|(_, rest)| rest.chars().next());
-    let state = state.ok_or_else(|| {
-        let stateless = format!("no state stands behind a name in {text:?}");
-        std::io::Error::new(std::io::ErrorKind::InvalidData, stateless)
-    })?;
-    Ok((!matches!(state, 'Z' | 'X')).then_some(state))
+    }
+}
+
+/// The state in `text`, the text of a thread's `stat`: the field behind
+/// the thread's name, which ends at the last `") "`. THE STATE IS ONE
+/// CHARACTER: the field ends at the next space, and a field of another
+/// length is no state, whatever its first character is.
+///
+/// # Errors
+///
+/// `InvalidData` for a text with no name's end, and for a field behind
+/// it that is empty or longer than one character.
+fn state_of(text: &str) -> std::io::Result<char> {
+    let field = text.rsplit_once(") ").map(|(_, rest)| rest);
+    let field = field.and_then(|rest| rest.split([' ', '\n']).next());
+    let mut letters = field.unwrap_or_default().chars();
+    match (letters.next(), letters.next()) {
+        (Some(state), None) => Ok(state),
+        _ => {
+            let stateless = format!("no state of one character stands behind a name in {text:?}");
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                stateless,
+            ))
+        }
+    }
 }
 
 /// The starter's step of a handoff's case: it says that its wait has
@@ -6211,9 +6266,14 @@ fn state_at(stat: &Path) -> std::io::Result<Option<char>> {
 /// the helper's thread sleeps inside a send that waits for its taker, or
 /// has exited behind a send that returned. A helper that came to its
 /// send past the bound sends nothing and exits as well. `state` reads
-/// the helper's state, [`thread_state`] in the handoff's case. A state
-/// that was not read is neither a sleep nor an exit: the step panics
-/// with the read's error, and the case fails.
+/// the helper's state, [`thread_state`] in the handoff's case.
+///
+/// AN EXIT IS SHOWN BY THE THREAD ITSELF: by a state `Z` or `X` of its
+/// own `stat`, or, where its task is missing, by the helper's own word
+/// ([`Order::exited`]), which the helper gives ahead of its task's end.
+/// A task that is missing with no such word was never the helper's, and
+/// a state that was not read is neither a sleep nor an exit: the step
+/// panics on each, by its own words, and the case fails.
 fn waited(
     order: &Arc<Order>,
     state: fn(i32) -> std::io::Result<Option<char>>,
@@ -6226,7 +6286,16 @@ fn waited(
             let sending = order.sending.load(Ordering::SeqCst);
             helper != 0
                 && match state(helper) {
-                    Ok(state) => state.is_none_or(|state| sending && state == 'S'),
+                    Ok(Some('Z' | 'X')) => true,
+                    Ok(Some(state)) => sending && state == 'S',
+                    Ok(None) => {
+                        let exited = order.exited.load(Ordering::SeqCst);
+                        assert!(
+                            exited,
+                            "the helper's task is missing, and the helper has not said that it exited"
+                        );
+                        true
+                    }
                     Err(unread) => panic!("the helper's state is unread: {unread}"),
                 }
         });
@@ -6277,10 +6346,14 @@ fn a_stream_whose_result_is_sent_behind_the_wait_s_end_is_dropped_by_its_helper(
 }
 
 /// The control of the starter's step: a state that cannot be read is no
-/// exit. The step reads the helper's directory in the place of its
-/// `stat`, a read the kernel refuses, and panics with that read's error.
-/// The unwind drops the starter's end of the channel, and the helper,
-/// which the step let go on first, ends behind a send with no taker.
+/// exit. The step reads a thread's directory in the place of its `stat`,
+/// a read the kernel refuses, and panics with that read's error.
+///
+/// The thread under the read is the case's own: it lives through the
+/// read, and so does its directory, so the read's refusal is the
+/// control's premise whatever a helper's speed is. A helper that had
+/// exited by the read would leave a missing task, which is another
+/// answer.
 ///
 /// The case rejects a step that takes a failed read for a thread that
 /// has exited: that step returns at once, with the helper still ahead of
@@ -6291,15 +6364,45 @@ fn a_stream_whose_result_is_sent_behind_the_wait_s_end_is_dropped_by_its_helper(
 #[should_panic(expected = "the helper's state is unread")]
 fn a_helper_whose_state_cannot_be_read_fails_the_starter_s_step() {
     let order = Arc::new(Order::default());
-    let (dropped, _drops) = mpsc::channel();
-    let handed = Handed {
-        order: Some(Arc::clone(&order)),
-        dropped,
-    };
-    let mut slot: Option<Stream> = Some(Box::new(handed));
+    let own = own_task().expect("the mounted /proc names the case's thread");
+    order.helper.store(own, Ordering::SeqCst);
     let unread = |thread: i32| state_at(Path::new(&format!("/proc/self/task/{thread}")));
-    HANDOFF.set(Some(waited(&order, unread)));
-    let _ = printed(&mut slot, "READY\n".to_owned(), Duration::from_millis(50));
+    waited(&order, unread)();
+}
+
+/// The control of the starter's step over a missing task: a path that
+/// names no task is no exit while the helper has not said that it
+/// exited. The number under the read is above every number the kernel
+/// gives a thread, so its task is missing while the thread that stands
+/// for the helper, the case's own, lives and has given no such word.
+///
+/// The case rejects a step that takes a missing task for an exit: under
+/// a `/proc` that does not show the helper under the number it gave,
+/// that step returns with the helper still ahead of its send, and a
+/// channel with a buffered place passes the handoff's case.
+#[test]
+#[should_panic(expected = "the helper's task is missing")]
+fn a_helper_whose_task_is_missing_with_no_word_of_its_exit_fails_the_starter_s_step() {
+    let order = Arc::new(Order::default());
+    order.helper.store(i32::MAX, Ordering::SeqCst);
+    waited(&order, thread_state)();
+}
+
+/// THE STATE IS ONE CHARACTER: the field behind a thread's name, which
+/// may itself hold a parenthesis and a space, is read whole. `Z` reads
+/// as the state it is, and a longer field that begins with it is no
+/// state: a reader that takes a field's first character reads `Zbad` as
+/// an exit.
+#[test]
+fn a_thread_s_state_is_the_one_character_field_behind_its_name() {
+    let read = |text: &str| state_of(text).map_err(|error| error.kind());
+    let invalid = Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(read("12 (lines) S 1 2 3"), Ok('S'));
+    assert_eq!(read("12 (a) b) R 1 2 3"), Ok('R'));
+    assert_eq!(read("12 (lines) Z 1 2 3"), Ok('Z'));
+    assert_eq!(read("12 (lines) Zbad 0"), invalid);
+    assert_eq!(read("12 (lines)  1"), invalid);
+    assert_eq!(read("12 lines"), invalid);
 }
 
 /// The control of the handoff: a stream whose write and flush returned
