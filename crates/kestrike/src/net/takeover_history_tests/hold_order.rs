@@ -23,8 +23,9 @@
 //! merges a page's entries in the order they were held, whatever the length of the burst.
 //!
 //! The INVALIDATEs of this history name versions other than the published one and keys of no object. The world's history
-//! records each one of the key of object 9 as it is acknowledged, with the version that it names, and those of the other
-//! keys enter no history; each test also asserts directly that D serves object 9.
+//! records the versions of each one of the key of object 9 as it is acknowledged, and those of the other
+//! keys enter no history. The member is published between the holds and the acknowledgment, so the history records no end
+//! of an entry with them; each test also asserts directly that D serves object 9.
 
 use super::*;
 use crate::storage::page_coverage::{Interval, page_of};
@@ -84,8 +85,8 @@ pub(super) fn covered(serving: &mut Serving<'_>, key: &[u8; 32], version: CacheV
         .covers(key, version)
 }
 
-/// Runs the held INVALIDATEs through their page writes and records each acknowledged one of an object's key
-/// ([`record_acknowledged`]); returns how many the owner acknowledged.
+/// Runs the held INVALIDATEs through their page writes and records the versions of each acknowledged one of an object's
+/// key ([`record_acknowledged`]); returns how many the owner acknowledged.
 pub(super) fn acknowledge(world: &mut World, serving: &mut Serving<'_>) -> usize {
     let mut acknowledged = Vec::new();
     for _ in 0..64 {
@@ -228,8 +229,7 @@ fn run(others: u64, arrangement: u8, refill: Option<(u64, bool)>) -> Seen {
 /// "a hit of a version an acknowledged invalidation covered". Version 31, which none names, is the owner's own fill, and
 /// the history passes. The general helper that runs the page writes ([`publish`]) records a burst as well, each entry
 /// once and with both ends of its interval: a new label at 29 fails behind an acknowledged 17 to 30, and one at 31 is the
-/// owner's own fill. One entry of the burst names an object that the world does not list, and its row stops no judgment,
-/// also with a fault behind it: no tenure owes a read of such an object.
+/// owner's own fill. A fault behind the burst stops no judgment, since C read each object of the burst.
 #[test]
 fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour_passes() {
     for (version, admitted) in [(30, false), (31, true)] {
@@ -255,7 +255,7 @@ fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour
 /// C acknowledges the burst in one page write and holds the refill of object 2 at `version`, which its owner admits
 /// where `admitted`.
 fn a_refill_behind_a_burst_of_intervals(version: u64, admitted: bool) {
-    let burst = [(2, [0, 0]), (2, [17, 30]), (3, [17, 17]), (200, [17, 17])];
+    let burst = [(2, [0, 0]), (2, [17, 30]), (3, [17, 17]), (4, [17, 17])];
     let mut world = World::new(4, false);
     serve_taken(&mut world, c_host(), |world, serving, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
@@ -274,7 +274,7 @@ fn a_refill_behind_a_burst_of_intervals(version: u64, admitted: bool) {
         refilled(world, serving, 2, (version, admitted));
     });
     let recorded = world.events.iter().filter_map(|event| match event {
-        Event::Invalidate { n, covers, .. } => Some((*n, *covers)),
+        Event::Covered { n, covers, .. } => Some((*n, *covers)),
         _ => None,
     });
     let mut recorded: Vec<_> = recorded.collect();

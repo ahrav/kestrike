@@ -37,6 +37,13 @@
 //! A run on the `az` or the `large` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's
 //! fence commits precede its first admitted operation.
 //!
+//! One limit of the history. A wrong serve passes where an INVALIDATE that got no answer is settled from its stored page
+//! (`Cell::settle_held`), since the event names the world's own interval, versions 0 to 0, and not the page's. A page
+//! holds versions 5 to 9 of object 1, the owner that wrote it is lost ahead of its acknowledgment, and its page settles
+//! the INVALIDATE. A later tenure fills object 1 at version 7, which the page covers, and serves it: no row says that
+//! version 7 was named. An object settled or acknowledged once gets no second event, so a later page that holds more
+//! versions, or that is saturated, adds none either.
+//!
 //! Every placement, recovery order and neighbour GET is a recorded decision, and so is the order of two reconcilers in
 //! a round; the zone loop ranks its own candidate hosts. A replay refuses a decision whose candidates differ. Each
 //! round of a host scenario from the hosts' start on also records its runnable actors, the running hosts, the tenures
@@ -3737,9 +3744,10 @@ impl Cell {
     /// object's key or is saturated: the warm loader excludes version 0 of a key while any interval of the key is
     /// held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
-    /// such a version excludes leaves the retained set, and its first settlement records an INVALIDATE of it: of the
-    /// versions that each INVALIDATE of the world names and not of the page's own interval, or of every version under a
-    /// saturated page. The event stands for a hold that got no acknowledgment, and for the
+    /// such a version excludes leaves the retained set, and its first settlement records an INVALIDATE of it
+    /// ([`super::World::invalidated`]): of the interval that each INVALIDATE of the world names and not of the page's own,
+    /// or of every version under a
+    /// saturated page. The events stand for a hold that got no acknowledgment, and for the
     /// other objects of such a page. An INVALIDATE no version covers leaves its object retained.
     ///
     /// An object whose INVALIDATE is in [`Cell::invalidated`] already gets no second event, so the recorded one keeps
@@ -3794,15 +3802,19 @@ impl Cell {
             excluded.dedup();
             for m in excluded {
                 if self.invalidated.insert(m) {
-                    let covers = match saturated {
-                        true => crate::oracle::Cover::All,
-                        false => super::cover_of(super::interval()),
-                    };
-                    self.world.events.push(super::Event::Invalidate {
-                        n: m,
-                        covers,
-                        tenure: Some(tenure),
-                    });
+                    let tenure = Some(tenure);
+                    if saturated {
+                        let covers = crate::oracle::Cover::All;
+                        let every = super::Event::Covered {
+                            n: m,
+                            covers,
+                            tenure,
+                        };
+                        let ended = super::Event::Invalidate { n: m, tenure };
+                        self.world.events.extend([every, ended]);
+                    } else {
+                        self.world.invalidated(m, super::interval(), tenure);
+                    }
                 }
             }
         }
@@ -7936,8 +7948,9 @@ fn duties_acknowledged(
 }
 
 /// [`duties_acknowledged`] for the held INVALIDATEs of the objects `held`, at most [`OPEN_ROUNDS`] rounds an object:
-/// the rounds end once every object is acknowledged. Each round records an INVALIDATE event for every entry of those
-/// objects that its turn's adopted commit acknowledged, with the entry's own interval, since the duties' next turn
+/// the rounds end once every object is acknowledged. Each round records the versions of every entry of those objects that
+/// its turn's adopted commit acknowledged, and the INVALIDATE event of every object that it acknowledged first, since the
+/// duties' next turn
 /// replaces that list. Returns the acknowledged objects in the order their events were recorded. With no object held,
 /// no round runs.
 fn duties_acknowledged_each(
@@ -7969,12 +7982,17 @@ fn duties_acknowledged_each(
             let Some(&n) = held.iter().find(|n| of_object(n)) else {
                 continue;
             };
-            world.events.push(super::Event::Invalidate {
+            let tenure = Some(serving.tenure);
+            world.events.push(super::Event::Covered {
                 n,
                 covers: super::cover_of(*interval),
-                tenure: Some(serving.tenure),
+                tenure,
             });
             if let Some(at) = pending.iter().position(of_object) {
+                let mut of_key = adopted.iter().filter(|(of, _)| of == key);
+                if !of_key.all(|(_, interval)| world.keeps(n, *interval)) {
+                    world.events.push(super::Event::Invalidate { n, tenure });
+                }
                 acknowledged.push(pending.remove(at));
             }
         }

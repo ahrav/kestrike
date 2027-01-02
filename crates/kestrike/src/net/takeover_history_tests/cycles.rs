@@ -2842,9 +2842,21 @@ fn windowed(
     group: &[u8],
     window: &std::ops::Range<usize>,
 ) -> crate::oracle::History {
+    windowed_with(world, group, window, true)
+}
+
+/// [`windowed`], with the versions that each acknowledged INVALIDATE named where `named`.
+fn windowed_with(
+    world: &World,
+    group: &[u8],
+    window: &std::ops::Range<usize>,
+    named: bool,
+) -> crate::oracle::History {
     let mut script = Script::new();
     for (at, event) in world.events[..window.end].iter().enumerate() {
-        if event.object().is_some_and(|n| !group.contains(&n)) {
+        if event.object().is_some_and(|n| !group.contains(&n))
+            || (!named && matches!(event, Event::Covered { .. }))
+        {
             continue;
         }
         let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
@@ -2864,7 +2876,10 @@ fn windowed(
                 tenure: None,
             }
             .record(&mut script),
-            Event::Invalidate { n, covers, .. } => Event::Invalidate {
+            Event::Invalidate { n, .. } => {
+                Event::Invalidate { n, tenure: None }.record(&mut script)
+            }
+            Event::Covered { n, covers, .. } => Event::Covered {
                 n,
                 covers,
                 tenure: None,
@@ -2980,7 +2995,8 @@ fn judged(world: &World) -> Judgment {
             _ => None,
         };
         for group in &groups {
-            match preserved(&windowed(world, group, &(window[0]..window[1]))) {
+            let of_window = |named| windowed_with(world, group, &(window[0]..window[1]), named);
+            match super::barred_and_owed(&world.events[..window[1]], group, of_window) {
                 Ok(judged) => {
                     for account in judged {
                         match sum.as_mut() {

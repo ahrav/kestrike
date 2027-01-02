@@ -1130,8 +1130,8 @@ impl Fleet<'_> {
     }
 
     /// Each background INVALIDATE whose tenure's duties acknowledged an entry of its key, one for each entry: it leaves
-    /// the held set and the cell's unsettled entries, and is recorded as the shard's INVALIDATE with that entry's own
-    /// interval. A hold whose tenure no longer serves leaves the held set; `Cell::close` resolved its unsettled entry.
+    /// the held set and the cell's unsettled entries, and is recorded as the shard's INVALIDATE beside the versions of
+    /// that entry. A hold whose tenure no longer serves leaves the held set; `Cell::close` resolved its unsettled entry.
     pub(super) fn background_acks(&mut self, live: &Live<'_>) {
         if self.config.scenario != Scenario::Cycles || self.cycles.holds.is_empty() {
             return;
@@ -1161,12 +1161,7 @@ impl Fleet<'_> {
                 .retain(|entry| !(entry.0 == n && entry.2 == tenure));
             // The history holds the INVALIDATE of a published object; a fresh key's leaves no object to judge.
             if cell.world.objects.iter().any(|object| object.n == n) {
-                let event = super::super::Event::Invalidate {
-                    n,
-                    covers: super::super::cover_of(interval),
-                    tenure: Some(tenure),
-                };
-                cell.world.events.push(event);
+                cell.world.invalidated(n, interval, Some(tenure));
             }
             cell.invalidated.insert(n);
             self.cycles.work.acknowledged += 1;

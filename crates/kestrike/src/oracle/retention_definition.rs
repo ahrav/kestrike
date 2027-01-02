@@ -657,20 +657,20 @@ impl<'r> Judge<'r> {
     /// names or that a refusal row of the activation's load names. On the latter it ends
     /// ahead of each such row.
     ///
-    /// A restore reads behind a damage row where it began behind the row's end and its tenure's
-    /// activation stands on the activation's device.
+    /// A restore reads behind a damage row where it began behind the row's end.
     ///
     /// A restore of another entry of the cut reads a row unit as well, where each capture
-    /// of that entry ahead of the restoring tenure's activation names it: a damage row that it
-    /// reads behind excuses nothing on that unit, where the row began ahead of that
-    /// activation, at which the load's reads had ended.
+    /// of that entry on the activation's device ahead of the restoring tenure's activation names it: a damage row that it
+    /// reads behind excuses nothing on that unit, where that activation stands on the activation's
+    /// device and the row began ahead of it, at which the load's reads had ended.
     ///
     /// The row units that a restore can have read are those of every capture of the
     /// entry in its cut ahead of the restoring tenure's activation. For each of them,
     /// were it the one read, some capture on it that the activation is held to has to
     /// be left with nothing that excuses it: no damage of its row unit behind the
-    /// capture that the restore does not read behind, no damage of its payload unit
-    /// behind the capture, and no damage that the activation's load refused the cut on.
+    /// capture that the restore does not read behind, and no damage of its payload unit
+    /// behind the capture. The damage that the activation's load refused the cut on is not
+    /// asked there.
     /// Only then does the restore retire the damage that it reads behind on
     /// those row units. One unit whose captures all stay excused leaves a doubt, and a
     /// doubt retires nothing. No restore retires damage of a payload unit, unless the
@@ -715,22 +715,21 @@ impl<'r> Judge<'r> {
                 && refused.is_some_and(|refused| instant(row) < refused)
                 && refusals.iter().any(named)
         };
-        let counts = |row: &&Row| {
-            (self.tag(row) == by || instant(row) < started.at)
-                && self.started[self.tag(row)].scope == started.scope
-        };
+        let counts = |row: &&Row| self.tag(row) == by || instant(row) < started.at;
         let behind = |restore: &Row, row: &Row| instant(row) < restore.interval().0;
-        // Each row unit that a restore read, where the cut captured the restore's entry on that unit alone, with the
-        // restore.
+        // Each row unit that a restore of the activation's device read, where that device's captures of the restore's
+        // entry by the cut name that unit alone, with the restore.
         let beside: Vec<(u32, &Row)> = (rows.iter())
             .filter(|row| row.kind == ActionKind::Restore && row.records_event() && row.cut == cut)
             .filter(counts)
+            .filter(|row| self.started[self.tag(row)].scope == started.scope)
             .filter_map(|restore| {
                 let activated = self.started[self.tag(restore)].at;
                 let mut read = rows.iter().filter(|row| {
                     row.kind == ActionKind::Captured
                         && row.records_event()
                         && (row.key(), row.label, row.cut) == (restore.key(), restore.label, cut)
+                        && row.evidence.scope() == started.scope
                         && instant(row) < activated
                 });
                 let (unit, _) = read.next()?.captured_units?;
@@ -770,7 +769,6 @@ impl<'r> Judge<'r> {
                                     restore,
                                     payload_unit == row_unit,
                                 )
-                                && !damage.iter().any(|row| of_refusal(row, other.at))
                         })
                 })
             };

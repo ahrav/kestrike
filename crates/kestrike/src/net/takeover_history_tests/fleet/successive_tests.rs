@@ -228,8 +228,8 @@ fn acknowledging_turn_ends(serving: &mut super::super::Serving<'_>) -> Option<cr
 /// The control of the acknowledgment loop's reading, which `Fleet::successive_deposed` takes "acknowledged
 /// nothing" from. s0's boot tenure holds two INVALIDATEs of object 1, one of its version and one of 17 to 30, and the
 /// turn whose duties adopt that coverage write's commit names an exit as well. The loop reads that turn's
-/// acknowledgments ahead of the break on its exit: it answers that the INVALIDATE was acknowledged and records an event
-/// for each of the two entries once, with the entry's own interval. A loop that breaks on the exit first reads nothing
+/// acknowledgments ahead of the break on its exit: it answers that the INVALIDATE was acknowledged, records its event
+/// once, and records the versions of each of the two entries once. A loop that breaks on the exit first reads nothing
 /// of that turn and answers that nothing was acknowledged.
 #[test]
 fn a_turn_that_acknowledges_the_held_invalidate_and_names_an_exit_reads_as_acknowledged() {
@@ -265,20 +265,23 @@ fn a_turn_that_acknowledges_the_held_invalidate_and_names_an_exit_reads_as_ackno
                 "the turn that named the exit acknowledged the held INVALIDATE"
             );
             let tenure = Some(serving.tenure);
-            let recorded = world.events[before..]
-                .iter()
-                .filter_map(|event| match event {
-                    Event::Invalidate {
-                        n: 1,
-                        tenure: of,
-                        covers,
-                    } if *of == tenure => Some(*covers),
-                    _ => None,
-                });
-            let mut recorded: Vec<Cover> = recorded.collect();
-            recorded.sort_by_key(|covers| covers.contains(Some(30)));
+            let events = &world.events[before..];
+            let recorded = (events.iter())
+                .filter(|event| matches!(event, Event::Invalidate { n: 1, tenure: of } if *of == tenure))
+                .count();
+            assert_eq!(recorded, 1, "the INVALIDATE's event, once");
+            let covered = events.iter().filter_map(|event| match event {
+                Event::Covered {
+                    n: 1,
+                    tenure: of,
+                    covers,
+                } if *of == tenure => Some(*covers),
+                _ => None,
+            });
+            let mut covered: Vec<Cover> = covered.collect();
+            covered.sort_by_key(|covers| covers.contains(Some(30)));
             let entries = [[0, 0], [17, 30]].map(|[lo, hi]| Cover::Range { lo, hi });
-            assert_eq!(recorded, entries, "an event for each entry, once");
+            assert_eq!(covered, entries, "the versions of each entry, once");
         },
     );
 }

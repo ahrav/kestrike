@@ -1555,12 +1555,7 @@ impl Fleet<'_> {
                 held.acknowledged = Some(mark);
                 held.released = Some(released);
                 let (n, submitted) = (held.n, held.submitted.clone());
-                let event = super::super::Event::Invalidate {
-                    n,
-                    covers: super::super::cover_of(entry.1),
-                    tenure: Some(tenure),
-                };
-                self.cells[at].world.events.push(event);
+                (self.cells[at].world).invalidated(n, entry.1, Some(tenure));
                 self.cells[at].invalidated.insert(n);
                 let admitted = super::oracles::Admitted::Invalidate;
                 self.admit(at, tenure, admitted, submitted);

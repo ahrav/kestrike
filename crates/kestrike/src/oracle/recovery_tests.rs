@@ -1062,7 +1062,7 @@ fn a_cut_record_is_no_capture_for_a_later_cold_start() {
 }
 
 /// A hit of `key`'s `label` with a complete delivery of its bytes.
-fn hit(s: &mut Script, key: KeyId, label: Label) -> OpId {
+pub(super) fn hit(s: &mut Script, key: KeyId, label: Label) -> OpId {
     let op = s.lookup(key, HIT, Some(label));
     s.deliver(
         op,
@@ -2116,8 +2116,8 @@ fn a_fault_of_another_device_excuses_no_entry_of_the_load() {
         load(s, 1);
     };
     judge_two("one payload beside it", payload, &[J], &[]);
-    // The cut's units have the same numbers on both devices. A load of device 8 read its own block 10, so it shows
-    // nothing of device 7's.
+    // A restore of the entry itself retires the fault whatever device its load read, though a load of device 8 read its
+    // own block 10.
     let restored = |s: &mut Script| {
         on_one_row_unit(s);
         s.damaged(attached(7), Some(10));
@@ -2128,12 +2128,19 @@ fn a_fault_of_another_device_excuses_no_entry_of_the_load() {
         hit(s, J, C);
         load(s, 2);
     };
-    judge_two(
-        "a restore of another device",
-        restored,
-        &[],
-        &[(K, A), (J, C)],
-    );
+    judge_two("a restore of another device", restored, &[K, J], &[]);
+    // Of another entry's restore the device is asked: a load of device 8 read its own block 10, so it shows nothing of
+    // device 7's.
+    let beside = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(7), Some(10));
+        s.damaged(attached(8), Some(40));
+        s.activate(attached(8), Some(Tenure { g: 1, a: 0 }), Some(JUDGED));
+        s.restore(J, C, JUDGED);
+        hit(s, J, C);
+        load(s, 2);
+    };
+    judge_two("another entry's restore there", beside, &[J], &[]);
     let volume = |s: &mut Script| {
         on_one_row_unit(s);
         s.damaged(attached(8), None);
@@ -2142,9 +2149,10 @@ fn a_fault_of_another_device_excuses_no_entry_of_the_load() {
     judge_two("the whole of another device", volume, &[K, J], &[]);
 }
 
-/// The loss of the whole volume excuses a cold start on the device that it names and on no other.
+/// The loss of the whole volume excuses a cold start on the device that it names and on no other, by both judges.
 #[test]
 fn the_loss_of_another_volume_excuses_no_cold_start() {
+    use super::retention_definition::judged;
     for device in [7, 8] {
         let mut s = Script::new();
         s.publish(K, A, BODY);
@@ -2152,17 +2160,50 @@ fn the_loss_of_another_volume_excuses_no_cold_start() {
         s.damaged(attached(device), None);
         s.activate(attached(7), Some(Tenure { g: 1, a: 0 }), None);
         let replaced = "host loss replaced a retained cut with a cold start";
-        let due = (device == 8).then_some((Obligation::Restart, replaced));
-        assert_eq!(check(&s.finish()).violated(), due, "device {device}");
+        let history = s.finish();
+        let verdict = check(&history);
+        let defined = judged(history.rows(), &[K]).map(|fault| fault.text);
+        if device == 7 {
+            assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+            assert_eq!(defined, None);
+        } else {
+            assert_eq!(verdict.violated(), Some((Obligation::Restart, replaced)));
+            assert_eq!(defined, Some(replaced));
+        }
     }
 }
 
 /// A load reads a unit whole or fails it whole. So a restore that began behind a fault of the row unit, of one entry
 /// that the cut captured there, shows the unit whole for the other entry as well. It shows nothing where it began ahead
 /// of the fault, where its entry stands on another unit, and where the cut captured its entry on a second row unit too,
-/// which the load may have read in place of the damaged one.
+/// which the load may have read in place of the damaged one. The captures of its own device alone say where its entry
+/// stands.
 #[test]
 fn a_restore_reads_its_row_unit_for_each_entry_on_it() {
+    // Device 7 captures A alone. Device 8 captures C on its own unit 10, and on device 7 the row of C can stand elsewhere.
+    let foreign = |s: &mut Script| {
+        s.captured(attached(7), (K, A), JUDGED, (10, 40));
+        s.captured(attached(8), (J, C), JUDGED, (10, 41));
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+        s.restore(J, C, JUDGED);
+        hit(s, J, C);
+    };
+    judge_two("a place on another device", foreign, &[], &[(K, A)]);
+    let beside_foreign = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.captured(attached(8), (J, C), JUDGED, (15, 41));
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+        s.restore(J, C, JUDGED);
+        hit(s, J, C);
+    };
+    judge_two(
+        "another device's place beside its own",
+        beside_foreign,
+        &[K],
+        &[],
+    );
     let shared = |s: &mut Script| {
         on_one_row_unit(s);
         s.damaged(attached(7), Some(10));

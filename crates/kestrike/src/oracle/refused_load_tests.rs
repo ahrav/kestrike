@@ -10,10 +10,10 @@ use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{NoInformation, Outcome};
 use super::preservation::{NEVER_SERVED, preserved};
-use super::recovery_tests::attached;
+use super::recovery_tests::{attached, hit};
 use super::retention_definition::judged;
 use super::script::{Open, Script};
-use super::tenure_golden::{CUT, T1};
+use super::tenure_golden::{CUT, T1, T2};
 use super::verdict::{RuleText, Verdict, Violation};
 
 const OTHER_CUT: CutId = CutId(2);
@@ -402,6 +402,38 @@ fn a_refusal_row_of_any_device_bounds_the_fault_that_the_next_one_names() {
         assert_eq!(defined, Some((lost.text(), capture)), "{what}");
         assert_lost(s, lost, capture, &what);
     }
+}
+
+/// The damage that a refusal names is not asked which copy an earlier restore read. The cut captures A on row unit 10
+/// and C on unit 20, a journal block that a suffix holds its insert in. A fault of unit 20 is recorded, the cut captures
+/// A on row unit 11 as well, and unit 11 fails. A first load restores and serves both entries, so it read unit 20 whole
+/// behind the fault, and the second refuses the cut with a row for that unit. The refusal excuses C and the capture of A
+/// on unit 10. It does not say that the first load read unit 10, so the restore of A retires the fault of unit 11, and by
+/// both judges A is lost at its capture there. The short history, of A alone, stands in
+/// `retention_order_tests::a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation`.
+#[test]
+fn a_refusal_does_not_say_which_copy_an_earlier_restore_read() {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (10, 40));
+    s.captured(RECOVERED, (J, C), CUT, (BLOCK, 41));
+    damaged(&mut s);
+    let second = s.captured(RECOVERED, (K, A), CUT, (11, 42));
+    s.damaged(RECOVERED, Some(11));
+    activated(&mut s, T1);
+    for (key, label) in [(K, A), (J, C)] {
+        s.restore(key, label, CUT);
+    }
+    hit(&mut s, K, A);
+    hit(&mut s, J, C);
+    activated(&mut s, T2);
+    s.load_refused(RECOVERED, (T2, CUT), BLOCK);
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let history = s.clone().finish();
+    let defined = [K, J].map(|key| judged(history.rows(), &[key]).map(|of| (of.text, of.op)));
+    assert_eq!(defined, [Some((lost.text(), second)), None]);
+    assert_lost(s, lost, second, "a second entry on the unit of the block");
 }
 
 /// The preservation judgment bounds a member's own damage by the first reply to its own key, and the damage that a

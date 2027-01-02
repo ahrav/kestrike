@@ -115,8 +115,8 @@ use crate::storage::{CaptureEntry, MetadataOutcome, Operation};
 
 use super::fleet::degraded::covers;
 use super::{
-    Answer, Event, Fetched, Left, STRATEGIES, Serving, Source, Status, World, cover_of, hold,
-    interval, publish, reports, restart_tests, serve, serve_taken,
+    Answer, Event, Fetched, Left, STRATEGIES, Serving, Source, Status, World, hold, interval,
+    publish, reports, restart_tests, serve, serve_taken,
 };
 
 /// The named string of [`quiet_after`].
@@ -1229,11 +1229,7 @@ fn lost_beside(
             None => {}
             Some((Beside::Acknowledged | Beside::Filling, read)) => {
                 assert_eq!(read, Left::Covered, "{name}: the page holds object {other}");
-                world.events.push(Event::Invalidate {
-                    n: other,
-                    covers: cover_of(interval()),
-                    tenure: Some(tenure),
-                });
+                world.invalidated(other, interval(), Some(tenure));
             }
             Some((Beside::Landed, read)) => {
                 let frozen = captured(world, other).allocation;
@@ -1257,19 +1253,15 @@ fn lost_beside(
         let entries = decode_entries(&fenced.entries).expect("a page's entries decode");
         let fenced = (fenced.saturated, entries.len());
         let fact = recorded(left).filter(|_| cut != Cut::Acknowledged);
-        world.events.push(match cut {
-            Cut::Acknowledged => Event::Invalidate {
-                n,
-                covers: cover_of(interval()),
-                tenure: Some(tenure),
-            },
-            _ => Event::Unanswered {
+        match cut {
+            Cut::Acknowledged => world.invalidated(n, interval(), Some(tenure)),
+            _ => world.events.push(Event::Unanswered {
                 n,
                 label: super::first(n),
                 tenure,
                 left: fact,
-            },
-        });
+            }),
+        }
         let (warm, served) = serve(world, taken, Source::Named, |world, d, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "{name}: D's load opens");
             (d.owner.recovery_report().warm, d.read_all(world))

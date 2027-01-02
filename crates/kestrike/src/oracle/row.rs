@@ -100,8 +100,7 @@ pub(crate) struct Row {
     /// A captured entry's row unit and payload unit.
     pub(crate) captured_units: Option<(u32, u32)>,
     /// The unit a damage row names; `None` names the whole volume. On a
-    /// `LoadRefused` row, the unit of a journal block or of a checkpoint's
-    /// data that the load read.
+    /// `LoadRefused` row, the unit of a journal block that the load read.
     pub(crate) damaged_unit: Option<u32>,
     /// The load cause a `Dropped` row names.
     pub(crate) load_cause: Option<LoadCause>,
