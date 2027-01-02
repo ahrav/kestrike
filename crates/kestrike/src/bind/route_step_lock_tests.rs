@@ -118,6 +118,8 @@ const ALONE: Duration = Duration::from_secs(60);
 /// names the method.
 const UNSTATED: &str =
     "Kernel::run_holding: this implementation does not say how a started program holds the file";
+/// A program that no directory of the tool path holds.
+const UNHELD: &str = "kestrike-bind-case-program-that-no-directory-holds";
 
 /// The regular files of the fixture's state directory and device lock
 /// directory that hold a lock, each as its directory and its name, sorted.
@@ -935,19 +937,30 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
 /// program, whose three standard streams take those numbers in the forked
 /// child. The system kernel's spawn refuses such a file ahead of the
 /// start, with `InvalidInput` in a line that names the descriptor and the
-/// least number it takes, and starts no program. At that least number, 3,
-/// the first that no stream takes, the spawn starts the program. The case
+/// least number it takes, and starts no program. The refusal stands ahead
+/// of the program's lookup: for a program that no directory of the tool
+/// path holds, a file at a stream's number is refused with `InvalidInput`
+/// and not with `NotFound`. At that least number, 3, the first that no
+/// stream takes, the spawn starts the program holding the file. The case
 /// takes the lock and, for each of the four numbers in turn, puts a copy
-/// of the lock's descriptor at that number, asks for `sh` to be started
-/// holding it, and puts back what stood there. The program would make a
-/// file, its mark, by its arguments alone; a program that did start is
-/// run to its exit before the case looks for the mark.
+/// of the lock's descriptor at that number with its close-on-exec flag
+/// set, as the tool's own descriptor of the lock carries it, asks for
+/// `sh` to be started holding it, and puts back what stood there, with
+/// the flag that stood. The program makes a file, its mark, and prints
+/// the lines of its own `fdinfo` for descriptor 3; a program that did
+/// start is run to its exit before the case looks for the mark. At 3 the
+/// case counts, in what the program printed, the `flock` lines of the
+/// lock entry's inode, as the case of `run_holding` above does: one.
 ///
 /// The wrong builds this rejects: one that starts the program at a
 /// stream's number, where the start answers `Ok`, the mark stands, and
 /// the program ran without the lock's file, which a stream of the child
-/// replaced at that number; and one that turns descriptor 3 back as well,
-/// where the start is refused and no mark stands.
+/// replaced at that number; one that turns descriptor 3 back as well,
+/// where the start is refused and no mark stands; one that starts the
+/// program at 3 as every other program, with no clearing of the flag,
+/// where the program holds no file at 3 and prints no line of the lock;
+/// and one that looks the program up ahead of the refusal, which answers
+/// `NotFound` in the last row.
 ///
 /// The case runs in a process of its own: it changes its own standard
 /// streams, which every case of a shared process writes to, and a spawn
@@ -958,37 +971,72 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
               a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the_program_starts";
     exact_child::run(id, ALONE, || {
         let fixture = Fixture::new(4096);
-        let guard = RouteStepLock::acquire(&fixture.device_locks())
-            .expect("premise: the case takes the route-step lock");
+        let locks = fixture.device_locks();
+        let guard =
+            RouteStepLock::acquire(&locks).expect("premise: the case takes the route-step lock");
+        let inode = fs::metadata(locks.join(ROUTE_STEP_LOCK))
+            .map(|entry| entry.ino().to_string())
+            .expect("premise: the lock's entry stands");
         let mark = fixture.root.join("started");
         let made = mark.to_str().expect("premise: the fixture's root is UTF-8");
-        let asked = |number: RawFd| {
+        let own = ": > \"$0\"; while read -r line; do echo \"$line\"; done < /proc/$$/fdinfo/3";
+        // A lock line reads `lock: <n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+        let flocks = |printed: String| {
+            let flock = |line: &&str| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let file = words
+                    .iter()
+                    .rev()
+                    .nth(2)
+                    .and_then(|file| file.rsplit(':').next());
+                words.first() == Some(&"lock:")
+                    && words.get(2) == Some(&"FLOCK")
+                    && file == Some(inode.as_str())
+            };
+            printed.lines().filter(flock).count()
+        };
+        let asked = |number: RawFd, program: &str| {
             // SAFETY: the guard's descriptor is open. The copy at `saved` keeps the open file that stood
-            // at `number`, a standard stream of this process at 0, 1 and 2, and is -1 where none stood
-            // there, as at 3 it may. The copy at `number` is the lock's.
-            let saved = unsafe {
+            // at `number`, a standard stream of this process at 0, 1 and 2, with `flags` the descriptor
+            // flags it stood with; `saved` is -1 where none stood there, as at 3 it may, and a save that
+            // fails for another cause than a closed descriptor fails the premise. The copy at `number`
+            // is the lock's, and carries the close-on-exec flag.
+            let (saved, flags) = unsafe {
+                let flags = libc::fcntl(number, libc::F_GETFD);
                 let saved = libc::fcntl(number, libc::F_DUPFD_CLOEXEC, 3);
+                let closed = io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+                assert!(
+                    saved != -1 || closed,
+                    "premise: the save of descriptor {number} fails only where none stood there"
+                );
                 assert!(libc::dup2(guard.as_fd().as_raw_fd(), number) == number);
-                saved
+                assert!(libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) == 0);
+                (saved, flags)
             };
             // SAFETY: descriptor `number` is the copy of the lock's descriptor made above, which stays
             // open until what stood there is put back behind the call.
             let held = unsafe { BorrowedFd::borrow_raw(number) };
-            let started = SysfsKernel::spawn_holding("sh", &["-c", ": > \"$0\"", made], held);
+            let started = SysfsKernel::spawn_holding(program, &["-c", own, made], held);
             let answer = match started {
                 Ok(mut running) => {
                     running.feed("");
-                    Ok(running.run().map_err(|error| error.kind()))
+                    Ok(running.run().map(flocks).map_err(|error| error.kind()))
                 }
                 Err(error) => Err((error.kind(), error.to_string())),
             };
-            // SAFETY: `saved` is open and holds what stood at `number`, or is -1 where nothing stood
-            // there and the copy of the lock's descriptor at `number` is closed.
+            // SAFETY: `saved` is open and holds what stood at `number`, which goes back there with the
+            // flags it stood with, or is -1 where nothing stood there and the copy of the lock's
+            // descriptor at `number` is closed.
             unsafe {
                 if saved == -1 {
                     assert_eq!(libc::close(number), 0);
                 } else {
-                    assert_eq!((libc::dup2(saved, number), libc::close(saved)), (number, 0));
+                    let back = (
+                        libc::dup2(saved, number),
+                        libc::fcntl(number, libc::F_SETFD, flags),
+                        libc::close(saved),
+                    );
+                    assert_eq!(back, (number, 0, 0));
                 }
             }
             let ran = mark.exists();
@@ -1002,12 +1050,19 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
             );
             (Err((io::ErrorKind::InvalidInput, line)), false)
         };
-        let [zero, one, two] = [0, 1, 2].map(refused);
+        let rows = [(0, "sh"), (1, "sh"), (2, "sh"), (3, "sh"), (1, UNHELD)];
         assert_eq!(
-            [0, 1, 2, 3].map(asked),
-            [zero, one, two, (Ok(Ok(String::new())), true)],
-            "(the start's answer, whether the program made its mark), for the lock's file at descriptors \
-             0, 1, 2 and 3"
+            rows.map(|(number, program)| asked(number, program)),
+            [
+                refused(0),
+                refused(1),
+                refused(2),
+                (Ok(Ok(1)), true),
+                refused(1)
+            ],
+            "(the start's answer, at 3 as the `flock` lines of the lock entry's inode that the program's \
+             descriptor 3 lists; whether the program made its mark), for the lock's file at descriptors \
+             0, 1, 2 and 3 with `sh`, and at 1 with a program that no directory of the tool path holds"
         );
     });
 }

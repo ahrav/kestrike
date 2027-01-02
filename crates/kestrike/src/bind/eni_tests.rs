@@ -1720,9 +1720,12 @@ fn the_capture_feeds_each_program_before_it_finishes_any() {
 /// none through [`Kernel::run_holding`]. `Ordered` forwards its starts to
 /// the fake kernel and keeps the trait's body for that method: asked for a
 /// route batch with the open file of a route-step lock taken in the
-/// fixture, the file a release hands its route batches, it answers
+/// fixture, the file a release hands its route batches, and asked with an
+/// open directory, it answers each call with
 /// `Unsupported` in a line that names the method, starts, feeds and
-/// finishes no program, and the fake kernel runs no command line.
+/// finishes no program, and the fake kernel runs no command line. A body
+/// that told the two files apart, and ran a batch for one of them, fails
+/// that file's row.
 #[test]
 fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_and_runs_nothing() {
     let fixture = Fixture::new(512);
@@ -1731,21 +1734,26 @@ fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_
         kernel: &fake,
         events: std::cell::RefCell::default(),
     };
-    let held = super::lock::RouteStepLock::acquire(&fixture.device_locks())
+    let lock = super::lock::RouteStepLock::acquire(&fixture.device_locks())
         .expect("premise: the fixture's route-step lock is taken");
+    let directory = fs::File::open(&fixture.root).expect("premise: the fixture's root opens");
     let batch = "route replace 10.0.2.0/24 dev if6\n";
     let told = |error: std::io::Error| {
         let named = error.to_string().contains("Kernel::run_holding");
         (error.kind(), named)
     };
-    let answer = (kernel.run_holding("ip", &["-batch", "-"], batch, held.as_fd())).map_err(told);
-    let (started, ran) = (fake.starts.borrow().len(), fake.runs.borrow().len());
-    let noted = kernel.events.borrow().len();
+    let asked = |held: std::os::fd::BorrowedFd<'_>| {
+        let answer = (kernel.run_holding("ip", &["-batch", "-"], batch, held)).map_err(told);
+        let (started, ran) = (fake.starts.borrow().len(), fake.runs.borrow().len());
+        (answer, started, ran, kernel.events.borrow().len())
+    };
+    let refused = || (Err((std::io::ErrorKind::Unsupported, true)), 0, 0, 0);
     assert_eq!(
-        (answer, started, ran, noted),
-        (Err((std::io::ErrorKind::Unsupported, true)), 0, 0, 0),
-        "(the answer, as its kind and whether its line names the method; the programs the fake kernel \
-         started; the command lines it ran; the feeds and finishes noted)"
+        [asked(lock.as_fd()), asked(directory.as_fd())],
+        [refused(), refused()],
+        "for the lock's file and for an open directory: (the answer, as its kind and whether its line \
+         names the method; the programs the fake kernel started; the command lines it ran; the feeds \
+         and finishes noted)"
     );
 }
 

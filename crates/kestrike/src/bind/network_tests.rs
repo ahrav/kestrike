@@ -1992,12 +1992,18 @@ fn a_namespace_converges_after_a_partial_batch_and_a_retry() {
                 returned_the_cut_s_error(&cut),
                 "the replay returns the cut batch's error as its network step's: {cut:?}"
             );
+            // One line of the listing reads `<index>: <device>    inet <address>/<length> ...`.
+            let listed = run("ip", &["-4", "-o", "addr", "show", "dev", "ens6"]);
+            let addresses: Vec<&str> = (listed.lines())
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace().skip_while(|word| *word != "inet");
+                    words.nth(1)
+                })
+                .collect();
             assert_eq!(
-                run("ip", &["-4", "-o", "addr", "show", "dev", "ens6"])
-                    .lines()
-                    .count(),
-                1,
-                "the batch's prefix assigned its first address alone"
+                (addresses.as_slice(), listed.lines().count()),
+                (&["10.0.1.5/24"][..], 1),
+                "the batch's prefix assigned its first address, 10.0.1.5/24, and no other: {listed}"
             );
             namespace.replay(SysfsKernel, &net, "ens6").unwrap();
             assert_eq!(before, snapshot("ens6", false));
