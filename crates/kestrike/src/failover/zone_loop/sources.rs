@@ -29,6 +29,16 @@ pub trait ReportSource {
     ///
     /// `ReportSource::latest` uses the host's publication order.
     ///
+    /// NEWEST-SEAL: the loop dates a standby's nomination by the spacing of its own reads (REPORT-GAP in
+    /// `zone_loop::evidence`), on the premise that an answer is the newest report its host has sealed. The loop
+    /// checks that premise by no clock: a report states its writer's wall clock and the loop reads its own run's
+    /// elapsed clock. An implementation therefore states the longest time by which an answer can stand behind its
+    /// host's newest seal at the survey's time, with the code behind each term, and shows that an answer later
+    /// than that is late unevenly. A medium in which one sealed report waits behind another serves each report
+    /// late, in order and evenly, which the spacing of the loop's reads does not show, so a nomination that ended
+    /// long ago could start a fence. The store's source (`failover::store_reports`) states its sum and that
+    /// ground under WRITER-LAG of `host::report_writer`.
+    ///
     /// # Errors
     ///
     /// [`Unreachable`] when the medium gave no answer.

@@ -83,6 +83,8 @@ mod serving_kani;
 pub mod single_reach;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod standbys;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod store_reports;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod symbolic_kani;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
