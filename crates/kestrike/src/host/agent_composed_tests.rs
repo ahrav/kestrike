@@ -115,6 +115,11 @@ fn clock(now: u64) -> Clock {
 }
 
 fn agent_of(own: Host, store: &Shared) -> Agent {
+    agent_among(own, &[shard_now(store)], &placement())
+}
+
+/// `own`'s agent behind one sync of `records` over the hosts of `placement`.
+fn agent_among(own: Host, records: &[ShardRecord], placement: &[(Host, Partition)]) -> Agent {
     let boot = super::agent::tests::boot_of(own);
     let mut agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
@@ -124,7 +129,7 @@ fn agent_of(own: Host, store: &Shared) -> Agent {
         reporting(own, 3 * H),
     )
     .unwrap();
-    resync(&mut agent, store, 0);
+    sync(&mut agent, records, placement, 0);
     agent
 }
 
@@ -1226,14 +1231,16 @@ fn a_displaced_owner_that_no_record_names_answers_misses_once_its_read_is_older_
 
 /// One turn of `agent` at `now` that syncs the shard record `store` holds.
 fn resync(agent: &mut Agent, store: &Shared, now: u64) {
-    let records = [shard_now(store)];
-    let placement = placement();
+    sync(agent, &[shard_now(store)], &placement(), now);
+}
+
+fn sync(agent: &mut Agent, records: &[ShardRecord], placement: &[(Host, Partition)], now: u64) {
     let out = agent.turn(
         now,
         Inputs {
             sync: Some(Synced {
-                records: &records,
-                directory: &directory(1, &placement),
+                records,
+                directory: &directory(1, placement),
             }),
             clock: clock(now),
             ..Inputs::NONE
@@ -2443,6 +2450,81 @@ fn a_put_that_waits_for_room_or_for_its_write_reads_gray_at_the_standby() {
         };
         assert_eq!(suspicion.failure, Failure::Gray, "{waits:?} {read}");
     }
+}
+
+/// Three owners are quiet, each with one upload that waits on its client, and A falls silent behind two heartbeats.
+/// C stands by for all four. Each of the three goes on publishing the status a real owner in that state published, and
+/// each window's probes read it gray. C counts A alone as a suspect of its own link, so it raises no repair demand and
+/// names itself A's successor, and A's alone.
+#[test]
+fn a_standby_of_three_owners_that_wait_on_clients_still_succeeds_a_fourth_that_is_dead() {
+    let waited = waited_under_watch(Waits::Prepare, false, false);
+    let status = waited.last().expect("a watched close").status;
+    let store = warm_volume_certified(0).0;
+    let quiet = [(31, 4), (32, 5), (33, 6)];
+    let placement: Vec<_> = (placement().into_iter())
+        .chain(quiet.map(|(owner, partition)| (host(owner), Partition(partition))))
+        .collect();
+    let records: Vec<_> = [shard_now(&store)]
+        .into_iter()
+        .chain((1..).zip(quiet).map(|(shard, (owner, _))| {
+            super::agent::tests::record(shard, owner, Some(c_host().get()))
+        }))
+        .collect();
+    let mut owners: Vec<_> = (records.iter())
+        .map(|record| (record, agent_among(record.owner, &records, &placement)))
+        .collect();
+    let mut standby = agent_among(c_host(), &records, &placement);
+    let (mut named, mut demands) = (Vec::new(), Vec::new());
+    for now in (1..=12).map(|window| window * H) {
+        let beats: Vec<_> = (owners.iter_mut())
+            .filter(|(record, _)| record.owner != a_host() || now <= 2 * H)
+            .flat_map(|(record, agent)| {
+                let status = Status {
+                    shard: record.shard,
+                    volume: record.active,
+                    entry: None,
+                    ..status
+                };
+                let inputs = Inputs {
+                    statuses: &[status],
+                    clock: clock(now),
+                    ..Inputs::NONE
+                };
+                beats_to(&agent.turn(now, inputs), c_host())
+            })
+            .collect();
+        let requests: Vec<_> = standby.watch().probes().collect();
+        let votes: Vec<_> = (requests.into_iter())
+            .flat_map(|request| {
+                let failure = match request.suspect == a_host() {
+                    true => Failure::Silent,
+                    false => Failure::Gray,
+                };
+                [21, 22].map(|prober| answer(request, prober, c_host(), Reading::Dead(failure)))
+            })
+            .collect();
+        let out = standby.turn(
+            now,
+            Inputs {
+                statuses: &[Status::idle(shard(), volume_id(), run(3), Phase::Standby)],
+                heartbeats: &slices(&beats),
+                probes: &slices(&votes),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+        demands.extend(out.repair);
+        named.extend(standby.watch().published().iter().map(|named| named.shard));
+    }
+    assert_eq!(
+        demands,
+        [],
+        "three owners that are heard are no fault of C's link"
+    );
+    named.dedup();
+    assert_eq!(named, [shard()], "the dead owner's shard alone");
 }
 
 #[path = "agent_rollout_grade_tests.rs"]
