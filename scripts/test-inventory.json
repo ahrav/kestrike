@@ -11358,6 +11358,9 @@
             "pins::the_module_of_assertions_holds_each_committed_row_and_each_call_of_the_table",
             "pins::control_the_assertions_comparison_fails_on_a_changed_line_a_condition_and_a_lesser_macro",
             "pins::the_release_build_stops_at_its_row_where_two_members_change_places_in_it_alone",
+            "pins::the_library_is_copied_while_the_build_s_lock_is_held",
+            "pins::a_copy_stays_while_a_process_holds_it_and_goes_once_none_does",
+            "pins::a_file_whose_name_holds_a_backslash_reads_the_digest_of_its_bytes",
             "table::rust_reads_each_value_and_each_call_of_the_table_as_the_library_s_own",
             "table::c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header",
             "table::the_table_holds_every_number_the_header_defines_and_every_exported_name_s_call",
@@ -11429,7 +11432,9 @@
           ],
           "tests": [
             "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
-            "library::control_each_check_fails_on_its_planted_defect"
+            "library::control_each_check_fails_on_its_planted_defect",
+            "library::a_library_below_a_target_triple_s_directory_is_found_by_the_build_s_message",
+            "library::a_library_s_path_is_decoded_as_json_writes_it"
           ]
         }
       }

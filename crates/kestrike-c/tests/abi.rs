@@ -50,6 +50,13 @@
 //! this target's own readings: no assertion of the release build holds
 //! them.
 //!
+//! Every reading of the shipped library here is of this process's one
+//! copy, which [`shipped::library`] takes under the lock of the build's
+//! directory: the digest, the two listings, the host's load, and the link
+//! and the load of the table's probe. Two cases hold the helper to what
+//! that needs: the copy is made while the build's lock is held, and a copy
+//! stays while a process holds it and goes once none does.
+//!
 //! The cases need `cc`, `c++`, `nm`, `readelf`, `sha256sum` and `git` beside
 //! the native install, and have no skip: a host without one of them fails
 //! the case that starts it, with the tool's name in the failure.
@@ -65,7 +72,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::mem::offset_of;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -245,7 +252,7 @@ fn alike(reader: &str, read: &[Row], rows: &[Row]) -> Result<(), String> {
 }
 
 /// The source of the layout probe in the checkout under test.
-fn probe() -> std::path::PathBuf {
+fn probe() -> PathBuf {
     shipped::crate_dir().join("tests/abi/probe.c")
 }
 
@@ -421,30 +428,27 @@ fn listing(tool: &str, flags: &[&str], object: &Path) -> String {
 }
 
 /// The SHA-256 of `file` as `sha256sum` prints it: sixty-four hexadecimal
-/// digits.
+/// digits. The tool reads the file as its standard input and is given no
+/// name, since it marks its line and escapes the name where a name holds a
+/// backslash or a line feed, as a directory of the tests can.
 fn digest(file: &Path) -> String {
-    let printed = shipped::output(Command::new("sha256sum").arg(file));
+    let opened = fs::File::open(file);
+    let opened = opened.unwrap_or_else(|error| panic!("{} did not open: {error}", file.display()));
+    let printed = shipped::output(Command::new("sha256sum").stdin(opened));
     let digest = printed.split(' ').next().unwrap_or_default();
     let whole = digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit());
     assert!(whole, "sha256sum printed {printed:?}");
     digest.to_owned()
 }
 
-/// One reading of the shared object at `object`, taken from one copy of its
-/// file in a directory of the call's own: the copy's SHA-256, what `nm -D
-/// --defined-only` and `readelf -d` list for it, and what the C host prints
-/// of it. One object so stands behind all four, whatever is written at
-/// `object` behind the copy, which is where `meanwhile` runs.
-fn reading(object: &Path, meanwhile: impl FnOnce()) -> [String; 4] {
-    let own = shipped::own_dir("abi");
-    let copy = own.join("libkestrike_c.so");
-    fs::copy(object, &copy).expect("the object is copied");
-    meanwhile();
-    let symbols = listing("nm", &["-D", "--defined-only"], &copy);
-    let dynamic = listing("readelf", &["-d"], &copy);
-    let read = [digest(&copy), symbols, dynamic, hosted(&copy)];
-    fs::remove_dir_all(&own).expect("the copy's directory is removed");
-    read
+/// One reading of the shared object at `object`: the file's SHA-256, what
+/// `nm -D --defined-only` and `readelf -d` list for it, and what the C host
+/// prints of it. The shipped library's is of this process's copy, which no
+/// other run can change, so one object stands behind all four.
+fn reading(object: &Path) -> [String; 4] {
+    let symbols = listing("nm", &["-D", "--defined-only"], object);
+    let dynamic = listing("readelf", &["-d"], object);
+    [digest(object), symbols, dynamic, hosted(object)]
 }
 
 /// The shipped library's one reading, taken on the first call of the
@@ -452,7 +456,7 @@ fn reading(object: &Path, meanwhile: impl FnOnce()) -> [String; 4] {
 /// prints the digest.
 fn object() -> &'static [String; 4] {
     static READ: OnceLock<[String; 4]> = OnceLock::new();
-    let read = READ.get_or_init(|| reading(shipped::library(), || ()));
+    let read = READ.get_or_init(|| reading(shipped::library()));
     println!("sha256 {} of the shipped library", read[0]);
     read
 }
@@ -969,9 +973,9 @@ fn mirrored(from: &Path, to: &Path, file: &Path) {
 /// `own`: the workspace's manifest and lock, a link for each crate, and the
 /// cache crate mirrored down to [`RECORDS`], a copy that `plant`, a stored
 /// patch, changes where one is named. The build's directory stands in `own`
-/// as well. Returns whether the build passed and what it wrote on its error
-/// stream.
-fn rebuilt(own: &Path, plant: Option<&str>) -> (bool, String) {
+/// as well. Returns the library's path as the build names it, or, where
+/// the build failed, what [`shipped::built`] gives of its error stream.
+fn rebuilt(own: &Path, plant: Option<&str>) -> Result<PathBuf, String> {
     let top = fs::canonicalize(shipped::crate_dir().join("../..")).expect("the checkout's top");
     let (tree, target) = (own.join("tree"), own.join("target"));
     fs::create_dir_all(&tree).expect("the copy's directory is made");
@@ -993,9 +997,7 @@ fn rebuilt(own: &Path, plant: Option<&str>) -> (bool, String) {
     build.env("CARGO_TARGET_DIR", &target);
     build.env("CARGO_BUILD_BUILD_DIR", &target);
     build.current_dir(shipped::crate_dir());
-    let run = build.output().expect("Cargo starts");
-    let written = String::from_utf8_lossy(&run.stderr).into_owned();
-    (run.status.success(), written)
+    shipped::built(&mut build)
 }
 
 /// The row of each exported item of the crate's root, by the item's own
@@ -1068,20 +1070,14 @@ fn written<Read>(text: &str, read: impl FnOnce(&Path) -> Read) -> Read {
 }
 
 /// What `compiler` reads of the table: the lines the probe of `text` prints,
-/// built under `language`'s words and [`STRICT`] and linked against the
-/// shipped library.
-fn compiler_reads(compiler: &str, language: &[&str], text: &str) -> String {
+/// built under `language`'s words and [`STRICT`], linked against `library`
+/// and run with the loader's search in that library's directory.
+fn compiler_reads(library: &Path, compiler: &str, language: &[&str], text: &str) -> String {
     written(text, |source| {
         let mut compile = Command::new(compiler);
         compile.args(language).args(STRICT).arg("-I").arg(include());
         let link = ["-lkestrike_c"];
-        shipped::program(
-            shipped::library(),
-            "abi",
-            "table",
-            compile.arg(source),
-            &link,
-        )
+        shipped::program(library, "abi", "table", compile.arg(source), &link)
     })
 }
 
@@ -1163,9 +1159,9 @@ mod pins {
     use std::process::Command;
 
     use super::{
-        CALLS, EXPORTS, LANGUAGES, Row, STRICT, alike, asserting, behind, compiled, declared,
-        defined, digest, exported, header, kept, object, printed, probe, reading, rebuilt, rows,
-        rust, shipped, uncommented, written,
+        CALLS, EXPORTS, LANGUAGES, Row, STRICT, alike, asserting, behind, compiled, compiler_reads,
+        declared, defined, digest, exported, header, kept, object, printed, probe, reading,
+        rebuilt, rows, rust, shipped, symlink, table, uncommented, written,
     };
 
     /// The stored plants, each beside the case of this target that reads it
@@ -1425,8 +1421,11 @@ mod pins {
     /// The flag's read is red on a listing whose `(FLAGS_1)` line holds
     /// other flags alone, and on an object linked without the flag, which a
     /// close of its handle unmaps; linked with the flag it reads green and
-    /// stays mapped. Behind each reading's copy the path is linked the other
-    /// way, and all four readings are still the first object's.
+    /// stays mapped. Each object is read as a build's library is, from the
+    /// copy that [`shipped::snapshot`] takes of it. Behind the copy the
+    /// build's path is linked the other way, and every reading is still the
+    /// first object's: the four of [`reading`], and the number the table's
+    /// probe reads from its version call, linked against the copy and run.
     #[test]
     fn control_the_flag_s_read_is_red_on_an_object_linked_without_it() {
         let flags = " 0x000000006ffffffb (FLAGS_1)            Flags: NOW";
@@ -1434,24 +1433,38 @@ mod pins {
         let path = " 0x1d (RUNPATH) Library runpath: [/a (FLAGS_1) NODELETE /b]";
         assert!(!kept(" 0x1e (FLAGS) NODELETE") && !kept(path));
         let own = shipped::own_dir("abi");
-        let (source, object) = (own.join("planted.c"), own.join("libplanted.so"));
+        let (source, built) = (own.join("planted.c"), own.join("built"));
+        fs::create_dir(&built).expect("the planted build's directory");
+        let object = built.join(shipped::LIBRARY);
+        let (compiler, language) = LANGUAGES[0];
         let linked = |flagged: bool| {
-            let text = format!("int kestrike_version(void) {{ return 1; }}\nint kept_{flagged};\n");
+            let answer = u8::from(flagged) + 1;
+            let text =
+                format!("int kestrike_version(void) {{ return {answer}; }}\nint kept_{flagged};\n");
             fs::write(&source, text).expect("the planted object's source");
-            let (compiler, language) = LANGUAGES[0];
             let mut link = Command::new(compiler);
             link.args(language).args(STRICT).args(["-shared", "-fPIC"]);
             link.args(flagged.then_some("-Wl,-z,nodelete"));
             shipped::output(link.arg(&source).arg("-o").arg(&object));
-            digest(&object)
+            (digest(&object), format!("kestrike_version() {answer}\n"))
         };
         for (flagged, hosts) in [
             (false, "closed 0\nmapped 0\nsame 0\n"),
             (true, "closed 0\nmapped 1\nsame 1\n"),
         ] {
-            let ahead = linked(flagged);
-            let [copied, symbols, dynamic, hosted] = reading(&object, || drop(linked(!flagged)));
-            assert_eq!(copied, ahead, "the copy is the object as it stood");
+            let (ahead, answer) = linked(flagged);
+            let named = || Ok(object.clone());
+            let taken =
+                shipped::snapshot(&own.join("shared"), named, |from, to| fs::copy(from, to));
+            let (copy, _held) = taken.expect("a copy of the planted object");
+            drop(linked(!flagged));
+            let [copied, symbols, dynamic, hosted] = reading(&copy);
+            let read = compiler_reads(&copy, compiler, &language, &table(&[], &[""; 0]));
+            assert_eq!(
+                (copied.as_str(), read.ends_with(&answer)),
+                (ahead.as_str(), true),
+                "the copy's digest, and whether the table's probe read its answer in {read:?}"
+            );
             assert_ne!(copied, digest(&object), "another object stands at the path");
             assert!(symbols.contains(&format!(" B kept_{flagged}\n")));
             assert_eq!(kept(&dynamic), flagged, "{dynamic}");
@@ -1609,14 +1622,98 @@ mod pins {
             let plain = rebuilt(&own.join("plain"), None);
             (plain, planted.join().expect("the planted copy's build"))
         });
-        assert!(plain.0, "the copy with no plant: {}", plain.1);
-        let row = "panicked: field kestrike_counters_record busy offset 8 width 8\n";
+        let plain = plain.expect("the copy with no plant builds");
         assert!(
-            !planted.0 && planted.1.contains(row),
-            "the planted copy: {}",
-            planted.1
+            plain.starts_with(&own),
+            "{} stands outside the case's directory",
+            plain.display()
         );
+        let row = "panicked: field kestrike_counters_record busy offset 8 width 8\n";
+        let refused = planted.expect_err("the planted copy builds");
+        assert!(refused.contains(row), "the planted copy: {refused}");
         fs::remove_dir_all(&own).expect("the copies' directory is removed");
+    }
+
+    /// The build and the copy are one act under the build's lock. While
+    /// [`shipped::snapshot`] copies the file its build named, a second
+    /// handle on the lock's file cannot take the lock; behind the call it
+    /// can. A helper that lets the lock go at the build's end, ahead of the
+    /// copy, lets another run's build replace the file in between.
+    #[test]
+    fn the_library_is_copied_while_the_build_s_lock_is_held() {
+        let own = shipped::own_dir("abi");
+        let (shared, built) = (own.join("shared"), own.join("built"));
+        fs::write(&built, "a library").expect("the built file");
+        let free = || {
+            let second = fs::File::open(shared.join(shipped::LOCK)).expect("the lock's file");
+            second.try_lock().is_ok()
+        };
+        let mut held = None;
+        let taken = shipped::snapshot(
+            &shared,
+            || Ok(built.clone()),
+            |from, to| {
+                held = Some(!free());
+                fs::copy(from, to)
+            },
+        );
+        let (copy, _holder) = taken.expect("a copy of the built file");
+        assert_eq!(
+            held,
+            Some(true),
+            "the lock was free while the copy was made"
+        );
+        assert!(free(), "the lock is held behind the call");
+        assert_eq!(fs::read(&copy).ok().as_deref(), Some(&b"a library"[..]));
+        assert_eq!(copy.file_name(), Some(shipped::LIBRARY.as_ref()));
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// A copy stays while a process holds it and goes once none does. Of
+    /// two copies, one whose handle is open and one whose handle is closed,
+    /// the next call of [`shipped::snapshot`] leaves the first and removes
+    /// the second with its directory. It leaves what is no copy's directory
+    /// as well: a directory under another name, and a link under a copy's
+    /// form of name with the directory it leads to. A helper that removes
+    /// every copy takes the library from under a running test process.
+    #[test]
+    fn a_copy_stays_while_a_process_holds_it_and_goes_once_none_does() {
+        let own = shipped::own_dir("abi");
+        let (shared, built) = (own.join("shared"), own.join("built"));
+        fs::write(&built, "a library").expect("the built file");
+        let take = || {
+            let taken =
+                shipped::snapshot(&shared, || Ok(built.clone()), |from, to| fs::copy(from, to));
+            taken.expect("a copy of the built file")
+        };
+        let (held, holder) = take();
+        let (left, _) = take();
+        let (other, linked) = (shared.join("read/other"), shared.join("read/0-0"));
+        fs::create_dir(&other).expect("a directory under another name");
+        fs::write(own.join("kept"), "").expect("a file beside the built one");
+        symlink(&own, &linked).expect("a link under a copy's name");
+        let (last, _last) = take();
+        assert!(held.is_file() && last.is_file(), "a held copy is gone");
+        let gone = left.parent().expect("the copy's directory");
+        assert!(!gone.exists(), "{} stands with no holder", gone.display());
+        assert!(other.is_dir() && linked.is_symlink() && own.join("kept").is_file());
+        drop(holder);
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// A file's digest is of its bytes, whatever its name: a file whose
+    /// name holds a backslash, with the bytes `abc`, reads the digest that
+    /// the standard's first test vector gives for them. A reader that names
+    /// the file to `sha256sum` takes the mark the tool sets ahead of such a
+    /// line for the digest's first letter.
+    #[test]
+    fn a_file_whose_name_holds_a_backslash_reads_the_digest_of_its_bytes() {
+        let own = shipped::own_dir("abi");
+        let marked = own.join("a\\b");
+        fs::write(&marked, "abc").expect("the file is written");
+        let vector = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(digest(&marked), vector);
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
     }
 }
 
@@ -1626,7 +1723,7 @@ mod table {
     use super::{
         CALLS, EXPORTS, GENERATION, LANGUAGES, LITERAL, Outcome, Refusal, VALUES, Value, compiled,
         compiler_reads, every_member_has_its_reading, header, items, read, read_alike, root,
-        rust_reads, stated, table, written,
+        rust_reads, shipped, stated, table, written,
     };
 
     /// Rust reads the table as the library's own: each value that a Rust
@@ -1650,7 +1747,7 @@ mod table {
     fn c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header() {
         let text = table(VALUES, &CALLS);
         for (compiler, language) in LANGUAGES {
-            let printed = compiler_reads(compiler, &language, &text);
+            let printed = compiler_reads(shipped::library(), compiler, &language, &text);
             assert_eq!(read_alike(&printed, VALUES), Ok(()), "{compiler}");
         }
     }
@@ -1726,7 +1823,8 @@ mod table {
             );
             let refused = taken(&variable).expect_err("a variable in a call's place");
             assert!(refused.contains("(**)"), "{compiler}: {refused}");
-            let printed = compiler_reads(compiler, &language, &table(&exchanged, &CALLS));
+            let library = shipped::library();
+            let printed = compiler_reads(library, compiler, &language, &table(&exchanged, &CALLS));
             let refused = read_alike(&printed, &exchanged).expect_err("exchanged numbers");
             assert!(
                 refused.contains("`KESTRIKE_CAUSE_BUSY 1`"),

@@ -4,7 +4,8 @@
 //!
 //! The target is the two programs' build: it compiles `native/c_client.c`
 //! and `native/c_reload.c` against `include/kestrike.h` under [`BUILD`] and
-//! places each beside the library [`shipped::library`] builds. The service
+//! places each beside this process's copy of the library that
+//! [`shipped::library`] builds. The service
 //! is linked against that library; the reload host names none and loads it
 //! through `dlopen`.
 //!
@@ -68,7 +69,8 @@ use std::time::{Duration, Instant};
 const BUILD: &str = "-std=c11 -pedantic -Wall -Wextra -Werror -O2 -Wl,-rpath,$ORIGIN -Wl,-z,now";
 
 /// Compiles `native/<name>.c` against the header with `link`'s words and
-/// places the program beside the shipped library, under `name`. The
+/// places the program beside this process's copy of the shipped library,
+/// under `name`. The
 /// compiler writes into a directory of this call's own, and one rename then
 /// puts the program in place, so a test process that runs the program
 /// meanwhile keeps the file it started.

@@ -1,4 +1,4 @@
-# 2027-01-02. The C interface's `abi` target reads the build that ships: the release build asserts the committed layout
+# 2027-01-02. The C interface's `abi` target reads the build that ships: the release build asserts the committed layout, and a test process reads one copy of the library
 
 The library that ships is the release build of `crates/kestrike-c` alone.
 Its test target `abi` (`crates/kestrike-c/tests/abi.rs`) measures the
@@ -70,3 +70,43 @@ Reason: the layout of a record is a property of one build, and the build a
 C caller links is the release build. An assertion that the release build
 evaluates is the one reading of the layout that cannot be of another
 build.
+
+## One copy of the library for every reading of a test process
+
+Every test target of the crate takes the library through
+`crates/kestrike-c/tests/shipped/mod.rs`, which builds it into a directory
+that the runs of one checkout share. The helper composed the library's
+path below that directory and handed out the path. A test process so read
+a file that the next run's build could replace: it could report the digest
+of one build and the version call's answer of another, and the `abi`
+target linked its table against that path behind the copy it had made for
+its four other readings. A build under a named target triple, whose file
+stands below a directory of the triple's name, was reported as one that
+left no library, and so was a path that JSON escapes.
+
+**The decision.** The library's path is the one the build's own artifact
+message names, decoded as JSON writes a string; no path is composed, and
+no dependency is added for the reading. The build and the copy are one
+act: the helper holds one lock on a file of the shared directory from
+ahead of the build to behind the copy, and each test process reads a copy
+in a directory of its own, the `abi` target's table among its readers.
+
+**The lock holds two runs of one checkout apart.** A run that waits for
+the lock builds behind the run that holds it. The file a run copies is
+therefore the one its own Cargo invocation named, as that invocation built
+it or found it fresh, and no other run writes there between that build and
+that copy. Behind the copy a later build changes no reading. A process
+takes a lock on its copy before the build's lock is let go, and a later
+run removes, under the build's lock, each copy that no process holds, so
+the copies of a checkout's runs do not pile up and a running process keeps
+its own.
+
+**What the lock does not hold off.** A writer that builds into the shared
+directory without the lock, as a Cargo started there by hand. Two
+checkouts build into two directories and take two locks, as before. Where
+two runs give Cargo variables that Cargo's own freshness does not tell
+apart, the second run's copy is of the first run's build.
+
+Reason: a digest, a symbol listing, a load and a link are evidence about
+one library only where all four read one file, and a path into a
+directory that another run builds into names no one file.

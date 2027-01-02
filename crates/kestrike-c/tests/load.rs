@@ -33,6 +33,17 @@ const LOADED: &str = "version 6\nmapped 0\n";
 /// The opening of a shared SPDK or DPDK library's file name.
 const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
 
+/// The line Cargo prints as JSON for the crate's shared library, with
+/// `files` as the elements of its list of files, each as JSON writes it.
+fn message(files: &str) -> String {
+    format!(
+        "{{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///t/crates/kestrike-c#0.1.0\",\
+         \"target\":{{\"kind\":[\"cdylib\"],\"crate_types\":[\"cdylib\"],\"name\":\"kestrike_c\",\
+         \"src_path\":\"/t/crates/kestrike-c/src/lib.rs\",\"test\":false}},\"features\":[],\
+         \"filenames\":[{files}],\"executable\":null,\"fresh\":false}}"
+    )
+}
+
 /// The constructor that registers the ENA PMD.
 const ENA_CONSTRUCTOR: &str = "pciinitfn_net_ena";
 
@@ -155,9 +166,11 @@ fn constructors(symbols: &str) -> Result<(), String> {
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod library {
+    use std::path::PathBuf;
+
     use super::{
-        ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, probe,
-        shipped, soname,
+        ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, message,
+        probe, shipped, soname,
     };
 
     /// The shipped library loads at program start and through `dlopen`,
@@ -196,8 +209,11 @@ mod library {
     /// name. A probe whose own file
     /// name opens with either library prefix finds that name in its map and
     /// prints a count other than 0 behind the version call's answer. The
-    /// helper's reading of Cargo's artifact messages finds the library in a
-    /// message that names it and in no other.
+    /// helper's reading of Cargo's artifact messages fails, with the
+    /// message, on one that names no file of the library's suffix, on one
+    /// that names two, and on a file's name that holds a `\u` of a
+    /// surrogate half or an escape JSON does not define; and it takes no
+    /// file from a message of another reason or of another target.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let library = shipped::library();
@@ -240,19 +256,53 @@ mod library {
             );
         }
 
-        let named = format!(
-            "{{\"reason\":\"compiler-artifact\",\"filenames\":[\"{}\"]}}",
-            library.display()
+        let library = "\"/t/release/libkestrike_c.so\"";
+        let named = message(library);
+        assert_eq!(
+            shipped::named(&named),
+            Ok(PathBuf::from("/t/release/libkestrike_c.so"))
         );
-        assert!(shipped::names(&named, library));
-        assert!(!shipped::names(
-            &named.replace("compiler-artifact", "build-finished"),
-            library
-        ));
-        assert!(!shipped::names(
-            "{\"reason\":\"compiler-artifact\",\"filenames\":[]}",
-            library
-        ));
+        let two = format!("{library},{library}");
+        for (defect, files) in [
+            ("no file of the suffix", "\"/t/release/libkestrike_c.d\""),
+            ("two files of the suffix", two.as_str()),
+            ("a surrogate half", r#""/t/\ud83d/libkestrike_c.so""#),
+            ("an escape outside JSON's", r#""/t/\x/libkestrike_c.so""#),
+        ] {
+            let refused = shipped::named(&message(files)).expect_err(defect);
+            assert!(refused.ends_with(&message(files)), "{defect}: {refused}");
+        }
+        for other in [
+            named.replace("compiler-artifact", "build-finished"),
+            named.replace("\"name\":\"kestrike_c\"", "\"name\":\"kestrike\""),
+            format!("{named}\n{named}"),
+        ] {
+            assert!(shipped::named(&other).is_err(), "{other}");
+        }
+    }
+
+    /// A build under a named target triple writes the library below a
+    /// directory of the triple's name, and its message names the file
+    /// there: the helper takes that path. A helper that composes
+    /// `release/libkestrike_c.so` below the build's directory reports such
+    /// a build as one that left no library.
+    #[test]
+    fn a_library_below_a_target_triple_s_directory_is_found_by_the_build_s_message() {
+        let file = "/t/aarch64-unknown-linux-gnu/release/libkestrike_c.so";
+        let named = shipped::named(&message(&format!("\"{file}\"")));
+        assert_eq!(named, Ok(PathBuf::from(file)));
+    }
+
+    /// A path that JSON escapes is read as the path it is: a quote, a
+    /// backslash, a solidus and a tabulator under their short escapes, and
+    /// a letter under its `\u` of four digits. A helper that compares the
+    /// path with the message as text finds no such library.
+    #[test]
+    fn a_library_s_path_is_decoded_as_json_writes_it() {
+        let written = r#""/t/a \"b\" \\ \/ \t \u00e9/release/libkestrike_c.so""#;
+        let named = shipped::named(&message(written));
+        let file = "/t/a \"b\" \\ / \t \u{e9}/release/libkestrike_c.so";
+        assert_eq!(named, Ok(PathBuf::from(file)));
     }
 
     /// The loader runs the library's CPU check when it maps the library, at program start for

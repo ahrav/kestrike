@@ -83,7 +83,7 @@ fn one_more_export_is_an_extra_definition() {
     )
     .unwrap();
     let target = own.0.join("target");
-    output(
+    let library = shipped::built(
         Command::new(env!("CARGO"))
             .current_dir(original)
             .args([
@@ -97,6 +97,6 @@ fn one_more_export_is_an_extra_definition() {
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_BUILD_BUILD_DIR", &target),
     );
-    let names = listing(&target.join("release/libkestrike_c.so"));
+    let names = listing(&library.expect("the planted crate's library"));
     assert_eq!(compare(&names), (vec![], vec!["kestrike_planted"]));
 }
