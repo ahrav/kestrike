@@ -322,8 +322,9 @@ pub fn blocked_cases(registry: &Object) -> Result<Object, Error> {
     Ok(blocked.clone())
 }
 
-/// `shard_cases` selects the cases whose name's UTF-8 bytes have a SHA-256 whose last byte has the
-/// parity `index`, in name order, so the two shards partition every declaration whatever its order.
+/// `shard_cases` selects the cases whose name's UTF-8 bytes have a SHA-256 whose last byte, modulo
+/// the count of [`SHARDS`], is `index`, in name order, so the shards partition every declaration
+/// whatever its order.
 ///
 /// # Errors
 ///

@@ -966,7 +966,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let (shard, join) = (jobs.get(runner("quint")), jobs.get("quint"));
     // The matrix runs the shards whose runs the Quint judge asks under `shards/` and no other
-    // leg, and one shard's failure leaves the other's cases running.
+    // leg, and one shard's failure leaves the others' cases running.
     let keys = workflow::job_keys(shard).expect("the shard job's keys read");
     let strategy = members(keys.get("strategy"), 6);
     assert_eq!(strategy.get("fail-fast"), "false");
@@ -1021,8 +1021,8 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         "{models:?}"
     );
     // The shard job's upload names each raw run for its shard's index, the run and the attempt
-    // and takes the shard's one evidence directory, so the join's download matches both runs
-    // and gives each the directory name the Quint judge asks under `shards/`.
+    // and takes the shard's one evidence directory, so the join's download matches every
+    // shard's run and gives each the directory name the Quint judge asks under `shards/`.
     assert_in(
         "      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n        \
          uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        \
@@ -1095,7 +1095,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     assert_in("path: ${{ steps.prepare.outputs.path }}/shards\n", step);
     assert_in("retention-days: 90\n", step);
     // The join's download takes the shard runs of this run and attempt alone and merges none, so
-    // the pinned action gives each of the two a directory of its name under `shards/`, the
+    // the pinned action gives each of them a directory of its name under `shards/`, the
     // names the Quint judge asks there.
     let download = keyed_step(join, "This attempt's Quint shards");
     assert_eq!(sorted(download.names()), ["name", "uses", "with"]);
@@ -1115,7 +1115,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         ]
     );
     // Where the gate judges the lane a second time, it reads the join's artifact, so the
-    // upload lists the join's five saved files and the directory of both raw shard runs, in
+    // upload lists the join's five saved files and the directory of the raw shard runs, in
     // the `with` mapping the action reads.
     let upload = keyed_step(join, "Evidence");
     let with = members(upload.get("with"), 10);
