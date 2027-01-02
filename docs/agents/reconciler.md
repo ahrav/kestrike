@@ -228,7 +228,12 @@ configuration, and no command ends by that signal.
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
   on disk: a new run admits its first directory with no comparison, and
-  stops with exit 2 on a file that fails a check. It refuses one file as the
+  stops with exit 2 on a file that fails a check. NOT KEPT on the input that `bound::a_directory_that_falls_below_the_stated_version_behind_the_load_ends_the_run_ahead_of_a_read` plays.
+  The case is one of `crates/kestrike-reconciler/tests/service.rs`: under a
+  file that states `bound` a new run holds its first directory to the
+  member's version and digest
+  ([The member `bound`](#the-member-bound)), and compares it with no
+  earlier listing. It refuses one file as the
   run before it did: where the state directory's `status.json` reads a
   refusal by succession of the very bytes at the directory file, by the
   document's `sha256`, the new run reads them refused under the same rule,
@@ -237,7 +242,9 @@ configuration, and no command ends by that signal.
   until the file's bytes are others. Where a `status.json` stands and the
   run could not read it, the run prints the cause in one line that ends in
   `this run keeps no refusal of the directory file from the run before it`,
-  and admits its first directory with no comparison. The document has a key
+  and admits its first directory with no comparison. NOT KEPT on the input that `bound::a_directory_that_falls_below_the_stated_version_behind_the_load_ends_the_run_ahead_of_a_read` plays.
+  The case holds no unread `status.json`: the member's hold of a first
+  directory stands whatever the state directory holds. The document has a key
   file's rule of owner and mode, and that cause then stands in a key file's
   words. A file of other bytes is then its first
   directory. The run names each directory it admits on standard error. Its
@@ -620,7 +627,17 @@ configuration, and no command ends by that signal.
   ```
 
   Record the kept copy's path with that digest: a repair gives both to
-  `--prior` and `--prior-sha256`. The candidate stays at its name for the
+  `--prior` and `--prior-sha256`. Where the configuration file states
+  `bound` ([The member `bound`](#the-member-bound)), record the installed
+  version with the digest of the second line for the member as well. Its
+  `directory_version` and `directory_sha256` are raised to them with the
+  unit stopped, ahead of its next start: a start under the member as it
+  was would admit the former file again, or any file between the two.
+  Leave the configuration file as it is while the unit runs. The loop read
+  it at its start and reads it no more, and a procedure that compares the
+  file with the one the unit started on, as step 3 of
+  `docs/runbooks/failover/RB-census.md` does, reads such an edit as a
+  change. The candidate stays at its name for the
   caller to remove. A second run with the same candidate, behind a stop
   or a kill, judges it again: behind the rename it reads
   `it repeats version N`, writes the file anew and syncs the directory,
@@ -2711,7 +2728,7 @@ measurement of a table.
 | --- | --- |
 | 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, `--help` or `-h` printed the usage, `format-set` printed the set its executable's build declares, `sealed` printed the zone part of a sealed status that its reader accepted, `report` printed a host report that its reader accepted, or `running-file` read every digest it names. For `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file`, standard output took the report. |
 | 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install`, `sealed`, `report`, `running-file` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and `DescribeTable answered HTTP <status> with no code` is the line for a reply of another status than 200 that holds no error code; the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. For `sealed`: the state directory holds no `status.sealed`, the file could not be read, the status reader refused its bytes, or the accepted status holds no part of the configuration's zone. For `report`: the report file is absent, could not be read as an input file, or the report reader refused its bytes. Each prints one line on standard error and none on standard output ([Commands](#commands)). For `running-file`: a digest reads `unread` on its line of standard output, with its cause, whatever the other lines read; a write that standard output refused ends 1 as well and can leave a first part of the lines, so standard output holds the word's lines only where it holds the `running` line, the unit's line and one line for each kept path, each ended by a newline ([Commands](#commands)). |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. For `sealed`: `--field` names no field of the zone part, which the command line's check refuses ahead of any read. For `report`: the directory file failed the word's second read of it, which holds the file to the loader's checks, the configuration's zone among them. For `running-file`: a relative path, a path given twice, a `--kept` with no path behind it or any other argument, except `--version` and `-V`, which answer the version; the command line's check refuses each ahead of any read. |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). A part of the configuration's `bound` that differs from what the start read, or that the start did not read, ends here too: a directory part at the load of `init`, `run`, `verdict`, `sealed` and `report` and at the first directory of a `run`, and a table part of a `run` behind the table's open ([The member `bound`](#the-member-bound)). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. For `sealed`: `--field` names no field of the zone part, which the command line's check refuses ahead of any read. For `report`: the directory file failed the word's second read of it, which holds the file to the loader's checks, the configuration's zone among them. For `running-file`: a relative path, a path given twice, a `--kept` with no path behind it or any other argument, except `--version` and `-V`, which answer the version; the command line's check refuses each ahead of any read. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client's watermark log holds the last observed checkpoint with the record's mark, so a client that reopens on the log holds a record to it; the check holds that observation and the record it reads and no version between them, so a client whose last read stands below two writes that a faulty store both applied on one version admits a drop that erased the later writer's checkpoint, which ends at the version and the record of the observed checkpoint's own clear), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, `invalid data` where the file has another length than the run gave it, and `entity not found` where the name holds another file than the one the run wrote. Where it reads `invalid data`, another writer changed the file, and the file can lack the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
@@ -3030,7 +3047,11 @@ kestrike-reconciler: store table "kestrike-store" at dynamodb.zz-fixture-1.amazo
 
 A run that opened its table names it in this line alone: the status
 lines, `status.json` and the `watermark` hold neither the `table` word nor
-the `TableId`. A run that ends ahead of the line of the times in force
+the `TableId`. NOT KEPT on the input that `bound::a_start_whose_member_fits_says_so_and_reads_its_table_and_a_higher_directory_version_passes` plays.
+The case is one of `crates/kestrike-reconciler/tests/service.rs`: a run
+whose file states `bound` names the `TableId` once more, in the line
+behind this one. The status lines, `status.json` and the `watermark` hold
+it under such a file as little as under any other. A run that ends ahead of the line of the times in force
 prints no such line, and a start whose table failed to open names the
 `table` word and the endpoint in its exit 1 line. Hold the line against
 the line of the run before it in the journal. Another `table` word or
@@ -3040,6 +3061,158 @@ made again ([State directory](#state-directory)) or restored
 ([Deployment](#deployment)). Another path behind `state` is a change of the
 configuration file too, and the run read the marks of another service or of
 an earlier time.
+
+Behind the line of the table `run` prints one line on what the start is
+bound to ([The member `bound`](#the-member-bound)). A start whose file
+states no `bound` prints:
+
+```text
+kestrike-reconciler: this start is bound to no table and no directory version: the file of `--config` states no `bound`
+```
+
+Such a start held the table and the directory file to nothing. A start
+that held each part of the member prints in that line's place the
+`TableId`, the region and the lowest directory version it is bound to, and
+no account's number:
+
+```text
+kestrike-reconciler: this start is bound to TableId 07070707-0707-0707-0707-070707070707 in region zz-fixture-1, under the stated account, and to directory version 7 or higher, as `bound` in the file of `--config` states
+```
+
+`init` prints neither line, and a start that ends at a part of the member
+prints neither: its one line is the line of that part.
+
+### The member `bound`
+
+One member of the file is optional and is no field of `ZoneConfig`:
+`bound`, an object that states which store table and which directory
+version the file is for. A start whose file states it holds each part to
+what it read, and ends at exit 2 where a part differs or was not read,
+ahead of its first read of a record and ahead of every write to the
+store. A file with no `bound` starts as it did before the member: the
+start holds nothing and says so in the line above. A file with `bound`
+starts no older build: a build from before the member refuses the file at
+exit 2 with ``unknown field `bound` ``, as it refuses every name it does
+not know, in `init`, `run`, `verdict` and `check` alike. So a host that
+goes back to such a build takes the file without the member
+([Deployment](#deployment)), and that build's starts are bound to nothing
+and print no line that says so.
+
+Every part has to be there:
+
+| Part | Form | What a start holds to it |
+| --- | --- | --- |
+| `table_id` | The table's `TableId` as a run prints it: 32 lowercase hexadecimal digits in groups of 8, 4, 4, 4 and 12. | The `TableId` of the `DescribeTable` reply that opens the table. |
+| `table_account` | Twelve decimal digits. | The account in the `TableArn` of that reply, `arn:<partition>:dynamodb:<region>:<account>:table/<table>`. |
+| `table_region` | The form of `region`. | The region in that `TableArn`. |
+| `directory_version` | An unsigned integer of 64 bits. | The `version` of the directory file: a file below it ends the start, and a file above it passes. |
+| `directory_sha256` | 64 lowercase hexadecimal digits. | The SHA-256 of the directory file's bytes, where the file states the very version `directory_version` states, and only there. |
+
+The member of this guide's example file would read as follows; each value
+is made up, as the file's other site values are. The block is a part of
+the object and no file of its own:
+
+```text
+"bound": {
+  "table_id": "0a1b2c3d-1111-4222-8333-0123456789ab",
+  "table_account": "123456789012",
+  "table_region": "us-east-1",
+  "directory_version": 7,
+  "directory_sha256": "5d41402abc4b2a76b9719d911017c5925d41402abc4b2a76b9719d911017c592"
+}
+```
+
+A member that lacks a part is refused with `missing field` and the part's
+name, one that holds a further part with that part's name as an unknown
+field, and a part whose value has another form, or another JSON type,
+with `configuration field "bound.table_id": invalid value` under the
+part's own name. Each is the file's refusal at exit 2, at every word that
+reads the file, `check` and `install` among them.
+
+The two directory parts are held twice. The load holds them to the
+directory file it reads, behind that file's zone check and ahead of the
+state directory's lock, for `run`, `init`, `verdict`, `sealed` and
+`report`, so an `init` over a file below the stated version makes no state
+directory. The loop of `run` reads the file anew on each tick, and holds
+the two parts to each such read until the run has admitted a directory,
+ahead of that tick's store reads, so a file that changed behind the load
+does not become this run's first directory unheld. Behind the first admission the
+member is read no more, and the succession rule alone judges a reread
+([Directory file](#directory-file)). A file above the stated version
+passes both, whatever its digest: the member states the digest of one
+version and no listing, so a start has nothing to hold a higher version's
+hosts against, and the run's `admitted` line still reads
+`compared with no earlier directory`.
+
+The three table parts are held once, in `run`, directly behind the
+`DescribeTable` that opens the table, the one call a start sent before the
+member and the only one it sends for it. Ahead of that call a start has
+locked the state directory, held its input files outside it, swept the
+watermark's staging entry, which can write the `watermark`'s own bytes
+back and remove a left `watermark.tmp`
+([State directory](#state-directory)), and looked at the watermark. That
+sweep goes by the state directory alone, whatever the table is, and it
+stands ahead of the table's three parts. Behind it an end at a table part
+leaves the state directory, every status file and the store as they
+were: the store client is not built, so no record is read, no mark is
+raised and no status is written. A reply that holds no `TableArn`, or one
+of another form or of another table name, names no account and no region,
+and the start ends at `table_account`: what was not read is not equal.
+
+Each end prints one line on standard error and exits 2, which the shipped
+unit does not start again. The line names the part, what the file states
+and what the start read; the line on the account says that the two differ
+and prints neither number. A line of the load stands behind the
+configuration file's path:
+
+```text
+kestrike-reconciler: configuration field "bound.table_id": stated 0a1b2c3d-1111-4222-8333-0123456789ab, store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com reads 07070707-0707-0707-0707-070707070707; the start read no record and wrote none
+kestrike-reconciler: configuration field "bound.table_account": the account of store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com differs from the stated one; the start read no record and wrote none
+kestrike-reconciler: configuration field "bound.table_account": the DescribeTable reply of store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com names no account and no region in the form arn:<partition>:dynamodb:<region>:<account>:table/<table>; the start read no record and wrote none
+kestrike-reconciler: configuration field "bound.table_region": stated zz-fixture-1, store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com reads zz-fixture-2; the start read no record and wrote none
+kestrike-reconciler: /etc/kestrike-reconciler/config.json: configuration field "bound.directory_version": stated 7, directory file /etc/kestrike-reconciler/directory/directory.json reads 6
+kestrike-reconciler: /etc/kestrike-reconciler/config.json: configuration field "bound.directory_sha256": stated <digest> for version 7, directory file /etc/kestrike-reconciler/directory/directory.json reads <digest> at that version
+```
+
+A person writes the five values, so the member shows that a start read
+what the file states and nothing about whether the file states the right
+zone. Take each value from a source that is not the start's own print. The
+three table parts come from the reply of the `describe-table` read of
+[step 1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-1-confirm-the-outage),
+made from the operator's own host: `Table.TableId`, and the region and the
+account of `Table.TableArn`, read against the account and the region that
+the deployment's record names for the zone. The two directory parts come
+from the directory file that was approved for the zone: its `version`, and
+the SHA-256 that `check` printed for it and `install` took as `--sha256`
+([Commands](#commands)). A `TableId` copied from the line
+`store table ...: opened, TableId ...` of the very start that the member is
+to hold, or a version copied from that start's `admitted` line, proves
+nothing: that start printed what it read, whichever table and file that
+was.
+
+The member leaves open what it has no part for. An older directory file at
+or above the stated version passes, and so does a higher version that does
+not follow from the stated one, so raise the two directory parts behind
+each install, at the unit's next stop ([Commands](#commands)). The member states no zone name: a `name`
+of a zone that the account lacks passes as the `zone`, `name` row above
+states. It states no state directory. It does not show that no second
+loop runs over the same table: two starts whose files state one member
+both pass, on one host or on two. The state directory's lock holds two
+processes apart over one state directory, the `writer` row above keeps
+their numbers apart, and the member adds nothing to either. And it binds
+this service alone: an owner's start names no table.
+
+A table that is made again or restored has another `TableId`
+([State directory](#state-directory), [Deployment](#deployment)), so each
+start under the member ends at `table_id` from then on, and the unit stays
+`failed` behind the first such end, since it starts no run again behind
+exit 2. The operator then writes a new member from the new table, by the
+`describe-table` reply of that table. A member that fits is no permission
+to start: whether a service runs over a table made again or restored is
+the ruling of the escalation that step W1 of
+`docs/runbooks/failover/RB-store-degraded.md` names, under the rules that
+[State directory](#state-directory) gives for such a table, and the
+member's end says nothing for or against it.
 
 ## Directory file
 
@@ -4224,7 +4397,11 @@ A `table` or `region` word that names another fleet's table, whose shard
 records name that table, passes the `Namespace` check. Where those records
 pass the watermark's checks of version, `(g, E)` and checkpoint, as every
 record does for a state directory's first run, the run goes on with its
-store client admitted and raises the marks to that table's records. A run
+store client admitted and raises the marks to that table's records. NOT KEPT on the input that `bound::a_start_bound_to_another_table_id_ends_at_exit_2_behind_the_open_and_reads_no_record` plays.
+The case is one of `crates/kestrike-reconciler/tests/service.rs`: a start
+whose file states `bound` ends at its `table_id` behind the table's open
+([The member `bound`](#the-member-bound)), reads no record and raises no
+mark. A run
 that withdraws at one record keeps the marks that the records it read
 ahead of that one raised. With the words set right again, a start over
 the zone's own table exits 3 under `Regression` at the first record that
@@ -4585,7 +4762,10 @@ The files:
   retired owner as well. The loop gives such a record no need and plans
   no takeover of it, and it refuses a later directory that lists the host
   in another state, where a new run takes its first directory as it
-  stands. So the row names a shard that no host the loop can call on
+  stands. NOT KEPT on the input that `bound::a_directory_that_falls_below_the_stated_version_behind_the_load_ends_the_run_ahead_of_a_read` plays.
+  Under a file that states `bound` a new run takes its first directory
+  only at or above the member's version; it still holds no host's state
+  of it to an earlier listing. So the row names a shard that no host the loop can call on
   serves or takes. `part.blockers["owner-retired"]` counts those
   rows, and no alarm row reads the count. A hold that the owner's entry
   states is named ahead of it on a `Protected` row, and an active volume
@@ -6576,6 +6756,12 @@ kept=<the kept copy of the configuration file>
   { sudo -u kestrike-reconciler <the kept copy> verdict --config "$config.kept"; echo "verdict $?"; }
 ```
 
+Where the file
+states `bound` ([The member `bound`](#the-member-bound)) and the former
+build is from before the member, that build's `verdict` ends at exit 2
+with ``unknown field `bound` ``: take the member out of
+`config.json.kept` and enter the block's last line again; the former
+build's starts are then bound to nothing.
 Read each printed name against the record of its change. Where the former
 build is to run with another value of a field, write that value into
 `config.json.kept` and enter the block's last line again. Go on only

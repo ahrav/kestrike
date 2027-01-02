@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -354,7 +354,10 @@
   proof of [editing the directory file](README.md#editing-the-directory-file) holds, by that section's reading,
   baseline
   and deadline and by no file time. A restart starts the directory succession chain again from the file on disk
-  ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file with no comparison, but for the bytes that the run ahead of it refused by succession. The
+  ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file with no comparison, but for the bytes that the run ahead of it refused by succession. NOT KEPT on the input that `bound::a_directory_that_falls_below_the_stated_version_behind_the_load_ends_the_run_ahead_of_a_read` plays.
+  The case, of `crates/kestrike-reconciler/tests/service.rs`, speaks of a `{config}` that states `bound`: a restart
+  under it holds the file on disk to the member's version and digest, and ends at exit 2 on a file below them
+  ([the reconciler guide](../../agents/reconciler.md#the-member-bound)). The
   document shows what the running process loaded and nothing of what the restart
   loads, which is `{config}` as it stands. So ahead of this step's edit, between the two replies that bracket
   the document, show that `{config}` is unchanged since the unit's start, by the comparison that
