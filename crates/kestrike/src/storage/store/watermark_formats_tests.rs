@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, Seen,
+    ATTEMPTS_MAX, ENTRY, Entry, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, Seen,
     Watermark, sealed, slot,
 };
 use crate::bind::fixture::temp_base;
@@ -253,6 +253,13 @@ fn encoded3(marks: &[(Entry, Mark, Observed)], slots: usize) -> Vec<u8> {
 /// same marks with their presences in a table of 64 slots, whose bytes this build's encoder gives.
 const V2: &[u8] = include_bytes!("fixtures/watermark-v2.marks");
 const V3: &[u8] = include_bytes!("fixtures/watermark-v3.marks");
+
+/// The committed file of the written format whose slots stand against key order, as one raise in place leaves
+/// them: the marks of [`committed`] with their presences in a table of 64 slots, shard 2 in the first slot,
+/// shard 3 in the second, the page in the third and shard 1, the key that sorts lowest, in the fourth, the next
+/// free slot of a file that held the other three. Its bytes are the format's layout written out slot by slot:
+/// no encoder gave them.
+const V3_RAISED: &[u8] = include_bytes!("fixtures/watermark-v3-raised.marks");
 
 /// The format 3 file a reload records from the committed format 2 file: its marks in the source's 64 slots, each
 /// presence not observed.
@@ -673,19 +680,87 @@ fn body_of_free() -> [u8; BODY] {
 /// keeps for in-place raises, and no index for a file of the other format it reads, which a reload replaces
 /// whole. The two committed files hold the same marks. The committed file of the written format is this
 /// build's encoding of them, as the case on that file holds, and an encoding lays its marks in key order from
-/// the first slot, so each key's index there is its place in key order.
+/// the first slot, so each key's index there is its place in key order. The committed file whose slots stand
+/// against key order holds the same marks with no key in the slot of its place in key order, and the table
+/// gives each slot's key as the file's bytes hold it: a decode that numbered the keys in key order returns the
+/// indices of the first file of the written format and none of this one's. Each of the first two files stands
+/// beside the format its header states, written as the case's own number, and the keys are those of the marks
+/// the cases lay both files from. The decode returns that number for the file, and the row of format 3, the
+/// format this build writes, alone expects an index for each key: a decode that kept the indices of the format 2
+/// file and returned the written format's number for it fails that file's row.
 #[test]
 fn the_decode_keeps_slot_indices_for_a_file_of_the_written_format_alone() {
-    let marks = committed().len();
-    for file in [V2, V3] {
+    let keys: Vec<Entry> = committed().iter().map(|(entry, ..)| *entry).collect();
+    for (file, format) in [(V2, 2), (V3, 3)] {
         let (decoded, indices, _, version) = Watermark::decode_slots(file).unwrap();
-        assert_eq!(decoded.marks.len(), marks, "format {version}: its marks");
+        assert_eq!(version, format, "format {format}: the version returned");
+        let held: Vec<Entry> = decoded.marks.keys().copied().collect();
+        assert_eq!(held, keys, "format {format}: its marks' keys");
         let slots: Vec<(Entry, usize)> = indices.into_iter().collect();
-        let kept: Vec<(Entry, usize)> = match version == FORMAT {
-            true => decoded.marks.keys().copied().zip(0..).collect(),
-            false => Vec::new(),
+        let kept: Vec<(Entry, usize)> = match format {
+            3 => keys.iter().copied().zip(0..).collect(),
+            _ => Vec::new(),
         };
-        assert_eq!(slots, kept, "format {version}: each key's slot index");
+        assert_eq!(slots, kept, "format {format}: each key's slot index");
+    }
+    // Each slot's key, from the slot's first seven bytes in the file: the kind, the shard and the page.
+    let table = [
+        (Entry::Shard(shard(2)), 0),
+        (Entry::Shard(shard(3)), 1),
+        (Entry::Page(shard(1), 4), 2),
+        (Entry::Shard(shard(1)), 3),
+    ];
+    let (decoded, indices, ..) = Watermark::decode_slots(V3_RAISED).unwrap();
+    let held = watermark(&committed());
+    assert_eq!(decoded, held, "against key order: its marks");
+    let slots = std::collections::BTreeMap::from(table);
+    assert_eq!(indices, slots, "against key order: each key's slot index");
+}
+
+/// A raise in place over the committed file whose slots stand against key order writes the raised key's slot
+/// and no other byte of the file: the slot holds the new version under the digest of its own index. Each row
+/// raises one key over a fresh copy of the file. Shard 1, the key that sorts lowest, stands in the fourth slot,
+/// the last that holds a mark: a raise at the key's place in key order would write the first slot, drop the
+/// mark of shard 2 and leave two slots of shard 1, which the next load refuses. The page, the key that sorts
+/// highest, stands in the third slot: a raise at the last slot that holds a mark, which is also the page's
+/// place in key order, would write the fourth slot over the mark of shard 1.
+#[test]
+fn a_raise_in_place_writes_the_raised_key_s_own_slot_alone_in_a_file_against_key_order() {
+    // Each row: the raised key, its place in `committed`, its slot in the file and its version there.
+    let rows = [
+        (Key::Shard(shard(1)), 0, 3, 7),
+        (Key::Page(shard(1), 4), 3, 2, 9),
+    ];
+    for (key, place, index, version) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-against-order", 0o700);
+        let path = directory.join("mark");
+        put(&path, V3_RAISED);
+        let mut marks = committed();
+        let kind = |error: std::io::Error| error.kind();
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let reloaded = log.reload().map_err(kind);
+        assert_eq!(reloaded.as_ref(), Ok(&watermark(&marks)), "a reload");
+        let kept = inode(&path);
+        // The key rises by one version. The version's low byte is the slot's byte 14, behind the kind, the
+        // shard, the page and the version's seven high bytes.
+        marks[place].1.version = Version::new(u64::from(version) + 1).unwrap();
+        let raise = log.raise(&watermark(&marks), &[key]).map_err(kind);
+        assert_eq!((raise, inode(&path)), (Ok(()), kept), "a raise in place");
+        let wrote = std::fs::read(&path).unwrap();
+        let slot_of = |file: &[u8], index: usize| file[WIDE * (1 + index)..][..WIDE].to_vec();
+        let changed: Vec<usize> = (0..64)
+            .filter(|&index| slot_of(&wrote, index) != slot_of(V3_RAISED, index))
+            .collect();
+        assert_eq!(changed, [index], "the raise's one slot, the raised key's");
+        let mut body: [u8; BODY] = slot_of(V3_RAISED, index)[..BODY].try_into().unwrap();
+        assert_eq!(body[14], version, "slot {index}: the committed version");
+        body[14] = version + 1;
+        let laid = wide(index, &body);
+        assert_eq!(slot_of(&wrote, index), laid, "slot {index}: its new bytes");
+        let around = (wrote.len(), &wrote[..WIDE]);
+        let stood = (V3_RAISED.len(), &V3_RAISED[..WIDE]);
+        assert_eq!(around, stood, "the length and the header stand");
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }
 
