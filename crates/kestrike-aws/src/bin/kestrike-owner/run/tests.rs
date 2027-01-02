@@ -3406,9 +3406,10 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-/// It prints the same line for `format-set` with a word behind it. The line names thirteen of the fourteen lab words
-/// and not `format-set`.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them\n";
+/// It prints the same line for `format-set` with a word behind it. The line names the thirteen lab words that
+/// open a command line the build answers, and `format-set` as the word it answers with no argument behind it,
+/// so it holds for both refusals.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers a command line that opens with init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop or page, and the word format-set with no argument behind it, and this command line is neither\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -3443,10 +3444,13 @@ fn full_device() -> std::fs::File {
 /// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
 /// reads for each call but the last two, which go over the full device and over a pipe whose reader has
 /// gone. For a first word that is none of the lab words, with a
-/// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
-/// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
+/// lab word behind it, for no word, for a first word that is no text, the bytes of `run` and one byte
+/// that no UTF-8 text holds, with `reset` behind it, and for `format-set` with a word behind it, the answer
+/// is the status of a refused command line
 /// and two lines,
-/// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
+/// the lab line and the lab build's refusal, which names `format-set` as the word the build answers with no
+/// argument behind it: an entry that refused that command line by a line that names no such word, or with
+/// no line, fails here. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
 /// configuration. For each of nine of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
@@ -3475,6 +3479,7 @@ fn unanswered() {
         words(&["owner", "reset"]),
         Vec::new(),
         vec![undecodable, "reset".into()],
+        words(&["format-set", "extra"]),
     ];
     for line in &lines {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
