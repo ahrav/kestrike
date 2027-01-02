@@ -422,7 +422,7 @@ pub struct Counters {
     ///
     /// It reads absent, and never zero in a missing reading's place, in three cases: no snapshot has opened a span; no turn has been counted since the one that did; and the last counted turn has not returned from its call, so its length is not in the maximum yet. A snapshot taken a moment later, behind that return, states it.
     ///
-    /// A snapshot of [`Handle::counters_closing`] behind an opening one states the member for the count that it states: the longest among the turns counted above the opening snapshot's count and up to that count, absent where none is counted there, while the turn of that count has not published its length in the report, and at the largest count.
+    /// A snapshot of [`Handle::counters_closing`] behind an opening one states the member for the count that it states: the longest among the turns counted above the opening snapshot's count and up to that count, absent where none is counted there and while the turn of that count has not published its length in the report; a call that finds the span open at the largest count ends nothing and states what [`Handle::counters`] states.
     ///
     /// A TURN'S LENGTH ENDS AT ITS RETURN: a turn's length is the difference of two readings of the runtime's clock, in whole microseconds, so 0 and 1 are lengths. The first is the turn's own time, read as the turn takes the table's work; the second is read as the last act of the turn's call, behind the publication of what the turn decided, its wakes and the count of the reports the table refused. The length holds the turn's pickup of a note of the counters, the driver's turn with the cleanup the poll itself makes of what the device returned, and the publication. It holds no wait for the table's lock ahead of the turn's time, no recovery of the port and no look at the port with its read of the port's counts, which stand behind the call, and no wait between two turns. The fold of the length into the maximum stands behind the second reading, so the length holds no wait for the report's lock there. It is wall time: where the system had the thread off its processor inside a turn, the length holds that time. It is no bound on the wait of a datagram, which also waits through the work between two turns.
     ///
@@ -591,7 +591,7 @@ impl Handle {
         self.snapshot(true, false)
     }
 
-    /// The snapshot [`counters`](Self::counters) returns, with its note, whose section also ends the span of turns that the caller's opening snapshot began, at the count that this snapshot states in [`poll_turns`](Counters::poll_turns). Its [`poll_longest_us`](Counters::poll_longest_us) is the longest among the turns counted above the opening snapshot's count and up to that count: absent where none is counted there, while the turn of that count has not published its length in the report, and at the largest count. A later call, with no opening snapshot between, states the same count, and can state a longest turn where the first stated none.
+    /// The snapshot [`counters`](Self::counters) returns, with its note, whose section also ends the span of turns that the caller's opening snapshot began, at the count that this snapshot states in [`poll_turns`](Counters::poll_turns). Its [`poll_longest_us`](Counters::poll_longest_us) is the longest among the turns counted above the opening snapshot's count and up to that count: absent where none is counted there and while the turn of that count has not published its length in the report; a call that finds the span open at the largest count ends nothing and states what [`counters`](Self::counters) states. A later call, with no opening snapshot between, states the same count, and can state a longest turn where the first stated none.
     ///
     /// Where no snapshot has opened a span, the call states what [`counters`](Self::counters) states.
     pub fn counters_closing(&self) -> Counters {
@@ -620,15 +620,16 @@ impl Handle {
         self.snapshot(false, false)
     }
 
-    /// One snapshot, built in one section of the report's lock, which opens a span of turns at the snapshot's count where `opens`. Where `ends` and a span was opened, the section ends the open span at the snapshot's count, and the snapshot states the count at which the span stands ended with the longest turn up to it.
+    /// One snapshot, built in one section of the report's lock, which opens a span of turns at the snapshot's count where `opens`. Where `ends`, a span was opened and the count at which it would end is below the largest, the section ends the open span at the snapshot's count, and the snapshot states the count at which the span stands ended with the longest turn up to it.
     fn snapshot(&self, opens: bool, ends: bool) -> Counters {
         let table = self.shell.lock.counters();
         // The record is built under the report's lock, from a borrow of the engine's counters: copying them out of the lock first costs the call one more copy of the fetch report. With the lock held, the build takes no other lock and waits for nothing.
         let mut turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-        // The count never falls, so the smaller of the span's last turn and the count is the count itself where the span stood open, which ends it here, and the count at which an earlier closing snapshot ended it otherwise. Where no span was opened nothing ends.
-        let ended = ends && turns.span_first != 0;
+        // The count never falls, so the smaller of the span's last turn and the count is the count itself where the span stood open, which ends it here, and the count at which an earlier closing snapshot ended it otherwise. Where no span was opened nothing ends. Nothing ends at the largest count either: the count stands there, so an end at it would tell no turn from the next one, and the call states what a plain snapshot states.
+        let last = turns.span_last.min(turns.poll_turns);
+        let ended = ends && turns.span_first != 0 && last < u64::MAX;
         if ended {
-            turns.span_last = turns.span_last.min(turns.poll_turns);
+            turns.span_last = last;
         }
         let (counted, longest_us) = if ended {
             (turns.span_last, turns.longest_us)
@@ -639,8 +640,6 @@ impl Handle {
         // ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE: the longest turn is stated where a span stands open, a turn has been counted in it and the last counted turn has returned, so its length is in the maximum. A closing snapshot states it for the count that it states: where a turn of the span is counted up to that count and the turn of that count has published its length in the report.
         let spanned = turns.span_first != 0 && counted >= turns.span_first;
         let longest = (spanned && turns.returned_turns >= counted).then_some(longest_us);
-        // At the largest count the count stands, so a turn counted behind the span's end has the place of the turn that reached it: a closing snapshot there states no longest turn.
-        let longest = longest.filter(|_| !ended || counted < u64::MAX);
         if opens {
             (turns.span_first, turns.span_last) = (turns.poll_turns.saturating_add(1), u64::MAX);
             (turns.longest_us, turns.longest_above_us) = (0, 0);
