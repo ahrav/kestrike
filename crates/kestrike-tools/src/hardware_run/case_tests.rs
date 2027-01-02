@@ -7,9 +7,12 @@
 //! The replay cases hold the tool to the rows of `case_recorded.json`, which a recorder took from
 //! the script at [`COMMIT`]. The document's head holds the recorder's program, the blob of each
 //! file it loaded and, under `in_source`, each value this file holds in the place of a recorded
-//! one. A later change that departs from a rule of that script by intent retires the rows the rule
-//! decides in the same change, names each with the reason, lowers the pin of the rows' family, and
-//! leaves the earlier rows to the history.
+//! one. A later change that departs from a rule of that script by intent does one of two things
+//! in the same change, as the module text of `recorded_tests.rs` states the rule. It retires the
+//! rows the rule decides, names each with the reason, lowers the pin of the rows' family, and
+//! leaves the earlier rows to the history. Or it keeps a row, names the difference under the
+//! head's `in_source`, and has the row's replay case state each member that differs and compare
+//! every other member with the row.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -694,12 +697,14 @@ fn an_input_that_differs_from_the_role_s_declared_value_fails_the_case_unstarted
 /// The recorded row's case writes its environment to a file, and the script's lane gave it four
 /// lines. The tool's case holds those four and one line more, under the head's mark `ready-file`:
 /// [`READY_FILE`], set once, to `<stem>.ready` of the run's directory, where the lane has made
-/// no file. The stand-in looks at that path itself, ahead of the row's own lines: its `ls` of
-/// the entry fails by the system's words for an entry that is not found, so nothing stood there
-/// at the case's start. A lane that names the file only to some cases, one that names another
-/// path than the one beside the case's transcripts, and one that makes the file itself each fail
-/// here, the last also where it removes the file behind the case; a look that fails by another
-/// error shows no absence.
+/// no file. The row is kept under that mark: `seen` is its one member that differs, by that one
+/// line, which this case holds in source, and `held_to_row` compares `seen` without the line and
+/// every other member with the row. The stand-in looks at that path itself, ahead of the row's
+/// own lines: its `ls` of the entry fails by the system's words for an entry that is not found,
+/// so nothing stood there at the case's start. A lane that names the file only to some cases,
+/// one that names another path than the one beside the case's transcripts, and one that makes
+/// the file itself each fail here, the last also where it removes the file behind the case; a
+/// look that fails by another error shows no absence.
 #[test]
 fn a_case_s_environment_holds_its_inputs_the_episode_its_readiness_file_and_no_other_lane_variable()
 {
