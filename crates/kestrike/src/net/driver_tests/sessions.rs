@@ -1,4 +1,4 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Four further cases pin which request shows silence, which admission counts and when the silence opens: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, of two gets that end in one turn the earlier admission sets the deadline, and a get that its ladder ends under a floor above the ladder opens one floor past its admission, behind its ending. Further cases pin what a handshake brings whose replies reach the client later than one bootstrap resend interval: inside the interval and at its end the opening brings the session; later than it the session opens behind the spent HELLO train, through the CHALLENGE to the train's last HELLO and a READY to a CONFIRM of the handshake it resumes, also beside a session that served, where one get whose wait ends ahead of its reply starts the opening; a READY read behind the draw that dropped its handshake opens no session, while the owner ends the one the client holds; and where a resend train ends in a CONFIRM, the READY to a CONFIRM of that train opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them it stands unread and the driver opens. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor. Two cases pin the time from the owner's last datagram to the opening while two gets stand in flight: one fetch ladder where the client has a request slot free for the get that then ends in silence, and two where those two gets hold every request slot. One more case pins the turn that a put costs at the slot cap: a put that takes the only freed request slot and expires unsent admits the get that waits behind it one turn later and shows no silence. The cases of a get the caller cancels pin the silence floor as the age from which the cancel shows silence: a cancel at the floor or past it, with the get's first frame taken in an earlier turn and no datagram accepted since its admission, opens as the get's own wait at that instant does, and a sooner cancel opens no session.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Four further cases pin which request shows silence, which admission counts and when the silence opens: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, of two gets that end in one turn the earlier admission sets the deadline, and a get that its ladder ends under a floor above the ladder opens one floor past its admission, behind its ending. Further cases pin what a handshake brings whose replies reach the client later than one bootstrap resend interval: inside the interval and at its end the opening brings the session; later than it the session opens behind the spent HELLO train, through the CHALLENGE to the train's last HELLO and a READY to a CONFIRM of the handshake it resumes, also beside a session that served, where one get whose wait ends ahead of its reply starts the opening; a READY read behind the draw that dropped its handshake opens no session, while the owner ends the one the client holds; and where a resend train ends in a CONFIRM, the READY to a CONFIRM of that train opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them it stands unread and the driver opens. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor. Two cases pin the time from the owner's last datagram to the opening while two gets stand in flight: one fetch ladder and two rounds where the client has a request slot free for the get that then ends in silence, and two ladders and two rounds where those two gets hold every request slot. The two rounds are the one that follows that datagram, whose turn admits a get that finds a slot free and whose poll folds the release of the fragment that the datagram brought, from which the ladder of a get in flight runs, and the one whose poll hands over the first GET of the get that then ends in silence, from which that get's ladder runs. Four cases pin the event from which the ladder of a get in flight runs, each with a retry spent ahead of it: the fragment that binds the get's manifest; an advance of its receipt base with the fold of a grant that the next turn brings; and that advance and that fold each alone, behind a turn that comes late, since a driver that turns at each returned time folds a grant one turn behind each advance. Two cases pin the admission from which the silence floor counts, under a floor above the ladder: that of the get that ended in silence, with a slot free and at the slot cap, where it lies a ladder behind that get's submit. One more case pins the turn that a put costs at the slot cap: a put that takes the only freed request slot and expires unsent admits the get that waits behind it one turn later and shows no silence; its second history pins the order of the offers, in which a get submitted ahead of the put takes the freed slot and the put ends unadmitted at its deadline. The cases of a get the caller cancels pin the silence floor as the age from which the cancel shows silence: a cancel at the floor or past it, with the get's first frame taken in an earlier turn and no datagram accepted since its admission, opens as the get's own wait at that instant does, and a sooner cancel opens no session.
 //!
 //! No case here opens a session of the driver's: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session. The cases of a parked get hold a fill open at the owner through the scene's uploader, a second client of the owner on a link of its own, whose one session the fixture opens.
 
@@ -4185,6 +4185,14 @@ fn requests_of_first_fragments(scene: &Scene<'_, '_>) -> Vec<u64> {
     requests
 }
 
+/// How many DATA frames of index 0 stand on the link toward the driver, a second frame of one request counted beside its first.
+fn first_fragments(scene: &Scene<'_, '_>) -> usize {
+    let mut standing = Vec::new();
+    sent_by_the_owner(scene, &mut standing);
+    let first = (standing.iter()).filter(|frame| frame.kind == Kind::Data && frame.index == 0);
+    first.count()
+}
+
 /// The request field of each ACK frame that stands on the link toward the owner under a send sequence above `sequence`, which is raised to the highest such sequence. The driver's session gives each frame it stages the next send sequence, so a call behind each round of a silent owner, which takes no frame off the link, gives the ACK frames that round's turn sent and none an earlier turn sent.
 fn acks_sent(scene: &Scene<'_, '_>, sequence: &mut u64) -> Vec<u64> {
     let (above, mut acks) = (*sequence, Vec::new());
@@ -4253,7 +4261,7 @@ fn third_get_by_its_ladder(dark: &Dark, ladder: u64) -> Steps {
     steps
 }
 
-/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms, and the fixtures' silence floor is no longer than that ladder, so the ending that shows silence is past its floor; the two DATA frames of index 0 that stand on the link toward the driver ahead of the cut are those of two requests, so the turn that takes the owner's last datagram takes the first fragment of each get, and that each get's ladder then runs from the next round's poll, which folds that fragment's release, and not from the owner's last datagram is what the two gets' endings show, one round behind a ladder; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and the first retry of each in the dark is an ACK: the fetch report counts the two in one turn, and that turn sends one ACK frame of each get toward the owner, which the scene reads from the link while the owner takes no turn and tells from an earlier ACK by its send sequence; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round, in which the driver's record reads an opening that began one round earlier. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals for the turns of their steps, the third's for how it ended and the fetch report for the gets the engine's wait ended from the cut to the opening, and the driver drains.
+/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms, and the fixtures' silence floor is no longer than that ladder, so the ending that shows silence is past its floor; the DATA frames of index 0 that stand on the link toward the driver ahead of the cut name two requests, one frame each, in the first round that leaves any such frame there, so the turn that takes the owner's last datagram takes the fragment of index 0 of each get, and that each get's ladder then runs from the next round's poll, which folds that fragment's release, and not from the owner's last datagram is what the two gets' endings show, one round behind a ladder; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and the first retry of each in the dark is an ACK: the fetch report counts the two in one turn, and that turn sends one ACK frame of each get toward the owner, which the scene reads from the link while the owner takes no turn and tells from an earlier ACK by its send sequence; and the link delivers no datagram toward the driver from the cut through the round whose turn sends the opening's HELLO. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round, in which the driver's record reads an opening that began one round earlier. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals for the turns of their endings, the third's for the turn of its admission and for how it ended and the fetch report for the gets the engine's wait ended from the cut to the opening, and the driver drains.
 fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark {
     let stored = payload(4 * FRAGMENT, 62);
     let sizes = Sizes {
@@ -4286,10 +4294,13 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
             );
             let ack_retries = scene.driver.counters().fetch.ack_retries;
             let in_flight = [(); 2].map(|()| scene.submit(key(1), Request::Get, &[], 3 * ladder));
-            rounds_until(&mut scene, 20, |scene| {
-                requests_of_first_fragments(scene).len() == 2
-            });
+            rounds_until(&mut scene, 20, |scene| first_fragments(scene) > 0);
             let started = requests_of_first_fragments(&scene);
+            assert_eq!(
+                (first_fragments(&scene), started.len()),
+                (2, 2),
+                "premise: the first round that leaves a DATA frame of index 0 on the link toward the driver leaves one of each of the two gets and no second one of either, so one turn takes both"
+            );
             scene.round();
             let last_us = scene.now() - ROUND_US;
             cut_owner(&scene);
@@ -4387,7 +4398,7 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
     read.expect("the scene ran")
 }
 
-/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind the round that follows its admission, whose poll hands its GET over, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get ends one ladder behind the round that follows its admission, and the HELLO leaves one round behind that ending.
+/// With a request slot free when the owner falls silent, the driver opens one fetch ladder and two rounds behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]): the turn of the round that follows that datagram admits the third get, the next round's poll hands its GET over, and the get's ladder runs from that hand-over. Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind the round that follows its admission, whose poll hands its GET over, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get ends one ladder behind the round that follows its admission, and the HELLO leaves one round behind that ending.
 #[test]
 fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.request_slots);
@@ -4414,7 +4425,7 @@ fn negative_control_with_the_silence_trigger_off_no_session_opens_behind_the_own
     with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram();
 }
 
-/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get is admitted in the turn that ends them, it ends one ladder behind the round that follows that admission, and the HELLO leaves one round behind that ending.
+/// At the slot cap the driver opens two fetch ladders and two rounds behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]): the ladder of each of the two gets in flight runs from the round that follows that datagram, whose poll folds the release of the fragment it brought, and the third get's from the round that follows its admission, whose poll hands its GET over. The client holds two request slots, and each holds a get that is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get is admitted in the turn that ends them, it ends one ladder behind the round that follows that admission, and the HELLO leaves one round behind that ending.
 #[test]
 fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(Some(2));
@@ -4573,4 +4584,625 @@ fn a_put_that_expires_unsent_in_the_only_freed_slot_admits_the_waiting_get_one_t
             "the second get is admitted in the turn that ends the put, one turn behind the turn that retired the first get, and the engine's wait ends it one ladder behind the round that follows that admission, whose poll hands its GET over"
         );
     });
+}
+
+/// The control of the put's case: with no silent request reported to the policy, no HELLO leaves behind the owner's last datagram in the rounds the case waits, and the case fails at its assertion on the HELLO's round.
+#[test]
+#[should_panic(
+    expected = "the opening's HELLO leaves two ladders and four rounds behind the owner's last datagram"
+)]
+fn negative_control_with_the_silence_trigger_off_no_session_opens_behind_the_put_that_expired_unsent()
+ {
+    let _planted = plant(Plant::SilenceOff);
+    a_put_that_expires_unsent_in_the_only_freed_slot_admits_the_waiting_get_one_turn_later();
+}
+
+/// A get submitted ahead of a put takes the only freed request slot ahead of it, so the opening comes one turn sooner than in [`a_put_that_expires_unsent_in_the_only_freed_slot_admits_the_waiting_get_one_turn_later`], whose history this case repeats with the two submits in the other order: two ladders and one turn behind the poll that folded the first get's fragment. The client holds one request slot. A get of a four-fragment object holds it: the link carries its fragment of index 0 toward the driver, the next round's turn takes it, and the link then drops every frame from the owner. Behind the cut a second get is submitted, and behind that get a put whose deadline lies one ladder and one round out. Premises, each asserted here: the fixtures' ladder is 693 ms and the silence floor no longer; the first get's DATA frame of index 0 stands on the link toward the driver ahead of the cut; the first get is pending when the link goes dark, with no HELLO sent beside the first session's; and the link delivers no datagram toward the driver from the cut through the round whose turn sends the opening's HELLO. The turns are worked from the ladder of 6,930 rounds, each in rounds behind the round whose turn took the owner's last datagram. The first get ends by its ladder at round 6,931, one ladder behind the poll that folded its fragment, and its slot retires in that turn, whose offers go in submit order: the second get takes the slot, and the put waits on. The turn of round 6,932 finds the put at its deadline with no admission: the put ends `NotStarted` by no endpoint, and the link queues neither a PUT BEGIN nor a PUT CANCEL toward the owner up to the drain. The poll of that round hands the second get's GET over. The get accepts no datagram, and the engine's wait ends it by a ladder of its own at round 13,862, the second wait to end a get behind the cut, `Failed` with the status of an owner that does not answer and no endpoint. It is the first request to show silence: the driver's record reads an opening that began in that round, and its HELLO, the second the scene lists, leaves in round 13,863. A driver that offered a waiting put ahead of an older waiting get, or the waiting operation of the earlier deadline first, would give the put the slot, admit the second get in round 6,932 and send the HELLO in round 13,864, as the other history does.
+#[test]
+fn a_get_submitted_ahead_of_a_put_takes_the_only_freed_slot_and_the_put_ends_unadmitted() {
+    const LADDER: u64 = 6_930;
+    let stored = payload(4 * FRAGMENT, 62);
+    let sizes = Sizes {
+        request_slots: Some(1),
+        ..SIZES
+    };
+    let published = [(key(1), 0, stored.as_slice())];
+    scene_sized(0x51F7, slot_zero, &published, sizes, |mut scene| {
+        scene.open(1);
+        assert!(
+            ladder_us() == LADDER * ROUND_US && POLICY.silence_floor_us <= ladder_us(),
+            "premise: the fixtures' client runs the ladder of 693 ms, and the fixtures' silence floor is no longer than it"
+        );
+        let first = scene.submit(key(1), Request::Get, &[], 3 * LADDER * ROUND_US);
+        rounds_until(&mut scene, 20, |scene| {
+            requests_of_first_fragments(scene).len() == 1
+        });
+        scene.round();
+        let last_us = scene.now() - ROUND_US;
+        cut_owner(&scene);
+        let (delivered, waited) = (arrivals(&scene).0, fetched(&scene).1);
+        let (census, _) = scene.driver.client().admission_state();
+        assert_eq!(
+            (
+                scene.take(first),
+                census.active,
+                census.draining,
+                scene.hellos.len()
+            ),
+            (Taken::Pending, 1, 0, 1),
+            "premise: the first get is in flight when the link goes dark, and no HELLO left beside the first session's"
+        );
+        let second = scene.submit(key(1), Request::Get, &[], 3 * LADDER * ROUND_US);
+        let (put, sent) = put_of(20_000, 4);
+        let put = scene.submit(key(2), put, &sent, (LADDER + 1) * ROUND_US);
+        let opened_us = (0..3 * LADDER).find_map(|_| {
+            scene.round();
+            scene.hellos.get(1).copied()
+        });
+        assert_eq!(
+            arrivals(&scene).0,
+            delivered,
+            "premise: the link delivered no datagram toward the driver behind the owner's last"
+        );
+        let rounds = |us: u64| (us - last_us) / ROUND_US;
+        assert_eq!(
+            opened_us.map(rounds),
+            Some(2 * LADDER + 3),
+            "the opening's HELLO leaves two ladders and three rounds behind the owner's last datagram, with none ahead of it beside the first session's"
+        );
+        assert_eq!(
+            scene.driver.record().standing,
+            Standing::Opening {
+                began_us: last_us + (2 * LADDER + 2) * ROUND_US
+            },
+            "the driver opens two ladders and one turn behind the poll that folded the first get's fragment, one round ahead of its HELLO"
+        );
+        assert_eq!(
+            fetched(&scene).1 - waited,
+            2,
+            "the engine's wait ended each of the two gets, two waits from the cut to the opening"
+        );
+        join_owner(&scene);
+        scene.open(2);
+        let [first, second, put] = [first, second, put].map(|id| scene.end(id, 2_000));
+        scene.drain();
+        assert_eq!(
+            (first.outcome, first.status, rounds(first.decided_us)),
+            (Outcome::Failed, Some(Status::OwnerUnavailable), LADDER + 1),
+            "the first get ends by its ladder, one ladder behind the round that follows the owner's last datagram, whose poll folds the fragment that datagram brought"
+        );
+        assert_eq!(
+            (
+                second.outcome,
+                second.status,
+                second.endpoint,
+                second.admitted_us.map(rounds),
+                rounds(second.decided_us)
+            ),
+            (
+                Outcome::Failed,
+                Some(Status::OwnerUnavailable),
+                None,
+                Some(LADDER + 1),
+                2 * LADDER + 2
+            ),
+            "the second get, submitted ahead of the put, is admitted in the turn that retires the first get, and the engine's wait ends it one ladder behind the round that follows that admission, whose poll hands its GET over"
+        );
+        assert_eq!(
+            (
+                put.outcome,
+                put.endpoint,
+                put.admitted_us,
+                rounds(put.decided_us),
+                scene.put_frames.len()
+            ),
+            (Outcome::NotStarted, None, None, LADDER + 2, 0),
+            "the put waits behind the second get and ends at its deadline with no admission, and neither a PUT BEGIN nor a PUT CANCEL stood on the link by the drain"
+        );
+    });
+}
+
+/// The progress of a get in flight that last restarted its retry clock and its count of retries together, ahead of the owner's silence: the three events of the fetch engine that set the count back. Each row of [`a_get_behind_one_whose_last_progress_was`] leaves one of them, or the advance with the fold that follows it, as the setting back that decides when the get ends.
+#[derive(Debug, Clone, Copy)]
+enum Progress {
+    /// A fragment that binds the manifest and is held above a gap. The link drops every frame from the owner but its first DATA frame of index 1, which it delivers 45 link turns late, behind the get's first GET retry and ahead of its second. The base's fragment never comes, so the base never advances and no grant is folded.
+    Binding,
+    /// An advance of the receipt base and, in the next turn, the fold of the release of the fragments it handed out. The link delivers the owner's first DATA frame of index 1 at once, which binds the manifest above a gap, and its first DATA frame of index 0 45 link turns late, behind the get's first ACK retry and ahead of its second; it drops every other frame from the owner. The driver's step drops each lease in the turn that takes it, so the poll of the next turn folds the release: the two events stand one turn apart, and no retry falls due between them.
+    AdvanceThenFold,
+    /// An advance of the receipt base. The link delivers the owner's first DATA frame of index 1 at once, which binds the manifest above a gap, and its first DATA frame of index 0 6,800 link turns late, when the get's thirty ACK retries behind the binding are spent and the wait behind the last of them runs; it drops every other frame from the owner. The turn behind the advance comes one capped retry interval late, so its poll finds the end of that wait ahead of its fold of the fragments' release.
+    Advance,
+    /// The fold of a grant. The fragment of index 0 binds the manifest and advances the base, and the link then drops every frame from the owner. The turn behind that fragment comes one retry interval late, so its poll counts an ACK retry ahead of its fold of the fragment's release.
+    Fold,
+}
+
+/// What [`a_get_behind_one_whose_last_progress_was`] reads. Each turn stands in rounds behind the round whose poll made the first get's last progress.
+#[derive(Debug)]
+struct Behind {
+    /// The GET retries and the ACK retries the fetch report counted from the first get's submit to the cut.
+    spent: (u64, u64),
+    /// The same two counts ahead of the turn the scene holds back, where it holds one back.
+    late: Option<(u64, u64)>,
+    /// The datagrams the link delivered toward the driver from the first get's submit to the cut.
+    delivered: u64,
+    /// The gap ACKs the fetch report counted from the first get's submit to the round whose turn sent the opening's HELLO, or through the rounds the scene waited where none left.
+    gap_acks: u64,
+    /// The round whose turn sent the opening's HELLO; `None` where no HELLO left in the rounds the scene waited.
+    hello: Option<u64>,
+    /// Behind an opening, what the two gets' terminals record.
+    ends: Option<BehindEnds>,
+}
+
+/// What the terminals of the two gets of [`a_get_behind_one_whose_last_progress_was`] record, and the gets the engine's wait ended from the cut to the round whose turn sent the opening's HELLO.
+#[derive(Debug, Clone, Copy)]
+struct BehindEnds {
+    /// The first get's outcome, its status and its ending.
+    first: (Outcome, Option<Status>, u64),
+    /// The second get's outcome, its status, the endpoint its terminal names, its admission and its ending.
+    second: (Outcome, Option<Status>, Option<u32>, Option<u64>, u64),
+    waits: u64,
+}
+
+/// A get of a four-fragment object in flight under a client of one request slot, whose last progress ahead of the owner's silence is `progress`, and a second get submitted behind that silence, which waits for the slot. Premises, each asserted here: the fixtures' client runs the ladder of 693 ms on a first retry interval of 3 ms, and the fixtures' silence floor is no longer than that ladder; the first get is pending when the link goes dark, with no HELLO sent beside the first session's; the turn of the second get's submit leaves it unadmitted, refused once for a request slot; and the link delivers no datagram toward the driver from the cut through the round whose turn sends the opening's HELLO. The first get heard the owner behind its admission, so its ending shows no silence. The second get takes the slot in the turn that retires the first, accepts no datagram and is the first request to end in silence: the driver opens in that turn, and the HELLO leaves in the next round, in which the driver's record reads an opening that began one round earlier. Returns what the scene read of the retries ahead of the cut, of the datagrams the link delivered and of the opening, which it awaits for three ladders of rounds; behind an opening the owner is heard again, the second session opens, the scene reads the two gets' terminals and the driver drains.
+fn a_get_behind_one_whose_last_progress_was(progress: Progress) -> Behind {
+    const LADDER: u64 = 6_930;
+    let stored = payload(4 * FRAGMENT, 62);
+    let sizes = Sizes {
+        request_slots: Some(1),
+        ..SIZES
+    };
+    let published = [(key(1), 0, stored.as_slice())];
+    let mut read = None;
+    scene_sized(0x51F9, slot_zero, &published, sizes, |mut scene| {
+        scene.open(1);
+        let fetch = client_config(0).fetch;
+        assert!(
+            ladder_us() == LADDER * ROUND_US
+                && fetch.retry_us == 3_000
+                && POLICY.silence_floor_us <= ladder_us(),
+            "premise: the fixtures' client runs the ladder of 693 ms on a first retry interval of 3 ms, and the fixtures' silence floor is no longer than that ladder"
+        );
+        let before = scene.driver.counters().fetch;
+        let retries = |scene: &Scene<'_, '_>| {
+            let fetch = scene.driver.counters().fetch;
+            (
+                fetch.get_retries - before.get_retries,
+                fetch.ack_retries - before.ack_retries,
+            )
+        };
+        let delivered = arrivals(&scene).0;
+        let frame = |index: u32| {
+            Selector::All(vec![
+                Selector::Toward(0),
+                Selector::Kind(Kind::Data),
+                Selector::Fragments {
+                    first: index,
+                    last: index,
+                },
+            ])
+        };
+        let first_of = |index: u32, effect: Effect| Rule::new(frame(index), effect).window(0, 1);
+        let dark = Rule::new(Selector::Toward(0), Effect::Drop);
+        let rules = match progress {
+            Progress::Binding => vec![
+                dark,
+                first_of(1, Effect::Deliver),
+                first_of(1, Effect::Delay(45)),
+            ],
+            Progress::AdvanceThenFold => vec![
+                dark,
+                first_of(1, Effect::Deliver),
+                first_of(0, Effect::Deliver),
+                first_of(0, Effect::Delay(45)),
+            ],
+            Progress::Advance => vec![
+                dark,
+                first_of(1, Effect::Deliver),
+                first_of(0, Effect::Deliver),
+                first_of(0, Effect::Delay(6_800)),
+            ],
+            Progress::Fold => Vec::new(),
+        };
+        let chain = Chain::new(rules, &[], &MANIFEST);
+        (scene.net.borrow_mut()).set_rules(chain.expect("a chain within the manifest"));
+        let first = scene.submit(key(1), Request::Get, &[], 4 * LADDER * ROUND_US);
+        let mut late = None;
+        match progress {
+            Progress::Binding => {
+                rounds_until(&mut scene, 200, |scene| arrivals(scene).0 > delivered);
+            }
+            Progress::AdvanceThenFold => {
+                rounds_until(&mut scene, 200, |scene| arrivals(scene).0 > delivered);
+                rounds_until(&mut scene, 200, |scene| arrivals(scene).0 > delivered + 1);
+                // The turn behind the advance folds the release of the fragments it handed out.
+                scene.round();
+            }
+            Progress::Advance => {
+                rounds_until(&mut scene, 200, |scene| arrivals(scene).0 > delivered);
+                rounds_until(&mut scene, 7_000, |scene| arrivals(scene).0 > delivered + 1);
+                late = Some(retries(&scene));
+                // The turn behind the advance comes at the end of the wait a get of thirty spent retries stands in.
+                let capped_us = fetch.retry_us << RETRY_DOUBLINGS;
+                scene.turn_at(scene.now() - ROUND_US + capped_us);
+                scene.round();
+                assert_eq!(
+                    scene.take(first),
+                    Taken::Pending,
+                    "the advance set the first get's count of retries back, so the poll that finds the end of the wait behind its thirtieth retry counts a first retry and ends no get"
+                );
+            }
+            Progress::Fold => {
+                rounds_until(&mut scene, 20, |scene| {
+                    requests_of_first_fragments(scene).len() == 1
+                });
+                scene.round();
+                cut_owner(&scene);
+                late = Some(retries(&scene));
+                // The turn behind the fragment comes at the get's first retry time.
+                scene.turn_at(scene.now() - ROUND_US + fetch.retry_us);
+                scene.round();
+            }
+        }
+        let last_us = scene.now() - ROUND_US;
+        cut_owner(&scene);
+        let spent = retries(&scene);
+        let (at_the_cut, waited) = (arrivals(&scene).0, fetched(&scene).1);
+        let (census, _) = scene.driver.client().admission_state();
+        assert_eq!(
+            (
+                scene.take(first),
+                census.active,
+                census.draining,
+                scene.hellos.len()
+            ),
+            (Taken::Pending, 1, 0, 1),
+            "premise: the first get is in flight when the link goes dark, and no HELLO left beside the first session's"
+        );
+        let refusals = scene.driver.counters().refusals.request_pressure;
+        let second = scene.submit(key(1), Request::Get, &[], 3 * LADDER * ROUND_US);
+        scene.round();
+        assert_eq!(
+            (
+                scene.driver.admitted_us(second),
+                scene.driver.counters().refusals.request_pressure - refusals
+            ),
+            (None, 1),
+            "premise: the first get holds the only request slot, so the turn of the second get's submit leaves it unadmitted, refused once for a request slot"
+        );
+        let opened_us = (0..3 * LADDER).find_map(|_| {
+            scene.round();
+            scene.hellos.get(1).copied()
+        });
+        assert_eq!(
+            arrivals(&scene).0,
+            at_the_cut,
+            "premise: the link delivered no datagram toward the driver behind the owner's last"
+        );
+        let rounds = |us: u64| (us - last_us) / ROUND_US;
+        let gap_acks = scene.driver.counters().fetch.gap_acks - before.gap_acks;
+        let waits = fetched(&scene).1 - waited;
+        // With no opening the case fails on the reading, and no READY comes for the scene to end by.
+        let ends = opened_us.map(|hello_us| {
+            assert_eq!(
+                scene.driver.record().standing,
+                Standing::Opening {
+                    began_us: hello_us - ROUND_US
+                },
+                "the driver's record reads an opening that began one round ahead of the round whose turn sent its HELLO"
+            );
+            join_owner(&scene);
+            scene.open(2);
+            let [first, second] = [first, second].map(|id| scene.end(id, 2_000));
+            scene.drain();
+            BehindEnds {
+                first: (first.outcome, first.status, rounds(first.decided_us)),
+                second: (
+                    second.outcome,
+                    second.status,
+                    second.endpoint,
+                    second.admitted_us.map(rounds),
+                    rounds(second.decided_us),
+                ),
+                waits,
+            }
+        });
+        read = Some(Behind {
+            spent,
+            late,
+            delivered: at_the_cut - delivered,
+            gap_acks,
+            hello: opened_us.map(rounds),
+            ends,
+        });
+    });
+    read.expect("the scene ran")
+}
+
+/// What the four cases assert of a reading, with the turns worked from the ladder of 6,930 rounds: the opening's HELLO leaves two ladders and two rounds behind the poll of the first get's last progress; the engine's wait ends the first get one ladder behind that poll, `Failed` with the status of an owner that does not answer; the second get is admitted in the turn of that ending and ends one ladder behind the round that follows, whose poll hands its GET over, `Failed` with that status and no endpoint, the second wait to end a get behind the cut; and the HELLO leaves one round behind that ending. An engine that left the first get's count of retries as it stood at the row's event ends that get sooner, by the waits of the retries it had spent, and every later turn with it.
+fn two_ladders_behind_the_last_progress(behind: &Behind) {
+    const LADDER: u64 = 6_930;
+    assert_eq!(
+        behind.hello,
+        Some(2 * LADDER + 2),
+        "the opening's HELLO leaves two ladders and two rounds behind the poll of the first get's last progress: {behind:?}"
+    );
+    let ends = (behind.ends).expect("a reading with an opening holds the two gets' turns");
+    assert_eq!(
+        ends.first,
+        (Outcome::Failed, Some(Status::OwnerUnavailable), LADDER),
+        "the engine's wait ends the first get one ladder behind the poll of its last progress: {behind:?}"
+    );
+    assert_eq!(
+        (ends.second, ends.waits),
+        (
+            (
+                Outcome::Failed,
+                Some(Status::OwnerUnavailable),
+                None,
+                Some(LADDER),
+                2 * LADDER + 1
+            ),
+            2
+        ),
+        "the second get is admitted in the turn that ends the first, and the engine's wait ends it one ladder behind the round that follows that admission, whose poll hands its GET over, the second wait to end a get behind the cut: {behind:?}"
+    );
+}
+
+/// A get whose last progress is the fragment that binds its manifest ends one ladder behind the poll that took that fragment ([`a_get_behind_one_whose_last_progress_was`], [`Progress::Binding`]). One GET retry fell due ahead of the fragment, which is the one datagram the link delivers toward the driver behind the get's submit; the fragment is held above a gap, which the gap ACKs behind it show, so no advance of the base and no fold of a grant follows it. The binding sets the count of retries back: the get ends a whole ladder behind that poll, and the opening comes two ladders and one round behind it, the round from the second get's admission to the hand-over of its GET. An engine that sets the count back at an advance of the base or at the fold of a grant and not at the binding ends the get one retry interval sooner.
+#[test]
+fn a_get_whose_last_progress_bound_its_manifest_ends_one_ladder_behind_that_fragment() {
+    let behind = a_get_behind_one_whose_last_progress_was(Progress::Binding);
+    assert_eq!(
+        (behind.spent, behind.late, behind.delivered),
+        ((1, 0), None, 1),
+        "premise: one GET retry fell due ahead of the binding fragment and no ACK retry, and that fragment is the one datagram the link delivered toward the driver behind the get's submit: {behind:?}"
+    );
+    assert!(
+        behind.gap_acks > 0,
+        "premise: the binding fragment is held above a gap, which the gap ACKs behind it show: {behind:?}"
+    );
+    two_ladders_behind_the_last_progress(&behind);
+}
+
+/// The control of the case of the binding fragment: with no silent request reported to the policy, no HELLO leaves in the rounds the scene waits, and the case fails at its assertion on the HELLO's round.
+#[test]
+#[should_panic(
+    expected = "the opening's HELLO leaves two ladders and two rounds behind the poll of the first get's last progress"
+)]
+fn negative_control_with_the_silence_trigger_off_no_session_opens_behind_a_get_that_bound_its_manifest_last()
+ {
+    let _planted = plant(Plant::SilenceOff);
+    a_get_whose_last_progress_bound_its_manifest_ends_one_ladder_behind_that_fragment();
+}
+
+/// A get whose base advances behind a retry ends one ladder behind the fold that follows the advance ([`a_get_behind_one_whose_last_progress_was`], [`Progress::AdvanceThenFold`]). One ACK retry fell due between the fragment that bound the manifest above a gap and the base's fragment, the two datagrams the link delivers toward the driver behind the get's submit. The turn behind the advance folds the release of the two fragments the advance handed out, and the get's ladder runs whole from that poll. The advance and the fold each set the count of retries back, one turn apart, so an engine that sets it back at one of the two alone gives the same turns here; one that sets it back at neither ends the get one retry interval sooner.
+#[test]
+fn a_get_whose_base_advanced_behind_a_retry_ends_one_ladder_behind_the_fold_that_follows() {
+    let behind = a_get_behind_one_whose_last_progress_was(Progress::AdvanceThenFold);
+    assert_eq!(
+        (behind.spent, behind.late, behind.delivered),
+        ((0, 1), None, 2),
+        "premise: one ACK retry and no GET retry fell due ahead of the base's fragment, the second of the two datagrams the link delivered toward the driver behind the get's submit: {behind:?}"
+    );
+    assert!(
+        behind.gap_acks > 0,
+        "premise: the fragment that bound the manifest was held above a gap, which the gap ACKs behind it show: {behind:?}"
+    );
+    two_ladders_behind_the_last_progress(&behind);
+}
+
+/// A get whose base advances in its last wait ends one ladder behind the late turn that follows the advance ([`a_get_behind_one_whose_last_progress_was`], [`Progress::Advance`]). The get's thirty ACK retries behind its binding were spent when the base's fragment came, the second datagram the link delivers toward the driver behind the get's submit. The advance sets the count of retries back, so the turn that comes one capped retry interval later finds a first retry due and no spent ladder: its poll counts that retry and folds the fragments' release, and the get's ladder runs from that poll. An engine that sets the count back at the binding and at the fold of a grant and not at an advance of the base finds the thirty retries spent and the last wait over in that poll and ends the get there, a ladder sooner.
+#[test]
+fn a_get_whose_base_advanced_in_its_last_wait_ends_one_ladder_behind_the_late_turn_that_follows() {
+    let behind = a_get_behind_one_whose_last_progress_was(Progress::Advance);
+    assert_eq!(
+        (behind.late, behind.delivered),
+        (Some((0, 30)), 2),
+        "premise: the thirty ACK retries behind the binding were spent when the base's fragment came, the second datagram the link delivered toward the driver behind the get's submit: {behind:?}"
+    );
+    two_ladders_behind_the_last_progress(&behind);
+}
+
+/// A get whose grant a late turn folds behind a due retry ends one ladder behind that turn ([`a_get_behind_one_whose_last_progress_was`], [`Progress::Fold`]). No retry fell due ahead of the late turn, and that turn's poll counts one ACK retry, the get's first, ahead of its fold of the release of the fragment of index 0, the one datagram the link delivers toward the driver behind the get's submit. The fold sets the count of retries back, so the get's ladder runs whole from that poll. An engine that sets the count back at the binding and at an advance of the base and not at the fold leaves the count at one and ends the get one retry interval sooner.
+#[test]
+fn a_get_whose_grant_a_late_turn_folds_behind_a_due_retry_ends_one_ladder_behind_that_turn() {
+    let behind = a_get_behind_one_whose_last_progress_was(Progress::Fold);
+    assert_eq!(
+        (behind.late, behind.spent, behind.delivered, behind.gap_acks),
+        (Some((0, 0)), (0, 1), 1, 0),
+        "premise: no retry fell due ahead of the late turn, whose poll counted one ACK retry, the fragment of index 0 is the one datagram the link delivered toward the driver behind the get's submit, and the get stood in no gap: {behind:?}"
+    );
+    two_ladders_behind_the_last_progress(&behind);
+}
+
+/// What [`a_later_get_behind_two_under_a_floor_above_the_ladder`] reads, each turn in rounds behind the round whose turn took the owner's last datagram.
+#[derive(Debug)]
+struct Later {
+    /// The round of the third get's submit.
+    submitted: u64,
+    /// The silence deadline the policy's record held behind the turn in which the engine's wait ended the third get; `None` where that record read up with no deadline or did not read up.
+    silence: Option<u64>,
+    /// The round whose turn sent the opening's HELLO; `None` where no HELLO left in the rounds the scene waited.
+    hello: Option<u64>,
+    /// Behind an opening: the ending of each of the two gets in flight; the third get's outcome, its status, the endpoint its terminal names, its admission and its ending; and the gets the engine's wait ended from the cut to the round whose turn sent the opening's HELLO.
+    ends: Option<LaterEnds>,
+}
+
+/// The endings of the two gets in flight, the third get's terminal and the count of waits of [`Later::ends`], in that order.
+type LaterEnds = (
+    [u64; 2],
+    (Outcome, Option<Status>, Option<u32>, Option<u64>, u64),
+    u64,
+);
+
+/// The history of [`a_get_behind_two_the_owner_left_in_flight`] under a silence floor above the ladder and with the third get submitted later: two gets of a four-fragment object in flight when the owner falls silent, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none, and a third get submitted 100 rounds behind the round that follows the owner's last datagram. The scene's policy holds a floor of 718 ms, 7,180 rounds, 25 ms above the fixtures' ladder of 693 ms, so the third get's ending by its ladder lies ahead of the floor behind its admission, and the turn that opens is the turn at the silence deadline: the round of the opening tells the admission from which the floor counts, which under the fixtures' floor of 3 ms a ladder's end has long passed whichever admission set it. Premises, each asserted here: the fixtures' client runs the ladder of 693 ms, below the floor by more than one round; the first round that leaves a DATA frame of index 0 on the link toward the driver leaves one of each of the two gets, so one turn takes both; both gets are pending when the link goes dark, with no HELLO sent beside the first session's; and the link delivers no datagram toward the driver from the cut through the round whose turn sends the opening's HELLO. Returns what the scene read of the third get's submit, of the deadline the record held behind the turn that ended the third get, and of the opening, which it awaits for five ladders of rounds; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals and the driver drains.
+fn a_later_get_behind_two_under_a_floor_above_the_ladder(request_slots: Option<u32>) -> Later {
+    const FLOOR_US: u64 = 718_000;
+    const LATER: u64 = 100;
+    let stored = payload(4 * FRAGMENT, 62);
+    let sizes = Sizes {
+        request_slots,
+        policy: SessionPolicy {
+            silence_floor_us: FLOOR_US,
+            ..POLICY
+        },
+        ..SIZES
+    };
+    let mut read = None;
+    scene_sized(
+        0x51F8,
+        slot_zero,
+        &[(key(1), 0, &stored)],
+        sizes,
+        |mut scene| {
+            scene.open(1);
+            let ladder = ladder_us();
+            assert!(
+                ladder == 693_000 && FLOOR_US > ladder + ROUND_US,
+                "premise: the fixtures' client runs the ladder of 693 ms, below the scene's floor of {FLOOR_US} microseconds by more than one round"
+            );
+            let in_flight = [(); 2].map(|()| scene.submit(key(1), Request::Get, &[], 3 * ladder));
+            rounds_until(&mut scene, 20, |scene| first_fragments(scene) > 0);
+            assert_eq!(
+                (
+                    first_fragments(&scene),
+                    requests_of_first_fragments(&scene).len()
+                ),
+                (2, 2),
+                "premise: the first round that leaves a DATA frame of index 0 on the link toward the driver leaves one of each of the two gets and no second one of either, so one turn takes both"
+            );
+            scene.round();
+            let last_us = scene.now() - ROUND_US;
+            cut_owner(&scene);
+            let (delivered, waited) = (arrivals(&scene).0, fetched(&scene).1);
+            assert_eq!(
+                (in_flight.map(|get| scene.take(get)), scene.hellos.len()),
+                ([Taken::Pending, Taken::Pending], 1),
+                "premise: both gets are in flight when the link goes dark, and no HELLO left beside the first session's"
+            );
+            for _ in 0..LATER {
+                scene.round();
+            }
+            let rounds = |us: u64| (us - last_us) / ROUND_US;
+            let submitted = rounds(scene.now());
+            let third = scene.submit(key(1), Request::Get, &[], 4 * ladder);
+            // The record is copied behind the turn in which the engine's wait ends the third get, the third wait behind the cut.
+            let mut shown = None;
+            let opened_us = (0..5 * ladder / ROUND_US).find_map(|_| {
+                scene.round();
+                if shown.is_none() && fetched(&scene).1 - waited == 3 {
+                    shown = Some(scene.driver.record().standing);
+                }
+                scene.hellos.get(1).copied()
+            });
+            assert_eq!(
+                arrivals(&scene).0,
+                delivered,
+                "premise: the link delivered no datagram toward the driver behind the owner's last"
+            );
+            let waits = fetched(&scene).1 - waited;
+            let silence = match shown {
+                Some(Standing::Up {
+                    silence_us: Some(silence_us),
+                }) => Some(rounds(silence_us)),
+                _ => None,
+            };
+            // With no opening the case fails on the reading, and no READY comes for the scene to end by.
+            let ends = opened_us.map(|hello_us| {
+                assert_eq!(
+                    scene.driver.record().standing,
+                    Standing::Opening {
+                        began_us: hello_us - ROUND_US
+                    },
+                    "the driver's record reads an opening that began one round ahead of the round whose turn sent its HELLO"
+                );
+                join_owner(&scene);
+                scene.open(2);
+                let held = in_flight.map(|get| rounds(scene.end(get, 2_000).decided_us));
+                let third = scene.end(third, 2_000);
+                scene.drain();
+                let third = (
+                    third.outcome,
+                    third.status,
+                    third.endpoint,
+                    third.admitted_us.map(rounds),
+                    rounds(third.decided_us),
+                );
+                (held, third, waits)
+            });
+            read = Some(Later {
+                submitted,
+                silence,
+                hello: opened_us.map(rounds),
+                ends,
+            });
+        },
+    );
+    read.expect("the scene ran")
+}
+
+/// What both cases assert of a reading whose third get the turn of round `admitted` admitted, with the turns worked from the ladder of 6,930 rounds and the floor of 7,180: the opening's HELLO leaves one floor and one round behind that admission; each of the two gets in flight ends one ladder behind the round that follows the owner's last datagram; the engine's wait ends the third get one ladder behind the round that follows its admission, whose poll hands its GET over, `Failed` with the status of an owner that does not answer and no endpoint, the third wait to end a get behind the cut; and the turn of that ending leaves the record up with its deadline one floor behind that admission. A driver that counted the floor from an earlier event, the admission of a get in flight, the owner's last datagram or, at the slot cap, the third get's submit, would open as many rounds sooner as that event lies ahead of the third get's admission, and no sooner than in the turn of the third get's ending; one that counted it from the hand-over of the third get's GET would open one round later.
+fn one_floor_behind_the_admission(later: &Later, admitted: u64) {
+    const LADDER: u64 = 6_930;
+    const FLOOR: u64 = 7_180;
+    assert_eq!(
+        later.hello,
+        Some(admitted + FLOOR + 1),
+        "the opening's HELLO leaves one floor and one round behind the third get's admission: {later:?}"
+    );
+    let (held, third, waits) =
+        (later.ends).expect("a reading with an opening holds the gets' turns");
+    assert_eq!(
+        (held, third, waits),
+        (
+            [LADDER + 1; 2],
+            (
+                Outcome::Failed,
+                Some(Status::OwnerUnavailable),
+                None,
+                Some(admitted),
+                admitted + 1 + LADDER
+            ),
+            3
+        ),
+        "each of the two gets in flight ends one ladder behind the round that follows the owner's last datagram, and the engine's wait ends the third get one ladder behind the round that follows its admission, the third wait behind the cut: {later:?}"
+    );
+    assert_eq!(
+        later.silence,
+        Some(admitted + FLOOR),
+        "the turn that ends the third get leaves the record up with its deadline one floor behind that get's admission, ahead of which no turn opens: {later:?}"
+    );
+}
+
+/// With a request slot free under a floor above the ladder, the driver opens one floor behind the admission of the third get, which is submitted 100 rounds behind the round that follows the owner's last datagram ([`a_later_get_behind_two_under_a_floor_above_the_ladder`]). The turn of the third get's submit admits it, at round 101, so its admission lies behind that of each get in flight and behind the owner's last datagram. It ends by its ladder at round 7,032, the driver's record then holds the deadline of round 7,281, one floor behind round 101, the turn of that round opens, and the HELLO leaves in round 7,282.
+#[test]
+fn under_a_floor_above_the_ladder_the_driver_opens_one_floor_behind_the_admission_of_a_get_submitted_later()
+ {
+    let later = a_later_get_behind_two_under_a_floor_above_the_ladder(SIZES.request_slots);
+    assert_eq!(
+        later.submitted, 101,
+        "premise: the third get is submitted 100 rounds behind the round that follows the owner's last datagram: {later:?}"
+    );
+    one_floor_behind_the_admission(&later, 101);
+}
+
+/// The control of the case under a floor above the ladder: with no silent request reported to the policy, no HELLO leaves in the rounds the scene waits, and the case fails at its assertion on the HELLO's round.
+#[test]
+#[should_panic(
+    expected = "the opening's HELLO leaves one floor and one round behind the third get's admission"
+)]
+fn negative_control_with_the_silence_trigger_off_no_session_opens_under_a_floor_above_the_ladder() {
+    let _planted = plant(Plant::SilenceOff);
+    under_a_floor_above_the_ladder_the_driver_opens_one_floor_behind_the_admission_of_a_get_submitted_later();
+}
+
+/// At the slot cap under a floor above the ladder, the driver opens one floor behind the third get's admission and not behind its submit ([`a_later_get_behind_two_under_a_floor_above_the_ladder`]). The client holds two request slots, and the two gets in flight hold both, so the third get, submitted at round 101, waits for the slot that the first ending frees and is admitted in the turn of round 6,931, a ladder behind its submit. It ends by its ladder at round 13,862, the driver's record then holds the deadline of round 14,111, one floor behind round 6,931, the turn of that round opens, and the HELLO leaves in round 14,112. A driver that counted the floor from the submit would hold a deadline of round 7,281, due long before the third get ends, and open in the turn of that ending.
+#[test]
+fn at_the_slot_cap_under_a_floor_above_the_ladder_the_driver_opens_one_floor_behind_the_late_admission()
+ {
+    let later = a_later_get_behind_two_under_a_floor_above_the_ladder(Some(2));
+    assert_eq!(
+        later.submitted, 101,
+        "premise: the third get is submitted 100 rounds behind the round that follows the owner's last datagram: {later:?}"
+    );
+    one_floor_behind_the_admission(&later, 6_931);
 }
