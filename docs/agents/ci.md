@@ -10030,8 +10030,9 @@ records with `"outcome": "timeout"`, without a class:
 - The `barriers` lane's fence scan checks each site that
   `verification/barriers/expected.json` declares for a sufficient DMB in the
   site's linked function extent. Where a site's declaration states a count
-  as `least`, the scan requires that many sufficient DMB words in the extent;
-  for every other site it requires one. It checks no barrier's
+  as `least`, a whole number from 1 to 64, the scan requires that many
+  sufficient DMB words in the extent; for every other site it requires one. It
+  checks no barrier's
   placement: the scan reads an extent's words in address order and the set of
   its call targets, and follows no branch. A count therefore passes where one
   arm of the compiled code holds that many barriers and another arm holds
