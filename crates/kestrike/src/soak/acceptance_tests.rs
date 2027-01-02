@@ -3904,6 +3904,41 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
     }
 }
 
+/// A step of the walk that failed comes ahead of the sorting by the spelling. Under a state directory named
+/// through `/proc`, each call of the owner lock's walk is failed in turn, and the refusal names the state
+/// directory with the call's error. A lock that sorted by the spelling first would answer its refusal of a
+/// path under `/proc` for an entry that no call examined. The run whose every call answers is refused by the
+/// rule, at `/proc`.
+#[test]
+fn the_owner_lock_tells_a_failed_read_ahead_of_a_spelling_under_proc() {
+    let through = Path::new("/proc/self/root/kestrike-soak-unread");
+    let path = through.join("mappings");
+    let cause = std::io::Error::from_raw_os_error(libc::EIO);
+    let mut failed = 0;
+    for call in 0.. {
+        crate::bind::EIO_AFTER.set(Some(call));
+        let refused = super::bound::owner_lock(&path).map(|_| ());
+        if crate::bind::EIO_AFTER.take().is_some() {
+            assert_eq!(
+                refused,
+                Err(
+                    "state directory: a path that reads no entry under /proc: \"/proc\"".to_owned()
+                ),
+                "every call answered"
+            );
+            break;
+        }
+        assert_eq!(
+            refused,
+            Err(format!("state directory: {through:?}: {cause}")),
+            "call {call}"
+        );
+        failed += 1;
+    }
+    // The walk opens `/` and `/proc`, and reads the metadata and the type of each.
+    assert_eq!(failed, 6, "the calls of the walk ahead of its refusal");
+}
+
 #[test]
 fn the_owner_lock_refuses_a_supplied_path_through_a_proc_mount_at_another_path() {
     through_a_proc_mount(&owner_lock_scratch("proc-mount"));

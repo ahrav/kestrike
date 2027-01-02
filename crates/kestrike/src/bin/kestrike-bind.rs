@@ -442,8 +442,14 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::AlreadyExists => {
             Slip::of(format!("{at} exists and is no directory"), named)
         }
-        StateDirFault::Untrusted(PathFault::Proc | PathFault::Unread)
-        | StateDirFault::Create(_) => None,
+        StateDirFault::Untrusted(PathFault::Proc) => Slip::of(
+            format!(
+                "{at} is an entry of a process file system, or is named at or below /proc, where \
+                 a path leads to another directory for another process"
+            ),
+            ruled,
+        ),
+        StateDirFault::Untrusted(PathFault::Unread) | StateDirFault::Create(_) => None,
     }
 }
 
@@ -4237,7 +4243,19 @@ mod tests {
             ["kestrike-bind: No space left on device (os error 28)"]
         );
         let proc = refused_at("/proc/1", StateDirFault::Untrusted(PathFault::Proc));
-        assert_eq!(state_dir_slip(Path::new(STATE), false, &proc), None);
+        assert_slip(
+            &printed(
+                format!("kestrike-bind: {proc}"),
+                state_dir_slip(Path::new(STATE), false, &proc),
+            ),
+            "kestrike-bind: /proc/1 must be root's or the owner's, writable by them alone, on a \
+             local file system type",
+            &[
+                "/proc/1, on the way to the state directory /run/kb, is an entry of a process \
+                 file system",
+            ],
+            &[fresh],
+        );
         let unread = io::Error::from(io::ErrorKind::NotFound);
         assert_eq!(state_dir_slip(Path::new(STATE), false, &unread), None);
     }
@@ -9784,6 +9802,31 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A bind and a release whose state directory is named through the kernel's process file system print the
+    /// rule's line with a cause and a remedy, as the bind runbook's step reads them. Each goes through the
+    /// call the program makes for its state directory, over the real `/proc`: a program that printed the
+    /// rule's line alone would leave the step with no cause to read.
+    #[test]
+    fn a_state_directory_named_through_a_process_file_system_prints_its_cause_and_its_remedy() {
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        let state = Path::new("/proc/self/kestrike-state");
+        for (release, remedy) in [(false, FRESH), (true, HELD)] {
+            let (line, slip) = state_dir_ready(&asked_at(state, release), owner)
+                .expect_err("a state directory under /proc");
+            assert_slip(
+                &printed(format!("kestrike-bind: {line}"), slip),
+                "kestrike-bind: /proc must be root's or the owner's, writable by them alone, on a \
+                 local file system type",
+                &[
+                    "/proc, on the way to the state directory /proc/self/kestrike-state, is an \
+                     entry of a process file system",
+                ],
+                &[remedy],
+            );
+        }
     }
 
     #[test]

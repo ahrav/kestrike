@@ -1656,16 +1656,8 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let walked = trusted.canonical(state);
     let state = walked.map_err(|unmet| {
         let component = unmet.path;
-        if component.starts_with("/proc") {
-            return format!(
-                "state directory: a path that reads no entry under /proc: {component:?}"
-            );
-        }
-        if proc_mounts.iter().any(|mount| component.starts_with(mount)) {
-            return format!(
-                "state directory: a path that reads no entry of a proc file system: {component:?}"
-            );
-        }
+        // A step that failed comes ahead of the sorting by the spelling, which says nothing of an entry the
+        // walk could not examine.
         match unmet.cause {
             Some(error) if error.kind() == std::io::ErrorKind::NotFound => format!(
                 "owner lock: {error}\nkestrike-soak: cause: no directory stands at {}, the state \
@@ -1673,6 +1665,12 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
                 named.display()
             ),
             Some(error) => format!("state directory: {component:?}: {error}"),
+            None if component.starts_with("/proc") => {
+                format!("state directory: a path that reads no entry under /proc: {component:?}")
+            }
+            None if proc_mounts.iter().any(|mount| component.starts_with(mount)) => format!(
+                "state directory: a path that reads no entry of a proc file system: {component:?}"
+            ),
             None => refused(&component),
         }
     })?;
