@@ -411,11 +411,12 @@ fn a_failed_listing_of_the_table_is_an_error_and_a_task_list_that_is_absent_coun
         "a running record whose tasks cannot be listed runs, and a dead member does not"
     );
     // An entry under a PID's name that is no directory: the read of its record fails with
-    // `ENOTDIR`, which is no absence, so the walk gives no list.
+    // `ENOTDIR`, which is no absence, so the walk gives no list and names the record.
     fs::write(proc.join("8"), "").expect("written");
     let failed = group_running(7, &proc);
     assert!(
-        matches!(&failed, Err(CustodyError::Processes(error)) if error.raw_os_error() == Some(libc::ENOTDIR)),
+        matches!(&failed, Err(CustodyError::Unread(path, error))
+            if *path == proc.join("8/stat") && error.raw_os_error() == Some(libc::ENOTDIR)),
         "{failed:?}"
     );
     fs::remove_file(proc.join("8")).expect("removed");
@@ -667,8 +668,8 @@ fn reaped_at(record: &Path) {
 /// member's record stood, whose read the kernel fails with `EISDIR`. The second restates the
 /// member as stopped and puts a directory where the record of its one task stood. The third
 /// restates the member as stopped and puts a file where its task list stood, whose listing the
-/// kernel fails with `ENOTDIR`. Each is an error of the last walk, the table's own
-/// ([`CustodyError::Processes`]) with the kernel's number.
+/// kernel fails with `ENOTDIR`. Each is an error of the last walk that names the path of the read
+/// that failed ([`CustodyError::Unread`]) with the kernel's number.
 ///
 /// The case rejects a proof that takes a read that failed for a member or a task that is gone:
 /// its last walk lists no running member in each row, which reads as every member stopped, and
@@ -717,10 +718,10 @@ fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refu
         restate(proc, 9, "T", 7);
         reaped_at(&proc.join("9/task/9/stat"));
     };
-    let rows: [(&str, Change, Option<i32>); 8] = [
-        ("member", member, Some(libc::EISDIR)),
-        ("task", task, Some(libc::EISDIR)),
-        ("tasks", tasks, Some(libc::ENOTDIR)),
+    let rows: [(&str, Change, Option<(&str, i32)>); 8] = [
+        ("member", member, Some(("9/stat", libc::EISDIR))),
+        ("task", task, Some(("9/task/9/stat", libc::EISDIR))),
+        ("tasks", tasks, Some(("9/task", libc::ENOTDIR))),
         ("gone", gone, None),
         ("record-gone", record_gone, None),
         ("task-gone", task_gone, None),
@@ -749,8 +750,10 @@ fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refu
         assert_eq!((clocks.read.get(), clocks.slept), (2, 0), "{name}");
         match (refusal, &proved) {
             (None, Ok(running)) if running.is_empty() => {}
-            (Some(number), Err(StopError::Processes(CustodyError::Processes(error))))
-                if error.raw_os_error() == Some(number) => {}
+            (
+                Some((read, number)),
+                Err(StopError::Processes(CustodyError::Unread(path, error))),
+            ) if *path == proc.join(read) && error.raw_os_error() == Some(number) => {}
             _ => wrong.push(format!("{name}: the proof gave {proved:?}")),
         }
     }
@@ -1681,10 +1684,12 @@ fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
         &mut held,
         &mut Scripted::new(&[0]),
     );
+    // The walk of the hold's stop proof names the task list that it could not read.
     assert!(
         matches!(
             &failed,
-            Err(StopError::Processes(CustodyError::Processes(_)))
+            Err(StopError::Processes(CustodyError::Unread(path, error)))
+                if *path == unlisted && error.raw_os_error() == Some(libc::ENOTDIR)
         ),
         "{failed:?}"
     );

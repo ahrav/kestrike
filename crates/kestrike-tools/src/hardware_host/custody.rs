@@ -27,9 +27,9 @@ pub enum CustodyError {
     Listing(io::Error),
     /// The path of the process table is empty, or a listing of the table or a read in it failed.
     Processes(io::Error),
-    /// The read at this path, of a `stat` record or of a `task` list that a census of a group
-    /// needs, failed with this error, which is no absence: the census cannot tell whether the
-    /// process lives, or which group it is in.
+    /// The read at this path, of a `stat` record or of a `task` list that a census of a group or
+    /// a walk of the stop proof needs, failed with this error, which is no absence: the read
+    /// cannot tell whether the process lives, or which group it is in.
     Unread(PathBuf, io::Error),
     /// The fields after the command in a process's `stat` record contain invalid UTF-8.
     Undecodable(PathBuf),
@@ -521,11 +521,15 @@ pub(crate) fn group_census(
 /// `fields`, has a task outside `Z` and `X`. Under SIGKILL the main thread reads `Z` while another
 /// task of the process still runs and the process keeps its memory, so each task under `task`
 /// counts; an absent `task` directory holds no task, and an absent record is a task that has ended.
+/// A task's record that cannot be read decides nothing of that task, and a task listed behind it
+/// can still show the process alive: `holds_memory` reads every task and answers `true` where
+/// one of them is outside `Z` and `X`.
 ///
 /// # Errors
 ///
-/// [`CustodyError::Unread`] for a `task` directory that cannot be listed, or a task's record that
-/// cannot be read, with an error that is no absence: a task of the process may run.
+/// [`CustodyError::Unread`] for a `task` directory that cannot be listed with an error that is no
+/// absence, and, where no task is shown outside `Z` and `X`, for the first task's record in the
+/// order of the listing that cannot be read with such an error: a task of the process may run.
 /// [`CustodyError::Undecodable`] for a task's record of invalid UTF-8 behind its command.
 pub(crate) fn holds_memory(entry: &Path, fields: &[Text]) -> Result<bool, CustodyError> {
     if !ended(&fields[0]) {
@@ -537,15 +541,19 @@ pub(crate) fn holds_memory(entry: &Path, fields: &[Text]) -> Result<bool, Custod
         Err(error) if absent(&error) => return Ok(false),
         Err(error) => return Err(CustodyError::Unread(tasks, error)),
     };
+    let mut undecided = None;
     for name in names {
         let record = tasks.join(name).join("stat");
-        if let Some(task) = present_fields(&record).map_err(unread(&record))?
-            && task.first().is_some_and(|state| !ended(state))
-        {
-            return Ok(true);
+        match present_fields(&record).map_err(unread(&record)) {
+            Ok(Some(task)) if task.first().is_some_and(|state| !ended(state)) => return Ok(true),
+            Ok(_) => {}
+            Err(error @ CustodyError::Unread(..)) => {
+                undecided.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
         }
     }
-    Ok(false)
+    undecided.map_or(Ok(false), Err)
 }
 
 /// The name of the process-table entry `name` as text with the fields of its `stat` record, where
@@ -625,10 +633,11 @@ fn absent(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
-/// The error of a census's read at `path` as the census returns it: the error of a read that failed
+/// The error of a read at `path` as a census of a group and a walk of the stop proof return it: the
+/// error of a read that failed
 /// with no absence, which [`present_fields`] gives as [`CustodyError::Processes`], names `path` as
 /// [`CustodyError::Unread`], and every other error stands as it is.
-fn unread(path: &Path) -> impl Fn(CustodyError) -> CustodyError + '_ {
+pub(super) fn unread(path: &Path) -> impl Fn(CustodyError) -> CustodyError + '_ {
     move |error| match error {
         CustodyError::Processes(error) => CustodyError::Unread(path.to_owned(), error),
         other => other,

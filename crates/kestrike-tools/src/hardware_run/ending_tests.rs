@@ -920,21 +920,35 @@ pub(crate) struct Finished {
 pub(crate) struct Faults {
     /// The walk of the close's stop proof meets a directory at a record's name.
     pub(crate) close: bool,
-    /// The walk of the ending step's hold meets a record that is no UTF-8.
+    /// The walk of the ending step's hold meets a record that it cannot take: one that is no
+    /// UTF-8, or, with `unread`, a directory at the record's name.
     pub(crate) hold: bool,
     /// The file that the device marker's write reads for the boot identity holds none.
     pub(crate) boot: bool,
+    /// The hold's fault is a directory at the record's name, whose read fails with an error
+    /// that is no absence, in the place of a record that is no UTF-8.
+    pub(crate) unread: bool,
 }
 
-/// The sentence of a walk of the stop proof that meets a directory at a record's name: the
-/// fault of the close's proof in `refused_proof`.
-pub(crate) const UNREAD: &str = "the process table cannot be listed: Is a directory (os error 21)";
+/// The sentence of a walk of the stop proof that meets a directory at the name of the record of
+/// process 1 in the lane's table of the bench at `root`: the fault of the close's proof in
+/// `refused_proof`.
+pub(crate) fn unread_at_the_close(root: &str) -> String {
+    format!("{root}/proc/1/stat cannot be read: Is a directory (os error 21)")
+}
 
 /// The sentence of a walk of the stop proof that meets a record of process 1 that is no UTF-8
 /// in the table `held-table` of the bench at `root`: the fault of the ending step's hold in
 /// `refused_proof`.
 pub(crate) fn undecoded(root: &str) -> String {
     format!("{root}/held-table/1/stat is no UTF-8")
+}
+
+/// The sentence of a walk of the stop proof that meets a directory at the name of the record of
+/// process 1 in the table `held-table` of the bench at `root`: the fault of the ending step's
+/// hold in `refused_proof` with `unread`.
+pub(crate) fn unread_at_the_hold(root: &str) -> String {
+    format!("{root}/held-table/1/stat cannot be read: Is a directory (os error 21)")
 }
 
 /// The cause the device marker names where the close's own stop proof returned `error`.
@@ -965,7 +979,8 @@ fn unheld(error: &str) -> String {
 /// not started. With no fault of the close the proof passes and the controller is asked; it
 /// then answers for another case, which acknowledges nothing, so the group stands for the
 /// ending step. For the hold's fault the thread plants a record of process 1 that is no UTF-8
-/// in the second table: the ending step's hold fails on it and the step returns its error.
+/// in the second table, or with `unread` a directory at that record's name: the ending step's
+/// hold fails on it and the step returns its error.
 /// With no fault of the hold the step holds the stopped group and passes. For the boot's
 /// fault the boot path of the lane's marks names a file that holds no boot identity, so no
 /// device marker can be written, while the group's marker, which reads another path, can.
@@ -1019,7 +1034,13 @@ pub(crate) fn refused_proof(label: &str, faults: Faults) -> Finished {
             if faults.hold {
                 let record = tables[1].join("1");
                 fs::create_dir(&record).expect("the record's directory is made");
-                fs::write(record.join("stat"), b"1 (init) \xff").expect("the record is written");
+                if faults.unread {
+                    fs::create_dir(record.join("stat"))
+                        .expect("a directory takes the record's name");
+                } else {
+                    fs::write(record.join("stat"), b"1 (init) \xff")
+                        .expect("the record is written");
+                }
             }
             interrupt.record(libc::SIGTERM);
             group
@@ -1170,12 +1191,16 @@ fn a_stop_proof_refused_at_the_close_and_at_the_hold_ends_the_role_held_with_its
         close: true,
         hold: true,
         boot: false,
+        unread: false,
     };
     let ended = refused_proof("ending-proof-refused", faults);
     let custody = unproven_group(ended.group, &undecoded(ended.bench.root()));
-    let device = unproven_custody(&unstopped(UNREAD));
+    let device = unproven_custody(&unstopped(&unread_at_the_close(ended.bench.root())));
     assert_eq!(ended.ran.halt, Some(2), "{:?}", ended.ran.failure);
-    assert_eq!(ended.ran.failure.as_deref(), Some(UNREAD));
+    assert_eq!(
+        ended.ran.failure.as_deref(),
+        Some(unread_at_the_close(ended.bench.root()).as_str())
+    );
     assert_eq!(ended.ran.get("stop"), text("lane signal 15"));
     assert_eq!(ended.ran.names(), keys(&[]));
     assert_eq!(ended.ran.kinds, ["start"]);
@@ -1195,7 +1220,13 @@ fn a_stop_proof_refused_at_the_close_and_at_the_hold_ends_the_role_held_with_its
             (ended.group, Text::from(custody.as_str()))
         ]
     );
-    assert_eq!(ended.said, lines(UNREAD, &[&device, &custody]));
+    assert_eq!(
+        ended.said,
+        lines(
+            &unread_at_the_close(ended.bench.root()),
+            &[&device, &custody]
+        )
+    );
 }
 
 /// A role whose stop proof is refused at the close, with no grace requested, and whose
@@ -1213,15 +1244,19 @@ fn a_stop_proof_refused_at_the_close_alone_leaves_the_host_held_for_the_device()
         close: true,
         hold: false,
         boot: false,
+        unread: false,
     };
     let ended = refused_proof("ending-close-refused", faults);
-    let device = unproven_custody(&unstopped(UNREAD));
+    let device = unproven_custody(&unstopped(&unread_at_the_close(ended.bench.root())));
     let stopped = format!(
         "held: process group {} stopped until an operator contains it",
         ended.group
     );
     assert_eq!(ended.ran.halt, Some(2), "{:?}", ended.ran.failure);
-    assert_eq!(ended.ran.failure.as_deref(), Some(UNREAD));
+    assert_eq!(
+        ended.ran.failure.as_deref(),
+        Some(unread_at_the_close(ended.bench.root()).as_str())
+    );
     assert_eq!(ended.ran.names(), keys(&["custody", "stopped"]));
     assert_eq!(
         ended.ran.get("stopped"),
@@ -1244,54 +1279,70 @@ fn a_stop_proof_refused_at_the_close_alone_leaves_the_host_held_for_the_device()
             (ended.group, Text::from(stopped.as_str()))
         ]
     );
-    assert_eq!(ended.said, lines(UNREAD, &[&device, &stopped]));
+    assert_eq!(
+        ended.said,
+        lines(
+            &unread_at_the_close(ended.bench.root()),
+            &[&device, &stopped]
+        )
+    );
 }
 
 /// A role whose close proved the group stopped, with no grace requested and no containment
 /// acknowledged, and whose ending step's hold is then refused has left no device marker at
 /// its close. The hold holds a row for the group that names its error and lays the device
 /// marker, whose cause names that error as well, with its row under group 0. The role ends
-/// with exit 4, and its first failure is the hold's error.
+/// with exit 4, and its first failure is the hold's error. The hold is refused by a record
+/// that is no UTF-8 in one row, and in the other by a record that cannot be read, a directory
+/// at its name, whose error names the record's path.
 ///
 /// The case rejects a hold that lays the device marker only where one was attempted before:
 /// the role then ends with the group's marker and a row alone, and the marker goes with the
-/// group.
+/// group. It rejects a hold that returns its error ahead of its row as well: the role then
+/// ends with exit 2, the status of a fault, while the custody of its group is not settled.
 #[test]
 fn a_stop_proof_refused_at_the_hold_alone_leaves_the_host_held_for_the_device() {
-    let faults = Faults {
-        close: false,
-        hold: true,
-        boot: false,
-    };
-    let ended = refused_proof("ending-hold-refused", faults);
-    let hold = undecoded(ended.bench.root());
-    let custody = unproven_group(ended.group, &hold);
-    let device = unproven_custody(&unheld(&hold));
-    assert_eq!(ended.ran.halt, Some(2), "{:?}", ended.ran.failure);
-    assert_eq!(ended.ran.failure.as_deref(), Some(hold.as_str()));
-    assert_eq!(ended.ran.names(), keys(&["containment", "stopped"]));
-    assert_eq!(
-        ended.ran.get("stopped"),
-        text("every member stopped before the controller was asked")
-    );
-    assert_eq!(ended.ran.kinds, ["start"]);
-    assert!(ended.asked, "the controller is asked behind the proof");
-    assert_eq!(
-        ended.ran.markers,
-        [
-            format!("{}.json", ended.group),
-            format!("device-e1-{}.json", ended.group)
-        ]
-    );
-    assert_eq!(ended.code, 4);
-    assert_eq!(
-        ended.ran.held,
-        [
-            (ended.group, Text::from(custody.as_str())),
-            (0, Text::from(device.as_str()))
-        ]
-    );
-    assert_eq!(ended.said, lines(&hold, &[&custody, &device]));
+    for unread in [false, true] {
+        let faults = Faults {
+            close: false,
+            hold: true,
+            boot: false,
+            unread,
+        };
+        let ended = refused_proof("ending-hold-refused", faults);
+        let hold = if unread {
+            unread_at_the_hold(ended.bench.root())
+        } else {
+            undecoded(ended.bench.root())
+        };
+        let custody = unproven_group(ended.group, &hold);
+        let device = unproven_custody(&unheld(&hold));
+        assert_eq!(ended.ran.halt, Some(2), "{:?}", ended.ran.failure);
+        assert_eq!(ended.ran.failure.as_deref(), Some(hold.as_str()));
+        assert_eq!(ended.ran.names(), keys(&["containment", "stopped"]));
+        assert_eq!(
+            ended.ran.get("stopped"),
+            text("every member stopped before the controller was asked")
+        );
+        assert_eq!(ended.ran.kinds, ["start"]);
+        assert!(ended.asked, "the controller is asked behind the proof");
+        assert_eq!(
+            ended.ran.markers,
+            [
+                format!("{}.json", ended.group),
+                format!("device-e1-{}.json", ended.group)
+            ]
+        );
+        assert_eq!(ended.code, 4, "{hold}");
+        assert_eq!(
+            ended.ran.held,
+            [
+                (ended.group, Text::from(custody.as_str())),
+                (0, Text::from(device.as_str()))
+            ]
+        );
+        assert_eq!(ended.said, lines(&hold, &[&custody, &device]));
+    }
 }
 
 /// The stop proof is refused at the close and at the ending step's hold, and the device
@@ -1312,6 +1363,7 @@ fn a_refused_close_is_the_role_s_failure_ahead_of_its_marker_s_failed_write() {
         close: true,
         hold: true,
         boot: true,
+        unread: false,
     };
     let ended = refused_proof("ending-proof-refused-unmarked", faults);
     let root = ended.bench.root();
@@ -1320,10 +1372,13 @@ fn a_refused_close_is_the_role_s_failure_ahead_of_its_marker_s_failed_write() {
         "{}; its marker could not be written under {root}/custody (the boot identity at \
          {root}/no-identity is unreadable, so no custody marker can be written), so take this \
          host offline",
-        unproven_custody(&unstopped(UNREAD))
+        unproven_custody(&unstopped(&unread_at_the_close(ended.bench.root())))
     );
     assert_eq!(ended.ran.halt, Some(2), "{:?}", ended.ran.failure);
-    assert_eq!(ended.ran.failure.as_deref(), Some(UNREAD));
+    assert_eq!(
+        ended.ran.failure.as_deref(),
+        Some(unread_at_the_close(ended.bench.root()).as_str())
+    );
     assert_eq!(ended.ran.markers, [format!("{}.json", ended.group)]);
     assert_eq!(ended.code, 4);
     assert_eq!(
@@ -1333,7 +1388,13 @@ fn a_refused_close_is_the_role_s_failure_ahead_of_its_marker_s_failed_write() {
             (ended.group, Text::from(custody.as_str()))
         ]
     );
-    assert_eq!(ended.said, lines(UNREAD, &[&offline, &custody]));
+    assert_eq!(
+        ended.said,
+        lines(
+            &unread_at_the_close(ended.bench.root()),
+            &[&offline, &custody]
+        )
+    );
 }
 
 /// The watch withholds the kill of a case for its custody notice, the close's write of the

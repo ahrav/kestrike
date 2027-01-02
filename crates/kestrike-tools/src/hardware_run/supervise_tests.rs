@@ -1459,7 +1459,9 @@ fn a_marker_that_fails_by_another_error_leaves_the_case_to_the_ending_step() {
 /// at its name in the built table, ends the census of the case's start: the process may be a
 /// member, so the group's marker is not written with a list that leaves it out. The sentinel
 /// stays and guards the host, and the case goes to the ending step, whose hold stops the group,
-/// meets the same record and sends no kill.
+/// meets the same record and sends no kill. That hold did not establish custody of the group, so
+/// the lane holds a row for the group that names the read that failed and lays the device's
+/// marker, whose row names it as well.
 #[test]
 fn a_start_whose_census_cannot_read_a_record_keeps_the_sentinel_and_writes_no_group_marker() {
     let place = Place::new("run-census-unread");
@@ -1507,8 +1509,30 @@ fn a_start_whose_census_cannot_read_a_record_keeps_the_sentinel_and_writes_no_gr
         "T",
         "the ending step's hold stopped the group and sent no kill"
     );
-    assert!(lane.held().is_empty());
-    assert_eq!(place.markers(), [sentinel], "the sentinel guards the host");
+    let fault = format!(
+        "{} cannot be read: {}",
+        record.display(),
+        std::io::Error::from_raw_os_error(libc::EISDIR)
+    );
+    let unproven = format!(
+        "unknown: the stop of process group {pid} is not proven: {fault}; the group is left for \
+         an operator"
+    );
+    let device = format!(
+        "unknown: the stop of the case's device functions is unproven: the ending step did not \
+         prove the stop of the case's process group: {fault}; no mappings file names its port; \
+         the host is left for an operator"
+    );
+    assert_eq!(
+        lane.held(),
+        [(pid, Text::from(unproven)), (0, Text::from(device))],
+        "the hold that proved no stop leaves the group's custody unknown and marks the host"
+    );
+    assert_eq!(
+        place.markers(),
+        [format!("device-e1-{pid}.json"), sentinel],
+        "the sentinel and the device's marker guard the host, and no marker of the group is written"
+    );
 }
 
 #[test]
@@ -3302,7 +3326,10 @@ fn a_census_that_fails_outranks_the_hold_that_fails_behind_it() {
         Some(Held::Ended(3)),
         "the leader stays unreaped"
     );
-    let fault = "the process table cannot be listed: Is a directory (os error 21)";
+    let fault = format!(
+        "{} cannot be read: Is a directory (os error 21)",
+        place.proc.join(format!("{pid}/stat")).display()
+    );
     let unproven = format!(
         "unknown: the stop of process group {pid} is not proven: {fault}; the group is left for \
          an operator"

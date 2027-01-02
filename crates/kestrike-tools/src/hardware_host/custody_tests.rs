@@ -599,7 +599,9 @@ fn undecided(one: &One, pgid: u32, path: &Path, errno: i32) -> Text {
 /// A marker of the running boot whose one recorded member's `stat` record fails to read with an error
 /// that is no absence, a directory at its name here, stays, and its line names the record and the
 /// error: the member may live, so the group is not shown gone. A census that takes the failed read
-/// for an ended process removes the marker.
+/// for an ended process removes the marker. The second judgment finds the same member with a record
+/// that reads, and the marker then holds by the group's ordinary line: a judgment that keeps a
+/// marker undecided once a read of it failed gives the first line again.
 #[test]
 fn a_member_record_that_fails_with_no_absence_keeps_the_marker_and_names_the_read() {
     let one = One::new("custody-stat-error", &group(800, r#""800": 1"#));
@@ -611,6 +613,115 @@ fn a_member_record_that_fails_with_no_absence_keeps_the_marker_and_names_the_rea
         "the marker of a group whose member's record cannot be read is removed"
     );
     assert_eq!(judged, [undecided(&one, 800, &record, libc::EISDIR)]);
+    fs::remove_dir(&record).expect("removed");
+    stat(&one.proc(), 800, "live", "S", 800, 1);
+    let judged = one.judged().expect("judged");
+    assert_eq!(
+        judged,
+        [Text::from("process group 800 of p/r (episode e): c")],
+        "the member's record reads at the second judgment"
+    );
+    assert!(
+        one.stands(),
+        "the marker of a live member is removed at the second judgment"
+    );
+}
+
+/// The census keeps the error of a recorded member's read where the scan of the group never makes
+/// that read. The recorded leader 800 is gone. The recorded member 801 stands with its recorded
+/// start time in another group, 900, its main thread reads `Z`, and a regular file stands at the
+/// name of its task list, so whether one of its tasks runs cannot be read. The scan of group 800
+/// reads 801's record, finds the other group and lists no task of it. The marker stays, and its line
+/// names 801's task list and the error. With no entry at that name the same member has ended, and
+/// the marker is removed.
+///
+/// The case rejects a census that throws away the error of a recorded member's read: its scan of
+/// the group finds no member, and it removes the marker of a holder that may still run.
+#[test]
+fn a_recorded_member_of_another_group_whose_task_list_cannot_be_read_keeps_the_marker() {
+    for listable in [false, true] {
+        let one = One::new("custody-moved-unread", &group(800, r#""800": 1, "801": 2"#));
+        threaded(&one.proc(), "801", "moved", "Z", 900, 2, 2);
+        let tasks = one.proc().join("801/task");
+        if !listable {
+            fs::write(&tasks, "").expect("written");
+        }
+        let expected: &[Text] = if listable {
+            &[]
+        } else {
+            &[undecided(&one, 800, &tasks, libc::ENOTDIR)]
+        };
+        assert_eq!(
+            one.judged().expect("judged"),
+            expected,
+            "no task list {listable}"
+        );
+        assert_eq!(one.stands(), !listable, "no task list {listable}");
+    }
+}
+
+/// Of two recorded members whose reads each fail at a path of its own, the line names the read of
+/// the one that the marker records first. The recorded leader 800 is gone, and the recorded members
+/// 801 and 802 each stand with their recorded start time in another group, with a main thread that
+/// reads `Z` and a regular file at the name of the task list, so the scan of group 800 makes neither
+/// read. The marker records them in one order and in the other.
+///
+/// The case rejects a census that keeps the error of the last recorded member in the place of the
+/// first, and one that throws both away and removes the marker.
+#[test]
+fn the_first_recorded_member_whose_read_fails_is_the_one_the_line_names() {
+    for (members, first) in [
+        (r#""800": 1, "801": 2, "802": 3"#, "801"),
+        (r#""800": 1, "802": 3, "801": 2"#, "802"),
+    ] {
+        let one = One::new("custody-first-unread", &group(800, members));
+        threaded(&one.proc(), "801", "moved", "Z", 900, 2, 2);
+        threaded(&one.proc(), "802", "moved", "Z", 901, 3, 2);
+        for member in ["801", "802"] {
+            fs::write(one.proc().join(member).join("task"), "").expect("written");
+        }
+        let tasks = one.proc().join(first).join("task");
+        assert_eq!(
+            one.judged().expect("judged"),
+            [undecided(&one, 800, &tasks, libc::ENOTDIR)],
+            "{first} is recorded first"
+        );
+        assert!(one.stands(), "{first} is recorded first");
+    }
+}
+
+/// A recorded member whose main thread has ended holds the marker where one of its tasks is shown
+/// outside `Z` and `X`, on whichever side of a task whose record cannot be read the listing gives
+/// it. The member has the tasks 301 and 302: a directory stands at the record of one and the other
+/// runs, in both assignments, so whatever order the listing has, one assignment lists the record
+/// that cannot be read first. Each marker holds by the group's ordinary line. In the control the
+/// other task reads `Z`, so no task is shown alive: the census could not decide, and the line names
+/// the record that cannot be read.
+///
+/// The case rejects a read that ends at the first task's record it cannot read: it takes a process
+/// whose running task is listed behind that record for one it cannot decide.
+#[test]
+fn a_running_task_holds_the_marker_on_either_side_of_a_task_record_that_cannot_be_read() {
+    for (unread, other) in [("301", "302"), ("302", "301")] {
+        for (state, lives) in [("R", true), ("Z", false)] {
+            let one = One::new("custody-task-order", &group(300, r#""300": 8000"#));
+            threaded(&one.proc(), "300", "z", "Z", 300, 8000, 3);
+            let barred = one.proc().join(format!("300/task/{unread}/stat"));
+            fs::create_dir_all(&barred).expect("made");
+            let directory = one.proc().join(format!("300/task/{other}"));
+            fs::create_dir_all(&directory).expect("the task directory is made");
+            let task = record(other, "z", state, 300, 8000, 3);
+            fs::write(directory.join("stat"), task).expect("the task record is written");
+            let expected = if lives {
+                Text::from("process group 300 of p/r (episode e): c")
+            } else {
+                undecided(&one, 300, &barred, libc::EISDIR)
+            };
+            let told = format!("{unread} cannot be read and {other} reads {state}");
+            assert_eq!(one.judged().expect("judged"), [expected], "{told}");
+            assert!(one.stands(), "{told}");
+        }
+    }
 }
 
 /// A recorded member whose main thread has ended and whose `task` entry cannot be listed, a regular

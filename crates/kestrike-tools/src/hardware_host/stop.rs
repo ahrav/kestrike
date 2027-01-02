@@ -24,7 +24,7 @@ use super::POLL;
 use super::clock::Clocks;
 use super::custody::{
     CustodyError, group_census, is_pid_name, listed, member, number, pid, present_fields,
-    process_root, stat_fields,
+    process_root, stat_fields, unread,
 };
 use super::marker::{MarkerError, admitted, too_deep, write_custody_marker};
 use crate::fis_controller::SystemError;
@@ -149,8 +149,9 @@ pub enum Marked {
 ///
 /// # Errors
 ///
-/// [`CustodyError::Processes`] for an empty `proc`, for a failed `proc` listing, and for a read of a
-/// PID entry's record, of a member's task list or of a task's record that fails for another cause
+/// [`CustodyError::Processes`] for an empty `proc` and for a failed `proc` listing, and
+/// [`CustodyError::Unread`], with the path, for a read of a PID entry's record, of a member's task
+/// list or of a task's record that fails for another cause
 /// than its absence, as at the caller's limit of open files: the walk then shows nothing of that
 /// entry, and a list that left it out would read as a group in which it had stopped.
 /// [`CustodyError::Undecodable`] for invalid UTF-8, and [`CustodyError::Number`] if parsing a group
@@ -421,13 +422,16 @@ fn gone(state: &Text) -> bool {
 /// `group` returns the name, the path and the fields of each PID entry in `proc` whose `stat` record
 /// has at least three fields after the command, the third equal to `pgid`. It reads each record
 /// through [`present_fields`]: an entry whose record is absent is no member, and a record whose
-/// read fails otherwise is the walk's error.
+/// read fails otherwise is the walk's error, [`CustodyError::Unread`] with the record's path.
 fn group(proc: &Path, pgid: &Integer) -> Result<Vec<(Text, PathBuf, Vec<Text>)>, CustodyError> {
     let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut members = Vec::new();
     for name in names {
-        if let Some((text, fields)) = member(proc, &name, pgid, 3, present_fields)? {
-            members.push((text, proc.join(&name), fields));
+        let entry = proc.join(&name);
+        let found =
+            member(proc, &name, pgid, 3, present_fields).map_err(unread(&entry.join("stat")))?;
+        if let Some((text, fields)) = found {
+            members.push((text, entry, fields));
         }
     }
     Ok(members)
@@ -435,16 +439,20 @@ fn group(proc: &Path, pgid: &Integer) -> Result<Vec<(Text, PathBuf, Vec<Text>)>,
 
 /// The record of each task of the process at `entry`, none for a task whose record is absent.
 /// A task list that is absent holds no task. A task list or a task's record whose read fails
-/// for another cause is the walk's error.
+/// for another cause is the walk's error, [`CustodyError::Unread`] with its path.
 fn tasks(entry: &Path) -> Result<Vec<Option<Vec<Text>>>, CustodyError> {
-    let names = match listed(&entry.join("task")) {
+    let tasks = entry.join("task");
+    let names = match listed(&tasks) {
         Ok(names) => names,
         Err(error) if absent(&error) => return Ok(Vec::new()),
-        Err(error) => return Err(CustodyError::Processes(error)),
+        Err(error) => return Err(CustodyError::Unread(tasks, error)),
     };
     names
         .into_iter()
-        .map(|name| present_fields(&entry.join("task").join(name).join("stat")))
+        .map(|name| {
+            let record = tasks.join(name).join("stat");
+            present_fields(&record).map_err(unread(&record))
+        })
         .collect()
 }
 

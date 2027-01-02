@@ -10,7 +10,8 @@
 use super::*;
 use crate::hardware_host::Kernel;
 use crate::hardware_run::ending::tests::{
-    Faults, Finished, UNREAD, refused_proof, undecoded, unstopped, unwritten_at_a_clean_close,
+    Faults, Finished, refused_proof, undecoded, unread_at_the_close, unstopped,
+    unwritten_at_a_clean_close,
 };
 use crate::hardware_run::recorded::{Family, MANIFEST, SCRIPTS, admitted};
 use crate::paths::tests::Scratch;
@@ -657,47 +658,55 @@ fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
 }
 
 /// The recorded sweep of a role that exits 4, with the exit of a role of the lane in the place
-/// of the stand-in's: a role whose stop proof was refused at its close and at its ending step,
-/// as `refused_proof` of the ending step's cases runs it. The sweep ends with the recorded
-/// exit, each role of the profile behind the held one has its recorded `unrun` line, and the
-/// sweep starts the roles the recording started and no other.
+/// of the stand-in's, as `refused_proof` of the ending step's cases runs it: in one row a role
+/// whose stop proof was refused at its close and at its ending step, and in the other a role
+/// whose close proved the stop and whose ending step's hold then met a record it could not
+/// read, a directory at the record's name. The sweep ends with the recorded exit, each role
+/// of the profile behind the held one has its recorded `unrun` line, the role of the profile
+/// behind that one among them, and the sweep starts the roles the recording started and no
+/// other.
 ///
 /// The case rejects a role that ends such a case with exit 2: the sweep then starts the first
-/// role of the next profile on the host.
+/// role of the next profile on the host. The second row rejects an ending step whose hold
+/// returns the error of a read that failed ahead of its row.
 #[test]
 fn a_role_whose_stop_proof_is_refused_keeps_every_later_role_of_the_sweep_unrun() {
-    let faults = Faults {
-        close: true,
-        hold: true,
-        boot: false,
-    };
-    let ended = refused_proof("sweep-proof-refused", faults);
-    let mut row = rows(&ROLE_HELD).remove(0);
-    let Value::Object(members) = &mut row else {
-        panic!("a recorded row is an object");
-    };
-    let Some(Value::Object(roles)) = members.get_mut("roles") else {
-        panic!("the row holds its roles' plans");
-    };
-    let Some(Value::Object(plan)) = roles.get_mut("ena-pair/owner") else {
-        panic!("the row holds the held role's plan");
-    };
-    let exit = crate::json::Integer::from(u64::from(ended.code));
-    plan.insert("exit", Value::Integer(exit));
-    let place = Place::new();
-    place.lay(&row);
-    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
-    let later = |text: &str| -> Vec<String> {
-        let behind = |line: &&str| line.starts_with("- host-pair-two-owners-sigkill/");
-        text.lines().filter(behind).map(str::to_owned).collect()
-    };
-    let (recorded_code, recorded) = pair(field(&row, "result"));
-    assert_eq!(recorded_code, 4);
-    assert_eq!(
-        (ended.code, i32::from(code.unwrap()), later(&text)),
-        (4, recorded_code, later(&recorded))
-    );
-    assert_eq!(place.started(&[]), starts(&row));
+    for (close, unread) in [(true, false), (false, true)] {
+        let faults = Faults {
+            close,
+            hold: true,
+            boot: false,
+            unread,
+        };
+        let ended = refused_proof("sweep-proof-refused", faults);
+        let mut row = rows(&ROLE_HELD).remove(0);
+        let Value::Object(members) = &mut row else {
+            panic!("a recorded row is an object");
+        };
+        let Some(Value::Object(roles)) = members.get_mut("roles") else {
+            panic!("the row holds its roles' plans");
+        };
+        let Some(Value::Object(plan)) = roles.get_mut("ena-pair/owner") else {
+            panic!("the row holds the held role's plan");
+        };
+        let exit = crate::json::Integer::from(u64::from(ended.code));
+        plan.insert("exit", Value::Integer(exit));
+        let place = Place::new();
+        place.lay(&row);
+        let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+        let later = |text: &str| -> Vec<String> {
+            let behind = |line: &&str| line.starts_with("- host-pair-two-owners-sigkill/");
+            text.lines().filter(behind).map(str::to_owned).collect()
+        };
+        let (recorded_code, recorded) = pair(field(&row, "result"));
+        assert_eq!(recorded_code, 4);
+        assert_eq!(
+            (ended.code, i32::from(code.unwrap()), later(&text)),
+            (4, recorded_code, later(&recorded)),
+            "unread {unread}"
+        );
+        assert_eq!(place.started(&[]), starts(&row), "unread {unread}");
+    }
 }
 
 /// `fenced` asks admission of a sweep of another episode with the custody directory of a
@@ -755,6 +764,7 @@ fn a_refused_stop_proof_holds_the_next_admission_of_its_custody_directory_for_th
         close: false,
         hold: true,
         boot: false,
+        unread: false,
     };
     let ended = refused_proof("sweep-proof-fenced", faults);
     let hold = undecoded(ended.bench.root());
@@ -777,9 +787,10 @@ fn a_stop_proof_refused_at_the_close_alone_holds_the_next_admission_for_the_devi
         close: true,
         hold: false,
         boot: false,
+        unread: false,
     };
     let ended = refused_proof("sweep-close-fenced", faults);
-    fenced(&ended, &unstopped(UNREAD));
+    fenced(&ended, &unstopped(&unread_at_the_close(ended.bench.root())));
 }
 
 /// A role whose kill the watch withheld for a custody notice, whose device marker could not
