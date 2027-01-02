@@ -9,7 +9,7 @@
 //! sentences.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -710,6 +710,119 @@ fn a_read_under_its_whole_path_asks_nothing_for_the_path_ahead_of_its_bytes() {
     }
 }
 
+/// A read that returns its bytes builds no table of its path's parts and spells the path only
+/// for a watch. The path reaches the file through 256 repetitions of `d/..`, so a table of its 513
+/// parts, at sixteen bytes a part, takes a request above [`PARTS`] bytes, while the file's bytes,
+/// the read's one block, the pure spelling and each request of a place stay within them. The read
+/// gives its bytes with no watch and under one, which holds the read under the file's own name.
+/// A read that spelled the path through a table of its parts would end the test executable at the
+/// table's request.
+///
+/// With no watch the read asks nothing for the path: under [`BLOCK`], which refuses the room of
+/// the spelling, it gives its bytes as well. A watch of another case can live for a moment and
+/// ask this read for its place, so the case reads again where the read is refused, up to a
+/// thousand times.
+#[test]
+fn a_read_by_the_pure_form_of_a_path_of_many_parts_builds_no_table_of_them() {
+    const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+    const PARTS: usize = 1 << 13;
+    const BLOCK: usize = 512;
+    let scratch = Scratch::new("hit-gate-read-parts");
+    let home = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    fs::create_dir(home.join("d")).expect("the directory is made");
+    fs::write(home.join("f"), b"hello\n").expect("the file is written");
+    let path = home.join(format!("{}f", "d/../".repeat(256)));
+    assert!(path.as_os_str().len() > BLOCK && 2 * path.as_os_str().len() <= PARTS);
+    let what = file();
+    let own = |opened: &File, most: u64, _: usize| read_at_most(opened, most, BLOCK);
+    let steps = steps(&own, &close);
+    let read = |limit: usize| {
+        let opened = File::open(&path).expect("the file opens");
+        limited(limit, || {
+            read_open_with(opened, &path, Form::Path, &what, None, &steps)
+        })
+    };
+    assert_eq!(read(PARTS), Ok(b"hello\n".to_vec()), "with no watch");
+    let bare = (0..1000).find_map(|_| {
+        let bytes = read(BLOCK).ok();
+        if bytes.is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        bytes
+    });
+    assert_eq!(bare.as_deref(), Some(&b"hello\n"[..]), "with no watch");
+    let watch = Watch::over(&home);
+    assert_eq!(read(PARTS), Ok(b"hello\n".to_vec()), "under a watch");
+    assert_eq!(watch.seen(), [(PathBuf::from("f"), Some(HELLO.to_owned()))]);
+}
+
+/// Under a watch, a read whose place finds no room for its path's spelling is the marked fault
+/// and notes nothing: a watch's record holds each read that gave bytes, so such a read gives
+/// none. The limit grants the file's bytes and the read's one block and refuses the one request
+/// of the pure spelling, behind which the read asks for nothing more and closes the file once.
+/// With room the same read gives its bytes, and the watch holds it.
+#[test]
+fn a_read_under_a_watch_whose_spelling_finds_no_room_is_the_marked_fault_and_notes_nothing() {
+    const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+    const BLOCK: usize = 512;
+    let scratch = Scratch::new("hit-gate-read-unplaced");
+    let home = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    fs::create_dir(home.join("d")).expect("the directory is made");
+    fs::write(home.join("f"), b"hello\n").expect("the file is written");
+    let path = home.join(format!("{}f", "d/../".repeat(256)));
+    assert!(path.as_os_str().len() > BLOCK);
+    let what = file();
+    let own = |opened: &File, most: u64, _: usize| read_at_most(opened, most, BLOCK);
+    let closes = Cell::new(0);
+    let counted = |opened: File| {
+        closes.set(closes.get() + 1);
+        close(opened)
+    };
+    let steps = steps(&own, &counted);
+    let watch = Watch::over(&home);
+    let opened = File::open(&path).expect("the file opens");
+    let (outcome, asks) = limited(BLOCK, || {
+        refusals(|| read_open_with(opened, &path, Form::Path, &what, None, &steps))
+    });
+    assert_eq!(outcome, Err(Refusal::unfit()));
+    assert_eq!((asks, closes.get()), (1, 1), "refused requests and closes");
+    assert_eq!(watch.seen(), []);
+    let opened = File::open(&path).expect("the file opens");
+    let roomy = read_open_with(opened, &path, Form::Path, &what, None, &steps);
+    assert_eq!(roomy, Ok(b"hello\n".to_vec()));
+    assert_eq!(watch.seen(), [(PathBuf::from("f"), Some(HELLO.to_owned()))]);
+}
+
+/// The sentence of a read whose bytes find no room takes the room of the path's pure spelling
+/// and not of the path as given. The path is `./` a thousand times over ahead of `f`, and the
+/// limit refuses the room for the file's bytes and a request of the given path's length, while
+/// it grants each request of the sentence that names `f`. A spelling that asked for the given
+/// path's length would be refused, and the read would be the marked fault with no sentence.
+#[test]
+fn the_sentence_of_a_read_takes_the_room_of_its_pure_spelling_and_not_of_the_path_given() {
+    const SENTENCE: usize = 512;
+    let scratch = Scratch::new("hit-gate-read-short");
+    let stored = scratch.0.join("f");
+    fs::write(&stored, vec![b' '; 8 * SENTENCE]).expect("the file is written");
+    let given = PathBuf::from(format!("{}f", "./".repeat(1000)));
+    let what = file();
+    let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
+    let steps = steps(&own, &close);
+    let opened = File::open(&stored).expect("the file opens");
+    let refusal = limited(SENTENCE, || {
+        read_open_with(opened, &given, Form::Path, &what, None, &steps)
+    })
+    .expect_err("the bytes find no room");
+    assert_eq!(
+        (refusal.kind(), refusal.found_no_room(), refusal.to_string()),
+        (
+            Kind::Fault,
+            true,
+            "file PosixPath('f') cannot be read: the bytes do not fit in memory".to_owned()
+        )
+    );
+}
+
 /// The sentence of a read whose bytes find no room spells the path as the form holds it, also
 /// where the pure form is written with a fallible reservation: a `.` component stays in the text
 /// form and is dropped from the pure one. The limit refuses the room for the file's bytes and
@@ -747,36 +860,49 @@ fn the_sentence_of_a_read_that_finds_no_room_spells_the_path_in_its_form() {
 /// sentence that names a scratch path.
 const WORDS: usize = 1 << 14;
 
-/// The pure form that a sentence spells with a fallible reservation is the one `spelled` gives:
-/// empty and `.` components dropped, `..` kept, exactly two leading slashes kept, and `.` for a
-/// relative path that leaves no component.
+/// The pure form that a sentence spells with a fallible reservation is the one `spelled` gives,
+/// byte for byte: empty and `.` components dropped, `..` kept, exactly two leading slashes kept,
+/// `.` for a relative path that leaves no component, and a name that is no UTF-8 as it stands.
+/// The text form is the path's own bytes. Each row holds a path with its pure form, worked by
+/// hand. Two paths that differ in their bytes can compare equal as paths, as `//a` and `/a` do,
+/// so the case compares bytes.
 #[test]
 fn the_fallible_spelling_of_a_path_is_its_spelling() {
-    for given in [
-        "",
-        ".",
-        "./",
-        "a",
-        "a/",
-        "./a",
-        "a/./b",
-        "a//b",
-        "a/../b",
-        "../a",
-        "/",
-        "/a",
-        "/a/",
-        "//",
-        "//a",
-        "///",
-        "///a//b/./c/",
-        "/./.",
-        "/..",
-    ] {
-        let given = Path::new(given);
-        for form in [Form::Text, Form::Path] {
+    let rows: [(&[u8], &[u8]); 22] = [
+        (b"", b"."),
+        (b".", b"."),
+        (b"./", b"."),
+        (b"a", b"a"),
+        (b"a/", b"a"),
+        (b"./a", b"a"),
+        (b"a/./b", b"a/b"),
+        (b"a//b", b"a/b"),
+        (b"a/../b", b"a/../b"),
+        (b"../a", b"../a"),
+        (b"/", b"/"),
+        (b"/a", b"/a"),
+        (b"/a/", b"/a"),
+        (b"//", b"//"),
+        (b"//a", b"//a"),
+        (b"///", b"/"),
+        (b"///a//b/./c/", b"/a/b/c"),
+        (b"/./.", b"/"),
+        (b"/..", b"/.."),
+        (b"\xff", b"\xff"),
+        (b"a/./\xff//b", b"a/\xff/b"),
+        (b"//./\xc3/.", b"//\xc3"),
+    ];
+    for (given, pure) in rows {
+        let shown = given.escape_ascii();
+        let given = Path::new(OsStr::from_bytes(given));
+        for (form, spelling) in [
+            (Form::Text, given.as_os_str().as_bytes()),
+            (Form::Path, pure),
+        ] {
             let fallible = super::try_spelled(given, form).expect("the spelling finds room");
-            assert_eq!(*fallible, *super::spelled(given, form), "{given:?}");
+            assert_eq!(fallible.as_os_str().as_bytes(), spelling, "{shown}");
+            let spelled = super::spelled(given, form);
+            assert_eq!(spelled.as_os_str().as_bytes(), spelling, "{shown}");
         }
     }
 }

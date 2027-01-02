@@ -455,7 +455,7 @@ fn judged(
         &mut caller,
     );
     let receipt = Value::Object(
-        receipt.map_err(|refusal| placed(refusal, &parsed, Some(&inputs), &committed))?,
+        receipt.map_err(|unjudged| without_receipt(unjudged, &parsed, &inputs, &committed))?,
     );
     held(&watch)?;
     drop(watch);
@@ -470,6 +470,23 @@ fn judged(
     let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
+}
+
+/// `without_receipt` is the refusal of a judgment that gave no receipt, as the command prints it.
+/// The refusal of a rehearsal record that its judge could not read returns as it came, with no
+/// lookup of a place: it has none, whether or not the runbook's name stands ahead of its sentence,
+/// and a lookup asks the allocator, which may have just refused that name its room. Each other
+/// refusal is [`placed`] with the inputs.
+fn without_receipt(
+    unjudged: rd::Unjudged,
+    record: &Value,
+    inputs: &Value,
+    committed: &Committed,
+) -> Refusal {
+    match unjudged {
+        rd::Unjudged::Unread(refusal) => refusal,
+        rd::Unjudged::Refused(refusal) => placed(refusal, record, Some(inputs), committed),
+    }
 }
 
 /// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the

@@ -2237,6 +2237,92 @@ fn a_rehearsal_read_that_finds_no_room_comes_to_its_line_with_no_lookup() {
     assert_eq!(line(marked), (2, "readiness: refused: \n".to_owned(), 0));
 }
 
+/// A rehearsal record that its judge cannot read comes to the refusal line with no lookup of a
+/// place, whether or not the runbook's name finds room ahead of its sentence. The first record is
+/// absent, a refusal of the refused kind, and the second is the process's memory file, whose read
+/// the system fails. Each is read with room. It then goes through `unread`, `without_receipt`
+/// with an inputs value and the handler, first with the runbook's name put ahead of it with room
+/// and every later request refused, then with the name's own request refused as well. The line
+/// holds the sentence under the runbook's name and then the judge's own sentence, each at exit 2
+/// with no byte asked for a place. A lookup would end the test executable at its first request:
+/// it parses the runbook index again.
+///
+/// The lookups are counted by what they ask of the allocator. The refusal of an inputs rule that
+/// the inputs value breaks has a place: as `Unjudged::Refused` it takes that place for the bytes
+/// of one call of `placed`, and as `Unjudged::Unread` it returns as it came for none.
+#[test]
+fn a_rehearsal_record_that_does_not_read_comes_to_its_line_with_no_lookup() {
+    let rows = check::tests::rows();
+    let row = rows
+        .iter()
+        .find(|row| row.case == Some(BASE_CASE))
+        .expect("the check's rows hold the base record's row");
+    let (record, committed) = check::tests::world(row, Path::new("/"));
+    let inputs = json::parse(r#"{"revision": "x"}"#).expect("JSON");
+    let rule =
+        || hit_gate::Refusal::refused(Text::from("malformed inputs file: no 40-hex revision"));
+    let asked = |refusal: hit_gate::Refusal, judged: fn(hit_gate::Refusal) -> rd::Unjudged| {
+        let refusal = judged(refusal);
+        crate::heap::asked(|| super::without_receipt(refusal, &record, &inputs, &committed))
+    };
+    let direct = |refusal: hit_gate::Refusal| {
+        crate::heap::asked(|| super::placed(refusal, &record, Some(&inputs), &committed))
+    };
+    let (placed, _) = direct(rule());
+    assert_eq!(
+        placed.to_string(),
+        "malformed inputs file: no 40-hex revision\nreadiness: the inputs file: revision holds \
+         'x', where it takes 40 digits of 0-9 and a-f"
+    );
+    let (_, lookup) = direct(rule());
+    assert_ne!(lookup, 0, "a lookup asks the allocator");
+    assert_eq!(asked(rule(), rd::Unjudged::Refused), (placed, lookup));
+    assert_eq!(asked(rule(), rd::Unjudged::Unread), (rule(), 0));
+    let scratch = Scratch::new("readiness-rehearsal-unread");
+    let absent = scratch.0.join("absent.json");
+    let (what, name) = (Text::from("rehearsal record"), Text::from("RB-hold-device"));
+    let unread = |refusal: hit_gate::Refusal| crate::readiness::receipt::unread(&name, refusal);
+    let line = |refusal: hit_gate::Refusal, named: bool, written: &str| {
+        let refusal = if named { unread(refusal) } else { refusal };
+        let mut err = Vec::with_capacity(written.len());
+        let (taken, lookups) = crate::heap::limited(0, || {
+            let refusal = rd::Unjudged::Unread(unread(refusal));
+            let printed = || super::without_receipt(refusal, &record, &inputs, &committed);
+            let (printed, lookups) = crate::heap::asked(printed);
+            (super::refused(&mut err, &printed), lookups)
+        });
+        (taken, String::from_utf8(err).expect("UTF-8"), lookups)
+    };
+    let rows = [
+        (
+            absent.as_path(),
+            hit_gate::Kind::Refused,
+            "is unreadable: No such file or directory",
+        ),
+        (
+            Path::new("/proc/self/mem"),
+            hit_gate::Kind::Fault,
+            "cannot be read: Input/output error",
+        ),
+    ];
+    for (path, kind, reason) in rows {
+        let read = || {
+            hit_gate::read_file(path, Form::Text, &what, None)
+                .expect_err("the record does not read")
+        };
+        let spelled = Text::from_os(path.as_os_str()).repr();
+        let own = format!("rehearsal record {spelled} {reason}");
+        assert_eq!((read().kind(), read().to_string()), (kind, own.clone()));
+        let named = format!(
+            "readiness: refused: the rehearsal record supplied for runbook RB-hold-device does \
+             not read: {own}\n"
+        );
+        assert_eq!(line(read(), true, &named), (2, named.clone(), 0), "{own}");
+        let bare = format!("readiness: refused: {own}\n");
+        assert_eq!(line(read(), false, &bare), (2, bare.clone(), 0), "{own}");
+    }
+}
+
 /// The entry resolves the checkout before it parses `-h`, so a top that does not resolve makes even
 /// help exit 2.
 #[test]

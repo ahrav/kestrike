@@ -304,13 +304,31 @@ fn index_ids(entries: &[Value]) -> Result<[BTreeSet<Text>; 2], Refusal> {
 /// The words by which a refusal of [`supplied`] names the record, ahead of the runbook's name.
 const SUPPLIED: &str = "the rehearsal record supplied for runbook ";
 
+/// Why [`judge`] gives no receipt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unjudged {
+    /// A rehearsal record that its judge could not read, as [`unread`] gives the refusal. It is no
+    /// refusal of the runbook index or of the inputs check, so neither [`index_place`] nor
+    /// [`inputs_place`] has a place for it, and a caller looks none up.
+    Unread(Refusal),
+    /// Every other refusal of [`judge`].
+    Refused(Refusal),
+}
+
+impl From<Refusal> for Unjudged {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
 /// `unread` is the refusal of a record the rehearsal judge cannot read, for the runbook `name`:
 /// the words of [`SUPPLIED`], `name`, ` does not read: ` and the sentence of `refusal`, the judge's.
 /// The judge's refusal can stand behind a reservation the allocator has just refused. So `unread`
 /// returns [`Refusal::unfit`] as it came, ahead of any request; it reserves its sentence fallibly
 /// and returns `refusal` as it came where the allocator refuses it; and a fault of a refused
-/// reservation ([`Refusal::found_no_room`]) stays that fault under the new sentence, which the
-/// command returns with no lookup of its place.
+/// reservation ([`Refusal::found_no_room`]) stays that fault under the new sentence. [`supplied`]
+/// gives each of these as [`Unjudged::Unread`], which the command returns with no lookup of a
+/// place.
 pub(super) fn unread(name: &Text, refusal: Refusal) -> Refusal {
     if refusal.is_unfit() {
         return refusal;
@@ -331,18 +349,20 @@ pub(super) fn unread(name: &Text, refusal: Refusal) -> Refusal {
 /// [`unread`] writes it, and a record whose `record_sha256` is not the one the entry's rehearsal
 /// records, with both digests. It returns a fault where the judge's read met a reservation the
 /// allocator refused, as [`unread`] states, where no entry of `entries` is named `name` and where
-/// the entry's rehearsal or the judge's reading holds no `record_sha256`.
+/// the entry's rehearsal or the judge's reading holds no `record_sha256`. The refusal of a record
+/// the judge cannot read is [`Unjudged::Unread`], of either kind, and each other one
+/// [`Unjudged::Refused`].
 fn supplied(
     name: &Text,
     path: &Text,
     entries: &[Value],
     judges: &mut dyn Judges,
-) -> Result<Value, Refusal> {
+) -> Result<Value, Unjudged> {
     let record = || text!(SUPPLIED, name);
     judges.forget();
     let read = judges
         .rehearsal(path)
-        .map_err(|refusal| unread(name, refusal))?;
+        .map_err(|refusal| Unjudged::Unread(unread(name, refusal)))?;
     let id = Value::String(name.clone());
     let named =
         |entry: &&Value| matches!(entry, Value::Object(entry) if entry.get("id") == Some(&id));
@@ -358,7 +378,8 @@ fn supplied(
             python::str_of(digest),
             ", and the entry's rehearsal records ",
             python::str_of(recorded)
-        )));
+        ))
+        .into());
     }
     Ok(read)
 }
@@ -479,7 +500,9 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// # Errors
 ///
 /// `judge` propagates the errors of the checks, the graders and `caller.again`, and records the
-/// error of each judge other than the rehearsal judge as evidence. It returns a fault where a package of `caller.confirms` is absent
+/// error of each judge other than the rehearsal judge as evidence. The refusal of a rehearsal
+/// record that its judge cannot read is [`Unjudged::Unread`], and each other error is
+/// [`Unjudged::Refused`]. It returns a fault where a package of `caller.confirms` is absent
 /// from `caller.owners`; `caller.owners` may include packages without confirming functions.
 /// `judge` returns a refusal where the two reads of the owning judges' digests differ as maps. The
 /// refusal names, sorted, each name of `caller.owning` whose two digests are unequal by
@@ -496,14 +519,15 @@ pub fn judge(
     record_sha256: &Text,
     inputs_sha256: &Text,
     caller: &mut Caller<'_>,
-) -> Result<Object, Refusal> {
+) -> Result<Object, Unjudged> {
     for (package, _) in caller.confirms {
         if !caller.owners.iter().any(|(owned, _)| owned == package) {
             return Err(fault(text!(
                 "the confirming function of ",
                 Text::from(*package).repr(),
                 " names a package of no owning judge"
-            )));
+            ))
+            .into());
         }
     }
     let mut report = check(record, ctx, caller.sources, caller.deferred, caller.owners)?;
@@ -569,7 +593,7 @@ pub fn judge(
         ev: &ev,
         revision,
     };
-    receipt(&judged, record_sha256, inputs_sha256, caller)
+    Ok(receipt(&judged, record_sha256, inputs_sha256, caller)?)
 }
 
 struct Judged<'a> {

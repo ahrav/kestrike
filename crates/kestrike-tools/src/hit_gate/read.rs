@@ -28,7 +28,9 @@
 //!
 //! A [`Watch`] records the reads reported to [`noted`] for places below its directory: the path
 //! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
-//! found no file. [`placed`] gives a read's place while the reader holds the file open.
+//! found no file. [`placed`] gives a read's place while the reader holds the file open. The reader
+//! spells a path for its place only while a watch lives, so a read that no watch asks about asks
+//! nothing for its path behind its bytes.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, TryReserveError};
@@ -90,20 +92,27 @@ pub(super) fn spelled(path: &Path, form: Form) -> PathBuf {
 }
 
 /// `path` as [`spelled`] gives it for `form`, with no request that can end the process: the text
-/// form borrows `path`, and the pure POSIX form is written into one fallible reservation of the
-/// path's own length, which that form never passes.
+/// form borrows `path`, and the pure POSIX form is written into one fallible reservation of that
+/// form's own length, counted ahead of it: the root, each name that stays, one slash between two
+/// names, and one byte for the `.` of a path that has no root and keeps no name.
 fn try_spelled(path: &Path, form: Form) -> Result<Cow<'_, Path>, TryReserveError> {
     let Form::Path = form else {
         return Ok(Cow::Borrowed(path));
     };
     let given = path.as_os_str().as_bytes();
+    let root = root(given).as_bytes();
+    let names = || {
+        let names = given.split(|&byte| byte == b'/');
+        names.filter(|name| !name.is_empty() && *name != b".")
+    };
+    let (count, bytes) = names().fold((0_usize, 0_usize), |(count, bytes), name| {
+        (count + 1, bytes + name.len())
+    });
     let mut pure = Vec::new();
-    pure.try_reserve_exact(given.len().max(1))?;
-    pure.extend_from_slice(root(given).as_bytes());
-    let rooted = pure.len();
-    let names = given.split(|&byte| byte == b'/');
-    for name in names.filter(|name| !name.is_empty() && *name != b".") {
-        if pure.len() > rooted {
+    pure.try_reserve_exact((root.len() + bytes + count.saturating_sub(1)).max(1))?;
+    pure.extend_from_slice(root);
+    for (at, name) in names().enumerate() {
+        if at > 0 {
             pure.push(b'/');
         }
         pure.extend_from_slice(name);
@@ -182,7 +191,9 @@ pub fn open_file(path: &Path, form: Form, what: &Text) -> Result<File, Refusal> 
 /// the read fails or when its bytes do not fit in memory, the last being [`Refusal::unfit`] where the
 /// fault's own sentence finds no room either; and
 /// `<what> <path> grew while it was read` when the read returns more bytes than the size. A fault for a
-/// failed close replaces each of these.
+/// failed close replaces each of these. While a [`Watch`] lives, a read that returned its bytes is
+/// [`Refusal::unfit`] where the allocator refuses the room for the path's spelling, which the read's
+/// place takes.
 pub fn read_open(
     file: File,
     path: &Path,
@@ -372,12 +383,17 @@ fn no_length(size: i64) -> io::Error {
 }
 
 /// `read_open_with` reports a close failure even when `read_sized` also fails, and passes the
-/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close. It holds
-/// no spelling of the path across the read, so the read keeps live what the bytes and the last
-/// block's scratch take and no more: a sentence spells the path when it is written, by
-/// [`try_spelled`], and the place is asked for behind a read that returned its bytes alone. A
-/// refused read notes nothing, and a place would ask the allocator behind a reservation that it
-/// may have just refused.
+/// bytes it returns to [`noted`] under the place that [`place_of`] gave ahead of the close. It
+/// holds no spelling of the path across the read, so the read keeps live what the bytes and the
+/// last block's scratch take and no more: a sentence spells the path when it is written, by
+/// [`try_spelled`], and the place is asked for behind a read that returned its bytes, and only
+/// while a [`Watch`] lives. A refused read notes nothing, and a place would ask the allocator
+/// behind a reservation that it may have just refused.
+///
+/// While a watch lives, a read whose place finds no room for the path's spelling is
+/// [`Refusal::unfit`] in the place of its bytes and notes nothing: the request the allocator
+/// refused is the first that a sentence naming the file would make, and a watch's record holds
+/// each read that gave bytes.
 fn read_open_with(
     file: File,
     path: &Path,
@@ -389,14 +405,15 @@ fn read_open_with(
     let name = || try_spelled(path, form).and_then(|at| try_named(&at, form, what));
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
     let place = match outcome {
-        Ok(_) => placed(&spelled(path, form), Some(&file)),
-        Err(_) => None,
+        Ok(_) => place_of(path, form, &file),
+        Err(_) => Ok(None),
     };
     (steps.close)(file).map_err(|error| {
         let name = name().unwrap_or_else(no_memory);
         Refusal::fault(text!(name, " cannot be closed: ", strerror(&error)))
     })?;
     let data = outcome?;
+    let place = place.map_err(|_| Refusal::unfit())?;
     noted(place.as_deref(), Some(&data));
     Ok(data)
 }
@@ -468,6 +485,21 @@ pub(crate) fn placed(path: &Path, file: Option<&File>) -> Option<PathBuf> {
 /// `absent` records a read that found no file at `path`, under the place [`placed`] gives.
 pub(crate) fn absent(path: &Path) {
     noted(placed(path, None).as_deref(), None);
+}
+
+/// The place of a read of the open `file`, which the caller opened from `path` as `form` holds
+/// it: `None` while no [`Watch`] lives, with nothing asked for the path, and otherwise what
+/// [`placed`] gives the path as [`try_spelled`] spells it, so a path that no watch asks for is
+/// not spelled.
+///
+/// # Errors
+///
+/// The allocator's refusal of the one reservation that the pure POSIX form's spelling takes.
+fn place_of(path: &Path, form: Form, file: &File) -> Result<Option<PathBuf>, TryReserveError> {
+    if watched().is_empty() {
+        return Ok(None);
+    }
+    Ok(placed(&try_spelled(path, form)?, Some(file)))
 }
 
 /// For each watched directory that `place` is below, `noted` records the path below that
