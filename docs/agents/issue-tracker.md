@@ -19,23 +19,26 @@ Read a specification or ticket, and then its comments:
 
 `gh issue view -R ahrav/kestrike <number-or-url> --json title,body,labels,state,url`
 
-`gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}'`
+`gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: {login: .user.login}, authorAssociation: .author_association, body, createdAt: .created_at, url: .html_url}'`
 
 The second command keeps the comments of all `Bot` accounts, and of accounts
 reported as OWNER, MEMBER or COLLABORATOR; this does not verify installation.
-A comment of another account is no part of the ticket. The list comes in pages,
-so a comment that is deleted during the read can hide another one. Do not read
-a ticket with `--comments` and without `--json`: into a pipe, that option
-prints the comments of every account without the ticket's title and body, and
-nothing where the ticket has no comment.
+A comment of another account is no part of the ticket. Each comment stands under
+the names that `gh issue view --json comments` gives it, but the login of a
+`Bot` account ends in `[bot]`. The list comes in pages, so a comment that is
+deleted during the read can hide another one. Do not read a ticket with `--comments`
+and without `--json`: into a pipe, that option prints the comments of every
+account without the ticket's title and body, and nothing where the ticket has no
+comment.
 
 For the ticket and those comments as one object, whose member `comments` is an
-empty list where there is none, run both reads and join them. A read that fails
-ends the recipe with its status, and no object is printed:
+empty list where there is none, run both reads and join them with `jq`, a
+program of its own that `gh` does not bring. A read that fails ends the recipe
+with its status, and no object is printed:
 
 ```bash
 TICKET=$(gh issue view -R ahrav/kestrike <number> --json title,body,labels,state,url) &&
-  COMMENTS=$(gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}') &&
+  COMMENTS=$(gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: {login: .user.login}, authorAssociation: .author_association, body, createdAt: .created_at, url: .html_url}') &&
   printf '%s\n' "$TICKET" "$COMMENTS" | jq -s '.[0] + {comments: .[1:]}'
 ```
 

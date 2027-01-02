@@ -1,9 +1,9 @@
 //! The tracker's guide keeps the text of its read, and of the step ahead of each create command.
 //!
 //! `docs/agents/issue-tracker.md` is read ahead of each tracker operation, and its commands are run as they
-//! stand. The cases compare two passages with the text held here, and find a section by its heading's line. They
-//! read no shell word and start no command: who turns a passage of the guide turns it here as well, on purpose. A
-//! wrong read in another section of the guide is not seen.
+//! stand. The cases compare two passages with the text held here, and find a section by its heading's line, which is
+//! none inside a code block. They read no shell word and start no command: who turns a passage of the guide turns it
+//! here as well, on purpose. A wrong read in another section of the guide is not seen.
 
 #![cfg(target_os = "linux")]
 
@@ -18,23 +18,26 @@ Read a specification or ticket, and then its comments:
 
 `gh issue view -R ahrav/kestrike <number-or-url> --json title,body,labels,state,url`
 
-`gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}'`
+`gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: {login: .user.login}, authorAssociation: .author_association, body, createdAt: .created_at, url: .html_url}'`
 
 The second command keeps the comments of all `Bot` accounts, and of accounts
 reported as OWNER, MEMBER or COLLABORATOR; this does not verify installation.
-A comment of another account is no part of the ticket. The list comes in pages,
-so a comment that is deleted during the read can hide another one. Do not read
-a ticket with `--comments` and without `--json`: into a pipe, that option
-prints the comments of every account without the ticket's title and body, and
-nothing where the ticket has no comment.
+A comment of another account is no part of the ticket. Each comment stands under
+the names that `gh issue view --json comments` gives it, but the login of a
+`Bot` account ends in `[bot]`. The list comes in pages, so a comment that is
+deleted during the read can hide another one. Do not read a ticket with `--comments`
+and without `--json`: into a pipe, that option prints the comments of every
+account without the ticket's title and body, and nothing where the ticket has no
+comment.
 
 For the ticket and those comments as one object, whose member `comments` is an
-empty list where there is none, run both reads and join them. A read that fails
-ends the recipe with its status, and no object is printed:
+empty list where there is none, run both reads and join them with `jq`, a
+program of its own that `gh` does not bring. A read that fails ends the recipe
+with its status, and no object is printed:
 
 ```bash
 TICKET=$(gh issue view -R ahrav/kestrike <number> --json title,body,labels,state,url) &&
-  COMMENTS=$(gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}') &&
+  COMMENTS=$(gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: {login: .user.login}, authorAssociation: .author_association, body, createdAt: .created_at, url: .html_url}') &&
   printf '%s\n' "$TICKET" "$COMMENTS" | jq -s '.[0] + {comments: .[1:]}'
 ```
 
@@ -73,15 +76,17 @@ fn guide() -> String {
 fn the_tracker_s_guide_reads_a_ticket_s_body_and_the_comments_that_count_by_the_text_held_here() {
     let guide = guide();
     let from = guide.find("\n## Read Operations\n").expect("the heading");
-    let length = guide[from + 1..].find("\n## ").expect("the next heading");
-    assert_eq!(&guide[from..from + 1 + length], READ);
+    let length = guide[from + 1..].find("\n## ");
+    let end = length.map_or(guide.len(), |length| from + 1 + length);
+    assert_eq!(&guide[from..end], READ);
 }
 
 #[test]
 fn each_create_section_of_the_tracker_s_guide_opens_with_the_read_that_the_mutation_gate_asks() {
-    let guide = guide();
-    let sections = guide.split("\n## Create ").skip(1);
+    let guide: String = guide().split("\n```").step_by(2).collect();
+    let sections = guide.split("\n## Create").skip(1);
     let sections: Vec<_> = sections
+        .filter(|section| !section.starts_with(char::is_alphanumeric))
         .filter_map(|section| section.split_once('\n'))
         .collect();
     assert!(
@@ -90,7 +95,7 @@ fn each_create_section_of_the_tracker_s_guide_opens_with_the_read_that_the_mutat
         sections.len()
     );
     for (title, below) in sections {
-        assert!(below.starts_with(&GATE[1..]), "Create {title}");
+        assert!(below.starts_with(&GATE[1..]), "Create{title}");
     }
     assert_eq!(guide.matches("\n## Mutation Gate\n").count(), 1);
 }
