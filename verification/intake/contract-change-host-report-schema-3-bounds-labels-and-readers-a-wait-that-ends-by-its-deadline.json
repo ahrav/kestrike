@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-a-wait-that-ends-by-its-deadline",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers in verification/obligations.json changes in the clause on the GETs that an owner's entry counts by cause. It read \"the refused GETs by cause as counts of the tenure, 0 where it refused none: busy, peer, table and reads from the serve core's refusals under the status of request pressure\" and reads \"the GETs that it refused and those that waited for a place until their client's deadline, by cause as counts of the tenure, 0 where there was neither: busy, peer, table and reads from the serve core's refusals under the status of request pressure, with each such wait under the cause that its refusal would have named, as one case each compares for peer, for table and for reads\": a GET whose wait for a place ends by its client's deadline draws no refusal and counted nowhere, and it now moves its cause and the by-status count of request pressure together. Its tests list gains net::get_refusals_tests::a_get_that_waited_for_a_place_until_its_client_s_deadline_counts_as_peer. The report's schema and its fields stay as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The listed case a_get_that_waited_for_a_place_until_its_client_s_deadline_counts_as_peer holds the owner's entry at peer 1 behind a GET that waited past its client's places until its deadline with no refusal drawn, and fails at the start commit, where that GET counts nowhere. Two cases that the record already lists gain a GET that waited so, and read table and reads at 2 behind one refusal and one wait each. A count of the report grows by what it left out; no limit, refusal or outcome of a GET changes."
+  }
+}

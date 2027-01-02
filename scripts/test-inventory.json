@@ -6677,6 +6677,7 @@
             "net::get_refusals_tests::a_get_past_its_client_s_get_places_counts_as_peer",
             "net::get_refusals_tests::a_get_past_the_gets_that_reads_back_counts_as_reads",
             "net::get_refusals_tests::a_get_that_finds_the_request_table_full_counts_as_table",
+            "net::get_refusals_tests::a_get_that_waited_for_a_place_until_its_client_s_deadline_counts_as_peer",
             "net::get_refusals_tests::a_get_whose_bytes_cannot_leave_in_time_counts_as_deadline",
             "net::hot_cold_tests::hot_gets_and_cold_reclaim_both_progress_within_their_bounds_at_both_backlogs",
             "net::hot_cold_tests::negative_control_a_restarting_stage_cursor_fails_only_the_reclaim_bound",
