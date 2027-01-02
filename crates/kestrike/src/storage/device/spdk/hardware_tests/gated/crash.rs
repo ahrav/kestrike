@@ -149,9 +149,10 @@
 //!   start opened under the session of another accepted open of the cycle, a clean start's and the judged
 //!   start's among them; where a ledger row stands under a session that no accepted open of the cycle up to the
 //!   judged start names; where an interrupted session holds rows and left no record, or its rows
-//!   cannot be placed against its record's acknowledged acts; where the record of an interrupted start whose
-//!   fill served no instant is an answer that counts fewer owed acts than its session holds rows of the
-//!   pattern, so that it lowers no debt ([`lowered`]); where the ledger has left its name; and where
+//!   cannot be placed against its record's acknowledged acts; where the record of an interrupted start, a
+//!   hold's or an answer, counts fewer owed acts than its session has acts of the pattern in the ledger and a
+//!   filled key missed whose fill stands above that count, whatever the start was armed with and whether its
+//!   session holds the whole pattern ([`lowered`]); where the ledger has left its name; and where
 //!   the two counts of missed fills differ.
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
@@ -160,7 +161,9 @@
 //!   fault, absence or disagreement takes that failure away. `check` prints the failing `RESULT`, and the
 //!   report states beside it, under `refused`, what else could not be read: a reuse record that does not read
 //!   or is refused, a coverage that no row backs, an instant that was not reached, an interrupted session
-//!   that left no record, an answer that counts fewer owed acts than its session holds rows ([`lowered`]), behind `late` the rules on the owner's record and the settle record, a settle record or an armed
+//!   that left no record, a record that counts fewer owed acts than its session has acts of the pattern, where
+//!   another key missed above that count ([`lowered`]), behind `late` the rules on the owner's record and the
+//!   settle record, a settle record or an armed
 //!   record of the judged start that does not read, and on the
 //!   carried road a later record that was not read. One rule, [`beside`], holds this on each road that
 //!   counts misses: [`ruled`], [`unserved`], [`changed`] and [`judged`]. The count shows a miss only where
@@ -2901,7 +2904,8 @@ pub(super) fn unreached(
 /// of an interrupted session's fill, a clean stop settles every act that its owner acknowledged, and the store
 /// holds an acknowledged invalidation. The rows bind in the ledger's order. A miss fails where the key's last
 /// binding row is a fill, in whichever of those sessions it lies. It passes where that row is an invalidation
-/// and where the key has no binding row.
+/// and where the key has no binding row. A miss that passes here beside a fill above a low `owed` gives no
+/// pass of the cycle: [`lowered`] withholds its result.
 ///
 /// `flight` names the first act of the pattern that has no ledger row, where that act is an invalidation and
 /// [`in_flight`] does not rule it out: the count of the pattern's rows in the ledger, and the key. The rule
@@ -4011,7 +4015,8 @@ impl Held<'_> {
 /// interrupted start, which a record that changed between the two reads alone gives, the refusal of
 /// [`admitted`] where the latest of them admits `reused` no more, and the rule that
 /// [`withheld`] names for those starts, behind the recovery's ordinal, where one withholds a result
-/// there, behind `late` the rule on the records that the late order names: a miss that the recovery's own
+/// there, behind `late` the rule on the records that the late order names, or else the words of [`lowered`] on a
+/// miss above a low count: a miss that the recovery's own
 /// `check` could not have judged is judged by no later one. A miss that fails there stands ahead of such a
 /// rule where the rules that place the ledger's rows name nothing, as [`misplaced`] asks them: `unserved`
 /// then returns the count with the rule's words beside it, and it returns them so beside the refusal of an
@@ -4100,8 +4105,8 @@ fn unserved(
         false => withheld((&interrupted, opens), Some(reused), read),
     };
     let missed: BTreeSet<u64> = reused.missed.iter().copied().collect();
-    // An answer that counts fewer owed acts than its session's rows lowers no debt, at a recovery as at the
-    // judged start.
+    // A record that counts fewer owed acts than its session's rows excuses no miss above its count, at a
+    // recovery as at the judged start. The admission held each missed key to the rows that the pass could read.
     let cut = cut.or_else(|| lowered(&interrupted, read, &missed));
     let unjudged = |why: String| {
         format!(
@@ -4996,34 +5001,38 @@ fn misplaced(
         .or_else(shared)
 }
 
-/// `lowered` names the answer of an interrupted start that lowers no debt, where one stands: the start's fill
-/// served no instant, so it ended by [`settled`], which returns only once the owner's record counts each act
-/// that the fill sent as owed; the session of that start holds every act of the pattern, so the fill sent
-/// each of them; the start's record is an answer to an ask; and it counts fewer owed acts than the pattern
-/// has acts. Such an answer is none that
-/// the fill ended on: a later answer of the tenure reported fewer owed acts than the fill had waited for, or
-/// the fill was cut inside its wait. `check` sees no record of the fill's exit and cannot tell the two, and a
-/// verdict is not to rest on the order in which the commands were meant to run, so it charges no miss by the
-/// session's rows: the cycle is no result where no
-/// miss fails under the record's own count, and a miss that fails under that lower count stands
-/// (PROVEN-MISS). The words name the record's count, the session's rows of the pattern, and each filled key
-/// among `missed` whose fill stands above the record's count, which the lower count would excuse. `missed`
-/// holds the keys that either read of the judged tenure missed, the standing check's and the reuse
-/// record's, so a key that the `reuse` alone missed is named as one that the standing check missed is.
+/// `lowered` names the first interrupted start whose record lowers no debt beside a miss, where one stands:
+/// the record counts strictly fewer owed acts than the start's session has acts of the pattern in `ledger`,
+/// and a key of `missed` was filled by one of those acts above the record's count. `check` counts such a miss,
+/// and the cycle is no result where no miss fails; a miss that fails stands, and these words stand beside it
+/// (PROVEN-MISS). One rule holds every interrupted start that left a record, a hold's or an answer: one that was
+/// held at a write, one that streamed on behind its answer, one whose session was cut ahead of the pattern's
+/// end, and one whose fill waited until each act was owed.
 ///
-/// A start that was armed with a held instant or with `streaming` is not read: its fill waits for no such
-/// count, and its record is a hold's or the answer to the fill's one ask at its midpoint. A session that
-/// holds a part of the pattern's acts is not read either: its fill was cut ahead of its wait, or it left the
-/// pattern's end unsent.
+/// A low count can be wrong, and where the owner served on behind its answer it can be right and still hide a
+/// loss: that owner writes the journal record of a later fill, and a recovery that loses the key reads as one
+/// that never owed it. `check` holds the count to no other record, so it cannot tell a loss from a miss that
+/// the cache was free to give. An honest cycle pays for it: where the act above the count was acknowledged and
+/// not yet owed at the kill, its miss is no loss, and the cycle has to be run again.
+///
+/// The count is held to the session's rows among the pattern's acts, the first `written` rows of the ledger: a
+/// refill of the stream or of a `reuse` is none of them. `missed` holds the filled keys that a read behind
+/// those starts missed, each as the ledger stood at that read: a row behind the pass of a `reuse` takes no key
+/// out of the misses that the pass read.
+///
+/// A start with no such key is passed over, and the next one is read. There the low count changes no verdict:
+/// each fill of a missed key among the session's acts stands inside the count, so [`misses`] binds the key by
+/// the same rows as under a count of every act. One miss lies outside that: the miss of the pattern's next act
+/// where it is a fill whose row the kill cost the ledger. [`owing`] charges it only by a record that counts that
+/// fill as owed, and its key is no filled key of the ledger, so under a low count no rule charges the miss and
+/// none names it. A start that left no record states no count, and this rule says nothing of it.
 fn lowered(
     interrupted: &[Interrupted],
     (ledger, stream): (&Ledger, Stream),
     missed: &BTreeSet<u64>,
 ) -> Option<String> {
     interrupted.iter().find_map(|start| {
-        let settles = |instant: Instant| instant == Instant::Late || instant.pass().is_some();
-        let waited = start.instant().is_none_or(settles);
-        let answer = (start.record.as_ref()).filter(|record| waited && record.ask.is_some())?;
+        let record = start.record.as_ref()?;
         let sent = |(at, line): &(u64, &Line)| {
             *at < stream.written && Some(line.session) == start.session
         };
@@ -5031,22 +5040,27 @@ fn lowered(
             .map(|(_, line)| line)
             .collect();
         let rows = acts.len() as u64;
-        if rows != stream.acts || answer.owed >= rows {
+        if record.owed >= rows {
             return None;
         }
-        let owed = usize::try_from(answer.owed).unwrap_or(usize::MAX);
-        let kept: BTreeSet<u64> = filled(ledger).into_iter().map(|(key, _)| key).collect();
+        let owed = usize::try_from(record.owed).unwrap_or(usize::MAX);
         let above: BTreeSet<u64> = (acts.iter().skip(owed))
-            .filter(|line| line.op == Op::Fill && kept.contains(&line.key))
-            .filter(|line| missed.contains(&line.key))
+            .filter(|line| line.op == Op::Fill && missed.contains(&line.key))
             .map(|line| line.key)
             .collect();
+        if above.is_empty() {
+            return None;
+        }
+        let (counts, which) = match record.ask {
+            Some(_) => ("is an answer that counts", "answer"),
+            None => ("counts", "record"),
+        };
         Some(format!(
-            "the record of start {} is an answer that counts {} owed acts, and its session holds {rows} rows \
-             of the pattern: the count is below those rows, and no record shows how that fill ended, so \
-             the answer lowers no debt; of the keys that missed, \
-             {above:?} were filled above the record's count",
-            start.ordinal, answer.owed
+            "the record of start {} {counts} {} owed acts, and its session holds {rows} rows of the pattern: \
+             the count is below those rows, and the check cannot tell whether the acts above it were owed at \
+             the kill, so the {which} lowers no debt; of the keys that missed, {above:?} were filled above the \
+             record's count",
+            start.ordinal, record.owed
         ))
     })
 }
@@ -5118,7 +5132,9 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// `covered` is the admitted record's coverage as [`earned`] counts it; where an interrupted session holds
 /// ledger rows and its owner left no record, so
 /// what that session owes is unknown; where an interrupted session's rows cannot be placed against its record's
-/// acknowledged acts; and where the count of filled keys among `missed` is another than the report's
+/// acknowledged acts; where an interrupted start's record counts fewer owed acts than its session has acts of
+/// the pattern and a filled key that the standing check's first read or the admitted reuse record missed was
+/// filled above that count, as [`lowered`] reads it; and where the count of filled keys among `missed` is another than the report's
 /// `missed_fills`: the two are one count taken twice, so a difference is a fault of the harness's own account.
 /// The result reads `check:1` where the reuse record names a hit with other bytes, whatever the standing
 /// verdict reads; where the standing verdict holds and [`misses`] counts a miss that fails, it reads
@@ -5157,7 +5173,8 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// longer withheld: it reads `check:missed-fill` where the standing verdict held and the standing failure
 /// where it did not, `no_result` is null, and the report states the refusal that would have stood under
 /// `refused`: a reuse record that [`admitted`] refuses, what [`unreached`] or [`unfilled`] names, an
-/// interrupted session that left no record, an answer that counts fewer owed acts than its session's rows ([`lowered`]), and behind `late` what [`unrecorded`] names. Where
+/// interrupted session that left no record, a record that counts fewer owed acts than its session's acts of the
+/// pattern beside a miss above that count ([`lowered`]), and behind `late` what [`unrecorded`] names. Where
 /// [`misplaced`] names a reason or the two counts differ, the count read rows that no rule attributes: the
 /// cycle is no result, its words count the filled keys that missed at the standing check's first read, as
 /// [`unattributed`] writes them, and the report lists those keys under `missed_unattributed`.
@@ -5263,9 +5280,14 @@ pub(super) fn ruled(
             (unserved, passing) = (unserved + 1, passing - excused);
         }
     }
-    // The filled keys that either read missed, the standing check's and the reuse record's: the words of an
-    // answer that lowers no debt name those of them that were filled above the record's count.
-    let either: BTreeSet<u64> = missed.union(&found).copied().collect();
+    // The filled keys that either read missed, each as the ledger stood at that read: the standing check's by
+    // the whole ledger, and the reuse record's as its admission held them, by the rows ahead of its first count.
+    // A record that counts fewer owed acts than its session's rows excuses none of those filled above its count.
+    let recorded = reused.into_iter().flat_map(|reused| &reused.missed);
+    let either: BTreeSet<u64> = (domain(ledger).intersection(missed))
+        .chain(recorded)
+        .copied()
+        .collect();
     // Behind `late`, a key that the admitted reuse record credits and that the standing check's first read
     // missed: the owner acknowledged the key's refill in the judged tenure, and the scan of that tenure did
     // not find it. Its miss fails, also where no row of an interrupted session binds it. `misses` counts each

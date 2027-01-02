@@ -5012,7 +5012,7 @@ const LAST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000b3";
 /// order over the record of start 1 and the settle record over it. In both rows the record of start 1 meets no
 /// precondition of its form, which the late order asks last and only of a cycle in which nothing fails. Where
 /// the miss is of a fill that start 1 owes, the cycle fails with `check:missed-fill`. Where the record of start 1
-/// counts no act as owed, the miss passes, and the cycle reads as its standing verdict reads.
+/// counts no act as owed, that low count excuses no miss, and the cycle is no result.
 #[test]
 fn a_miss_that_the_reuse_of_an_earlier_late_start_names_is_judged_by_the_late_order_over_that_start_s_records()
  {

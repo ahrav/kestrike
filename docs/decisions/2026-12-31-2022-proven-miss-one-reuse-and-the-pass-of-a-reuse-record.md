@@ -161,18 +161,33 @@ judged start too, and its cycle is no result. The judged start's own
 record is handed to that start's rules only where the lookup of the
 start that it stands behind read an interrupted one; where the lookup
 failed, the miss is unread. Reason: a lookup that failed showed no
-such start, and the cycle passed by a miss that no rule had read. An
-answer that counts
-fewer owed acts
-than its session holds rows of the pattern lowers no debt: the cycle is no result where
-no miss fails under the answer's own count. Reason: the check sees no
-record of the fill's exit, so it cannot tell a fill that ended once
-each act was owed from one that was cut inside its wait, and a verdict
-is not to rest on the order in which the commands were meant to run.
+such start, and the cycle passed by a miss that no rule had read.
+
+A record that counts fewer owed acts than its session has rows of the
+pattern lowers no debt, and one rule holds that for every interrupted
+start. Where the number of owed acts in the start's record, a hold's or
+an answer, is strictly below the count of the pattern's acts that its
+session has in the ledger, refills left out, and a filled key missed
+whose fill stands above that number, the miss is counted and the cycle
+is no result, with exit 1 and a null `RESULT`. The rule asks neither
+which instant the start was given nor whether its session holds the
+whole pattern. A miss whose fill stands inside the number fails as
+`check:missed-fill`, also beside one above it, and a low number with no
+miss above it changes no verdict. This turns the clause of the entry of
+2026-12-15 on these cases in `docs/DECISIONS.md` by which a miss of a
+key with no binding row passes and is counted: above such a number it is
+counted and passes no cycle. Reason: a wrong number hides a loss, and a
+right one can hide one too. An owner that streams on behind its answer
+writes the journal record of a later fill, and a cycle whose recovery
+lost that key passed. An honest cycle pays for it: where the act above
+the number was acknowledged and not yet owed at the kill, the cache was
+free to lose it. The check cannot tell the two, and the cycle has to be
+run again.
 
 **What a refusal's words say.** The words of a refusal state what the
-check read and no history that it only suggests. An answer that lowers
-no debt is named by its count and the rows of its session, and not by
+check read and no history that it only suggests. A record that lowers
+no debt is named by its count, the rows of its session and the keys that
+missed above the count, and not by
 what its fill waited for. A settle record that does not read is named
 by its own refusal, and not as a settle record that was never stated.
 A reservation beside no reuse record is named as a missing record, and
@@ -241,8 +256,10 @@ do not read are a record that stands.
   withhold a result ahead of a counted miss.
 - Behind an older interruption, the misses that a record at a start
   behind a clean stop names are judged by no rule.
-- The rule on an answer reads a session that holds every act of the
-  pattern. A fill that left the pattern's end unsent is not read.
+- The rule on a low number reads the filled keys of the ledger. Where the
+  kill cost the ledger the row of the pattern's next act, a fill, a
+  number that leaves that fill out charges its miss to nobody, and the
+  rule does not name it. A start that left no record states no number.
 - The device cycles that were judged before this decision keep the
   results of the check that judged them. Their reuse records state no
   `pass`, so this check would read each of their cycles as no result,

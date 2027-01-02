@@ -2383,8 +2383,9 @@ What a verdict of `check` rests on, beside the rules above:
   `refused`, what would have withheld the result: a reuse record that does not read or is refused, a coverage
   that no row backs, an instant that was not reached, an interrupted session that left no record, behind
   `late` the rules on the owner's record and the settle record, a settle record or an armed record of the
-  judged start that does not read, the reservation of a pass that left no reuse record, an
-  answer that counts fewer owed acts than its session's rows, and beside a miss that an earlier recovery's reuse recorded a later
+  judged start that does not read, the reservation of a pass that left no reuse record, a record that counts
+  fewer owed acts than its session's rows beside a key that missed above that count, and beside a miss that an
+  earlier recovery's reuse recorded a later
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
   ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before. The
   words of a refusal state what the check read and no history that it only suggests: a settle record that
@@ -2482,12 +2483,23 @@ What a verdict of `check` rests on, beside the rules above:
   cycle is no result. So is the miss of the judged start's own record where the lookup of the start that
   it stands behind fails: the lookup then shows no interrupted start whose rules would judge the miss, and
   its error is the record's.
-- **An answer that counts fewer owed acts than its session's rows.** A fill with no instant ends only once the owner's record
-  counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
-  pattern under its session and its record is an answer that counts fewer owed acts than those, the answer
-  lowers no debt: the cycle is no result where no miss fails under the record's own count, and the words name
-  the record's count, the session's rows and each filled key that missed above the count. They say nothing
-  of how that fill ended, which no record shows.
+- **A record that counts fewer owed acts than its session's rows.** The record of an interrupted start, a
+  hold's or an answer, counts the acknowledged acts that the start owes. Where that number is strictly below
+  the count of the pattern's acts that the start's session has in the ledger, refills left out, and a filled
+  key missed whose fill stands above the number, `check` counts the miss, exits 1 and prints no `RESULT`, and
+  the report holds a null `result`. The words name the number, the session's rows and each such key. The rule
+  does not ask which instant the start was given or whether its session holds the whole pattern: it covers a
+  start held at a write, one that streamed on behind its answer and one whose session was cut ahead of the
+  pattern's end. A miss whose fill stands inside the number fails the cycle with `check:missed-fill`, also
+  beside one above it. A low number with no miss above it changes no verdict. The number can be right and still
+  hide a loss: an owner that serves on behind its answer writes the journal record of a later fill, and a
+  recovery that loses that key reads as one that never owed it. An honest cycle pays for the rule: where the
+  act above the number was acknowledged and not yet owed at the kill, the cache was free to lose it. The check
+  cannot tell that from a loss, and the cycle has to be run again. The hold at `suffix-write-outstanding` keeps
+  the journal write of an acknowledged act outstanding on purpose, so a further run of that form meets the same
+  wherever the key of that act misses. A start that left no record states no number, and this rule says nothing
+  of it. Nor does it name the miss of a fill that left no row: where the kill cost the ledger the row of the
+  pattern's next act, a fill, a number that leaves that fill out charges its miss to nobody.
 - **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
   ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
   wrote the record, and its cycle is no result, unless a failure stands without it.
