@@ -66,6 +66,8 @@ pub(super) struct Peer {
     asking: Asking,
     /// Whether an INVALIDATE that this turn's offers made to the endpoint was not taken while the endpoint's session stood: the transport refused or failed it, or its frame failed to encode or tag. The turn offers the endpoint's engine no further INVALIDATE behind it; each turn's poll clears it.
     pub(super) send_refused: bool,
+    /// Whether a get that stood at the endpoint left the waiting queue in this turn's step, by its deadline or a cancel. The pass behind the step clears it.
+    pub(super) get_left: bool,
 }
 
 /// One configured slot.
@@ -113,6 +115,7 @@ impl Router {
                 withheld: false,
                 asking,
                 send_refused: false,
+                get_left: false,
             })
             .collect();
         for (at, slot) in slots.iter().enumerate() {

@@ -1,17 +1,27 @@
-//! The driver admits a GET on its first turn even when three uploads fill the session's upload share.
+//! The driver admits a GET on its first turn even when three uploads fill the session's upload share. A GET that was refused a request slot keeps the last one from uploads while it waits, and no longer.
 
 use crate::net::OwnerConfig;
+use crate::net::client::{GetRefused, PutRefused};
 use crate::net::datagram::PeerId;
 use crate::net::driver::{OperationId, Outcome, Request, Taken};
 use crate::net::frame::Status;
 use crate::net::owner_tests::{FOUR_SLOTS, key, payload};
 use crate::net::put::PutConfig;
+use crate::storage::CacheVersion;
 use crate::storage::owner_fixture::Shape;
 
 use super::sessions::put_of;
 use super::{SIZES, Scene, Sizes, scene_of, scene_sized, slot_zero};
 
 const WAIT_US: u64 = 400_000;
+
+/// Two request slots under a share of three uploads, so uploads alone can hold the whole table.
+fn two_slots() -> Sizes {
+    Sizes {
+        request_slots: Some(2),
+        ..sharing(4)
+    }
+}
 
 fn sharing(ahead: u32) -> Sizes {
     Sizes {
@@ -44,13 +54,13 @@ fn beside(sizes: Sizes, body: impl FnOnce(&mut Scene<'_, '_>)) {
     });
 }
 
+fn put(scene: &mut Scene<'_, '_>, at: u8) -> OperationId {
+    let (asked, bytes) = put_of(300, u64::from(at));
+    scene.submit(key(2 + at), asked, &bytes, WAIT_US)
+}
+
 fn puts(scene: &mut Scene<'_, '_>, count: u8) -> Vec<OperationId> {
-    (0..count)
-        .map(|at| {
-            let (asked, bytes) = put_of(300, u64::from(at));
-            scene.submit(key(2 + at), asked, &bytes, WAIT_US)
-        })
-        .collect()
+    (0..count).map(|at| put(scene, at)).collect()
 }
 
 fn get(scene: &mut Scene<'_, '_>) -> OperationId {
@@ -189,6 +199,121 @@ fn puts_fill_a_table_no_wider_than_their_share_and_a_get_takes_the_first_slot_on
         assert_eq!(scene.end(get, 4_000).outcome, Outcome::Complete);
         all_published(scene, &puts);
     });
+}
+
+/// Two puts hold both slots while a get waits for one and leaves the queue: by a cancel, and by its deadline. The third row has no get. Once the table is empty, each row offers it two fresh puts in one turn.
+#[test]
+fn a_get_that_left_the_queue_keeps_no_slot_from_the_puts_behind_it() {
+    let rows = [Some(Outcome::Cancelled), Some(Outcome::Expired), None];
+    let held = rows.map(|row| {
+        let mut held = 0;
+        beside(two_slots(), |scene| {
+            scene.silent = true;
+            let first = puts(scene, 2);
+            let get = row.map(|left| {
+                let wait_us = match left {
+                    Outcome::Expired => 1_000,
+                    _ => WAIT_US,
+                };
+                (scene.submit(key(1), Request::Get, &[], wait_us), left)
+            });
+            scene.round();
+            assert_eq!(admitted(scene, &first), 2, "premise: puts hold both slots");
+            if let Some((get, left)) = get {
+                if left == Outcome::Cancelled {
+                    assert!(scene.cancel(get));
+                }
+                let ended = scene.end(get, 20);
+                assert_eq!((ended.outcome, ended.admitted_us), (left, None));
+            }
+            scene.silent = false;
+            all_published(scene, &first);
+            scene.drain();
+            let fresh = [put(scene, 2), put(scene, 3)];
+            scene.round();
+            held = admitted(scene, &fresh);
+            all_published(scene, &fresh);
+        });
+        held
+    });
+    assert_eq!(held, [2, 2, 2], "the slots that two fresh puts hold");
+}
+
+/// Two puts hold both slots, the first a round ahead of the second, and behind them wait a get, a put and a second get, in that order. The first get is cancelled in each of the next rounds in turn, so also in the one in which a slot comes free. The put stands ahead of the second get in the queue, and the slot goes to that get all the same.
+#[test]
+fn a_get_that_left_the_queue_gives_no_slot_away_while_another_get_waits() {
+    let mut served = Vec::new();
+    for rounds in 0..12 {
+        beside(two_slots(), |scene| {
+            let mut first = vec![put(scene, 0)];
+            scene.round();
+            first.push(put(scene, 1));
+            let leaves = get(scene);
+            let behind = put(scene, 2);
+            let stays = get(scene);
+            let mut free = false;
+            for round in 0..400 {
+                if round == rounds {
+                    let _ = scene.cancel(leaves);
+                }
+                scene.round();
+                free = admitted(scene, &[leaves, behind, stays]) > 0;
+                if free {
+                    break;
+                }
+            }
+            assert!(free, "a slot comes free within 400 rounds");
+            if admitted(scene, &[leaves]) == 0 {
+                served.push((admitted(scene, &[stays]), admitted(scene, &[behind])));
+            }
+            for id in first.into_iter().chain([leaves, behind, stays]) {
+                let _ = scene.end(id, 4_000);
+            }
+        });
+    }
+    assert!(served.len() > 1, "the cancel came ahead of a free slot");
+    assert!(
+        served.iter().all(|admitted| *admitted == (1, 0)),
+        "the second get, then the put: {served:?}"
+    );
+}
+
+/// The history of a caller of the engine's client, with no turn of the driver in it: two puts that ended hold both slots of the table, a get is refused, one of the two retires and another put comes. A row names the client's polls between the refusal and that put, and whether the caller said that no get waits.
+#[test]
+fn a_refused_get_keeps_the_last_slot_from_a_put_until_its_caller_ends_the_hold() {
+    let rows = [(0, false), (2, false), (0, true), (2, true)];
+    let puts = rows.map(|(polls, ends)| {
+        let mut answer = None;
+        beside(two_slots(), |scene| {
+            let now = scene.now();
+            let client = scene.driver.client_mut();
+            let held = [2, 3].map(|name| {
+                let put = client.put(key(name), CacheVersion(0), now, WAIT_US);
+                put.expect("premise: a slot is free")
+            });
+            for id in held {
+                client.cancel(id);
+            }
+            let get = client.get(key(1), 0, 3_000, now, WAIT_US);
+            assert_eq!(get, Err(GetRefused::RequestPressure), "premise");
+            for _ in 0..polls {
+                let _ = client.poll(now);
+            }
+            assert!(client.retire(held[0]), "premise: the first put's slot");
+            if ends {
+                client.release_get_hold();
+            }
+            let put = client.put(key(4), CacheVersion(0), now, WAIT_US);
+            answer = Some(put.map(|_| ()));
+            for id in put.into_iter().chain([held[1]]) {
+                client.cancel(id);
+                assert!(client.retire(id), "no frame of it was sent");
+            }
+        });
+        answer.expect("the scene ran")
+    });
+    let kept = Err(PutRefused::RequestPressure);
+    assert_eq!(puts, [kept, kept, Ok(()), Ok(())]);
 }
 
 #[test]

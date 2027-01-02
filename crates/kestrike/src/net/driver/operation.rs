@@ -430,6 +430,11 @@ impl Operation {
         self.pending() && self.admission.is_none()
     }
 
+    /// Whether the operation is a get that still waits for the engine to admit it.
+    pub(super) fn get_waits(&self) -> bool {
+        self.waiting() && matches!(self.request, Request::Get)
+    }
+
     /// The operation's slot and the place in the slot's endpoint list it stands at.
     pub(super) fn stands(&self) -> (u32, u32) {
         (self.slot, self.place)

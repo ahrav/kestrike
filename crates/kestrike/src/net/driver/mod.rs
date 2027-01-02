@@ -649,6 +649,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             operation.supply_ahead(&mut self.clients[operation.endpoint()]);
         }
         let mut walk = Walk::default();
+        // Whether a get left the waiting queue in this step.
+        let mut get_left = false;
         while let Some(at) = self.read(&self.stepped, &mut walk) {
             let Some((_, operation)) = self.operations.slot_mut(at) else {
                 continue;
@@ -669,8 +671,13 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 continue;
             }
+            let waited = operation.get_waits();
             let (dropped, shown) =
                 operation.advance(&mut self.clients[endpoint], turn, &mut self.gets);
+            if waited && !operation.pending() {
+                self.router.peer_mut(endpoint).get_left = true;
+                get_left = true;
+            }
             self.late_results += u64::from(dropped);
             let unheard = operation.unheard(turn);
             if let Some(admitted_us) = unheard {
@@ -710,6 +717,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         #[cfg(test)]
         if cfg!(debug_assertions) {
             self.check_rest();
+        }
+        if get_left {
+            self.release_get_holds();
         }
         self.acknowledge(now_us);
         // The acknowledgments come first, the offers last: every invalidate still sent and pending here at an endpoint whose poll took an activating READY went out before that READY, and no INVALIDATED the engine admitted ahead of that READY named it.
@@ -912,6 +922,27 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .chain(wakes)
             .chain(rest_us)
             .min()
+    }
+
+    /// Ends the hold that a refused get keeps on an endpoint's last free request slot, at each endpoint where a get left the waiting queue in this turn's step and no other get waits. It runs ahead of the turn's offers, so a put of this turn can take the slot.
+    #[cold]
+    fn release_get_holds(&mut self) {
+        for endpoint in 0..self.clients.len() {
+            if !std::mem::take(&mut self.router.peer_mut(endpoint).get_left) {
+                continue;
+            }
+            let waits = self.waiting.iter().any(|&at| {
+                let generation = self.operations.generation_of(at);
+                let operation = generation.and_then(|of| self.operations.get(at, of));
+                operation.is_some_and(|operation| {
+                    let (slot, place) = operation.stands();
+                    operation.get_waits() && self.router.route(slot, place) == Some(endpoint)
+                })
+            });
+            if !waits {
+                self.clients[endpoint].release_get_hold();
+            }
+        }
     }
 
     /// Closes the driver at `now_us`, which is at or after the time of every earlier call, and gives its transport back: closes each endpoint's engine client, in endpoint order, by [`Client::close`] as it stands, and takes the transport out of the hub once each client is gone with its port. A client's close ends as cancelled each get it has not decided and hands the transport their CANCELs, and with them each frame of an earlier give-up that the engine still holds due: the CANCEL that a turn queued for a get it ended, at a cancel or at the get's deadline, and that no poll has sent since, under the status it was queued with, and the CANCEL or the PUT CANCEL of a request the engine gave up while its owner may still hold it, where the engine's rule made one due and no poll's send took it. The pass goes on until every CANCEL went out or was dropped, or the transport refuses a send; it makes no receive call, waits for no reply and offers no CANCEL twice: one the transport took or failed is not sent again. A send the transport refuses ends that client's pass alone, so the whole close makes at most one refused send call for each endpoint and waits for nothing.

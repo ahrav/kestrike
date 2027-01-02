@@ -736,6 +736,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         admitted
     }
 
+    /// Ends the hold of a refused GET on the last free request slot. While the owner states an upload share, a GET refused `RequestPressure` keeps that slot from every [`put`](Self::put) of a session whose uploads take half of its slots or more, until a later GET is admitted or refused `ReceivePressure`. The client cannot tell a GET that its caller offers again from one that its caller gave up, so a caller whose last refused GET gave up calls this; without the call the hold stays. A call while a refused GET still waits lets an upload take the slot ahead of that GET.
+    pub fn release_get_hold(&mut self) {
+        self.get_waits = false;
+    }
+
     /// Starts an upload of `key` at cache `version` under the active session, ending by `now_us + wait_us`; its BEGIN names `version`. Uploads and GETs share this client's request table.
     ///
     /// The owner rejects a version 0 upload with [`Status::Covered`](super::Status::Covered), reported as [`UploadOutcome::Failed`], when its coverage holds any interval of `key`, including intervals above 0. For a nonzero version, coverage causes rejection when an interval contains the upload's version.
