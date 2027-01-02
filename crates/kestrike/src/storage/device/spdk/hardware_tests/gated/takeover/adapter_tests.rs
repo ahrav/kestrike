@@ -217,8 +217,9 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
                     );
                 };
                 // Each write that ended landed whole, which the simulated driver states as the kernel's count of one unit. So a
-                // record holds one row of that status, or none where the case held the stream's four writes ahead of any end.
-                // A row counts the writes that ended, so none states 0.
+                // record holds one row of that status. A stream whose four writes the case held ahead of any end has no
+                // terminal at its own end, and that record holds no row. A row counts the writes that ended, so none
+                // states 0.
                 let landed =
                     |record: &Value| match &record["ended"]["terminals"].as_array().unwrap()[..] {
                         [] => 0,
