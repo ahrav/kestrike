@@ -4698,7 +4698,9 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
 /// third install holds the first's headers at a prefix of its own with one further define
 /// changed. Digested with the first's prefix as the record's it has another digest than the
 /// record, the one computed here from its files, and `install.sh record` refuses it, names both
-/// digests and leaves the record's bytes as they were.
+/// digests and leaves the record's bytes as they were. The record is a `-native` one, which holds the
+/// features of the CPU that it was taken on, so the refusal names the option of a build for every
+/// x86-64 host and no regeneration of that record.
 #[test]
 fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused() {
     let lane = Lane::new();
@@ -4713,10 +4715,12 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
     written(&pair.record, &pair.head);
     let step = recorded(&lane, &pair.krate, &third, None);
     let reason = format!(
-        "records headers with digest {}, and this install's headers digest {other};",
+        "records headers with digest {}, and this install's headers digest {other}; an install made for -march=native \
+         holds the features of the CPU it was built on: build into another empty PREFIX with --target-arch=x86-64-v2",
         pair.digest
     );
     refused(&step, &reason);
+    assert!(!step.stderr.contains("regenerate.sh"), "{}", step.stderr);
     let kept = read(&pair.record);
     assert_eq!(kept, pair.head, "the refusal changed the record");
 }

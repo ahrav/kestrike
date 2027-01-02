@@ -1252,9 +1252,9 @@ fn check_generation_inputs(
     let header_digest = headers.finish();
     if install.header_digest != header_digest {
         fail(&format!(
-            "the installed headers (digest {header_digest}) differ from the ones {} records; \
-             install the pinned release or regenerate the bindings",
-            install.record.display()
+            "the installed headers (digest {header_digest}) differ from the ones {} records; {}",
+            install.record.display(),
+            select::other_headers(install)
         ));
     }
     let generator_digest = generator.finish();

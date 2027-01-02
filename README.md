@@ -63,7 +63,10 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
 
 `crates/spdk-sys/native/install.sh build PREFIX` makes that install: it clones
 SPDK and builds it, and it uses `scripts/tool.sh`, which needs Bash 4.4 or
-later. Before the command, the host needs the programs and libraries
+later. On x86-64 add the option `--target-arch=x86-64-v2` behind `PREFIX`:
+without it the install is made for this host's CPU, and the tree's record of
+such an install fits the CPU it was taken on. Before the command, the host
+needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
 `pyelftools`): ahead of its clone `build` looks for it in the usual places of a

@@ -8,8 +8,8 @@ use std::vec::Vec;
 use crate::select::{
     Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, created,
     digest_words, flags_line, include_root, install_patches, matching, names, normalized, opened,
-    prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats, sanitizer,
-    shared, states,
+    other_headers, prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats,
+    sanitizer, shared, states,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -166,6 +166,18 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
         };
         assert_eq!(recorded_sanitizer(&formed), sanitizer, "{}", formed.target);
     }
+}
+
+/// The build's refusal of other headers names the option of the portable install for the two records of an
+/// install made for the CPU of its host, and for no other record.
+#[test]
+fn other_headers_than_a_native_record_s_call_for_the_portable_install() {
+    let portable: Vec<String> = installs()
+        .iter()
+        .filter(|install| other_headers(install).contains(" --target-arch=x86-64-v2`"))
+        .map(name)
+        .collect();
+    assert_eq!(portable, [NATIVE, NATIVE_ASAN]);
 }
 
 /// The build script, compiled as cargo compiles it.

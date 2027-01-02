@@ -114,7 +114,10 @@
 # and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
 # record without its lineage, so run it before `record` when the headers
 # change; `record` refuses a record whose header digest is other than the
-# install's. An install without build.txt carries no controlled build, and
+# install's. Where the install was made for `-march=native`, the refusal names
+# `--target-arch=x86-64-v2` in its place: the digest of such an install follows
+# the CPU it was built on, and the portable one's does not.
+# An install without build.txt carries no controlled build, and
 # `record` refuses it, as it refuses a build.txt that resolves, through a
 # link, outside the resolved PREFIX and one of more than 1 MiB, the bound
 # under which the crate's build reads that record.
@@ -381,7 +384,7 @@ normalize_include_root() {
 # it, and that shell's EXIT trap removes the build's scratch tree.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
@@ -474,8 +477,13 @@ record() (
   # end, so it compares other bytes than the build reads.
   recorded=$("${TOOL[@]}" header-digest "$scratch/read") \
     || die "$install holds no header digest that the crate's build reads, so it stays as it is"
+  # The headers of an install made for `-march=native` name the features of the CPU it was built on, and so does the
+  # record of one: a regeneration would put this host's in the place of another's.
+  advice="run regenerate.sh against this install, then install.sh record $prefix"
+  [ "$core" != native ] \
+    || advice="an install made for -march=native holds the features of the CPU it was built on: build into another empty PREFIX with --target-arch=x86-64-v2"
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest $recorded, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
+    || die "$install records headers with digest $recorded, and this install's headers digest $headers; $advice"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}

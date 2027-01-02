@@ -781,6 +781,23 @@ pub fn recorded_sanitizer(install: &Install) -> Option<&str> {
     Some(sanitizer)
 }
 
+/// What helps an install whose headers differ from the ones `install` records.
+/// The headers of an install made for `-march=native` name the features of the
+/// CPU it was built on, so its record fits that CPU alone, and the install for
+/// x86-64-v2 has one record for every x86-64 host.
+pub fn other_headers(install: &Install) -> &'static str {
+    if install
+        .target
+        .split(' ')
+        .any(|word| word == "-march=native")
+    {
+        "an install made for -march=native holds the features of the CPU it was built on: build one with \
+         `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`"
+    } else {
+        "install the pinned release or regenerate the bindings"
+    }
+}
+
 /// Whether `install` is the record `name` of `target`, a target other than
 /// the build host `host`, whose own build checks and links its install.
 pub fn bindings_only(install: &Install, name: &str, target: &str, host: &str) -> bool {
