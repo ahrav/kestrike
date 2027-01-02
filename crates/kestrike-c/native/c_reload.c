@@ -116,11 +116,16 @@ int main(int argc, char **argv)
 	 * ends the process. That of SIGTTOU stops it: it answers a line written
 	 * from the background of a terminal that has `TOSTOP` set, as the
 	 * `RELOAD` line of a run started with `&` is, which the program writes
-	 * ahead of its hold.
+	 * ahead of its hold. The terminal's two others, SIGHUP and SIGQUIT, are
+	 * ignored as well, as the header counsels ahead of a start: the library
+	 * sets the two to ignore only where a thread of its own parks, and a
+	 * start or a stop can return contained with no such park, so one of
+	 * them left at its default action would end the process in its hold.
 	 */
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
 	    signal(SIGTTOU, SIG_IGN) == SIG_ERR ||
-	    signal(SIGTERM, SIG_IGN) == SIG_ERR || signal(SIGINT, SIG_IGN) == SIG_ERR)
+	    signal(SIGTERM, SIG_IGN) == SIG_ERR || signal(SIGINT, SIG_IGN) == SIG_ERR ||
+	    signal(SIGHUP, SIG_IGN) == SIG_ERR || signal(SIGQUIT, SIG_IGN) == SIG_ERR)
 		return 1;
 	library = loaded(&before);
 	if (library == NULL)

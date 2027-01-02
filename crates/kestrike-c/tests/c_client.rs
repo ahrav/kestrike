@@ -14,7 +14,9 @@
 //! the library whose start answers with no runtime behind it, and the hold's
 //! case runs one to its hold behind a stop that the stand-in reports as
 //! contained. The contained start's case runs the service and the reload host,
-//! each to its hold behind a start that the stand-in answers as contained.
+//! each to its hold behind a start that the stand-in answers as contained,
+//! and sends each a hangup there. The terminal's case runs a `serve` to its
+//! end by a hangup, by a quit, and past a hangup it was started with ignored.
 //! The two peers' case reads from the stand-in what the start of
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
@@ -57,6 +59,7 @@ use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -247,19 +250,65 @@ struct Served {
 /// `SigIgn` line of the process's `status` under `/proc`, in which bit
 /// `n - 1` stands for the signal of number `n`.
 fn ignores(id: u32) -> u64 {
+    signals(id, "SigIgn:")
+}
+
+/// The signals the process `id` takes in a handler, as the kernel records
+/// them: the `SigCgt` line of the same file, by the same bits.
+fn catches(id: u32) -> u64 {
+    signals(id, "SigCgt:")
+}
+
+/// The set of signals that the line `name` of the `status` of the process
+/// `id` under `/proc` holds.
+fn signals(id: u32, name: &str) -> u64 {
     let status = fs::read_to_string(format!("/proc/{id}/status"));
     let status = status.expect("the process's status is read");
-    let set = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
-    let set = set.expect("the status holds its SigIgn line");
+    let set = status.lines().find_map(|line| line.strip_prefix(name));
+    let set = set.expect("the status holds the set's line");
     u64::from_str_radix(set.trim(), 16).expect("the set is hexadecimal")
+}
+
+/// The two signals a terminal sends beside its interrupt, at its end and at
+/// its quit key, each by its name and its number.
+const TERMINAL_SIGNALS: [(&str, u32); 2] = [("SIGHUP", 1), ("SIGQUIT", 3)];
+
+/// The number of SIGKILL, by which `Child::kill` ends a process.
+const KILLED: i32 = 9;
+
+/// Sends the process `id` the signal `name`, a name as the shell's `kill`
+/// takes it behind `-s`.
+fn signalled(id: u32, name: &str) {
+    let mut kill = Command::new("/bin/sh");
+    kill.args(["-c", "kill -s \"$1\" \"$2\"", "sh", name]);
+    shipped::output(kill.arg(id.to_string()));
 }
 
 /// Sends the process `id` the service manager's stop, SIGTERM, through the
 /// shell's `kill`.
 fn stopped(id: u32) {
-    let mut kill = Command::new("/bin/sh");
-    kill.args(["-c", "kill -TERM \"$1\"", "sh"]);
-    shipped::output(kill.arg(id.to_string()));
+    signalled(id, "TERM");
+}
+
+/// What `unit`, a program that stands in its hold, makes of a terminal's
+/// end: the names of [`TERMINAL_SIGNALS`] whose action it left at the
+/// default, which the kernel's record of the process shows as neither
+/// ignored nor caught, and the signal that ended it once it was sent a
+/// hangup and, behind that, this call's SIGKILL. Linux settles a process's
+/// end where a signal is sent whose action ends the process and which dumps
+/// no core, as a hangup at its default action is: the process then ends by
+/// that hangup whatever is sent behind it, and a process that outlives the
+/// hangup ends by the SIGKILL. The program is ended and waited for here.
+fn hung(unit: &mut Child) -> (Vec<&'static str>, Option<i32>) {
+    let id = unit.id();
+    let kept = ignores(id) | catches(id);
+    let left = TERMINAL_SIGNALS.iter();
+    let left = left.filter(|(_, number)| kept & (1 << (number - 1)) == 0);
+    let left = left.map(|(name, _)| *name).collect();
+    signalled(id, "HUP");
+    let _ = unit.kill();
+    let ended = unit.wait().expect("the program is waited for");
+    (left, ended.signal())
 }
 
 /// Starts `service`, the service over the stand-in, with `words` as
@@ -423,6 +472,57 @@ fn held(scene: &Scene, service: &Path, stop: &str) -> Vec<String> {
     let _ = unit.kill();
     let _ = unit.wait();
     said
+}
+
+/// Runs `service`, the service over the stand-in, with the scene's words
+/// under `scripts` as [`unit`] starts it. Where the service manager is told
+/// ready, behind the service's signal setup, it reads which of
+/// [`TERMINAL_SIGNALS`] the service ignores and which it catches, sends it
+/// the signal `sent` and, where `stop` holds, the service manager's stop
+/// behind that. Returns the two sets, the ignored one first, and the signal
+/// that ended the service, which is none where it ended by an exit of its
+/// own.
+///
+/// # Panics
+///
+/// Panics where the service ends, or is still silent at [`LIMIT`], ahead of
+/// its first datagram, and where it is still up at [`LIMIT`] behind the
+/// signal, which ends it.
+fn signalled_at_ready(
+    scene: &Scene,
+    service: &Path,
+    scripts: &[(&str, &str)],
+    sent: &str,
+    stop: bool,
+) -> ((u64, u64), Option<i32>) {
+    // The pipe of the service's standard output stays open to the service's end: its two lines are left unread.
+    let (mut unit, manager, _out) = unit(&scene.words(&scene.key), service, scripts);
+    let (began, mut datagram) = (Instant::now(), [0; 64]);
+    while manager.recv(&mut datagram).is_err() {
+        let ended = unit.try_wait().expect("the service is waited for");
+        assert_eq!(ended, None, "premise: the service comes up");
+        assert!(began.elapsed() < LIMIT, "premise: the service tells ready");
+    }
+    let id = unit.id();
+    let both = TERMINAL_SIGNALS.iter();
+    let both = both.fold(0, |set, (_, number)| set | (1 << (number - 1)));
+    let set = (ignores(id) & both, catches(id) & both);
+    signalled(id, sent);
+    if stop {
+        stopped(id);
+    }
+    let began = Instant::now();
+    loop {
+        let ended = unit.try_wait().expect("the service is waited for");
+        if let Some(status) = ended {
+            return (set, status.signal());
+        }
+        if began.elapsed() > LIMIT {
+            let _ = unit.kill();
+            panic!("the service was still up {LIMIT:?} behind {sent}");
+        }
+        thread::sleep(PAST);
+    }
 }
 
 /// Reads the error stream of `unit`, a program over the stand-in, to the
@@ -854,10 +954,11 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
-        asked, bound, checked, client, complete, entries, filled, held, idle, keyed, nonce, probed,
-        ran, reload, reload_beside, replied, scripted, served, serving, sessionless, shipped,
-        symlink, to_the_word, unit, valued,
+        HELD, HOLDS, KILLED, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served,
+        TERMINAL_SIGNALS, WRITE_SIGNALS, asked, bound, checked, client, complete, entries, filled,
+        held, hung, idle, keyed, nonce, probed, ran, reload, reload_beside, replied, scripted,
+        served, serving, sessionless, shipped, signalled_at_ready, symlink, to_the_word, unit,
+        valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1364,7 +1465,8 @@ mod program {
     }
 
     /// A contained start keeps each of the two programs alive ahead of what
-    /// it does behind a start. The stand-in's start, under its script
+    /// it does behind a start, and a hangup sent to its hold ends neither.
+    /// The stand-in's start, under its script
     /// `contained`, answers `KESTRIKE_START_CONTAINED`, 4 in the header,
     /// with no runtime and two stages held, as a start that was contained
     /// does. The service writes the line of that answer on its error stream
@@ -1373,24 +1475,40 @@ mod program {
     /// reaches the notify socket within one look at it behind the word, the
     /// service's standard output holds no line and the state directory no
     /// `ready` record. The reload host is placed beside the stand-in and
-    /// started with the stand-in loaded ahead of the C library, so that the
-    /// call it stays in is the stand-in's: it stays ahead of its reload with
+    /// started with the stand-in loaded ahead of the C library, by the
+    /// loader's own word for the program's directory, so that the
+    /// call it stays in is the stand-in's: it stays with
     /// no line of its own, so its error stream holds the word alone and its
-    /// standard output no `RELOAD` line.
+    /// standard output no `RELOAD` line. The case does not show that the
+    /// host's hold stands ahead of its reload: a host that closed the
+    /// library and loaded it again ahead of the hold, with no second start
+    /// asked, reads the same here.
+    ///
+    /// In its hold each program has given SIGHUP and SIGQUIT another action
+    /// than the default one, which the stand-in set for both at its load,
+    /// and each outlives a hangup: sent the hangup and then the case's own
+    /// SIGKILL, it ends by the SIGKILL, as [`hung`] reads it.
     ///
     /// The case rejects a `start_holds` that leaves the contained start out:
     /// the service then writes its line and ends, so its stream ends with no
     /// word, and the reload host goes on to its reload and to a second
-    /// start, prints its `RELOAD` line and ends.
+    /// start, prints its `RELOAD` line and ends. It rejects a program that
+    /// sets SIGTERM and SIGINT alone ahead of its start: its hold behind a
+    /// contained start reads SIGHUP and SIGQUIT at the default action, and
+    /// the hangup ends it.
     #[test]
-    fn a_contained_start_keeps_the_service_alive_ahead_of_its_ready_and_the_reload_host_ahead_of_its_reload()
+    fn a_contained_start_holds_the_service_ahead_of_its_ready_and_the_reload_host_with_no_line_and_a_hangup_ends_neither()
      {
         let scene = Scene::made();
         let service = scripted(&scene.own);
         let script = [("KESTRIKE_SCRIPT_START", "contained")];
+        let stands = (Vec::new(), Some(KILLED));
         let (mut unit, manager, mut out) = unit(&scene.words(&scene.key), &service, &script);
         let said = to_the_word(&mut unit);
         let told = manager.recv(&mut [0; 64]).is_ok();
+        // The hangup goes to a program that stands in its hold alone: one whose stream ended with no word is ended below.
+        let word = |said: &[String]| said.last().is_some_and(|last| last == HELD);
+        let stood = word(&said).then(|| hung(&mut unit));
         let _ = unit.kill();
         let _ = unit.wait();
         let mut lines = String::new();
@@ -1402,24 +1520,76 @@ mod program {
         assert_eq!(lines, "", "a line went out ahead of the hold");
         let ready = scene.state.join("ready").exists();
         assert!(!ready, "a `ready` record stands behind a contained start");
+        let stood = stood.expect("the service stands in its hold");
+        assert_eq!(stood, stands, "the service: left at the default, ended by");
 
         let host = reload_beside(&scene.own);
         let mut run = Command::new(&host);
         run.args(scene.words(&scene.key)).env_clear();
-        run.env("LD_PRELOAD", scene.own.join("libkestrike_c.so"));
+        run.env("LD_PRELOAD", "$ORIGIN/libkestrike_c.so");
         run.envs(script);
         run.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut run = run.spawn().expect("the reload host starts");
         let said = to_the_word(&mut run);
+        let stood = word(&said).then(|| hung(&mut run));
         let _ = run.kill();
         let left = run.wait_with_output();
         let left = left.expect("the reload host is waited for").stdout;
         assert_eq!(said, [HELD], "the word alone: the host holds with no line");
         let left = String::from_utf8_lossy(&left);
         assert_eq!(left, "", "the host went on behind a contained start");
+        let stood = stood.expect("the reload host stands in its hold");
+        assert_eq!(stood, stands, "the host: left at the default, ended by");
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A `serve` that is up takes a terminal's hangup and its quit as its
+    /// stop, and a hangup that it was started with ignored stays ignored.
+    /// Each of three runs is a `serve` over the stand-in as a unit, read
+    /// and sent a signal where the service manager is told ready, behind
+    /// the service's signal setup. The stand-in set SIGHUP and SIGQUIT to
+    /// their default actions at its load, so the kernel's record shows what
+    /// the service set: it catches both and ignores neither. Sent the
+    /// hangup alone in the first run and the quit alone in the second, the
+    /// service ends by an exit of its own, behind its stop, whose `end`
+    /// record stands with `ready=true`. In the third run the stand-in,
+    /// under its script `ignored`, set SIGHUP to ignore at its load, as a
+    /// program started under `nohup` finds it: the service leaves that
+    /// ignore and catches the quit alone, so the hangup sent to it reaches
+    /// no handler, and it ends the same way behind the service manager's
+    /// stop, which the case sends behind the hangup.
+    ///
+    /// The case rejects a service that leaves SIGHUP or SIGQUIT at the
+    /// default action, which that signal ends with its runtime up and no
+    /// `end` record, and one that sets its stop's handler over a hangup it
+    /// was started with ignored, which a service under `nohup` then takes
+    /// as its stop at its terminal's end.
+    #[test]
+    fn a_serve_takes_a_hangup_and_a_quit_as_its_stop_and_leaves_a_hangup_ignored_that_it_was_started_with_ignored()
+     {
+        let [hangup, quit] = TERMINAL_SIGNALS.map(|(_, number)| 1 << (number - 1));
+        let inherited: &[(&str, &str)] = &[("KESTRIKE_SCRIPT_HANGUP", "ignored")];
+        let rows = [
+            (&[][..], "HUP", false, (0, hangup | quit)),
+            (&[][..], "QUIT", false, (0, hangup | quit)),
+            (inherited, "HUP", true, (hangup, quit)),
+        ];
+        for (scripts, sent, stop, set) in rows {
+            let scene = Scene::made();
+            let service = scripted(&scene.own);
+            let run = signalled_at_ready(&scene, &service, scripts, sent, stop);
+            let end = fs::read_to_string(scene.state.join("end")).unwrap_or_default();
+            let ready = end.lines().any(|pair| pair == "ready=true");
+            assert_eq!(
+                run,
+                (set, None),
+                "under {scripts:?} and {sent}: SIGHUP and SIGQUIT as (ignored, caught), and the signal that ended the service"
+            );
+            assert!(ready, "under {scripts:?} and {sent}: the `end` record");
+            fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+        }
     }
 
     /// The start of a line with two `--peer` words and an `--endpoint` for

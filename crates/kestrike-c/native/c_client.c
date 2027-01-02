@@ -31,7 +31,10 @@
  * variable. It then answers the request words of `kestrike-client` (`fill`,
  * `put`, `get`, `miss`, `concurrent-gets`, `status`), one line each way for
  * each connection, until SIGTERM or SIGINT, stops the runtime, reads the free
- * hugepages a third time, publishes `end` and prints its `END` line. It ends
+ * hugepages a third time, publishes `end` and prints its `END` line. SIGHUP
+ * and SIGQUIT end the answering as those two do, but for one the program was
+ * started with ignored, as a start under `nohup` has SIGHUP: that one stays
+ * ignored, and the service serves on behind it. It ends
  * at 0 only where it reported ready, its listener did not fail, the stop held
  * no stage, the third count is not above the first, the first less the second
  * and the third less the second are each at or above the arena's backing
@@ -1245,13 +1248,31 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		strcpy(reply->text, "failed code=check:frame");
 }
 
-/* Set by the handler of SIGTERM and of SIGINT, on any thread: the stop was asked. */
+/*
+ * Set by the stop's handler, which SIGTERM, SIGINT, SIGHUP and SIGQUIT share,
+ * on any thread: the stop was asked.
+ */
 static atomic_int stopping;
 
 static void stop_asked(int signal)
 {
 	(void)signal;
 	stopping = 1;
+}
+
+/*
+ * Gives `signal`, SIGHUP or SIGQUIT, the stop's action `asked`, but where the
+ * program was started with that signal ignored: an ignore the program
+ * inherited stays, as a start under `nohup` has SIGHUP. Returns whether the
+ * signal's action then stands as this states.
+ */
+static int stop_on(int signal, const struct sigaction *asked)
+{
+	struct sigaction found;
+
+	if (sigaction(signal, NULL, &found) != 0)
+		return 0;
+	return found.sa_handler == SIG_IGN || sigaction(signal, asked, NULL) == 0;
 }
 
 /*
@@ -1624,15 +1645,26 @@ static int serve(struct start *start)
 	 * background of a terminal that has `TOSTOP` set, as the `READY` line of
 	 * a `serve` started with `&` is. The stop's two are opened on this
 	 * thread, so a start launched with one blocked still takes its stop.
+	 *
+	 * SIGHUP and SIGQUIT set the same flag, ahead of the start, as the
+	 * header counsels a service: the library sets the two to ignore only
+	 * where a thread of its own parks, and a start or a stop can return
+	 * contained with no such park, so one of them left at its default
+	 * action would end the process that has to stay alive. One that the
+	 * program was started with ignored stays ignored. The two are opened on
+	 * this thread as well.
 	 */
 	asked.sa_handler = stop_asked;
 	asked.sa_flags = SA_RESTART;
 	sigemptyset(&asked.sa_mask);
 	sigaddset(&asked.sa_mask, SIGTERM);
 	sigaddset(&asked.sa_mask, SIGINT);
+	sigaddset(&asked.sa_mask, SIGHUP);
+	sigaddset(&asked.sa_mask, SIGQUIT);
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
 	    signal(SIGTTOU, SIG_IGN) == SIG_ERR ||
 	    sigaction(SIGTERM, &asked, NULL) != 0 || sigaction(SIGINT, &asked, NULL) != 0 ||
+	    !stop_on(SIGHUP, &asked) || !stop_on(SIGQUIT, &asked) ||
 	    pthread_sigmask(SIG_UNBLOCK, &asked.sa_mask, NULL) != 0)
 		return failed("the signals' actions could not be set", "");
 	/*

@@ -67,7 +67,10 @@ static const uint8_t object[KESTRIKE_OBJECT_KEY_LEN] = { 0x11 };
  * the pause stands in a loop. The hold stands against the four signals
  * whose action `main` set to ignore. It does not stand against any other
  * signal whose action ends the process: that one ends the hold and the
- * process with it.
+ * process with it. Of those other signals `main` sets two more to ignore
+ * behind the four, SIGHUP and SIGQUIT, so the hold stands against those
+ * two as well, and a signal outside the six whose action ends the process
+ * still ends the hold.
  */
 static void stay_alive(void)
 {
@@ -241,6 +244,19 @@ int main(void)
 	 */
 	if (signal(SIGTERM, SIG_IGN) == SIG_ERR ||
 	    signal(SIGINT, SIG_IGN) == SIG_ERR)
+		return 1;
+	/*
+	 * Of those other signals, the two that a terminal's end and its quit
+	 * key send are set to ignore as well, as the header counsels ahead
+	 * of kestrike_start. The library sets SIGINT, SIGHUP and SIGQUIT to
+	 * ignore only where a thread of its own parks, and a start or a stop
+	 * can return on a containment with no such park, so a hangup or a
+	 * quit at its default action would end the process in its hold. A
+	 * signal outside these six whose action ends the process still ends
+	 * it with the runtime up.
+	 */
+	if (signal(SIGHUP, SIG_IGN) == SIG_ERR ||
+	    signal(SIGQUIT, SIG_IGN) == SIG_ERR)
 		return 1;
 
 	answer = kestrike_start(&config, &result);

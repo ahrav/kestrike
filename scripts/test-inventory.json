@@ -11393,6 +11393,8 @@
             "program::the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound",
             "program::a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise",
             "program::a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive",
+            "program::a_contained_start_holds_the_service_ahead_of_its_ready_and_the_reload_host_with_no_line_and_a_hangup_ends_neither",
+            "program::a_serve_takes_a_hangup_and_a_quit_as_its_stop_and_leaves_a_hangup_ignored_that_it_was_started_with_ignored",
             "program::the_start_of_a_line_of_two_peers_is_given_both_a_client_for_each_and_one_slot_of_both",
             "program::status_answers_the_peers_rows_member_for_member_and_its_code_where_their_read_fails",
             "program::an_endpoint_stands_for_each_peer_and_another_count_or_a_third_is_refused_with_the_usage",

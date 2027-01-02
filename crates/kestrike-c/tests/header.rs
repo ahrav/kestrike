@@ -98,7 +98,8 @@ const LINES: [&str; 38] = [
 const FIRST: [&str; 1] = ["start"];
 
 /// The status the stand-in ends a process with from its `pause`: the first
-/// program reached its hold.
+/// program reached its hold, and the hangup and the quit that the stand-in
+/// sends it there ended it by neither.
 const HELD: i32 = 77;
 
 /// The status the stand-in's start ends a process with where the action of
@@ -288,7 +289,10 @@ fn copied(library: &Path, compiler: &str, language: &[&str], text: &str) -> Stri
 /// script's words alone, so the program begins with the four actions at
 /// ignore. The stand-in sets the four to the default at its load, so its
 /// start reads what the program set, and no run's status rests on the
-/// actions this process was started with.
+/// actions this process was started with. It sets the actions of `SIGHUP`
+/// and of `SIGQUIT` to the default there as well and sends the program a
+/// hangup and a quit in its hold, so a run that holds with one of the two
+/// as the stand-in left it ends by that signal and shows no status.
 fn scripted(first: &str) -> Vec<(Option<i32>, Vec<String>)> {
     let own = shipped::own_dir("header");
     let (compiler, language) = LANGUAGES[0];
@@ -517,9 +521,9 @@ mod interface {
     use std::fs;
 
     use super::{
-        FIRST, FetchConfig, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied,
-        declared, exported, include, ladder, listed, paired, probe, program, scripted, shipped,
-        unbudgeted, unnamed,
+        FIRST, FetchConfig, HELD, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled,
+        copied, declared, exported, include, ladder, listed, paired, probe, program, scripted,
+        shipped, unbudgeted, unnamed,
     };
     use kestrike::net::Status;
 
@@ -630,7 +634,10 @@ mod interface {
     /// "When the process may end" asks, behind each answer of the start, of
     /// the get and of the stop that the stand-in scripts: [`SCRIPTS`] states
     /// each. Its start finds the four signals' actions at ignore, or the
-    /// stand-in ends the run with a status of its own.
+    /// stand-in ends the run with a status of its own. Each hold stands a
+    /// hangup and a quit, which the stand-in sends it ahead of the hold's
+    /// status: a program that left `SIGHUP` or `SIGQUIT` at the default
+    /// action ends there by that signal, with no status.
     #[test]
     fn the_first_program_stays_alive_or_ends_as_the_header_s_table_asks() {
         for ((script, status, names), run) in SCRIPTS.iter().zip(scripted(&first())) {
@@ -725,7 +732,9 @@ mod interface {
     /// of the four that set no action of one
     /// of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT` begins with its
     /// signal ignored, as every run does, and ends with the stand-in's
-    /// status all the same. The copy with no budget of a first program whose
+    /// status all the same. Each of the two that set no action of one of
+    /// `SIGHUP` and `SIGQUIT` ends by that signal in its hold behind a
+    /// contained start, with no status. The copy with no budget of a first program whose
     /// mappings' path counts its NUL prints two numbers that differ.
     /// `unnamed` counts a member name only in the comment preceding
     /// `kestrike_put`.
@@ -902,6 +911,19 @@ mod interface {
             );
             let planted = scripted(&first.replacen(decision, without, 1));
             assert_eq!(planted[script].0, Some(status), "without `{decision}`");
+        }
+        // The first program with no setting of SIGHUP or of SIGQUIT, under the script of a contained start, script 16: the hangup or the quit that the stand-in sends the hold ends it, so the run shows no status where the table asks the hold's.
+        for decision in [
+            "signal(SIGHUP, SIG_IGN) == SIG_ERR",
+            "signal(SIGQUIT, SIG_IGN) == SIG_ERR",
+        ] {
+            assert!(
+                first.contains(decision),
+                "the first program holds `{decision}`"
+            );
+            assert_eq!(SCRIPTS[16].1, HELD, "script 16 ends in a hold");
+            let planted = scripted(&first.replacen(decision, "0", 1));
+            assert_eq!(planted[16].0, None, "without `{decision}`");
         }
 
         // The first program whose mappings' path counts its terminating NUL: the path's form is refused under the number of `mappings` ahead of the budget's check, so the copy with no budget prints two numbers that differ.

@@ -434,11 +434,11 @@ fn a_closed_acknowledgements_number_that_the_requests_duplicate_takes_builds_no_
 /// The case below by its whole name, which its child runs alone.
 const SHARED: &str = "native::hosted::boundary::configuration_tests::each_end_of_a_controller_s_channel_shares_its_caller_s_open_file_and_a_refused_record_leaves_no_descriptor";
 
-/// Each end of the built channel is a duplicate of its caller's descriptor and no second open of the caller's file, and a record that is refused behind the first duplicate leaves no descriptor open. The caller's two descriptors name two files of the case's own in memory, of 8 and of 16 bytes, and stand at the offsets 3 and 5. Each end of the build names its caller's file by its inode and its length, under a number of its own, and reads its caller's offset; a seek through the build's end moves the caller's descriptor by the same byte, so the two numbers name one open file. The process holds two open descriptors more behind the build and none more behind the drop of what was built. A record whose acknowledgements' number names no open descriptor, and is another number than the one the requests' duplicate takes, builds nothing, and the count of open descriptors stands where it stood ahead of it: the duplicate of the requests' end was closed.
+/// Each end of the built channel is a duplicate of its caller's descriptor and no second open of the caller's file, and a record that is refused behind the first duplicate leaves no descriptor open. The caller's two descriptors name two files of the case's own in memory, of 8 and of 16 bytes, and stand at the offsets 3 and 5. Each end of the build names its caller's file by its inode and its length, under a number of its own, and reads its caller's offset; a seek through the build's end moves the caller's descriptor by the same byte, so the two numbers name one open file. The process holds two open descriptors more behind the build and none more behind the drop of what was built, by the whole listing of its own descriptors under `/proc`, whatever their numbers. A record whose acknowledgements' number names no open descriptor, and is another number than the one the requests' duplicate takes, builds nothing, and the count of open descriptors stands where it stood ahead of it: the duplicate of the requests' end was closed.
 ///
 /// The case runs in a process of its own, where no other case opens or closes a descriptor beside it, so the count is the build's.
 ///
-/// The case rejects a build that opens each end's file anew, whose descriptor starts at offset 0 and moves alone; one that crosses the two ends; one that keeps a third descriptor; and one that leaves the requests' duplicate open behind an acknowledgements' end it could not duplicate.
+/// The case rejects a build that opens each end's file anew, whose descriptor starts at offset 0 and moves alone; one that crosses the two ends; one that keeps a third descriptor, under a number of 1024 or more as under a lower one; and one that leaves the requests' duplicate open behind an acknowledgements' end it could not duplicate.
 #[cfg_attr(
     miri,
     ignore = "makes two files in memory and runs in a child, which Miri's isolation refuses"
@@ -470,7 +470,10 @@ fn each_end_of_a_controller_s_channel_shares_its_caller_s_open_file_and_a_refuse
         });
         // SAFETY: the call passes two integers and reads no memory; the kernel refuses a number that names no open descriptor.
         let open = |number: i32| unsafe { libc::fcntl(number, libc::F_GETFD) } != -1;
-        let count = || (0..1024).filter(|number| open(*number)).count();
+        // The whole listing of the process's own descriptors, with no bound on a number. The listing reads through a descriptor of its own, which each count holds alike.
+        let listed =
+            || std::fs::read_dir("/proc/self/fd").expect("the process lists its descriptors");
+        let count = || listed().count();
         // SAFETY: the call passes three integers and reads no memory: it moves the descriptor's offset by `by` bytes and returns where it stands.
         let moved =
             |file: &File, by: i64| unsafe { libc::lseek(file.as_raw_fd(), by, libc::SEEK_CUR) };

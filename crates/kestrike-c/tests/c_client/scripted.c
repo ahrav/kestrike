@@ -15,7 +15,10 @@
  *
  * The stand-in sets the actions of SIGPIPE, of SIGXFSZ and of SIGTTOU to the
  * default when it is loaded, ahead of the service's `main`, so a case reads
- * what the service set and nothing that the process was started with.
+ * what the service set and nothing that the process was started with. It
+ * sets those of SIGHUP and of SIGQUIT to the default there as well, or,
+ * under the script `ignored`, the word of KESTRIKE_SCRIPT_HANGUP, that of
+ * SIGHUP to ignore, as a program started under `nohup` finds it.
  *
  * The start, the handle and the stop answer as a runtime does that came up
  * and stopped with nothing held. With no owner's script the nine calls of a
@@ -158,13 +161,22 @@
 /*
  * The three actions at the default from the load of this library on. A
  * process begins with the actions it was started with, and an ignore among
- * them would answer a case's read for a service that set none.
+ * them would answer a case's read for a service that set none. The actions
+ * of SIGHUP and of SIGQUIT stand at the default from here as well, so a
+ * case reads what the program set for the two and nothing that the process
+ * was started with; under the script `ignored`, the word of
+ * KESTRIKE_SCRIPT_HANGUP, SIGHUP stands at ignore instead, as a program
+ * started under `nohup` finds it.
  */
 __attribute__((constructor)) static void defaulted(void)
 {
+	const char *hangup = getenv("KESTRIKE_SCRIPT_HANGUP");
+
 	signal(SIGPIPE, SIG_DFL);
 	signal(SIGXFSZ, SIG_DFL);
 	signal(SIGTTOU, SIG_DFL);
+	signal(SIGHUP, hangup != NULL && strcmp(hangup, "ignored") == 0 ? SIG_IGN : SIG_DFL);
+	signal(SIGQUIT, SIG_DFL);
 }
 
 /*
