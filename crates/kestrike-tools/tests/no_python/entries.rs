@@ -2408,6 +2408,44 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     assert_eq!(read(step(&repo, &moved)), passed(&kept));
 }
 
+/// The hosted step asks two tests of a shell file, the one for a piece of the first line that
+/// ends in `sh` and the wider one that sets a version aside, and refuses a commit where either
+/// finds a shell on the commit's side alone. So the commit that adds a file under `ksh93` fails,
+/// and the one that edits it there passes. The one that hands it to `sh` fails though it adds no
+/// shell file, since the wider test takes an argument for a shell as well and the step cannot
+/// tell the two apart: the last commit turns a Rust script with such an argument into a shell's,
+/// and fails. The commit ahead of it goes back to `ksh93` and passes. Each verdict is written by
+/// hand, for each commit against its parent and for the range of them all. No file holds
+/// Python. A step that asks the wider test alone passes the third and the last commit, one that
+/// reads the first parent with no version refuses the second, and one that asks the narrow test
+/// alone passes the first.
+#[test]
+fn a_shell_file_by_a_version_alone_stands_for_no_shell_file_named_outright() {
+    let repo = passing("no-python-range-versioned-shell");
+    let (probe, script) = ("tools/probe", "tools/gen.rs");
+    let cargo = "#!/usr/bin/env -S cargo -Zscript --features hash2\nfn main() {}\n";
+    let base = repo.commit(&[(script, cargo)]);
+    let (mut before, mut faults) = (base.clone(), String::new());
+    for (path, text, adds) in [
+        (probe, "#!/usr/bin/ksh93\n:\n", true),
+        (probe, "#!/usr/bin/ksh93\n:\n:\n", false),
+        (probe, "#!/bin/sh\n:\n", true),
+        (probe, "#!/usr/bin/ksh93\n:\n", false),
+        (script, "#!/bin/sh\n:\n", true),
+    ] {
+        let tip = repo.commit(&[(path, text)]);
+        let fault = lines(&tip, &[&format!("{path}: the commit adds a shell file")]);
+        let expected = match adds {
+            true => (Some(1), String::new(), fault.clone()),
+            false => passed(&tip),
+        };
+        assert_eq!(read(step(&repo, &before)), expected, "{path} {text:?}");
+        faults += if adds { &fault } else { "" };
+        before = tip;
+    }
+    assert_eq!(read(step(&repo, &base)), (Some(1), String::new(), faults));
+}
+
 /// The line of a shell file that a commit adds shows the file's path within the bound, as a
 /// fault of the tree shows its path: the path here is 4,997 letters and `.sh`, 5,000 bytes,
 /// of which the line holds the first 4,096 and counts 904. The line is written by hand. A

@@ -18,7 +18,7 @@ use std::io::BufRead;
 pub const ENDINGS: [&str; 4] = [".py", ".pyi", ".pyw", ".ipynb"];
 
 /// [`faults`] evaluates `Named`, `Interpreter`, `Starts` and `Launches`; the range check compares
-/// `Shell` paths between a commit and its first parent.
+/// `Shell` and `Versioned` paths between a commit and its first parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finding {
     /// The path ends in one of [`ENDINGS`].
@@ -37,8 +37,11 @@ pub enum Finding {
     /// A line that [`launches`] takes, in a regular file that [`source`] takes: the path and the
     /// line without its line feed. No row of the port list passes it.
     Launches(Vec<u8>, Vec<u8>),
-    /// The entry is a shell file by [`shell`].
+    /// The entry is a shell file by [`plain`].
     Shell(Vec<u8>),
+    /// The entry is a shell file by [`shell`] and none by [`plain`]: a token of its first line
+    /// holds a shell's name with a version behind it, and none ends in such a name.
+    Versioned(Vec<u8>),
 }
 
 /// `script` tells whether `first`, a file's first line, is a script's: `#!` and a word that
@@ -62,34 +65,37 @@ fn names(first: &[u8]) -> bool {
     script(first) && lettered(first)
 }
 
-/// `shell` returns `true` if `path` ends in `.sh` or `first` is a script's, by [`script`], and a
-/// token after its `#!` ends in `sh` or its interpreter is a shell by [`versioned`]. `shell`
-/// splits tokens at ASCII whitespace, `/`, `=`, and quote marks. Either
-/// shebang token (`wish` or `--flush`) satisfies the suffix test.
+/// `shell` returns `true` if the entry is a shell file by [`plain`], or if `first` is a script's, by
+/// [`script`], and a token after its `#!` is [`versioned`]. A directory or an argument
+/// (`/opt/ksh93/` or `hash2`) satisfies the second test too: which token `env` starts is not read.
 pub fn shell(path: &[u8], first: &[u8]) -> bool {
-    let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
-    let named = || first[2..].split(cut).any(|piece| piece.ends_with(b"sh"));
-    path.ends_with(b".sh") || (script(first) && (named() || versioned(&first[2..])))
+    plain(path, first) || script(first) && tokens(first).any(versioned)
 }
 
-/// `versioned` tells whether the interpreter that `line`, a script's first line behind its `#!`,
-/// names is a shell with or without a version: whether the last part of its path ends in `sh`
-/// once the digits, dots and hyphens at its end are set aside, as `ksh93` and `bash-5.2` do. The
-/// interpreter is the first word or, where the last part of that word is `env`, the first one
-/// behind it that neither opens with `-` nor holds `=`. So a directory ahead of the name and a
-/// word handed to the interpreter count for nothing here, and neither does a name behind an `-S`
-/// with no space or behind the argument of another option of `env`.
-fn versioned(line: &[u8]) -> bool {
-    let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'\'' | b'"');
-    let handed = |word: &[u8]| word.starts_with(b"-") || word.contains(&b'=');
-    let mut words = line.split(cut).filter(|word| !word.is_empty());
-    let mut word = words.next().unwrap_or_default();
-    if word.rsplit(|&byte| byte == b'/').next() == Some(b"env") {
-        word = words.find(|word| !handed(word)).unwrap_or_default();
-    }
-    let part = |byte: &&u8| byte.is_ascii_digit() || matches!(byte, b'.' | b'-');
-    let version = word.iter().rev().take_while(part).count();
-    word[..word.len() - version].ends_with(b"sh")
+/// `plain` returns `true` if `path` ends in `.sh` or `first` is a script's, by [`script`], and a
+/// token after its `#!` ends in `sh`. Either
+/// shebang token (`wish` or `--flush`) satisfies the suffix test.
+fn plain(path: &[u8], first: &[u8]) -> bool {
+    path.ends_with(b".sh") || script(first) && tokens(first).any(|token| token.ends_with(b"sh"))
+}
+
+/// `tokens` splits `first`, a script's first line, behind its `#!` at ASCII whitespace, `/`, `=`,
+/// and quote marks.
+fn tokens(first: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
+    first[2..].split(cut)
+}
+
+/// `versioned` tells whether `token` names a shell ahead of a version: whether it ends in `sh` once
+/// the digits, dots and hyphens at its end are set aside, as `ksh93` and `bash-5.2` do, or holds
+/// `sh` directly ahead of a digit, as `ksh93u+` does.
+fn versioned(token: &[u8]) -> bool {
+    let version = |byte: &u8| byte.is_ascii_digit() || matches!(byte, b'.' | b'-');
+    let last = token.iter().rposition(|byte| !version(byte));
+    last.is_some_and(|last| token[..=last].ends_with(b"sh"))
+        || token
+            .windows(3)
+            .any(|at| at.starts_with(b"sh") && at[2].is_ascii_digit())
 }
 
 /// `workflow` tells whether the file at `path` is read as a workflow's: a `.yml` or `.yaml` file
@@ -2344,7 +2350,8 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
     shelled(found, first, room)
 }
 
-/// `shells` returns the `Finding::Shell` of the entry at `path` where [`shell`] takes it, by
+/// `shells` returns the `Finding::Shell` or `Finding::Versioned` of the entry at `path` where
+/// [`shell`] takes it, by
 /// its path or by `first`, a regular file's first line, and charges it to `room` as [`bounded`]
 /// charges a finding. It gives [`Spent::Room`] where `room` does not hold the charge and, ahead
 /// of the charge, where the allocator refuses the finding's place or the copy of its path, and
@@ -2358,7 +2365,11 @@ pub fn shells(path: &[u8], first: &[u8], room: &mut u64) -> Result<Vec<Finding>,
     found.try_reserve_exact(1).map_err(|_| Spent::Room)?;
     let place = copied(path)?;
     taken(path.len() + size_of::<Finding>() + 2 * ALLOCATION, room)?;
-    found.push(Finding::Shell(place));
+    let class = match plain(path, first) {
+        true => Finding::Shell,
+        false => Finding::Versioned,
+    };
+    found.push(class(place));
     Ok(found)
 }
 
@@ -2495,7 +2506,7 @@ pub fn faults_within(
     let mut lines = Vec::new();
     for finding in found {
         let (path, fault) = match finding {
-            Finding::Shell(_) => continue,
+            Finding::Shell(_) | Finding::Versioned(_) => continue,
             Finding::Named(path) => (path, "the file's name is a Python file's".to_owned()),
             Finding::Interpreter(path) => (
                 path,

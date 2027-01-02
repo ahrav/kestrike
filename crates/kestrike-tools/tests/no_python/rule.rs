@@ -4385,49 +4385,56 @@ fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_a_line_is_
     );
 }
 
-/// A shell is installed under its name with a version behind it as well, as `ksh93`, and a
-/// file that names one in its first line is a shell text and a shell file. The name is the
-/// interpreter's alone: a directory ahead of it and a word handed to it may hold a shell's
-/// name and a version and name no shell, so the last three files stay Rust sources, in which
-/// the bare name is no form. A rule that reads the name as it stands passes the first four
-/// files, and one that sets the digits aside behind each piece of the line refuses the last
-/// three.
+/// A shell is installed under its name with a version behind it as well, as `ksh93`, `bash-5.2`
+/// and `ksh93u+`, and a file with such a name in its first line is a shell text and a shell file,
+/// whatever the file's own name ends in. The finding of the shell file says that a version stands
+/// behind the name. The rule asks each piece of the line, so it finds the shell behind
+/// an option of `env`, an option's argument and an assignment, and takes a directory, an
+/// argument and an assignment's value of that form for a shell's name as well: no shell runs the
+/// files of the last five lines of the first list. The pieces of the second list hold no
+/// shell's name ahead of a version, and its files stay Rust sources, in which the bare name is no
+/// form. A rule that reads each piece as it stands finds no shell on the first list, one that
+/// sets the version at a piece's end aside and nothing more misses `ksh93u+`, one that asks for a
+/// digit behind the name misses `bash-5.2`, one that picks the word that `env` starts can miss
+/// the shell behind `-u BUILD` or behind the quoted value, and one that sets the version aside
+/// for a path in `.rs` alone finds no shell file at `tools/probe`.
 #[test]
-fn a_shell_with_a_version_behind_its_name_makes_a_file_whose_name_ends_rs_a_shell_text() {
+fn a_shell_s_name_with_a_version_in_a_first_line_makes_the_file_a_shell_text() {
     let start = "python3 --version";
-    let shells = [
-        ("tools/probe.rs", "#!/usr/bin/ksh93\npython3 --version\n"),
-        ("tools/a.rs", "#!/usr/bin/env bash-5.2\npython3 --version\n"),
-        (
-            "tools/b.rs",
-            "#! /usr/bin/env -S A=b /opt/zsh5.9 -e\npython3 --version\n",
-        ),
-        (
-            "tools/c.rs",
-            "#!/usr/bin/env -S 'ksh2020' -e\npython3 --version\n",
-        ),
-    ];
-    let expected = shells.map(|(path, _)| {
-        [
-            starting(path, start),
-            Finding::Shell(path.as_bytes().to_vec()),
-        ]
-    });
-    assert_eq!(tree(&shells), expected.concat());
-    assert_eq!(
-        tree(&[
-            ("tools/d.rs", "#!/opt/ksh93/bin/tool\npython3 --version\n"),
-            (
-                "tools/e.rs",
-                "#!/usr/bin/env -S cargo -Zscript --features hash2\npython3 --version\n"
-            ),
-            (
-                "tools/f.rs",
-                "#!/usr/bin/env -S tool --hash256\npython3 --version\n"
-            )
-        ]),
-        []
-    );
+    for first in [
+        "#!/usr/bin/ksh93",
+        "#!/usr/bin/ksh93u+",
+        "#!/usr/bin/env bash-5.2",
+        "#! /usr/bin/env -S A=b /opt/zsh5.9 -e",
+        "#!/usr/bin/env -S 'ksh2020' -e",
+        "#!/usr/bin/env -Sksh93",
+        "#!/usr/bin/env -S -u BUILD ksh93",
+        "#!/usr/bin/env -S MODE=\"ci build\" ksh93",
+        "#!/opt/ksh93/bin/tool",
+        "#!/usr/bin/env -S cargo -Zscript --features hash2",
+        "#!/usr/bin/env -S tool --hash256",
+        "#!/usr/bin/env -S -C /opt/ksh93 cargo -Zscript",
+        "#!/usr/bin/env -S MODE=\"ksh93\" cargo -Zscript",
+    ] {
+        for path in ["tools/probe.rs", "tools/probe"] {
+            assert_eq!(
+                tree(&[(path, &format!("{first}\n{start}\n"))]),
+                [
+                    starting(path, start),
+                    Finding::Versioned(path.as_bytes().to_vec())
+                ],
+                "{path} {first}"
+            );
+        }
+    }
+    for first in [
+        "#!/opt/5.2/tool",
+        "#!/opt/share-5.2/tool",
+        "#!/usr/bin/env -S cargo -Zscript --features sha2",
+    ] {
+        let held = format!("{first}\n{start}\n");
+        assert_eq!(tree(&[("tools/probe.rs", &held)]), [], "{first}");
+    }
 }
 
 /// The compiler reads no token of an interpreter line, so a shell text in a file whose name

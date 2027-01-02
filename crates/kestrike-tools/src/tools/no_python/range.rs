@@ -419,26 +419,37 @@ struct Kept {
     list: Option<Rows>,
     /// The bytes that the rows of `list` took of the room they were read into.
     charge: usize,
+    /// The paths of the tree's shell files.
     shells: BTreeSet<Vec<u8>>,
+    /// Those of `shells` that are shell files by a name with no version, which
+    /// `Finding::Shell` gives.
+    plain: BTreeSet<Vec<u8>>,
 }
 
 fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
-    let shells = held.found.iter().filter_map(|finding| match finding {
-        Finding::Shell(path) => Some(path.clone()),
-        _ => None,
-    });
+    let (mut shells, mut plain) = (BTreeSet::new(), BTreeSet::new());
+    for finding in &held.found {
+        if let Finding::Shell(path) = finding {
+            plain.insert(path.clone());
+        }
+        if let Finding::Shell(path) | Finding::Versioned(path) = finding {
+            shells.insert(path.clone());
+        }
+    }
     let before = *spare;
     Ok(Kept {
         list: rows(held, spare)?,
         charge: before - *spare,
-        shells: shells.collect(),
+        shells,
+        plain,
     })
 }
 
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
 /// faults, then the lines of [`beyond`] against the first parent's list and the starting lines
 /// that its tree holds at the paths of the rows its list lacks, then one line per shell path
-/// the commit adds relative to its first parent. For an empty chain it asks Git whether `base`
+/// the commit adds relative to its first parent, by the test that sets a version aside or by the
+/// one that does not. For an empty chain it asks Git whether `base`
 /// reaches `head`, since a reply that lost every line of a range is empty as well, and returns
 /// `head` with its tree's faults where Git confirms it. Each line is charged to `room`, the
 /// room of the fault lines
@@ -530,7 +541,12 @@ pub fn ranged(
                 reserved.map_err(|_| full(Spent::Room))?;
                 faults.extend(over);
             }
-            for path in now.shells.difference(&before.shells) {
+            // The wider test of a shell file takes a directory or an argument as well, so a file
+            // of the parent that it alone takes stands for no file of the commit that names a
+            // shell with no version.
+            let wide = now.shells.difference(&before.shells);
+            let added: BTreeSet<_> = wide.chain(now.plain.difference(&before.plain)).collect();
+            for path in added {
                 let fault = format!("{}: the commit adds a shell file", preview(path, SHOWN));
                 taken(fault.len() + LINE, room).map_err(full)?;
                 faults.push(fault);

@@ -158,8 +158,10 @@ fn help() -> String {
          parent's list lacks. Such a commit fails\n\
          as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
          or a file whose first line opens with #! and a word that does not open with [, and\n\
-         holds a piece that ends in sh, cut at ASCII white space, /, = and quote marks, or names\n\
-         an interpreter whose name ends in sh ahead of a version, as ksh93 does. A commit\n\
+         holds a piece that ends in sh, cut at ASCII white space, /, = and quote marks. A piece\n\
+         that ends in sh ahead of digits, dots and hyphens, or holds sh directly ahead of a\n\
+         digit, as ksh93 does, makes a shell file as well, and a commit that turns such a file of\n\
+         its parent into one by the first test adds a shell file. A commit\n\
          whose stored header names no parent\n\
          is read by its tree alone. A range that a shallow history cuts has no verdict: where the\n\
          repository leaves out a parent of a commit of the range, and where it cuts BASE's\n\

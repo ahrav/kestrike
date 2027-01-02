@@ -1016,7 +1016,8 @@ pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<
 }
 
 /// `compared` reads of `tree` what the range check compares of a commit's first parent: the
-/// port-list bytes, where the tree holds [`LEFT_PATH`], and the `Finding::Shell` of each
+/// port-list bytes, where the tree holds [`LEFT_PATH`], and the `Finding::Shell` or
+/// `Finding::Versioned` of each
 /// entry at a path of `shells`, the paths of the commit's shell files. It lists the whole tree
 /// and asks Git for no other file. A path that ends in `.sh` tells a shell file by itself, so
 /// no byte of that file is read; of a regular file at another path of `shells` it takes the
@@ -1163,6 +1164,7 @@ fn placed(finding: &Finding) -> &[u8] {
         Finding::Named(path)
         | Finding::Interpreter(path)
         | Finding::Shell(path)
+        | Finding::Versioned(path)
         | Finding::Starts(path, _)
         | Finding::Launches(path, _) => path,
     }
