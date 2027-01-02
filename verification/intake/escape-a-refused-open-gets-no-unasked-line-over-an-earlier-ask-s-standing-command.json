@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-refused-open-gets-no-unasked-line-over-an-earlier-ask-s-standing-command",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/device/spdk/page_reading.rs",
+    "function": "Ask::step"
+  },
+  "defect": "An open handed over behind an ask that ended with no answer, whose look finds that ask's receipt open, gets no line where the record promises the unasked line.",
+  "property": {
+    "text": "behind an ask that ended with no answer it makes one service call for the next request, refuses it as unasked while that ask's receipt reads open and takes it in the same step where the receipt reads ended",
+    "place": "obligation",
+    "pointer": "a-page-ask-is-answered-behind-its-own-commands-or-not-at-all"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case storage::device::spdk::page_reading::tests::an_open_whose_look_submits_an_earlier_ask_s_page_command_ends_with_no_answer_and_asks_no_page shows the input and stands in no record's tests: the open's own look makes the service call in which the driver submits the earlier ask's command, the receipt reads open, and the open gets no line. The case an_open_refused_ahead_of_the_driver_over_an_earlier_ask_s_standing_command_ends_with_no_answer of the same module shows the same over a command that the volume holds. The ask withholds the line on purpose (REFUSED-OPEN-UNANSWERED of the site's file), and docs/decisions/2027-01-02-0700-an-open-is-not-answered-over-a-standing-page-command-or-a-lost-device.md says why no line is the truer answer there. The one service call is made as the record says, a close there is refused as unasked as the record says, and a request whose look reads the receipt ended is taken in the same step; the case a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_out_gets_no_answer holds those and takes, for the open, the record's line or no line and no third, so it proves neither. The record keeps its sentence, and the row stays open until a second reader has said whether the withheld line may stand."
+}

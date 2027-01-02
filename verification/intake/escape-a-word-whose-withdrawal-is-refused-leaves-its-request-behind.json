@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-word-whose-withdrawal-is-refused-leaves-its-request-behind",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/supervise/page.rs",
+    "function": "asked"
+  },
+  "defect": "A word whose unlink of its own request the directory refuses, as one whose write permission went behind the word's open, leaves that request standing in the exchange.",
+  "property": {
+    "text": "the word's side leaves no request of its own behind and says whether its request was gone from the directory when it withdrew it",
+    "place": "obligation",
+    "pointer": "a-page-ask-is-answered-behind-its-own-commands-or-not-at-all"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case bind::supervise::page::tests::a_word_whose_withdrawal_the_directory_refuses_leaves_its_request_standing_and_says_so shows the input and stands in no record's tests. The word attempts the withdrawal by one unlink and cannot do more: it says that the withdrawal failed where no answer came, and says nothing of the unlink behind an answer (OWN-REQUEST-GONE of the site's file). A request left so is one that a serving owner can still take inside its deadline, and the owner's next start removes it. The word's second clause, what the withdrawal saw, is delivered, and the case a_word_that_no_owner_answers_withdraws_its_request_and_says_what_the_withdrawal_saw holds it. A word that is killed between its placement and its end attempts nothing. The record keeps its sentence, and the row stays open."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-refused-open-gets-no-unasked-line-where-its-stamp-fails-behind-the-look",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/device/spdk/page_reading.rs",
+    "function": "Ask::step"
+  },
+  "defect": "An open whose second clock reading fails behind its look at an ask that ended with no answer gets no line, where the record promises the unasked line, while the driver's latest publication is the loss of its device.",
+  "property": {
+    "text": "the step that takes a request reads the clock twice ahead of its request, and the one behind an ask that ended with no answer makes two service calls, or refuses its request as unasked behind the first of them where the clock's second reading fails",
+    "place": "obligation",
+    "pointer": "a-page-ask-is-answered-behind-its-own-commands-or-not-at-all"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case storage::device::spdk::page_reading::tests::an_open_whose_stamp_fails_behind_the_look_at_a_published_loss_ends_with_no_answer shows the input, with the loss published ahead of the look and inside the look's own call, and stands in no record's tests. The same holds where a list read stands outstanding behind the look, which the case an_open_refused_ahead_of_the_driver_over_an_earlier_ask_s_standing_command_ends_with_no_answer shows in its row of the withheld reading. The ask withholds the line on purpose (REFUSED-OPEN-UNANSWERED of the site's file), and docs/decisions/2027-01-02-0700-an-open-is-not-answered-over-a-standing-page-command-or-a-lost-device.md says why no line is the truer answer there. Where nothing of the earlier ask stands and no loss is published, the open is refused as unasked as the record says, also where the look's call submitted a page command of another holder: the cases each_kind_of_step_enters_the_service_as_often_as_it_states_and_a_missing_second_reading_asks_no_page and an_open_whose_stamp_fails_behind_a_look_that_submitted_another_holder_s_command_is_answered_unasked hold that. The record keeps its sentence, and the row stays open until a second reader has said whether the withheld line may stand."
+}

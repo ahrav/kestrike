@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-refused-open-gets-no-unasked-line-ahead-of-the-driver-in-two-states",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/device/spdk/page_reading.rs",
+    "function": "Ask::step"
+  },
+  "defect": "An open whose deadline has passed, handed to an ask whose driver's latest publication is the loss of its device, gets no line where the record promises the unasked line.",
+  "property": {
+    "text": "it refuses as unasked, with no call of the driver, a request whose deadline has passed or stands more than five seconds ahead, one for which the clock gives no reading and a close whose run is not the run of the last open it answered",
+    "place": "obligation",
+    "pointer": "a-page-ask-is-answered-behind-its-own-commands-or-not-at-all"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case storage::device::spdk::page_reading::tests::an_open_refused_ahead_of_the_driver_behind_a_published_loss_ends_with_no_answer_and_its_run_is_not_kept shows the input and stands in no record's tests. The ask withholds the line on purpose (REFUSED-OPEN-UNANSWERED of the site's file), and docs/decisions/2027-01-02-0700-an-open-is-not-answered-over-a-standing-page-command-or-a-lost-device.md says why no line is the truer answer there. The same holds for an open more than five seconds ahead and for one with no clock reading, and in a second state: no request was taken since an ask that ended with no answer, and that ask's receipt reads open or the driver states a list read outstanding. The cases an_open_refused_ahead_of_the_driver_over_an_earlier_ask_s_standing_command_ends_with_no_answer, an_open_refused_over_a_list_read_behind_an_ask_that_ended_with_no_answer_ends_with_no_answer and the_run_of_the_last_answered_open_stays_the_run_kept_behind_an_open_that_got_no_answer of the same module show those. A close gets its line in every state. The record keeps its sentence, and the row stays open until a second reader has said whether the withheld line may stand."
+}
