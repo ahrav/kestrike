@@ -670,8 +670,9 @@ counts, or a reading is larger than 64 MiB, the bind refuses with
 `ip` and with none. On a link whose
 traffic moves a count across so many of the six readings that no two
 stand still and agree, as neighbor discovery
-moves the third, a bind can so be refused. The capture takes no further
-reading because of that. Where that refusal is the error that the bind
+moves the third, a bind can so be refused and is run again.
+NOT KEPT by the tool: the capture takes no further
+reading because of that, and nothing runs the bind again. Where that refusal is the error that the bind
 returns, the command ends at status 1, and a bind that an operator
 starts behind his check reads the listing anew. A line of
 the kernel's listing is admitted for a route that the listing of `ip`
@@ -686,7 +687,12 @@ run of `ip` printed, which the bind would take away with the interface
 and which no release makes again. Counts that read otherwise at the
 kernel's listing refuse the
 bind with `ipv6_route`, behind `routes` for a line it does not admit
-and behind `tables`. The capture runs nothing again because of them.
+and behind `tables`. So do counts that read otherwise around an earlier
+one of the capture's readings of that listing and as behind the last
+run once more around the one that answers: the four counts have to
+read the same at every reading the capture takes of the kernel's
+listing, and counts that are back by the last reading do not pass.
+The capture runs nothing again because of them.
 Where that refusal is the error that the bind returns, the command ends
 at status 1, and a bind that an operator starts behind his check reads
 both listings anew. The counts show no replacement of a route in

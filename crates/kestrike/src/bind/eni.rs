@@ -271,7 +271,12 @@
 //! the kernel's listing hands it the census that the answering listing
 //! stood under, and the capture returns a state only where the four
 //! counts of that census equal the reading behind the tool's run whose
-//! listing it judged. A census that differs refuses with
+//! listing it judged. Counts that are back by the answering listing are
+//! not enough for that: the read takes several listings, two readings
+//! of the census around each, and the capture returns a state only
+//! where the four counts read the same at every one of those readings,
+//! around a listing that the read discarded or passed over as around
+//! the one that answers (`settled_table`). A census that differs refuses with
 //! `"ipv6_route"`, behind each refusal of what the two listings hold,
 //! `"routes"` for a line beyond an entry's routes and `"tables"` among
 //! them: the kernel's listing is settled by itself, so a line beyond
@@ -517,7 +522,9 @@ const NAME_PASSES: u32 = 8;
 /// exception it inserts, and `fib_rt_cache` counts the cached exceptions. The two readers hold different counts:
 /// [`settled_table`] compares all seven around a listing of the kernel's own files, and [`Host::shown_census`]
 /// hands the capture the four that traffic leaves still, around the runs of its IPv6 program; the capture holds
-/// the same four of the census that its read of the kernel's own listing of the routes stood under to them.
+/// the same four of the census that its read of the kernel's own listing of the routes stood under to them,
+/// and holds the four to each other at every reading that this read took: counts that are back by the read's
+/// last reading and read otherwise at an earlier one refuse as counts that differ at the last.
 ///
 /// # Errors
 ///
@@ -686,7 +693,8 @@ fn table6(table: &str) -> Option<Vec<[&str; 10]>> {
 /// A route that listing held can have left by the time the line is read, and the line it is admitted for is
 /// then another route's. Each deletion of a route moves the census the tool's runs are held to, so the capture
 /// returns a state only where the census that the kernel's listing stood under reads, in the four counts of
-/// the runs, as the census read behind the run that listed the route (`net_state_pass`). A replacement of a
+/// the runs, as the census read behind the run that listed the route (`net_state_pass`), and the same at every
+/// reading that the read of the kernel's listing took, not back by its last reading alone. A replacement of a
 /// route in place moves no count and is shown by no census.
 fn kernel_line6(line: &[&str; 10], link_local: Option<Ipv6Addr>) -> Option<usize> {
     let [
@@ -1278,7 +1286,8 @@ pub enum EniError {
     /// or such a listing that cannot be read or settled or passes its bound,
     /// or whose census, the one its read stood under, reads in the four
     /// counts of the IPv6 program's runs otherwise than behind the run
-    /// whose listing the capture judged (`"ipv6_route"`), an IPv4 rule that holds, as a word behind
+    /// whose listing the capture judged, or read otherwise at any reading
+    /// that this read took and was back by its last (`"ipv6_route"`), an IPv4 rule that holds, as a word behind
     /// its priority, the device's name, a word of one of its altnames or
     /// one of its IPv4 addresses, or a rule of the JSON listing of either
     /// family outside its row or one
@@ -1878,7 +1887,9 @@ impl Host {
     /// without IPv6, which has no census, is asked for none. The capture
     /// holds the census that its read of the kernel's own listing of the
     /// IPv6 routes stood under, in these four counts, to the reading
-    /// behind the program's kept run (`net_state_pass`).
+    /// behind the program's kept run (`net_state_pass`), and the four to
+    /// each other at every reading of that read: the same at each, and
+    /// not back by the last alone.
     ///
     /// A reading fails with the error of the mount table's read, with an
     /// error of a kind other than `NotFound` where a mount covers the
@@ -1969,7 +1980,9 @@ impl Host {
     /// beyond the routes the tool's listing holds of that entry, or a line
     /// outside its form (`"routes"`), or cannot be read on a host with
     /// IPv6, or stood under a census whose four counts of the IPv6
-    /// program's runs read otherwise than behind that program's kept run
+    /// program's runs read otherwise than behind that program's kept run,
+    /// at the listing that answered or at any reading of its read, also
+    /// where they were back by the last
     /// (`"ipv6_route"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
@@ -2063,7 +2076,9 @@ impl Host {
     /// that holds none in a network namespace with no IPv6 address, and
     /// with that table the census its listing stood under, which a state
     /// is returned under only where its four counts of the IPv6 program's
-    /// runs equal the reading behind that program's kept run.
+    /// runs equal the reading behind that program's kept run and read the
+    /// same at every reading of that table's read: counts that moved
+    /// inside the read and were back by its last reading return none.
     fn net_state_pass(
         &self,
         shows: IpShows<'_>,

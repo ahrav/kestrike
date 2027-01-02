@@ -21,13 +21,17 @@ write of the run can outlive the call, on an error as on an answer and
 where the caller ends during the call; that it starts no process is not
 that ground, since a helper that already runs can write later. The trait
 cannot tell which implementation that is, so one that says nothing is
-refused. The refusal answers every call alike and ran nothing. A rerun
-under a new device name would repeat the link and address commands and,
-where it still needs a route command, meet the refusal again; where
-another change has made the record's route stand by then, it needs no
-route command and succeeds. A lookup that finds no device would put
-`Network` in the refusal's place. The type tells the refusal from a
-program's error,
+refused. The refusal answers every call alike and ran nothing, so a
+second call of the method is refused as the first was. A second restore
+need not call it. A rerun under a new device name would repeat the link
+and address commands and call the method for each route batch that it
+still has, and it has none where each recorded route stands on the
+device in its recorded words by then and a main-table route that is not
+the device's holds its key: the state in which the entry of 2026-12-15
+on the restore's route read in `docs/DECISIONS.md` gives a route no
+command. The restore ends on the refusal all the same. A lookup that
+finds no device would put `Network` in the refusal's place. The type
+tells the refusal from a program's error,
 whose kind can be `Unsupported` as well and which keeps its reruns.
 
 Effect on an existing implementor of `Kernel`: one that gave the method

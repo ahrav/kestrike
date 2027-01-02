@@ -6899,11 +6899,17 @@ fn captured_between(
     table: &str,
     behind: &[[u32; 7]],
 ) -> (Result<(), EniError>, usize) {
-    let script: Vec<String> = (std::iter::repeat_n(&CENSUS, 6))
+    captured_scripted(listed, table, &census_script(behind))
+}
+
+/// The script of the route census for [`captured_between`] and [`captured_over`], each reading as the
+/// kernel prints it: six readings of [`CENSUS`], four around the two listings of the address table and two
+/// around the fake kernel's one answer for the IPv6 program, then the readings of `behind` in their order.
+fn census_script(behind: &[[u32; 7]]) -> Vec<String> {
+    (std::iter::repeat_n(&CENSUS, 6))
         .chain(behind)
         .map(census_line)
-        .collect();
-    captured_scripted(listed, table, &script)
+        .collect()
 }
 
 /// A reading of the route census as the kernel prints `counts`, its seven counts in their places.
@@ -6948,10 +6954,7 @@ fn captured_over(
     listings: &[&str],
     behind: &[[u32; 7]],
 ) -> (Result<(), EniError>, usize, usize) {
-    let script: Vec<String> = (std::iter::repeat_n(&CENSUS, 6))
-        .chain(behind)
-        .map(census_line)
-        .collect();
+    let script = census_script(behind);
     let script: Vec<&str> = script.iter().map(String::as_str).collect();
     let (fixture, kernel) = capture_fixture(listed);
     let tables = table_reads(&fixture, "proc/thread-self/net/ipv6_route", listings);
@@ -7024,21 +7027,30 @@ fn census_moved_at(place: usize) -> [u32; 7] {
 /// that compared the census of the first of two listings that agree would return the record there.
 ///
 /// A census that moved and came back inside the read of the kernel's listing refuses as well. That read
-/// takes several listings, each between two readings of the census, and answers with the last. In the row
-/// of the three listings the first stands under counts that count a deletion, the fourth one lower and the
-/// seventh one higher, and holds no line on the ENI, as where the main table's entry has left it; the
-/// second and the third stand under the counts of the kept run and hold one line in that entry's shape, as
-/// a route of another table prints. The census of the answering listing then reads as the kept run's, and
-/// the capture refuses all the same, behind each of its twelve readings and its three listings: the four
-/// counts differed between two readings of the one read. A capture that held the answering listing's
-/// census to the kept run's and no more would return the record, and the bind would take the interface
-/// with the other table's route on it.
+/// takes several listings, each between two readings of the census, and answers with the last. In the rows
+/// of the three listings the first holds no line on the ENI, as where the main table's entry has left it,
+/// and stands under counts of which one alone reads one higher, each of the first, the second, the fourth
+/// and the seventh in its row; the second and the third stand under the counts of the kept run and hold
+/// one line in that entry's shape, as a route of another table prints. The census of the answering listing
+/// then reads as the kept run's, and the capture refuses all the same: the four counts differed between
+/// two readings of the one read. A capture that held the answering listing's census to the kept run's and
+/// no more would return the record in each of those rows, and the bind would take the interface with the
+/// other table's route on it. A read that held the seventh count alone across its readings would return
+/// the record in the first three, the row of the fourth count among them, where a route is added and none
+/// deleted.
 ///
 /// A listing that the census moved across counts for that as a listing that the read discarded. In the
-/// row of the listing passed over, the reading behind the kernel's first listing holds a seventh count one
-/// higher than the reading ahead of it, so the read passes over that listing, and the second and the
-/// third, of the same text, stand under the counts of the kept run: the capture refuses. A read that held
-/// to each other only the readings around the listings it counted would return the record there.
+/// rows of the listing passed over, the reading ahead of the kernel's first listing, and that one alone,
+/// holds one of the four counts one higher, so the read passes over that listing, and the second and the
+/// third, of the same text, stand under the counts of the kept run: the capture refuses. In one row more
+/// the reading behind the first listing is the one that differs. A read that held to each other only the
+/// readings around the listings it counted, or only the readings behind its listings, would return the
+/// record there.
+///
+/// The capture stops where it refuses. In each row of the read that moved, one listing more, of the text
+/// that stands, and two readings more of the kept run's counts are scripted behind the listings the
+/// read takes, and the capture leaves the three untaken. A read that went on to a further listing behind a
+/// census that had moved would settle on it and leave none.
 ///
 /// A reading that fails is not taken again. In the last row the reading behind the kernel's first listing
 /// holds no seven counts, and one that stands as the first seven is scripted behind it: the capture
@@ -7079,38 +7091,63 @@ fn a_route_census_that_moved_between_a_capture_s_two_views_of_the_ipv6_routes_re
          it: (the capture, the readings of the census left untaken)"
     );
     let discarded = census_moved_at(6);
-    assert_eq!(
-        captured_between(
-            one_entry_s_route(),
-            &one_entry_s_lines(1),
-            &[CENSUS, CENSUS, discarded, discarded]
-        ),
-        REFUSED,
-        "the kernel's first listing under the counts of the kept run and its second, of the same text, \
-         under a seventh count one higher: (the capture, the readings of the census left untaken)"
-    );
     let (left, stands) = (one_entry_s_lines(0), one_entry_s_lines(1));
-    assert_eq!(
-        captured_over(
-            one_entry_s_route(),
-            &[&left, &stands, &stands],
-            &[deleted, deleted, CENSUS, CENSUS, CENSUS, CENSUS]
-        ),
-        (Err(EniError::Unverifiable("ipv6_route")), 0, 0),
-        "the kernel's first listing, with no line on the ENI, under counts that count a deletion, and \
-         its second and third, which agree, under the counts of the kept run: (the capture, the \
-         readings of the census left untaken, the listings of the kernel's left untaken)"
-    );
+    // Behind the listings that the read takes, one listing more and two readings more stand ready, whole
+    // and as the kept run's: a capture that refuses leaves them.
+    const STOPPED: (Result<(), EniError>, usize, usize) =
+        (Err(EniError::Unverifiable("ipv6_route")), 2, 1);
     assert_eq!(
         captured_over(
             one_entry_s_route(),
             &[&stands, &stands, &stands],
-            &[CENSUS, discarded, CENSUS, CENSUS, CENSUS, CENSUS]
+            &[CENSUS, CENSUS, discarded, discarded, CENSUS, CENSUS]
         ),
-        (Err(EniError::Unverifiable("ipv6_route")), 0, 0),
-        "the kernel's first listing across a seventh count that moves, and its second and third, of \
-         the same text, under the counts of the kept run: (the capture, the readings of the census \
-         left untaken, the listings of the kernel's left untaken)"
+        STOPPED,
+        "the kernel's first listing under the counts of the kept run and its second, of the same text, \
+         under a seventh count one higher: (the capture, the readings of the census left untaken, the \
+         listings of the kernel's left untaken)"
+    );
+    for place in [0, 1, 3, 6] {
+        let moved = census_moved_at(place);
+        assert_eq!(
+            captured_over(
+                one_entry_s_route(),
+                &[&left, &stands, &stands, &stands],
+                &[moved, moved, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS]
+            ),
+            STOPPED,
+            "the kernel's first listing, with no line on the ENI, under a count at place {place} of the \
+             seven, counted from zero, that alone reads one higher, and its second and third, which \
+             agree, under the counts of the kept run: (the capture, the readings of the census left \
+             untaken, the listings of the kernel's left untaken)"
+        );
+        assert_eq!(
+            captured_over(
+                one_entry_s_route(),
+                &[&stands, &stands, &stands, &stands],
+                &[
+                    moved, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS
+                ]
+            ),
+            STOPPED,
+            "the reading ahead of the kernel's first listing alone with the count at place {place} one \
+             higher, and its second and third listings, of the same text, under the counts of the kept \
+             run: (the capture, the readings of the census left untaken, the listings of the kernel's \
+             left untaken)"
+        );
+    }
+    assert_eq!(
+        captured_over(
+            one_entry_s_route(),
+            &[&stands, &stands, &stands, &stands],
+            &[
+                CENSUS, discarded, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS
+            ]
+        ),
+        STOPPED,
+        "the reading behind the kernel's first listing alone with the seventh count one higher, and \
+         its second and third listings, of the same text, under the counts of the kept run: (the \
+         capture, the readings of the census left untaken, the listings of the kernel's left untaken)"
     );
     let mut failed: Vec<String> = std::iter::repeat_n(census_line(&CENSUS), 7).collect();
     failed.extend([
@@ -7152,15 +7189,51 @@ fn a_capture_s_two_views_of_the_ipv6_routes_under_one_still_route_census_return_
 /// one of the three would refuse a bind on a busy link and show no deletion that the seventh count does
 /// not show. Each of the three, moved alone between the two views, returns the record. A compare of all
 /// seven counts would refuse in each row.
+///
+/// The three stay out of the compare across the readings of the kernel's listing as well. In the rows of
+/// the three listings the kernel's first listing holds no line on the ENI and stands under counts of which
+/// one of the three alone reads one higher, and the second and the third agree under the counts of the
+/// kept run; in the rows of the listing passed over, the reading ahead of the first listing alone holds
+/// that count one higher. Each returns the record and leaves the listing and the two readings that stand
+/// ready behind the read untaken. A read that held all seven counts across its readings would refuse in
+/// each of the six rows.
 #[test]
 fn a_count_that_traffic_moves_between_a_capture_s_two_views_of_the_ipv6_routes_refuses_no_capture()
 {
+    let (left, stands) = (one_entry_s_lines(0), one_entry_s_lines(1));
     for place in [2, 4, 5] {
         let moved = [census_moved_at(place); 4];
         assert_eq!(
             captured_between(one_entry_s_route(), &one_entry_s_lines(1), &moved).0,
             Ok(()),
             "the count at place {place} of the seven, counted from zero, alone moved between the two views"
+        );
+        let moved = census_moved_at(place);
+        assert_eq!(
+            captured_over(
+                one_entry_s_route(),
+                &[&left, &stands, &stands, &stands],
+                &[moved, moved, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS]
+            ),
+            (Ok(()), 2, 1),
+            "the kernel's first listing, with no line on the ENI, under a count at place {place} that \
+             alone reads one higher, and its second and third, which agree, under the counts of the \
+             kept run: (the capture, the readings of the census left untaken, the listings of the \
+             kernel's left untaken)"
+        );
+        assert_eq!(
+            captured_over(
+                one_entry_s_route(),
+                &[&stands, &stands, &stands, &stands],
+                &[
+                    moved, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS
+                ]
+            ),
+            (Ok(()), 2, 1),
+            "the reading ahead of the kernel's first listing alone with the count at place {place} one \
+             higher, and its second and third listings, of the same text, under the counts of the kept \
+             run: (the capture, the readings of the census left untaken, the listings of the kernel's \
+             left untaken)"
         );
     }
 }

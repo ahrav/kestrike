@@ -86,7 +86,13 @@ in `Host::ena_function_pass`, which looks for a default route on the
 device, and the capture's read of the kernel's address table both take
 the table's text alone. That answer holds the readings of the one read to
 each other and compares none with the kept run's reading: the compare
-with the kept run stands beside it, and the capture asks both.
+with the kept run stands beside it, and the capture asks both. Counts
+that are back by the last reading are so told from counts that read the
+same at every reading: the first pass the compare with the kept run's
+reading and are refused on this answer, and the second alone return a
+state. Together the two hold every reading of the span, from the one
+behind the kept run to the last of the read, to one value of the four
+counts.
 
 **What no count shows.** A replacement of a route in place moves none of
 the four counts, so no reading of the census shows it. Changes that leave
@@ -94,6 +100,19 @@ all four counts as they were by the time of the kernel's listing are not
 shown either, as a route added and a further sibling of a multipath route
 taken out by a replacement, both ahead of the listing. Under such counts
 the capture judges the two listings as they read.
+
+**What the rule does not reach.** A record that a build ahead of this rule
+captured is replayed as it stands; a route of another table that such a
+bind took away is in no record. Nobody judges it again, since the census
+of its capture is gone. A release and a failed bind's rollback take no
+capture, and the rule changes no field of the record. A host without IPv6
+has no `if_inet6`: its capture feeds the IPv6 program no command, takes
+no reading of the census and makes no compare. That such a host holds no
+IPv6 route to lose is held by reading, of the capture's code and of what
+disabling IPv6 takes away, and by no run. A second capture in one bind,
+at the definitive lookup of the name, has a kept run and a read of its
+own and so a span of its own; that is read from the code and played by no
+case.
 
 The ground, for which change moves which count: every entry the capture
 admits has no next hop. `kernel_line6` of `eni.rs` admits a hop of zeros
@@ -125,14 +144,20 @@ release of the kernel.
 Cases: five cases of `bind::eni_tests` hold the refusal for each of the
 four counts, for counts that read otherwise at the listing and as before
 behind it, for the later of the kernel's two listings under counts that
-the first did not stand under, for counts that read otherwise around the
-first of three listings and as behind the kept run around the two that
-agree, for a first listing that the census moved across ahead of two
-that agree under the kept run's counts, and for a reading inside the
-listing that fails and is not
+the first did not stand under, for each of the four counts read otherwise
+around the first of three listings and as behind the kept run around the
+two that agree, for a first listing that the census moved across, by the
+reading ahead of it alone and by the reading behind it alone, ahead of
+two that agree under the kept run's counts, each of those with a listing
+and two readings that stand ready behind the refusal and are left
+untaken, and for a reading inside the listing that fails and is not
 taken again; the record under still counts with no reading behind the
 listing, where a reading of other counts stands behind it and is left
-untaken; the three counts that are left out; and `routes` and `tables`
+untaken; the three counts that are left out, between the two views and
+at the readings of the kernel's listing; and `routes` and `tables`
 ahead of the counts. One case of `bind::interrupted_listing_tests` holds
 the listing's census to the reading behind the kept run and to no earlier
-reading of the program's census.
+reading of the program's census. One case of `bind::eni::route_census_tests`
+holds the three answers of the read one by one: the later listing's text,
+that listing's census in all seven counts, and whether a still count
+differed between two readings.

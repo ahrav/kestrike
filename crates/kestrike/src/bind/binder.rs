@@ -2728,9 +2728,15 @@ impl<K: Kernel> Binder<K> {
     /// then try to acquire the same host lock again. So does the refusal of
     /// a kernel that keeps the provided [`Kernel::run_holding`]
     /// ([`HoldingUnstated`]): that body answers every call alike and ran no
-    /// route command, so a rerun under another name would repeat the link
-    /// and address commands and meet the refusal again, and the lookup
-    /// ahead of it could put its own failure in the refusal's place. Every
+    /// route command, so a second call of the method is refused as the
+    /// first was. A rerun under another name would repeat the link and
+    /// address commands and call the method again for each route batch it
+    /// still has; it need not call it where it has none, as where each
+    /// recorded route stands on the device in its recorded words by then
+    /// and a main-table route that is not the device's holds its key
+    /// ([`HostRoutes`]). The step ends on the refusal all the same, and
+    /// the lookup ahead of a rerun could put its own failure in the
+    /// refusal's place. Every
     /// other error of a run, a program's among them, goes on to that
     /// lookup.
     fn restore_net(&self, binding: &EniBinding) -> Result<(), BindError> {
