@@ -6683,18 +6683,23 @@ fn a_fragment_lease_kept_behind_a_retired_request_fails_the_resource_rule() {
     assert!(plain.judged().counts(), "root {root}: {:?}", plain.judged());
 }
 
-/// The kept-lease plant marks itself acted only where it holds its lease.
-/// The wrong form is a mark made where the plant asked for its get. Owner
-/// 0 publishes key 0's object and client 1 reads it complete. The plant
-/// asks at the collection of that read, and owner 0's links lose every
-/// datagram from then on, so the plant's get is never handed a fragment.
-/// The drivers turn for the wait of an unretired request, and owner 0's
-/// probe is judged: the plant's get is a request of its own, with no
-/// lease held. The judgment finds that request and ends the run under the
-/// resource rule, and the plant's mark does not stand: what the run shows
-/// there is a kept request, which the kept-slot plant is the control of,
-/// and no lease behind a retired request. A mark made at the asking would
-/// name this run the lease's.
+/// The kept-lease plant marks itself acted only where it holds its lease,
+/// and a get of the plant that ends with no fragment is no leak of
+/// another kind. The wrong forms are a mark made where the plant asked
+/// for its get, and a fixture that leaves its own ended get unretired,
+/// which the probe's judgment then finds as kept work where no lease is
+/// held. Owner 0 publishes key 0's object and client 1 reads it complete.
+/// The plant asks at the collection of that read, and owner 0's links
+/// lose every datagram from then on, so the plant's get is never handed a
+/// fragment. While that get stands unfinished the judgment of owner 0's
+/// probe waits, over the wait of an unretired request and past it: it
+/// names no kept work, and the plant's mark does not stand. The get ends
+/// at its deadline with no fragment and the plant retires its request,
+/// and the judgment then finds nothing that the owner kept: the probe
+/// passes on to owner 1 with no failure, no lease held and no mark. A
+/// mark made at the asking would name this run the lease's, and a plant
+/// that never retired its ended get would end the run under the resource
+/// rule for a request of the fixture's own.
 #[test]
 fn the_kept_lease_plants_mark_stands_only_where_its_lease_is_held() {
     static LEASED: Shape = Shape {
@@ -6767,23 +6772,55 @@ fn the_kept_lease_plants_mark_stands_only_where_its_lease_is_held() {
             world.checker.last = Some((0, 0, 0));
             world.settle(now);
             world.settle(now + super::RETIRE_WAIT_US);
-            judged = Some((
+            let waiting = (
                 world.phase,
                 world.checker.first.get(),
-                world.clients.holds_lease(0),
+                world.clients.asking(0),
                 world.checker.acted,
+            );
+            // The plant's get ends at its deadline, and the plant retires
+            // its request in a turn of its driver.
+            let ends = now + 2 * super::WAIT_US;
+            while world.clients.asking(0) && now < ends {
+                let (from, step) = (now, now + super::LINK_TURN_US);
+                driven_to(
+                    (&mut world.cells[..], &mut *world.clients),
+                    &mut world.checker,
+                    &mut now,
+                    (step, Plant::None),
+                    |_, _, _| false,
+                );
+                if now == from {
+                    break;
+                }
+            }
+            world.settle(now);
+            judged = Some((
+                waiting,
+                (
+                    world.phase,
+                    world.checker.first.get(),
+                    world.clients.asking(0) || world.clients.holds_lease(0),
+                    world.checker.acted,
+                ),
             ));
         },
     );
-    let (phase, failure, lease, acted) = judged.expect("the partitions ran");
+    let (waiting, passed) = judged.expect("the partitions ran");
+    let reading = super::Phase::Probing {
+        owner: 0,
+        attempt: 0,
+        probe: super::Probe::Reading(Some(0)),
+    };
     assert_eq!(
-        (phase, failure, lease),
-        (super::Phase::Done, kept_resources(), false),
-        "the premise: the probe's judgment found the plant's own request, with no lease held"
+        waiting,
+        (reading, None, true, false),
+        "the judgment waits while the plant's own get stands unfinished, with no failure and no mark"
     );
-    assert!(
-        !acted,
-        "the lease plant's mark stands at a judgment that found no lease"
+    assert_eq!(
+        passed,
+        (PASSED_ON, None, false, false),
+        "behind the plant's retired get the probe passes: no failure, no get asked, no lease and no mark"
     );
 }
 

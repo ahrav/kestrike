@@ -86,6 +86,15 @@ pub(super) trait Logical {
     fn holds_lease(&self, _owner: u8) -> bool {
         false
     }
+
+    /// Whether the kept-lease plant's own GET stands at an engine of
+    /// `owner` as a request that the plant has neither turned into a held
+    /// lease nor retired. Until then the request is the fixture's own and
+    /// no work of the owner. The default, for a world with no logical
+    /// client, asks for none.
+    fn asking(&self, _owner: u8) -> bool {
+        false
+    }
 }
 
 /// What an engine held around the drop of the kept-lease plant's lease.
@@ -118,6 +127,13 @@ enum Kept<'m> {
         owner: u8,
         id: RequestId,
         lease: FragmentLease<'m>,
+    },
+    /// The GET ended with no fragment taken, so the plant holds no lease
+    /// and never will, and its request waits for the engine to retire it.
+    Ending {
+        client: usize,
+        owner: u8,
+        id: RequestId,
     },
     /// The engine retired the request, and the lease holds its receive
     /// box.
@@ -630,7 +646,11 @@ impl<'m> Clients<'m> {
     /// driver, whose poll moved the engine: takes the first fragment of the
     /// plant's get once the engine holds it and cancels the get, then
     /// retires the get's request once the engine sent its CANCEL, and
-    /// keeps the fragment's lease. Whether the plant waits for a further
+    /// keeps the fragment's lease. A get that ended with no fragment, as
+    /// one whose object went before it was served or whose owner stayed
+    /// silent to its deadline, gives the plant no lease: the plant retires
+    /// that request, once the engine sent the CANCEL it owes, and holds
+    /// nothing. Whether the plant waits for a further
     /// turn of that driver, which no datagram brings.
     fn pin(&mut self, client: usize) -> bool {
         let kept = std::mem::replace(&mut self.kept, Kept::Nothing);
@@ -652,7 +672,26 @@ impl<'m> Clients<'m> {
                         };
                         (closing, true)
                     }
-                    None => (Kept::Asked { client, owner, id }, false),
+                    None => {
+                        let ended = engine.terminal(id).is_some();
+                        if ended {
+                            (Kept::Ending { client, owner, id }, true)
+                        } else {
+                            (Kept::Asked { client, owner, id }, false)
+                        }
+                    }
+                }
+            }
+            Kept::Ending {
+                client: ending,
+                owner,
+                id,
+            } if ending == client => {
+                let engine = self.drivers[client].client_of_mut(usize::from(owner));
+                if engine.retire(id) {
+                    (Kept::Nothing, false)
+                } else {
+                    (Kept::Ending { client, owner, id }, true)
                 }
             }
             Kept::Closing {
@@ -789,6 +828,15 @@ impl Logical for Rc<RefCell<Clients<'_>>> {
 
     fn holds_lease(&self, owner: u8) -> bool {
         matches!(self.borrow().kept, Kept::Held { owner: held, .. } if held == owner)
+    }
+
+    fn asking(&self, owner: u8) -> bool {
+        match self.borrow().kept {
+            Kept::Asked { owner: at, .. }
+            | Kept::Closing { owner: at, .. }
+            | Kept::Ending { owner: at, .. } => at == owner,
+            Kept::Nothing | Kept::Held { .. } => false,
+        }
     }
 }
 

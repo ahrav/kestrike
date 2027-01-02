@@ -4189,6 +4189,18 @@ impl Cluster<'_> {
                         self.retry(owner, attempt, now);
                         continue;
                     }
+                    // The kept-lease plant's own get is a request of the
+                    // fixture, and no work of the owner, until the plant
+                    // holds its lease or has retired a get that ended with
+                    // no fragment. A judgment that fell before then would
+                    // find the fixture's request and name it the owner's,
+                    // so it waits for the plant, as it waits for a link's
+                    // reference, and a limit of the run that falls inside
+                    // the wait leaves the plant with no effect shown.
+                    let asking = self.shape.plant == Plant::KeptLease && self.clients.asking(owner);
+                    if asking {
+                        return;
+                    }
                     let mut turns = Vec::new();
                     self.clients.runnable(now, &mut turns);
                     let turning = !turns.is_empty() || self.clients.next_due(now).is_some();
@@ -4221,9 +4233,10 @@ impl Cluster<'_> {
                     // work's resources, so a leaked request breaks it at
                     // this judgment of its owner, whatever the judgment
                     // finds. The kept-lease plant leaks where it holds its
-                    // lease: the get it asked for is a request of its
-                    // own until its engine retired it, and a judgment
-                    // that falls before then finds no lease.
+                    // lease, behind a request that its engine retired; the
+                    // judgment waited above while the plant's get was a
+                    // request of its own, and a get that ended with no
+                    // fragment left the plant with no lease and no effect.
                     let leaked = self.checker.leaked == Some(owner)
                         && (self.shape.plant != Plant::KeptLease
                             || self.clients.holds_lease(owner));
