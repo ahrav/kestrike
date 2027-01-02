@@ -322,14 +322,28 @@ fn judged_in_root(case: Case) -> i32 {
             }
         }
         Case::StateDir => {
-            // The walk refuses the mount point, the first entry on the way that stands on the served type.
+            // The walk refuses the mount point, the first entry on the way that stands on the served type,
+            // and the preparation's refusal names that entry and that type.
+            use super::binder::{PathFault, StateDirFault, StateDirRefusal};
             let state = Path::new("/fuse/state");
             let checked = private_state_dir(state, 0);
             let prepared = prepare_state_dir(&state.join("kestrike"), 0);
+            let named = |error: &io::Error| {
+                StateDirRefusal::of(error).is_some_and(|refusal| {
+                    let served = matches!(
+                        refusal.fault(),
+                        StateDirFault::Untrusted(PathFault::FileSystem(kind))
+                            if *kind == libc::FUSE_SUPER_MAGIC
+                    );
+                    served && refusal.path() == fuse
+                })
+            };
             match (checked, prepared) {
                 (Ok(()), _) | (_, Ok(())) => ACCEPTED,
                 (Err(at), Err(error))
-                    if at == fuse && error.kind() == io::ErrorKind::PermissionDenied =>
+                    if at == fuse
+                        && error.kind() == io::ErrorKind::PermissionDenied
+                        && named(&error) =>
                 {
                     REFUSED_AS_EXPECTED
                 }
