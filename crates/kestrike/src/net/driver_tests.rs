@@ -5082,6 +5082,34 @@ fn end_noting(
     panic!("the operation ends within {rounds} rounds");
 }
 
+/// [`end_noting`], which returns beside the terminal the header of each frame that the link delivered to the driver no later than the turn that wrote the terminal. The frames that stand toward the driver ahead of a round are the ones that round's turn receives, which the link's own count of the datagrams it delivered there holds each round to. [`Scene::end_seeing`] holds the same observation in lines of its own, under the same limits on the scene, so a change to one is a change to the other. A frame that `seen` holds behind the last round and the returned list does not stood in flight behind that turn, and decided nothing of the terminal.
+fn end_noting_received(
+    scene: &mut Scene<'_, '_>,
+    id: OperationId,
+    rounds: u64,
+    seen: &mut Vec<super::frame::Header>,
+) -> (Terminal, Vec<super::frame::Header>) {
+    let mut received = Vec::new();
+    for _ in 0..rounds {
+        let mut standing = Vec::new();
+        sent_by_the_owner(scene, &mut standing);
+        let before = scene.net.borrow().report(0).delivered;
+        scene.round();
+        let taken = scene.net.borrow().report(0).delivered - before;
+        assert_eq!(
+            taken,
+            standing.len() as u64,
+            "the round's turn received the datagrams that stood toward the driver, and no other"
+        );
+        received.extend(standing);
+        sent_by_the_owner(scene, seen);
+        if let Taken::Done(terminal) = scene.take(id) {
+            return (terminal, received);
+        }
+    }
+    panic!("the operation ends within {rounds} rounds");
+}
+
 /// The fewest rounds whose last one polls strictly behind the deadline of an operation submitted at the first of them with a wait of `wait_us`. The first round polls at the submit and each later one [`ROUND_US`] behind the one before it, so the last of `wait_us / ROUND_US + 1` rounds polls at the deadline or ahead of it, and one round more polls behind it.
 fn rounds_past(wait_us: u64) -> u64 {
     wait_us / ROUND_US + 2
@@ -5297,9 +5325,9 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         },
         ..SIZES
     };
-    // The wait of each put that the owner answers. The bound of each wait allows rounds past its put's deadline, which `reaching_past` requires, so a put that is still pending at its deadline shows its end. The case requires of each terminal that the owner's reply decides that it was decided ahead of that deadline, and that it is taken no later than a round of its own, counted from the submit: the 800th for the refusal, which is the last that polls ahead of the deadline, and the 700th for the publication.
+    // The wait of each put of the first scene, the two puts whose replies reach the driver. The bound of each wait allows rounds past its put's deadline, which `reaching_past` requires, so a put that is still pending at its deadline shows its end. The case requires of each terminal that the owner's reply decides that it was decided ahead of that deadline, and that it is taken no later than a round of its own, counted from the submit: the 800th for the refusal, which is the last that polls ahead of the deadline, and the 700th for the publication.
     let wait_us = 80_000;
-    // The wait of the put that no reply ends: a whole count of rounds, so a round polls at its deadline.
+    // The wait of the put of the two scenes behind the first, which the owner refuses as it refuses the first scene's: a whole count of rounds, so a round polls at its deadline.
     let short_us = 30_000;
     scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
@@ -5311,7 +5339,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         let refused = scene.submit(key(2), put, &sent, wait_us);
         let rounds = reaching_past(&scene, deadline_us, rounds_past(wait_us));
         let mut seen = Vec::new();
-        let terminal = end_noting(&mut scene, refused, rounds, &mut seen);
+        let (terminal, received) = end_noting_received(&mut scene, refused, rounds, &mut seen);
         assert_eq!(
             (terminal.outcome, terminal.status, terminal.endpoint),
             (Outcome::Failed, Some(Status::Contended), Some(0)),
@@ -5357,68 +5385,15 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
             Some(Status::Contended as u16),
             "the refusal on the wire"
         );
-        // The log is still required and closed, so the owner refuses this put too, ahead of its deadline. Each PUT ERROR that stands toward the driver behind a round is dropped there and noted with that round's time, so the refusal never reaches the driver and no reply ends the put. The take behind each round notes the last round that left the put pending and the round that gave its terminal.
-        let deadline_us = scene.now() + short_us;
-        let pending = scene.submit(key(4), put, &sent, short_us);
-        let rounds = reaching_past(&scene, deadline_us, rounds_past(short_us));
-        let mut dropped = Vec::new();
-        let mut pending_us = None;
-        let (taken_us, expired) = (0..rounds)
-            .find_map(|_| {
-                let round_us = scene.now();
-                scene.round();
-                scene.net.borrow_mut().retain(0, |bytes| {
-                    let header = Message::decode(0, 0, 0, bytes).header;
-                    let refusal = header.filter(|header| header.kind == Kind::PutError);
-                    dropped.extend(refusal.map(|header| (round_us, header)));
-                    refusal.is_none()
-                });
-                match scene.take(pending) {
-                    Taken::Done(terminal) => Some((round_us, terminal)),
-                    Taken::Pending => {
-                        pending_us = Some(round_us);
-                        None
-                    }
-                    Taken::Gone => panic!("the put's handle names it until its terminal is taken"),
-                }
-            })
-            .expect("the put ends within its rounds");
-        let begun: Vec<u64> = (scene.begins.iter().copied())
-            .filter(|begun| Some(*begun) != request)
+        // The notes above hold each frame that stood toward the driver behind a round, the one behind the terminal's round among them, which no turn had received. The refusal that decided the terminal is one the link delivered.
+        let delivered: Vec<_> = (received.iter())
+            .filter(|frame| frame.kind == Kind::PutError)
+            .map(|frame| (frame.status, Some(frame.request), frame.key))
             .collect();
         assert_eq!(
-            begun.len(),
-            1,
-            "the driver began one more put: {:?}",
-            scene.begins
-        );
-        let refusals: Vec<_> = (dropped.iter())
-            .map(|(round_us, frame)| (*round_us, frame.status, frame.request, frame.key == key(4)))
-            .collect();
-        // The driver's turn one round behind a frame's round is the one that would have received it.
-        let in_time = |round_us: u64| round_us + ROUND_US < deadline_us;
-        let of_put = (Status::Contended as u16, begun[0], true);
-        assert!(
-            refusals.first().is_some_and(|first| in_time(first.0))
-                && refusals
-                    .iter()
-                    .all(|&(_, status, wire, keyed)| (status, wire, keyed) == of_put),
-            "the owner refused the put as Contended in time for a turn ahead of its deadline at {deadline_us}, and the link dropped each such PUT ERROR of the put's request and key and no other frame: {refusals:?}"
-        );
-        assert_eq!(
-            (pending_us, taken_us, expired.decided_us),
-            (Some(deadline_us - ROUND_US), deadline_us, deadline_us),
-            "the put is still pending behind the last round ahead of its deadline at {deadline_us}, and the turn at that deadline ends it and gives its terminal: {expired:?}"
-        );
-        assert_eq!(
-            (
-                expired.outcome,
-                expired.admitted_us.is_some(),
-                expired.status,
-                expired.endpoint
-            ),
-            (Outcome::Expired, true, None, None),
-            "an admitted put that is still pending at its deadline ends expired, by no endpoint and with no status of the wire: {expired:?}"
+            delivered,
+            [(Status::Contended as u16, request, key(2))],
+            "the link delivered one PUT ERROR to the driver no later than the turn that wrote the terminal, the put's refusal: {shown:?}"
         );
         open_log(&scene);
         let absent = scene.submit(key(2), Request::Get, &[], 10_000);
@@ -5451,4 +5426,123 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         );
         scene.drain();
     });
+    // The short fixture, run twice, each run in a scene of its own built as the first: under the hold, one put of the short wait, which the owner refuses ahead of that put's deadline. Where `lost`, each PUT ERROR that stands toward the driver behind a round is dropped there and noted with that round's time, so the refusal never reaches the driver and no reply ends the put, and the take behind each round notes the last round that left the put pending and the round that gave its terminal. Each run requires of its put the owner's counts and the look at the wire that the first scene requires of its refused put, and returns the refusals of its put: the ones the driver's turns received, or the ones the link lost.
+    let short = |lost: bool| {
+        let mut refusals = Vec::new();
+        scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
+            scene.open(1);
+            hold_log(&scene);
+            let waits = journal_refusals(&scene);
+            let unpublished = refused_publications(&scene);
+            let deadline_us = scene.now() + short_us;
+            let pending = scene.submit(key(4), put, &sent, short_us);
+            let rounds = reaching_past(&scene, deadline_us, rounds_past(short_us));
+            let mut seen = Vec::new();
+            let mut dropped = Vec::new();
+            let mut pending_us = None;
+            let ended = if lost {
+                (0..rounds).find_map(|_| {
+                    let round_us = scene.now();
+                    scene.round();
+                    sent_by_the_owner(&scene, &mut seen);
+                    scene.net.borrow_mut().retain(0, |bytes| {
+                        let header = Message::decode(0, 0, 0, bytes).header;
+                        let refusal = header.filter(|header| header.kind == Kind::PutError);
+                        dropped.extend(refusal.map(|header| (round_us, header)));
+                        refusal.is_none()
+                    });
+                    match scene.take(pending) {
+                        Taken::Done(terminal) => Some((round_us, terminal)),
+                        Taken::Pending => {
+                            pending_us = Some(round_us);
+                            None
+                        }
+                        Taken::Gone => {
+                            panic!("the put's handle names it until its terminal is taken")
+                        }
+                    }
+                })
+            } else {
+                let (terminal, received) =
+                    end_noting_received(&mut scene, pending, rounds, &mut seen);
+                let errors = received.into_iter();
+                refusals.extend(errors.filter(|frame| frame.kind == Kind::PutError));
+                Some((scene.now() - ROUND_US, terminal))
+            };
+            let (taken_us, terminal) = ended.expect("the put ends within its rounds");
+            assert_eq!(
+                (
+                    journal_refusals(&scene) - waits,
+                    refused_publications(&scene) - unpublished
+                ),
+                (1, 0),
+                "the owner ended the put for want of journal room and refused no publication"
+            );
+            let request = scene.begins.first().copied();
+            assert_eq!(scene.begins.len(), 1, "the driver began one put");
+            let of_put = |frame: &super::frame::Header| {
+                (Some(frame.request), frame.key) == (request, key(4))
+            };
+            let granted: Vec<_> = (seen.iter())
+                .filter(|frame| matches!(frame.kind, Kind::PutReady | Kind::PutAck))
+                .filter(|frame| of_put(frame))
+                .map(|note| (note.kind, note.status, note.total, note.index, note.count))
+                .collect();
+            assert!(
+                granted.is_empty(),
+                "the owner granted the put no byte, so no PUT READY and no PUT ACK names it: {granted:?}"
+            );
+            let refusal = (Status::Contended as u16, request, key(4));
+            let named = |frame: &super::frame::Header| {
+                (frame.status, Some(frame.request), frame.key) == refusal
+            };
+            if lost {
+                // The driver's turn one round behind a frame's round is the one that would have received it.
+                let in_time = |round_us: u64| round_us + ROUND_US < deadline_us;
+                assert!(
+                    dropped.first().is_some_and(|first| in_time(first.0))
+                        && dropped.iter().all(|(_, frame)| named(frame)),
+                    "the owner refused the put as Contended in time for a turn ahead of its deadline at {deadline_us}, and the link dropped each such PUT ERROR of the put's request and key and no other frame: {dropped:?}"
+                );
+                assert_eq!(
+                    (pending_us, taken_us, terminal.decided_us),
+                    (Some(deadline_us - ROUND_US), deadline_us, deadline_us),
+                    "the put is still pending behind the last round ahead of its deadline at {deadline_us}, and the turn at that deadline ends it and gives its terminal: {terminal:?}"
+                );
+                assert_eq!(
+                    (
+                        terminal.outcome,
+                        terminal.admitted_us.is_some(),
+                        terminal.status,
+                        terminal.endpoint
+                    ),
+                    (Outcome::Expired, true, None, None),
+                    "an admitted put that is still pending at its deadline ends expired, by no endpoint and with no status of the wire: {terminal:?}"
+                );
+                refusals.extend(dropped.iter().map(|(_, frame)| *frame));
+            } else {
+                assert_eq!(
+                    (terminal.outcome, terminal.status, terminal.endpoint),
+                    (Outcome::Failed, Some(Status::Contended), Some(0)),
+                    "the refusal that the link delivers ends the put: {terminal:?}"
+                );
+                assert!(
+                    terminal.decided_us < deadline_us && taken_us < deadline_us,
+                    "the owner's refusal ends the put ahead of its deadline at {deadline_us}: {terminal:?}"
+                );
+                assert!(
+                    refusals.len() == 1 && refusals.iter().all(named),
+                    "the link delivered one PUT ERROR to the driver no later than the turn that wrote the terminal, the put's refusal: {refusals:?}"
+                );
+            }
+            scene.drain();
+        });
+        refusals
+    };
+    let (delivered, lost) = (short(false), short(true));
+    assert_eq!(
+        lost.first(),
+        delivered.first(),
+        "the first refusal that the link lost is, field for field, the refusal that ended the put where the link delivered it"
+    );
 }
