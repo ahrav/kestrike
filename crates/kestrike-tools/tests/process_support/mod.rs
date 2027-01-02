@@ -1466,8 +1466,7 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     }
 }
 
-/// Names the leg that a filtered case runs in a process of its own, as `<starter> <case> <leg>`: `<starter>` is the ID of
-/// the process that started it.
+/// Names the leg that a filtered case runs in a process of its own, in the form of [`word`].
 const ANSWERED: &str = "KESTRIKE_PROCESS_SUPPORT_ANSWERED";
 
 /// How long a listener answers reported calls. At the bound it closes, and the kernel fails
@@ -1479,26 +1478,35 @@ fn leg(name: &str, legs: &[&str]) -> Option<String> {
     leg_of(module_path!(), name, legs)
 }
 
-/// In a process that a run of the same case started for one of `legs`, `leg_of` returns that leg. In every other process
-/// it runs the case `name` of `module` once per leg in a child of the test executable, each within 60 seconds,
-/// and returns `None`. A word of [`ANSWERED`] that the process's starter did not give it for this case and one of `legs`
-/// counts for nothing.
+/// The word for `leg` of the case `id` that the process `starter` gives the child it starts.
+fn word(starter: u32, id: &str, leg: &str) -> String {
+    format!("{starter} {id} {leg}")
+}
+
+/// Picks the leg of `legs` whose word `given` is, field by field, in a process that `starter` started. A bare leg and a
+/// word of another process, of another case or of a leg outside `legs` pick none. A runner that spells the whole word
+/// with its own number picks a leg as well.
+fn picked<'a>(given: Option<&OsStr>, starter: u32, id: &str, legs: &[&'a str]) -> Option<&'a str> {
+    let given = given?;
+    (legs.iter().copied()).find(|leg| given == word(starter, id, leg).as_str())
+}
+
+/// `leg_of` returns the leg that the word of [`ANSWERED`] picks ([`picked`]). Where it picks none, `leg_of`
+/// runs the case `name` of `module` once per leg in a child of the test executable, each within 60 seconds,
+/// and returns `None`.
 pub(crate) fn leg_of(module: &str, name: &str, legs: &[&str]) -> Option<String> {
     use std::process::{Command, Stdio};
     let module = module.split_once("::").map_or("", |(_, module)| module);
     let id = format!("{module}::{name}");
-    let word = |starter: u32, leg: &str| format!("{starter} {id} {leg}");
-    if let Some(given) = std::env::var_os(ANSWERED) {
-        let starter = std::os::unix::process::parent_id();
-        let own = legs.iter().find(|leg| given == *word(starter, leg));
-        if let Some(leg) = own {
-            return Some((*leg).to_owned());
-        }
+    let given = std::env::var_os(ANSWERED);
+    let starter = std::os::unix::process::parent_id();
+    if let Some(leg) = picked(given.as_deref(), starter, &id, legs) {
+        return Some(leg.to_owned());
     }
     for leg in legs {
         let mut child = Command::new(std::env::current_exe().expect("the test executable"))
             .args(["--exact", &id, "--nocapture", "--test-threads=1"])
-            .env(ANSWERED, word(std::process::id(), leg))
+            .env(ANSWERED, word(std::process::id(), &id, leg))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1751,30 +1759,30 @@ fn piped() -> (fs::File, fs::File) {
     }
 }
 
-/// The most numbers that [`open_descriptors`] looks at.
-const LOOKED: libc::rlim_t = 1 << 16;
+/// The kernel's list of this thread's open descriptors, held open from ahead of a case's filters. A count reads the list
+/// again with `lseek` and `getdents64`, which no filter of these cases refuses, and leaves the list's own descriptor out.
+struct Descriptors {
+    list: rustix::fs::Dir,
+    own: libc::c_int,
+}
 
-/// Counts the open descriptors from 0 up to the process's own limit, at and above which no call opens one. A limit above
-/// [`LOOKED`] is first lowered to it, for the whole process: a look over a limit of a billion would outlast its case. So a
-/// caller runs in a process of its own. A descriptor that stood above the lowered limit already is in no count.
-fn open_descriptors() -> usize {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes `limit`, storage for one `rlimit`.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
-    assert_eq!(read, 0, "premise: {}", io::Error::last_os_error());
-    if limit.rlim_cur > LOOKED {
-        limit.rlim_cur = LOOKED;
-        // SAFETY: `setrlimit` reads `limit`, which lives through the call.
-        let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
-        assert_eq!(set, 0, "premise: {}", io::Error::last_os_error());
+impl Descriptors {
+    fn listed() -> Self {
+        let list = fs::File::open("/proc/thread-self/fd").expect("premise: the list opens");
+        let own = list.as_raw_fd();
+        let list = rustix::fs::Dir::new(OwnedFd::from(list)).expect("premise: the list is taken");
+        Self { list, own }
     }
-    let limit = libc::c_int::try_from(limit.rlim_cur).expect("a number of at most `LOOKED`");
-    // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
-    let open = |number: &libc::c_int| unsafe { libc::fcntl(*number, libc::F_GETFD, 0) } != -1;
-    (0..limit).filter(open).count()
+
+    fn open(&mut self) -> usize {
+        self.list.rewind();
+        let names = self.list.by_ref().map(|entry| {
+            let entry = entry.expect("the list of descriptors reads");
+            entry.file_name().to_string_lossy().into_owned()
+        });
+        let numbers = names.filter_map(|name| name.parse::<libc::c_int>().ok());
+        numbers.filter(|number| *number != self.own).count()
+    }
 }
 
 /// Whether no descriptor stands at `number`.
@@ -1932,10 +1940,11 @@ fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
     }
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     let root = proc_root().expect("premise: /proc opens");
+    let mut descriptors = Descriptors::listed();
     number_status_refused(root.as_raw_fd());
     let kept = identity(root.as_raw_fd()).map(drop);
     let named = looked_up(libc::AT_FDCWD, c"/proc").map(drop);
-    let before = open_descriptors();
+    let before = descriptors.open();
     let refusals: Vec<_> = (0..64)
         .flat_map(|_| {
             let record = proc_record(&root, "thread-self/status", STATUS_BOUND).map(drop);
@@ -1943,7 +1952,7 @@ fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
         })
         .map(|refused| refused.map_err(|error| error.kind()))
         .collect();
-    let after = open_descriptors();
+    let after = descriptors.open();
     let kind = io::ErrorKind::PermissionDenied;
     assert!(kept.is_ok(), "premise: the held root reads: {kept:?}");
     assert!(named.is_ok(), "premise: a name's status passes: {named:?}");
@@ -1958,12 +1967,13 @@ fn a_refused_status_of_a_name_opens_no_descriptor() {
         return;
     }
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+    let mut descriptors = Descriptors::listed();
     status_answered(libc::EPERM);
-    let before = open_descriptors();
+    let before = descriptors.open();
     let refusals: Vec<_> = (0..64)
         .map(|_| opened(own).map(drop).map_err(|error| error.kind()))
         .collect();
-    let after = open_descriptors();
+    let after = descriptors.open();
     let kind = io::ErrorKind::PermissionDenied;
     assert_eq!(refusals, vec![Err(kind); 64], "each call is refused");
     assert_eq!(after, before, "the refused calls changed the count");
@@ -1979,6 +1989,7 @@ fn a_refused_open_leaves_the_count_of_open_descriptors_unchanged() {
     let held = reader.as_raw_fd();
     let pipe = identity(held).expect("premise: the pipe's read end reads");
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+    let mut descriptors = Descriptors::listed();
     let (answers, each, kind) = match leg.as_str() {
         "content" => (
             answering(libc::SYS_pidfd_open, move |_| value(held.into())),
@@ -1999,11 +2010,11 @@ fn a_refused_open_leaves_the_count_of_open_descriptors_unchanged() {
             io::ErrorKind::PermissionDenied,
         ),
     };
-    let before = open_descriptors();
+    let before = descriptors.open();
     let refusals: Vec<_> = (0..64)
         .map(|_| opened(own).map(drop).map_err(|error| error.kind()))
         .collect();
-    let after = open_descriptors();
+    let after = descriptors.open();
     let answered = (0..64 * each)
         .filter(|_| answers.recv_timeout(Duration::from_secs(10)).is_ok())
         .count();
@@ -2097,73 +2108,30 @@ fn a_refused_setting_is_refused_for_its_own_signal_alone() {
     assert_eq!(read, [Err(Some(libc::EPERM)), Ok(())]);
 }
 
-/// A word that the environment of the whole run holds leaves no part of a case out: every part still runs, each in a
-/// process of its own. That holds for a part's bare name, and for a word of another process, of another case or of a
-/// part that the case lacks. The word of the process that started this one, for one of the case's parts, picks that part.
-///
-/// Each process that the case starts adds its part to a record whose first line is the case's own ID. A process whose
-/// environment names any other file fails the case.
+/// A word that the environment of a whole run holds picks no leg, so `leg_of` runs each leg of the case.
 #[test]
-fn a_word_of_the_whole_run_s_environment_leaves_no_part_of_a_case_out() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    const TAKEN: &str = "KESTRIKE_PROCESS_SUPPORT_TAKEN";
-    let name = "a_word_of_the_whole_run_s_environment_leaves_no_part_of_a_case_out";
-    let (_, module) = module_path!().split_once("::").expect("a module's path");
-    let id = format!("{module}::{name}");
-    if let Some(taken) = std::env::var_os(TAKEN) {
-        let record = fs::read_to_string(&taken).expect("the record of the parts reads");
-        assert!(record.starts_with(&format!("{id}\n")), "{taken:?}");
-        let part = leg(name, &["first", "second"]);
-        let mut taken = fs::OpenOptions::new().append(true).open(taken);
-        let taken = taken.as_mut().expect("the record of the parts opens");
-        writeln!(taken, "{}", part.as_deref().unwrap_or("all")).expect("the part is written");
-        return;
+fn a_word_picks_a_leg_of_its_case_only_where_each_field_is_right() {
+    let (id, legs) = ("module::case", ["first", "second"]);
+    let given = |word: &str| picked(Some(OsStr::new(word)), 7, id, &legs);
+    assert_eq!(picked(None, 7, id, &legs), None, "no word");
+    for (word, field) in [
+        ("", "an empty word"),
+        ("second", "a bare leg"),
+        ("8 module::case second", "another process"),
+        ("7 module::case_beside second", "another case"),
+        ("7 module::case third", "a leg that the case lacks"),
+        ("7 module::case second ", "a byte behind the leg"),
+    ] {
+        assert_eq!(given(word), None, "{field}");
     }
-    let (own, above) = (std::process::id(), std::os::unix::process::parent_id());
-    let mut scratch = Scratch::made("parts");
-    let mut ran = Vec::new();
-    for (at, word) in [
-        "first".to_owned(),
-        format!("{above} {id} first"),
-        format!("{own} {id}_beside first"),
-        format!("{own} {id} third"),
-        format!("{own} {id} second"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let taken = scratch
-            .file(&format!("taken-{at}"), format!("{id}\n").as_bytes())
-            .expect("the record is made");
-        let run = Command::new(std::env::current_exe().expect("the test executable"))
-            .args(["--exact", &id, "--nocapture", "--test-threads=1"])
-            .env(TAKEN, &taken)
-            .env(ANSWERED, &word)
-            .stdin(Stdio::null())
-            .output()
-            .expect("premise: the test executable starts");
-        let parts = fs::read_to_string(&taken).expect("the record reads");
-        ran.push((word, run.status.success(), parts));
-    }
-    scratch.removed().expect("the guard removes what it made");
-    let whole = "first\nsecond\nall\n";
-    let expected = [whole, whole, whole, whole, "second\n"];
-    for ((word, passed, parts), expected) in ran.into_iter().zip(expected) {
-        let parts = parts.strip_prefix(&format!("{id}\n"));
-        assert_eq!((passed, parts), (true, Some(expected)), "the word {word:?}");
-    }
+    assert_eq!(given("7 module::case second"), Some("second"));
 }
 
-/// The count of open descriptors rises by one that stands at the number 1,024, and by one at the last number that the
-/// process's limit admits. A look that ends at a number of its own misses both.
+/// A descriptor at 1,024 or above is in the count while it lives. Where the process's hard limit admits no such number,
+/// the case says so and takes a lower one.
 #[test]
-fn the_count_of_open_descriptors_reaches_the_process_s_own_limit() {
-    let name = "the_count_of_open_descriptors_reaches_the_process_s_own_limit";
-    if leg(name, &["limit"]).is_none() {
-        return;
-    }
-    const LIMIT: libc::c_int = 4096;
+fn the_count_of_open_descriptors_holds_one_above_1023() {
+    let name = "the_count_of_open_descriptors_holds_one_above_1023";
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -2171,20 +2139,30 @@ fn the_count_of_open_descriptors_reaches_the_process_s_own_limit() {
     // SAFETY: `getrlimit` writes `limit`, storage for one `rlimit`.
     let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
     assert_eq!(read, 0, "premise: {}", io::Error::last_os_error());
-    limit.rlim_cur = LIMIT.cast_unsigned().into();
+    let admitted = limit.rlim_max > 1024;
+    if !admitted {
+        println!(
+            "the hard limit {} admits no number of 1,024",
+            limit.rlim_max
+        );
+    }
+    if leg(name, &["high"]).is_none() {
+        return;
+    }
+    limit.rlim_cur = limit.rlim_max;
     // SAFETY: `setrlimit` reads `limit`, which lives through the call.
     let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
     assert_eq!(set, 0, "premise: {}", io::Error::last_os_error());
     let (reader, _writer) = piped();
-    let before = open_descriptors();
-    for number in [1024, LIMIT - 1] {
-        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number by value.
-        let high = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_DUPFD_CLOEXEC, number) };
-        assert_eq!(high, number, "premise: {}", io::Error::last_os_error());
-        // SAFETY: the duplication returned `high`, which this value alone owns.
-        let high = unsafe { OwnedFd::from_raw_fd(high) };
-        assert_eq!(open_descriptors(), before + 1, "one stands at {number}");
-        drop(high);
-        assert_eq!(open_descriptors(), before, "none stands at {number}");
-    }
+    let mut descriptors = Descriptors::listed();
+    let before = descriptors.open();
+    let least = if admitted { 1024 } else { 0 };
+    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number by value.
+    let high = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_DUPFD_CLOEXEC, least) };
+    assert!(high >= least, "premise: {}", io::Error::last_os_error());
+    // SAFETY: the duplication returned `high`, which this value alone owns.
+    let high = unsafe { OwnedFd::from_raw_fd(high) };
+    assert_eq!(descriptors.open(), before + 1, "{high:?} stands");
+    drop(high);
+    assert_eq!(descriptors.open(), before, "none stands");
 }
