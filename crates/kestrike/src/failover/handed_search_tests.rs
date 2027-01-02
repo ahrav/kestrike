@@ -9,6 +9,9 @@
 //! - `Fill` and `Invalidate` change the members and append the journal record, and an INVALIDATE of a tenure that
 //!   knows the page saturated is acknowledged at once. `PageWrite` commits the page; its reply, where the tenure
 //!   reads it, acknowledges each INVALIDATE that waits. `Publish` names a checkpoint of the members.
+//! - `Take` is an INVALIDATE of X whose removal waits for the journal's open, in a tenure that has appended no record.
+//!   An `Invalidate` of X behind it is its removal. The stop drops one that still waits, with no answer, and then no walk
+//!   begins.
 //! - `Lose` takes any one record out of the journal, whoever appended it: the record never landed, whatever the
 //!   outgoing owner certified. Only a load reads the journal, so the loss stands between a start and its load.
 //! - `Stop`, `Walk` and `Hand` are the planned exit: the stop of mutations, the digest over the members, and the
@@ -18,11 +21,13 @@
 //!   the named checkpoint and what is left of the journal. `Designate` names a standby where no tenure serves: only a
 //!   hand, a takeover and a parked transfer meet it.
 //!
-//! Two monitors judge every world:
+//! Three monitors judge every world:
 //!
 //! 1. [`NO_INVALIDATED_MEMBER`]: no tenure that finished its load holds an object whose INVALIDATE was acknowledged.
 //! 2. [`HANDED_MEMBERS_SERVED`]: the load of the first tenure behind a hand with a digest, over a journal that lost no
 //!    record, holds exactly the members that the outgoing tenure held.
+//! 3. [`NO_DROPPED_MEMBER`]: the load of the first tenure behind a hand holds no object of the saturated page whose
+//!    INVALIDATE the outgoing tenure's stop dropped.
 //!
 //! [`Rule`] is what the load takes as the evidence that it may keep the members of the saturated page, and [`Plant`] is
 //! a step of the exit or of the next start done wrong. Each rule but the product's and each plant breaks a monitor
@@ -49,6 +54,7 @@ use crate::storage::store_tests::{OWNER, SPARE, record};
 
 const NO_INVALIDATED_MEMBER: &str = "NoInvalidatedMember";
 const HANDED_MEMBERS_SERVED: &str = "HandedMembersServed";
+const NO_DROPPED_MEMBER: &str = "NoDroppedMember";
 
 /// A load kept an object of the saturated page while the INVALIDATE of the other stood acknowledged.
 const KEPT_BESIDE_AN_INVALIDATED: &str = "kept-beside-an-invalidated";
@@ -60,6 +66,8 @@ const LEFT_OUT_BY_DIFFERENCE: &str = "left-out-by-difference";
 const LEFT_OUT_WITH_NO_DIGEST: &str = "left-out-with-no-digest";
 /// A later write of the record shut a parked transfer out.
 const PARKED_HAND_SHUT_OUT: &str = "parked-hand-shut-out";
+/// A load left an object of the saturated page out whose INVALIDATE the outgoing tenure's stop dropped.
+const DROPPED_LEFT_OUT: &str = "dropped-left-out";
 
 /// What a load takes as the evidence that it may keep the members of the saturated page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +90,8 @@ enum Plant {
     KeptBehindTheStart,
     /// The walk runs ahead of the stop of mutations, and the hand takes its digest whatever changed since.
     WalkedAheadOfTheStop,
+    /// The walk begins although the stop dropped an INVALIDATE ahead of its removal.
+    WalkedOverADropped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +106,7 @@ use Object::{X, Y};
 enum Action {
     Fill,
     Invalidate(Object),
+    Take,
     PageWrite { replied: bool },
     Publish,
     Lose(usize),
@@ -117,10 +128,11 @@ const RECORDS: usize = 5;
 /// one that takes over from it and of the one behind that.
 const STARTS: u32 = 3;
 
-const ALPHABET: [Action; 21] = [
+const ALPHABET: [Action; 22] = [
     Action::Fill,
     Action::Invalidate(X),
     Action::Invalidate(Y),
+    Action::Take,
     Action::PageWrite { replied: true },
     Action::PageWrite { replied: false },
     Action::Publish,
@@ -141,9 +153,10 @@ const ALPHABET: [Action; 21] = [
     Action::Load,
 ];
 
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 15] = [
     "Fill",
     "Invalidate",
+    "Take",
     "PageWrite",
     "Publish",
     "Lose",
@@ -205,6 +218,8 @@ struct Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Hand {
     held: Option<Set>,
+    /// The objects whose INVALIDATE the stop dropped.
+    dropped: Set,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -223,6 +238,8 @@ struct Tenure {
     knows: bool,
     /// The INVALIDATEs with a removal behind them and no acknowledged page write.
     waits: Set,
+    /// The INVALIDATEs whose removal waits, and behind the stop those that it dropped.
+    taken: Set,
     walked: Option<Handed>,
 }
 
@@ -242,8 +259,9 @@ struct World {
     starts: u32,
 }
 
-/// What a load held where the hand ahead of it states what it should hold.
-struct Event(Option<(Set, Set)>);
+/// What a load held where the hand ahead of it states what it should hold, and the objects that it held of those that
+/// the hand's stop dropped.
+struct Event(Option<(Set, Set)>, Set);
 
 /// Whether the record's owner is the root's, whether it names a standby, and its digest.
 type Stands = (bool, bool, Option<Handed>);
@@ -259,6 +277,9 @@ fn stands(record: &ShardRecord) -> Stands {
 struct Handing {
     rule: Rule,
     plant: Option<Plant>,
+    /// Whether `Take` is enabled. A control of [`NO_INVALIDATED_MEMBER`] that would also break [`NO_DROPPED_MEMBER`], on a
+    /// shorter path, searches without it.
+    takes: bool,
 }
 
 const PAGES: NonZeroU16 = NonZeroU16::MIN;
@@ -433,6 +454,10 @@ impl Model for Handing {
             }),
             Action::Invalidate(object) => changes
                 .is_some_and(|tenure| !world.acknowledged.has(object) && !tenure.waits.has(object)),
+            Action::Take => changes.is_some_and(|tenure| {
+                let unopened = !world.journal.iter().any(|row| row.own);
+                self.takes && unopened && tenure.members.has(X) && !tenure.taken.has(X)
+            }),
             Action::PageWrite { .. } => serves.is_some_and(|tenure| tenure.waits != Set::default()),
             Action::Publish => serves.is_some() && !world.journal.is_empty(),
             Action::Lose(at) => {
@@ -442,7 +467,11 @@ impl Model for Handing {
             Action::Walk => {
                 let ahead = self.planted(Plant::WalkedAheadOfTheStop);
                 let walks = tenure.filter(|tenure| tenure.stopped || ahead && tenure.loaded);
-                walks.is_some_and(|tenure| tenure.knows && tenure.walked.is_none())
+                let over = self.planted(Plant::WalkedOverADropped);
+                walks.is_some_and(|tenure| {
+                    let removed = !tenure.stopped || tenure.taken == Set::default();
+                    tenure.knows && tenure.walked.is_none() && (removed || over)
+                })
             }
             Action::Hand { .. } => {
                 tenure.is_some_and(|tenure| tenure.stopped) && world.record.standby.is_some()
@@ -462,6 +491,7 @@ impl Model for Handing {
         match action {
             Action::Fill => "Fill",
             Action::Invalidate(_) => "Invalidate",
+            Action::Take => "Take",
             Action::PageWrite { .. } => "PageWrite",
             Action::Publish => "Publish",
             Action::Lose(_) => "Lose",
@@ -485,7 +515,7 @@ impl Model for Handing {
     ) -> Result<(World, Event), String> {
         let refused = |refusal| format!("{action:?}: {refusal:?}");
         let mut next = world.clone();
-        let mut event = Event(None);
+        let mut event = Event(None, Set::default());
         let (record, own) = (world.record, Target::of(&world.record));
         let mut tenure = next.tenure.take();
         if let Some(tenure) = tenure.as_mut() {
@@ -495,6 +525,7 @@ impl Model for Handing {
                     next.append(true, Y);
                 }
                 Action::Invalidate(object) => {
+                    tenure.taken = tenure.taken.without(object);
                     if tenure.members.has(object) {
                         tenure.members = tenure.members.without(object);
                         next.append(false, object);
@@ -504,6 +535,7 @@ impl Model for Handing {
                         false => tenure.waits = tenure.waits.with(object),
                     }
                 }
+                Action::Take => tenure.taken = tenure.taken.with(X),
                 Action::PageWrite { replied } => {
                     next.saturated = true;
                     if replied {
@@ -524,7 +556,20 @@ impl Model for Handing {
                 Action::Load => {
                     let members = self.load(world, tenure, seen);
                     let held = tenure.behind.and_then(|hand| hand.held);
-                    event = Event(held.filter(|_| !tenure.lost).map(|held| (held, members)));
+                    let dropped = tenure.behind.map_or(Set::default(), |hand| hand.dropped);
+                    let covered = match world.saturated {
+                        true => dropped,
+                        false => Set::default(),
+                    };
+                    if covered != Set::default() && !members.meets(covered) {
+                        seen.witness(DROPPED_LEFT_OUT);
+                    }
+                    event = Event(
+                        held.filter(|_| !tenure.lost).map(|held| (held, members)),
+                        (covered.objects())
+                            .filter(|&object| members.has(object))
+                            .fold(Set::default(), Set::with),
+                    );
                     *tenure = Tenure {
                         members,
                         loaded: true,
@@ -544,7 +589,11 @@ impl Model for Handing {
                 let handed = tenure.walked;
                 let handed_over = transferred(&record, (record.shard, own), target, handed);
                 let held = handed.map(|_| tenure.members);
-                next.parked = Some((handed_over.map_err(refused)?, Hand { held }));
+                let hand = Hand {
+                    held,
+                    dropped: tenure.taken,
+                };
+                next.parked = Some((handed_over.map_err(refused)?, hand));
                 if lands {
                     next.land();
                 }
@@ -579,7 +628,8 @@ impl Model for Handing {
             return Some(NO_INVALIDATED_MEMBER);
         }
         match event {
-            Some(Event(Some((held, members)))) if held != members => Some(HANDED_MEMBERS_SERVED),
+            Some(Event(_, dropped)) if *dropped != Set::default() => Some(NO_DROPPED_MEMBER),
+            Some(Event(Some((held, members)), _)) if held != members => Some(HANDED_MEMBERS_SERVED),
             _ => None,
         }
     }
@@ -611,16 +661,18 @@ const CAP: u64 = 1_000_000;
 const PRODUCT: Handing = Handing {
     rule: Rule::Compared,
     plant: None,
+    takes: true,
 };
 
 /// The totals of the product's search.
 const PINNED: Totals = Totals {
-    states: 128_252,
-    transitions: 395_999,
+    states: 136_467,
+    transitions: 423_199,
     depth: 28,
 };
 
-const WITNESSES: [&str; 5] = [
+const WITNESSES: [&str; 6] = [
+    DROPPED_LEFT_OUT,
     KEPT_BESIDE_AN_INVALIDATED,
     KEPT_OVER_AN_EARLIER_CUT,
     LEFT_OUT_BY_DIFFERENCE,
@@ -663,7 +715,11 @@ fn each_weaker_evidence_keeps_an_invalidated_member() {
         (Rule::OwnCut, [&hands[..], &LOADS_ONE_SHORT].concat()),
         (Rule::OwnRecordsRead, behind_an_earlier_tenure),
     ] {
-        let weaker = Handing { rule, ..PRODUCT };
+        let weaker = Handing {
+            rule,
+            takes: false,
+            ..PRODUCT
+        };
         let path = [&acknowledged[..], &behind].concat();
         control(&weaker, &PRODUCT, CAP, NO_INVALIDATED_MEMBER, &path);
     }
@@ -708,6 +764,7 @@ fn a_digest_that_outlives_the_start_keeps_an_invalidated_member() {
 fn a_walk_ahead_of_the_stop_keeps_an_invalidated_member() {
     let ahead = Handing {
         plant: Some(Plant::WalkedAheadOfTheStop),
+        takes: false,
         ..PRODUCT
     };
     let path = [
@@ -724,4 +781,28 @@ fn a_walk_ahead_of_the_stop_keeps_an_invalidated_member() {
     let property = NO_INVALIDATED_MEMBER;
     let verdict = Verdict::Violation { property, path };
     assert_eq!(search(&ahead, CAP).verdict, verdict);
+}
+
+/// The stop drops an INVALIDATE of X ahead of its removal, so X is still a member. A digest over the members stands for
+/// X, and the next load keeps it, whose client never learned an outcome.
+#[test]
+fn a_walk_over_a_dropped_invalidate_keeps_its_object() {
+    let over = Handing {
+        plant: Some(Plant::WalkedOverADropped),
+        ..PRODUCT
+    };
+    let path = [
+        &[Action::Invalidate(Y), Action::Take, SATURATES][..],
+        &[Action::Stop, Action::Walk, HANDS],
+        &[Action::Start, Action::Load],
+    ]
+    .concat();
+    let end = End::Disabled {
+        at: 4,
+        action: Action::Walk,
+    };
+    assert_eq!(replay(&PRODUCT, &path).end, end);
+    let property = NO_DROPPED_MEMBER;
+    let verdict = Verdict::Violation { property, path };
+    assert_eq!(search(&over, CAP).verdict, verdict);
 }

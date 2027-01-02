@@ -7016,8 +7016,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.volume).admit_restart(next, record, self.covered())
     }
 
-    /// The walk for the digest that a planned transfer hands over, or `None` where no coverage page is known saturated.
+    /// The walk for the digest that a planned transfer hands over, or `None` where no coverage page is known saturated
+    /// and where the tenure ended an INVALIDATE unacknowledged ahead of its removal (TAKEN-REMOVED in
+    /// [`handed`](crate::storage::handed)).
     pub(crate) fn handing(&self) -> Option<crate::storage::Handing> {
+        let left = self.held.left_member();
+        #[cfg(test)]
+        let left = left
+            && !super::owner_drain_tests::planted(
+                super::owner_drain_tests::Plant::LeftMemberHanded,
+            );
+        if left {
+            return None;
+        }
         let saturated = self.coverage.as_ref()?.saturated()?;
         Some(crate::storage::Handing::over(saturated))
     }

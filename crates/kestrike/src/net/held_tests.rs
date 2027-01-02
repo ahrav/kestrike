@@ -23,6 +23,7 @@ struct Model {
     flights: Vec<(u16, Vec<Entry>)>,
     ended: Vec<Held>,
     kept: Vec<Held>,
+    left_member: bool,
 }
 
 impl Model {
@@ -203,6 +204,7 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                         "seed {seed}: the entry's repeats go with it"
                     );
                     model.on_pages = left;
+                    model.left_member |= !removed;
                     if removed {
                         moved.iter_mut().for_each(|held| held.removed = true);
                         model.on_pages.extend(moved);
@@ -211,6 +213,7 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                 _ if below(40) == 0 => {
                     pairs.drop_waiting();
                     pairs.land_all();
+                    model.left_member |= model.on_pages.iter().any(|held| !held.removed);
                     model.on_pages.clear();
                     model.flights.clear();
                 }
@@ -229,6 +232,7 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                 (model.removed().count(), model.on_pages.len(), model.len()),
                 "seed {seed} at step {request}"
             );
+            assert_eq!(pairs.left_member(), model.left_member, "seed {seed}");
             let mut kept: Vec<u64> = (0..PEERS).flat_map(|peer| model.kept_of(peer)).collect();
             assert_eq!(
                 (pairs.kept().iter())

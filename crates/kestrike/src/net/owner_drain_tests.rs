@@ -47,6 +47,8 @@ pub(crate) enum Plant {
     RefusedAnswerDropped,
     RepeatFromCoverage,
     SaturatedRowsHeld,
+    /// `Owner::handing` begins the walk although an INVALIDATE ended unacknowledged ahead of its removal.
+    LeftMemberHanded,
 }
 
 thread_local! {

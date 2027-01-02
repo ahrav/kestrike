@@ -50,6 +50,19 @@ invalidated object back:**
 A list of the invalidated keys beside the page was considered too. It grows with
 the shard's life and has to pass through every fence; the digest has one size.
 
+**An INVALIDATE with no outcome.** The owner can hold an INVALIDATE whose removal
+waits for the journal's open. Its object is still a member. Where the stop of
+mutations drops that INVALIDATE, or its removal fails, the client gets no answer,
+and the entry of 2026-12-15 in [Decisions](../DECISIONS.md) that opens "An
+invalidation whose outcome is unknown at a crash or at a transfer" reads it as an
+invalidation. So a tenure that ended one in this way hands no digest over
+(TAKEN-REMOVED of `crates/kestrike/src/storage/cache/handed.rs`), up to its end and
+also where the client's resend was acknowledged later. One word for the tenure is
+kept and not a list of keys, since the wait ends with the journal's open. A
+digest can still stand for the object of an INVALIDATE that the owner declined, as
+for that of one that never reached it: the owner holds neither, and the next owner
+can serve the object until the client's resend is acknowledged.
+
 **The digest is taken once.** A tenure acknowledges an INVALIDATE of a key on
 its saturated page with no page write. If it then stops and its removal record
 is lost, a later load adds up to the digest again and would restore the object.
@@ -69,6 +82,8 @@ still miss:
 
 - behind a crash, a restart on the same host and a takeover of a tenure that
   handed nothing over;
+- behind a handoff of a tenure that ended an INVALIDATE with no answer ahead of its
+  removal;
 - behind a handoff from a build older than this one, or with a walk that did not
   end in time;
 - behind a target that stops between its first write of the record and its first

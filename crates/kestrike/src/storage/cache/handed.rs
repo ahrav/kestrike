@@ -8,6 +8,11 @@
 //! - HELD-UNCOVERED: no acknowledged INVALIDATE covers a member that a serving tenure holds. The owner removes the
 //!   member before it writes the page or acknowledges, FILL admission refuses what the coverage excludes, and a load
 //!   restores only what the coverage admits or what the tenure before handed over under this same invariant.
+//! - TAKEN-REMOVED: no INVALIDATE that the outgoing tenure held and left unanswered covers a digested member. An
+//!   INVALIDATE whose removal waits for the journal's open leaves its object a member. Where the owner ends it
+//!   unacknowledged, by the stop of mutations or by a removal that fails, its client never learns an outcome, and the
+//!   tenure hands no digest over. A digest can stand for the object of an INVALIDATE that the owner declined, as for
+//!   that of one that never reached it.
 //! - HANDED-AT-REST: the outgoing owner adds up its members once its drain refuses INVALIDATEs, fills, evictions and
 //!   expiry, and hands the digest over only where no member joined or left between the start of that walk and its
 //!   withdrawal. It acknowledges no INVALIDATE behind the withdrawal, so HELD-UNCOVERED holds for the digested set

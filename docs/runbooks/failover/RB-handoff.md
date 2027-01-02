@@ -343,7 +343,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   seal of the journal's open block and one certify of the store. Where a coverage page of the shard is saturated, a
   transfer also walks the pool's slots behind the stop of mutations, for the digest it hands to the target (`handed` in
   `storage/cache/handed.rs`), and the walk holds the withdrawal for a second at most and for half of what the deadline
-  then leaves (`HANDING_US` in `host/duties_roll.rs`). A walk that is not whole by then hands nothing over, and the
+  then leaves (`HANDING_US` in `host/duties_roll.rs`). A walk that is not whole by then hands nothing over, nor does
+  an owner that ended an INVALIDATE with no answer while its removal waited for the journal's open, and then the
   target serves no object of a saturated page. A capture pass under way at the request ends
   unpublished over such a checkpoint (`drop_for_exit` in the same file): it ends on its next turn with no command
   of it at the device and, where a worker encodes its units, behind that job, the request starts behind that end, and a pass whose Publish is sent is waited for. The

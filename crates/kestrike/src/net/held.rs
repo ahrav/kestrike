@@ -67,6 +67,9 @@ pub(super) struct HeldPairs {
     /// await their removal. Each region groups pairs by page in held order.
     on_pages: Vec<(u16, u16)>,
     unremoved: usize,
+    /// Whether a pair ended unacknowledged ahead of its removal, so its INVALIDATE can cover an object that is still a
+    /// member.
+    left_member: bool,
     /// `(page, count)` of each page write in flight, which carries the first `count` pairs of its page.
     flights: Vec<(u16, u16)>,
     carried: Vec<Entry>,
@@ -85,6 +88,7 @@ impl HeldPairs {
             free: Chain::EMPTY,
             on_pages: Vec::with_capacity(INVALIDATIONS),
             unremoved: 0,
+            left_member: false,
             flights: Vec::with_capacity(INVALIDATIONS),
             carried: Vec::with_capacity(INVALIDATIONS),
             keys: Vec::with_capacity(INVALIDATIONS),
@@ -122,6 +126,10 @@ impl HeldPairs {
     #[inline]
     pub(super) fn unremoved(&self) -> usize {
         self.unremoved
+    }
+
+    pub(super) fn left_member(&self) -> bool {
+        self.left_member
     }
 
     fn writable(&self) -> &[(u16, u16)] {
@@ -191,6 +199,7 @@ impl HeldPairs {
             let to = self.run(self.on_pages[from].0).end;
             self.on_pages[to..from + count].rotate_right(count);
         } else {
+            self.left_member = true;
             for (_, place) in self.on_pages.drain(from..from + count) {
                 self.free.push(&mut self.pairs, place);
             }
@@ -373,6 +382,7 @@ impl HeldPairs {
     }
 
     pub(super) fn drop_waiting(&mut self) {
+        self.left_member |= self.unremoved != 0;
         self.unremoved = 0;
         for (_, place) in self.on_pages.drain(..) {
             self.free.push(&mut self.pairs, place);

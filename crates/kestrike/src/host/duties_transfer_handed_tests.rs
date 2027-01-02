@@ -14,6 +14,7 @@ use super::super::Open;
 use super::super::capture_tests::{GetRun, policy_every};
 use super::super::cover_tests::stored_covers;
 use super::super::roll_tests::deadline;
+use super::super::status_tests::{Refused, refusing};
 use super::super::step_tests::{
     Held, NEVER, STEP_US, fill, judged, step_duties_on, versioned, warm_objects,
 };
@@ -24,6 +25,7 @@ use crate::host::Exit;
 use crate::host::recover_tests::Identity;
 use crate::host::serve::loop_tests::{Stage, staged_restart_as};
 use crate::net::Outcome;
+use crate::net::owner_drain_tests::{Plant, with_plant};
 use crate::storage::page_coverage::{Entry, Interval, page_len, page_of};
 use crate::storage::store_tests::{PAGE_CAP, PAGES};
 use crate::storage::warm_sim::{HANDED_UNCOMPARED, object_key};
@@ -64,6 +66,10 @@ enum End {
     Transfers(Answer),
     /// As `Transfers(Answer::Commit)`, with the pool's gate held on each turn from the stop of mutations on.
     TransfersUnread,
+    /// As `Transfers(Answer::Commit)`, asked while the owner holds a client's INVALIDATE of [`GONE`] whose removal waits
+    /// for the journal's open. The device holds the unit writes of the pass whose Publish opens the journal of a
+    /// [`World::closed`] until then.
+    TransfersUnremoved,
 }
 
 /// The record and the media on the turn of the INVALIDATE of [`GONE`], ahead of it.
@@ -102,9 +108,20 @@ impl World {
     }
 
     fn run_with(own: Option<u8>, body: impl FnOnce(&Self)) {
+        Self::run_over(warm, own, body);
+    }
+
+    /// [`run`](Self::run) over a record that refuses the tenure's journal reservation, so the journal stays closed until
+    /// the tenure publishes a checkpoint.
+    fn closed(body: impl FnOnce(&Self)) {
+        let certified = || crate::host::serve::tests::warm_volume_certified(1);
+        Self::run_over(|| refusing(certified(), Refused::Region), None, body);
+    }
+
+    fn run_over(volume: impl FnOnce() -> Volume, own: Option<u8>, body: impl FnOnce(&Self)) {
         let cap = PAGE_CAP.replace(u32::try_from(page_len(1)).expect("a page length"));
         let world = Self {
-            volume: warm(),
+            volume: volume(),
             registry: own_alone(),
             own,
         };
@@ -159,12 +176,13 @@ impl World {
         let (transfers, answer) = match end {
             End::Stops => (false, None),
             End::Transfers(answer) => (true, Some(answer)),
-            End::TransfersUnread => (true, Some(Answer::Commit)),
+            End::TransfersUnread | End::TransfersUnremoved => (true, Some(Answer::Commit)),
         };
         let store = Answering {
             inner: stage.store.clone(),
             answer: Rc::new(Cell::new(answer)),
         };
+        let unremoved = end == End::TransfersUnremoved;
         let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US)
             .requesting(key(), deadline());
         duties.records = super::super::tests::records_for(host.host);
@@ -181,11 +199,29 @@ impl World {
         let (read, done) = (Cell::new(!reads), Cell::new(false));
         let ahead = RefCell::new(None);
         let (mut waiting, mut named) = (None::<Entry>, named.iter().copied().peekable());
-        let mut sent = false;
+        let sent = Cell::new(false);
+        let (asks, mut asked_for, mut writes) = (Cell::new(false), false, Vec::new());
         let storage = stage.storage;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 read.set(read.get() || gets.turn(rounds));
+                if unremoved && !sent.get() {
+                    for command in rounds.control.held() {
+                        if command.operation == crate::storage::Operation::Write {
+                            rounds.control.hold(command.token);
+                            writes.push(command.token);
+                        }
+                    }
+                }
+                if sent.get() {
+                    writes
+                        .drain(..)
+                        .for_each(|token| rounds.control.release(token));
+                }
+                if asks.get() && !asked_for {
+                    let mut client = rounds.client.borrow_mut();
+                    asked_for = client.invalidate(object_key(GONE), 0, u64::MAX).is_ok();
+                }
                 if done.get() {
                     stop.store(true, std::sync::atomic::Ordering::Release);
                 }
@@ -204,7 +240,7 @@ impl World {
                     waiting = None;
                 }
                 let opened = duties.open() == Open::Opened && read.get() && exit.is_none();
-                if !opened || waiting.is_some() || sent {
+                if !opened || waiting.is_some() || sent.get() {
                     return exit;
                 }
                 if let Some(n) = own {
@@ -235,10 +271,13 @@ impl World {
                             Err(refused) => panic!("the INVALIDATE of object {n}: {refused:?}"),
                         }
                     }
+                    (None, Some(_)) if unremoved && owner.unremoved_invalidations() == 0 => {
+                        asks.set(true);
+                    }
                     (None, Some(read)) if transfers => {
                         let request = transfer_request(read.value());
                         duties.deliver(&request);
-                        sent = true;
+                        sent.set(true);
                     }
                     (None, _) => done.set(!transfers),
                 }
@@ -481,4 +520,32 @@ fn a_transfer_with_no_saturated_page_writes_no_digest() {
         assert!(!world.saturated(), "premise: one entry saturates no page");
         world.standby(&[]).served(&left(true));
     });
+}
+
+/// The owner holds an INVALIDATE whose removal waits for the journal's open, and the stop of mutations drops it with no
+/// answer, so its object is still a member. Its client never learned an outcome: the record carries no digest, and the
+/// next tenure leaves the saturated page out. The control hands a digest over all the same, and the next tenure serves
+/// the object.
+#[test]
+fn an_invalidate_that_the_stop_drops_ahead_of_its_removal_leaves_the_saturated_page_out() {
+    for handed_all_the_same in [false, true] {
+        World::closed(|world| {
+            let [one, two] = others();
+            let end = End::TransfersUnremoved;
+            let tenure = || world.tenure(Identity::owner(), true, &[one, two], end);
+            let owner = match handed_all_the_same {
+                true => with_plant(Plant::LeftMemberHanded, tenure),
+                false => tenure(),
+            };
+            owner.served(&warm_objects());
+            let record = world.record();
+            assert_eq!((owner.exit, record.owner), (Exit::Stopped, c_host()));
+            assert!(world.saturated(), "premise: the page is saturated");
+            assert_eq!(record.handed.is_some(), handed_all_the_same);
+            world.standby(&[]).served(&match handed_all_the_same {
+                true => warm_objects(),
+                false => left(false),
+            });
+        });
+    }
 }
