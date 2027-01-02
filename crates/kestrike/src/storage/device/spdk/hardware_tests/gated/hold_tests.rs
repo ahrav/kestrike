@@ -428,31 +428,38 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
     }
 }
 
-/// A record that the wrapper writes replays where its driver withheld a part of a transfer. The device
-/// takes a write above one unit as parts of one unit each and refuses the second part of a write of
-/// the units 10 and 11, so that write ends with the status `unsent`. The wrapper states its completion
-/// as `{"unsent": true}` with `ok` false, beside the whole completions of a write of unit 11 ahead of
-/// it and of one behind it. The replay takes the record to its end: the two whole writes settle their
-/// pieces, and the write that ended `unsent` opens its first piece, which the replay counts as
-/// unjudged, and leaves its last, whose part the driver never sent, under the image that the write
-/// ahead of it settled there. A replay that opened both pieces would hold unit 11 to nothing.
+/// A record that the wrapper writes replays where its driver withheld a part of a transfer. The
+/// driver's attach is of the kind `hdd` with a largest command of two units, so it sends a write of
+/// four units as two parts of two, and the attach's line states that kind and that command. The
+/// device refuses the second part of a write of the units 8 to 11, so that write ends with the status
+/// `unsent`. The wrapper states its completion as `{"unsent": true}` with `ok` false, beside the whole
+/// completions of a write of unit 11 ahead of it and of one behind it. The replay takes the record to
+/// its end. The two whole writes settle their pieces. The
+/// write that ended `unsent` leaves its last piece, at unit 11, under the one image that the write
+/// ahead of it settled there, and opens the three pieces ahead of it, each read and judged by nothing:
+/// unit 10 among them, which lies in the part that never went out. A replay that left that write with
+/// no terminal would state a second image at unit 11, and one that opened every piece would hold unit
+/// 11 to nothing.
 #[test]
 fn a_record_of_a_transfer_whose_driver_withheld_a_part_replays_to_its_end() {
+    use crate::bind::DeviceKind;
+    use crate::storage::volume_fixture::{OfKind, device_with};
     let arena = arena();
     let buffers: Vec<_> = (0..3)
         .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
         .collect();
     let scratch = Scratch::new();
     let writes = Writes::begin(scratch.path(), &header()).unwrap();
-    let (disk, control) = attached(config_for(61));
-    control.set_part(UNIT as u32);
+    let _hdd = OfKind::hold(|facts| facts.kind = DeviceKind::Hdd);
+    let (disk, control) = device_with(61, 2 * UNIT as u32);
+    control.set_long_write(4 * UNIT as u32);
     let mut held = HoldAt::new(disk, Rc::new(RefCell::new(writes)));
     let full = SubmitRefusal {
         reason: RefusalReason::QueueFull,
         code: None,
     };
-    for (number, (at, count)) in [(11, 1), (10, 2), (13, 1)].into_iter().enumerate() {
-        if count == 2 {
+    for (number, (at, count)) in [(11, 1), (8, 4), (13, 1)].into_iter().enumerate() {
+        if count == 4 {
             control.refuse_part(1, full);
         }
         let memory = buffers[number].range((count * UNIT) as u32).unwrap();
@@ -476,17 +483,42 @@ fn a_record_of_a_transfer_whose_driver_withheld_a_part_replays_to_its_end() {
     let withheld = json!({ "completed": 1, "status": { "unsent": true }, "ok": false });
     assert!(lines.contains(&withheld), "{lines:?}");
     assert_eq!(stated(&lines, "completed").len(), 3, "{lines:?}");
-    let two = (lines.iter()).find(|line| line["write"] == json!(1));
-    let unqualified = two.map(|line| (line["len"].as_u64(), line["qualified"].as_bool()));
-    assert_eq!(unqualified, Some((Some(2 * UNIT), Some(false))), "premise");
+    let attach = (lines.iter()).find(|line| line.get("facts").is_some());
+    let cuts = attach.map(|line| {
+        let facts = &line["facts"];
+        (
+            facts["kind"].as_str(),
+            facts["command"].as_u64(),
+            facts["boundary"].as_u64(),
+        )
+    });
+    let stated_cut = (Some("hdd"), Some(2 * UNIT), Some(0));
+    assert_eq!(cuts, Some(stated_cut), "the attach's facts");
+    let four = (lines.iter()).find(|line| line["write"] == json!(1));
+    let unqualified = four.map(|line| (line["len"].as_u64(), line["qualified"].as_bool()));
+    assert_eq!(unqualified, Some((Some(4 * UNIT), Some(false))), "premise");
     let record = std::fs::read(scratch.path().join(WRITES)).unwrap();
-    let (_, compared, unjudged) =
-        super::reading::replayed(&record).expect("the record its writer made");
-    let settled: Vec<_> = (compared.iter())
-        .map(|piece| (piece.start, piece.settled.as_ref().map(|image| image.write)))
+    let replay = super::reading::replay(&record).expect("the record its writer made");
+    // Each compared piece with the write that settled it, the count of its other images and whether
+    // it is one of a unit: the last piece of the withheld transfer states one image.
+    let settled: Vec<_> = (replay.judged().iter())
+        .map(|piece| {
+            let by = piece.settled.as_ref().map(|image| image.write);
+            (piece.start, by, piece.later.len(), piece.whole)
+        })
         .collect();
-    assert_eq!(settled, [(11 * UNIT, Some(0)), (13 * UNIT, Some(2))]);
-    assert_eq!(unjudged, 1, "the first piece of the withheld transfer");
+    let one = |unit: u64, write: u64| (unit * UNIT, Some(write), 0, false);
+    assert_eq!(settled, [one(11, 0), one(13, 2)]);
+    // The three pieces ahead of it, each with no image and due at its whole length.
+    let open: Vec<_> = (replay.touched().iter())
+        .map(|piece| {
+            let imageless = piece.settled.is_none() && piece.later.is_empty();
+            (piece.start, imageless, piece.due)
+        })
+        .collect();
+    let due = |unit: u64| (unit * UNIT, true, Some(UNIT as u32));
+    assert_eq!(open, [due(8), due(9), due(10)]);
+    assert_eq!(replay.unjudged, 3, "the pieces ahead of the last");
 }
 
 #[test]

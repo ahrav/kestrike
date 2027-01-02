@@ -1243,17 +1243,16 @@ A reader takes the record by these rules.
   covers an error status as it covers a crash and a reset: such a write leaves all old or all new bytes in
   its range, and the reading holds its pieces to both images.
 - An `unsent` status states a write that went out as parts, in order from its start, of which the
-  driver withheld one part or more behind the first refusal of one. Each rule that counts
+  driver withheld one part or more. Each rule that counts
   completed writes takes a line of that status as a completed write that failed, as it takes a failed
   `nvme` status: the writes a driver took ahead of a hold, and the
-  publications ahead of a point's hold. Each part but the last is a whole number of pieces, so no part
-  reached the write's last piece: the reading holds that piece to what it stood as, and the write's own
-  image is none it may read as. A piece ahead of the last lies in a part that the device may have taken
-  and failed, which the status does not tell: it is read and judged by nothing, whatever the write's
-  `qualified` states, since the write went out as more than one command. Under such a piece a completed
-  write that the device lost is not seen, as it is not seen under a write that the device failed. A
-  record that stated how many parts were sent would close that, and this record states none. A write of
-  one piece or less goes out as one part, so no line states that status for it.
+  publications ahead of a point's hold. No part reached the write's last piece, which the reading
+  holds to what it stood as. The line states neither how many parts went out nor which of them the
+  device failed, so a piece ahead of the last is read and judged by nothing, whatever the write's
+  `qualified` states, and for that reason the check gives the cycle no pass: it reads
+  `check:unsent-write` where no other fact fails, whatever a later write settled over the range. A
+  write that went out as one part has no line of that status: a write of
+  one piece or less, and one that the driver of its attach sends as one command.
 - A `read` line states a submission, not that the device took the read. The gated attach starts the driver
   under the medium gate and makes no read of its own ahead of the cache, so each read of the cache's that
   starts in the root area has a line.
@@ -1267,7 +1266,10 @@ A reader takes the record by these rules.
   whose `status`
   is none of the three forms, an `unsent` that is not true and a status of a second member among them,
   whose `ok` is not what that status states for its write's `len`, which is false beside `unsent`
-  at every length, or whose status is `unsent` for a write of one piece or less: the wrapper
+  at every length, or whose status is `unsent` for a write of one piece or less or for a write that
+  its attach sends as one command: by the `kind`, the `command` and the `boundary` of the facts that
+  the attach's line states, only an `hdd` attach over a namespace with no boundary sends a write as
+  parts, one above 65,536 bytes or above its largest command, whichever is less. The wrapper
   writes no such line, and a reader that took one by its `ok` would open or settle pieces against the
   device's own word.
 - A hold's line is the record's last: the wrapper states nothing behind it and latches the record with it.
@@ -1669,6 +1671,7 @@ at their full extent, since the record says nothing of which of those bytes the 
 is compared with nothing. A write whose status is `unsent` opens each piece ahead of its last so, qualified
 or not, and leaves its last piece as it stood, with the image and the unresolved writes that stand there:
 no part of the write reached that piece, and the write's own digest is none the piece may read as. The
+record of such a write earns the cycle no pass (`check:unsent-write`). The
 reading then reads each piece from the device
 and holds its SHA-256 to the digests the record admits for it. A short read counts as a piece the device does
 not hold; a read is short where it gives fewer bytes than the longest image the record admits for the piece,
@@ -2118,6 +2121,7 @@ the case prints `ok` false with that fact as `reason_code`:
 | `check:completed-write` | by the reads the report keeps, compared with the check's own replay, whatever the report's line states: a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged. And by the trip record the check finds, held to its own replay, whatever the report states: what the read at the hold gave of a piece of a landed unit, at the length of the one completed write that the record states under that piece ahead of the held write, is not that write's digest |
 | `check:held-unit` | no `cell-trip` stands, the record states no hold and the report states no unit: the cycle held none, as where the instant's state was not reached or its arming ended; a kept unit did not read whole as it stood at the hold; a landed unit did not read whole as the held write's; or the unit's two images are one in every piece, as where the write's range already held the write's bytes, and so can show neither a kept write nor a landed one: a cycle whose pattern repeats an earlier cycle's bytes over a device that was not cleared between them reads so. The classes are derived again from the reads the report keeps of the unit and the digests of the trip record the check finds, and the report's `pieces` and `whole` are held to them |
 | `check:completed-length` | no other fact fails, and a piece of a landed unit stands over one completed write, under no write with no recorded terminal and no failed qualified one, that the record states at a greater length than that piece: the record's digest of that write and the trip record's old image of the piece are of two lengths, so the check did not judge whether that write's bytes stood at the hold, and passes no such cell |
+| `check:unsent-write` | no other fact fails, and the record states a write whose `completed` line has the status `unsent`, anywhere in it and whatever a later write settled over that write's range: the record states neither how many parts of that write went out nor what came of each, so the pieces ahead of its last are judged by nothing and no reading shows that the medium is one that a history of the record gives; the check did not judge what that write left, and passes no such cell |
 
 The facts are judged in that order, except that a completed write that the read at a landed hold found lost
 is stated ahead of the reading's other facts, where the report is the checked start's and the record replays

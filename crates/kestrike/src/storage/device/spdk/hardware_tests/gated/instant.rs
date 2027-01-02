@@ -81,7 +81,9 @@ owner's driver ahead of the cache, a road that gives no read on a cell while tha
 medium gate, and writes cell-reading. The gated check then prints a passing result of the
 cell's check with ok false and check:reading where that reading does not stand whole, and with
 check:completed-write where a piece read short or with other bytes, but for a failure that is the held
-unit's alone, which reads check:held-unit.
+unit's alone, which reads check:held-unit. A cell-writes that states a completion with the status unsent
+earns its cycle no pass: the record does not say what that write left on the device, and the gated check
+prints check:unsent-write where no other fact fails.
 With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
 write's range through its driver, keeps the write of a -write state from the device or withholds the
 completion of a -landed state's, appends the hold's line to cell-writes, makes the mark cell-trip-pending

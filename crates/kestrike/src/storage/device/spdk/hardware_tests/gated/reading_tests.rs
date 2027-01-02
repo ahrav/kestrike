@@ -49,6 +49,7 @@ use super::reading::{
     refusal, replay, replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
+use crate::bind::DeviceKind;
 use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
@@ -61,6 +62,7 @@ use crate::storage::volume_fixture::{arena_with, attached, config_for};
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
     Operation, PersistenceProfile, PoolKind, QuiesceStatus, RefusalReason, SubmitRefusal,
+    TransferLimits,
 };
 
 const UNIT: u64 = PIECE as u64;
@@ -111,6 +113,53 @@ fn attached_profile() -> Value {
     hold::summary(Some(&profile()))
 }
 
+/// The facts of an attach under `kind`: the cases' volume with an atomic unit of one piece and a
+/// largest command of `pieces` pieces, over a namespace that states `boundary`. The driver of the
+/// kind `hdd` sends a write above its largest command as parts where the namespace states no
+/// boundary, and no other kind's driver does. The profile these facts derive qualifies a write of one
+/// piece and no longer one, so a write that such an attach cuts is not qualified, and a part of one
+/// piece is one qualified command.
+fn cutting_facts(kind: DeviceKind, pieces: u32, boundary: u32) -> AttachFacts {
+    let command = pieces * PIECE as u32;
+    let fields = identify_fixture::Fields {
+        nawupf: 7,
+        nabspf: 7,
+        vendor: Some((7, 7, 7)),
+        limits: TransferLimits {
+            namespace_max: command,
+            boundary,
+            command,
+        },
+        ..identify_fixture::EBS
+    };
+    AttachFacts {
+        kind,
+        ..identify_fixture::facts(fields)
+    }
+}
+
+/// The facts of an `hdd` attach that cuts a write above `pieces` pieces ([`cutting_facts`]).
+fn cutting(pieces: u32) -> AttachFacts {
+    cutting_facts(DeviceKind::Hdd, pieces, 0)
+}
+
+/// The line of the attach of `facts` as the attach numbered 1 of a record, behind the cases' own.
+fn second_attach(facts: &AttachFacts) -> Value {
+    hold::attached(1, Some(facts))
+}
+
+/// The line of the write numbered `number` that the attach numbered 1 passed on, with the `qualified`
+/// that the profile of `facts`, that attach's facts, gives for its range.
+fn write_by(facts: &AttachFacts, number: u64, start: u64, bytes: &[u8]) -> Value {
+    let range = u32::try_from(bytes.len()).ok();
+    let range = range.and_then(|len| DeviceRange::new(start, len).ok());
+    let profile = PersistenceProfile::derive(facts).ok();
+    let qualified = (range.zip(profile)).is_some_and(|(range, profile)| profile.qualifies(range));
+    let mut line = write(number, start, bytes);
+    (line["attach"], line["qualified"]) = (json!(1), json!(qualified));
+    line
+}
+
 /// The bytes of a writes record of the start 1: its header, the line of the cases' one attach, as the
 /// wrapper states it ahead of every line of its driver's, and `lines`, each whole. A case's first line is the
 /// record's third.
@@ -137,17 +186,22 @@ fn record_under(regions: (u64, u64), lines: &[Value]) -> Vec<u8> {
     format!("{head}\n{}\n{behind}", armed(regions)).into_bytes()
 }
 
-/// What the replay gives of [`record`] of a tenure whose point armed its hold by `regions`, behind a
-/// publication: whether the record reads as a point's, and the publications it counts ahead of its
-/// hold.
-fn pointed(regions: (u64, u64), lines: &[Value]) -> Result<(bool, Option<u64>), String> {
+/// [`record`] of a tenure whose point armed its hold by `regions`, behind a publication: the line that
+/// states them stands behind the header, ahead of the attach's line.
+fn record_pointed(regions: (u64, u64), lines: &[Value]) -> Vec<u8> {
     let text = String::from_utf8(record(lines)).unwrap();
     let (head, behind) = text.split_once('\n').expect("the header's line");
     let armed = json!({ "armed": {
         "instant": HELD.name(), "delta": regions.0, "payload": regions.1,
         "behind": "publication",
     } });
-    let counted = replay(format!("{head}\n{armed}\n{behind}").as_bytes());
+    format!("{head}\n{armed}\n{behind}").into_bytes()
+}
+
+/// What the replay gives of [`record_pointed`]: whether the record reads as a point's, and the
+/// publications it counts ahead of its hold.
+fn pointed(regions: (u64, u64), lines: &[Value]) -> Result<(bool, Option<u64>), String> {
+    let counted = replay(&record_pointed(regions, lines));
     counted.map(|replay| (replay.pointed, replay.published))
 }
 
@@ -719,11 +773,22 @@ fn unsent(number: u64) -> Value {
 /// of the write reached that piece. The same record with a failed `nvme` status in that place opens all
 /// three. A write that completes whole behind the line settles its piece.
 ///
-/// A write of one piece or less goes out as one part, which the driver sends or refuses, so it has no
-/// completion of that status. A line that states one, for a write of one block and for a write of one
-/// piece, refuses the replay, where the same line for a write of two pieces replays. A reader that took
-/// the line for the shorter write would let a write that the driver cannot have cut short excuse what
-/// its range holds.
+/// The status stands only for a write that went out as more than one part. The write of those rows is
+/// one of an `hdd` attach whose largest command is one piece, over a namespace with no boundary: the
+/// driver of that kind sends a longer write as parts. A write of one piece or less goes out as one
+/// part, which the driver sends or refuses, so it has no completion of that status: a line that states
+/// one, for a write of one block and for a write of one piece, refuses the replay, where the same line
+/// for a write of two pieces replays.
+///
+/// A write that its attach's driver sends as one command has no such completion either, by the kind,
+/// the largest command and the boundary that the attach's line states. The line refuses the replay
+/// for a write of two pieces on the cases' `ebs` attach, whose largest command is 64 pieces; on an
+/// `ebs` and on an `nvme` attach whose largest command is one piece, since neither kind's driver cuts
+/// a write; on an `hdd` attach over a namespace that states a boundary; and on an `hdd` attach whose
+/// largest command is two pieces, where a write of three pieces replays. On an `hdd` attach whose
+/// largest command is 64 pieces the driver's own part is 65,536 bytes: the line refuses the replay for
+/// a write of 16 pieces and replays for one of 17. A reader that took the line for a write that went
+/// out whole would let a write that the driver cannot have cut short excuse what its range holds.
 ///
 /// A status of `unsent` classifies as failed for every length, so the same line with `ok` true refuses
 /// the replay. So does an `unsent` that is not true and a status that holds a second member. The
@@ -748,9 +813,15 @@ fn a_completion_that_states_unsent_is_taken_in_that_one_form_and_for_a_write_tha
     );
     assert_eq!(read(json!({ "unsent": false })), None);
     assert_eq!(read(json!({ "unsent": true, "kernel": -1 })), None);
-    assert!(qualified(UNIT, UNIT) && !qualified(4 * UNIT, 3 * UNIT));
+    let cut = cutting(1);
+    let three = write_by(&cut, 4, 4 * UNIT, &pieces_of(0x40, 3));
+    let premise = qualified(UNIT, UNIT)
+        && !qualified(4 * UNIT, 3 * UNIT)
+        && three["qualified"] == json!(false);
+    assert!(premise, "one piece is qualified, and three are not");
     let ended = |failed: &dyn Fn(u64) -> Value| {
         record(&[
+            second_attach(&cut),
             write(0, 0, &piece(1)),
             completed(0, true),
             write(1, UNIT, &piece(2)),
@@ -759,7 +830,7 @@ fn a_completion_that_states_unsent_is_taken_in_that_one_form_and_for_a_write_tha
             completed(2, false),
             write(3, 4 * UNIT, &pieces_of(0x30, 3)),
             completed(3, true),
-            write(4, 4 * UNIT, &pieces_of(0x40, 3)),
+            three.clone(),
             failed(4),
             write(5, 2 * UNIT, &piece(6)),
             completed(5, true),
@@ -783,12 +854,6 @@ fn a_completion_that_states_unsent_is_taken_in_that_one_form_and_for_a_write_tha
     let counted = Ok((header(1), kept, 2));
     assert_eq!(replayed(&ended(&unsent)), counted, "an unsent completion");
     let stated = write(0, FILL, &piece(7));
-    let completion = |status: Value, ok: bool| {
-        vec![
-            write(0, FILL, &pieces_of(7, 2)),
-            json!({ "completed": 0, "status": status, "ok": ok }),
-        ]
-    };
     let landed = Instant::SegmentLanded;
     let held = |status: Value| {
         let held = json!({ "held": {
@@ -804,9 +869,21 @@ fn a_completion_that_states_unsent_is_taken_in_that_one_form_and_for_a_write_tha
         Ok(landed),
         "a whole transfer"
     );
-    let no_line = format!("line 5 of {WRITES} is no line of the record");
+    let no_line = |line: u64| format!("line {line} of {WRITES} is no line of the record");
     let withheld = held(json!({ "unsent": true })).unwrap_err();
-    assert!(withheld.contains(&no_line), "a landed hold: {withheld}");
+    assert!(withheld.contains(&no_line(5)), "a landed hold: {withheld}");
+    // A write of two pieces that the cutting attach passed on, and its completion: the record's lines
+    // 4 to 6, behind the header, the arming's line and the cases' own attach.
+    let completion = |status: Value, ok: bool| {
+        let lines = [
+            second_attach(&cut),
+            write_by(&cut, 0, FILL, &pieces_of(7, 2)),
+            json!({ "completed": 0, "status": status, "ok": ok }),
+        ];
+        replayed(&record_under(PAYLOAD_AT_FILL, &lines)).map(|(_, _, unjudged)| unjudged)
+    };
+    let taken = completion(json!({ "unsent": true }), false);
+    assert_eq!(taken, Ok(2), "the third form, with `ok` false");
     let outside = [
         (
             "an unsent completion stated as whole",
@@ -829,20 +906,87 @@ fn a_completion_that_states_unsent_is_taken_in_that_one_form_and_for_a_write_tha
             completion(json!({ "unsent": true, "withheld": 1 }), false),
         ),
     ];
-    for (what, lines) in outside {
-        let refused = replayed(&record_under(PAYLOAD_AT_FILL, &lines)).unwrap_err();
-        assert!(refused.contains(&no_line), "{what}: {refused}");
+    for (what, replayed) in outside {
+        let refused = replayed.unwrap_err();
+        assert!(refused.contains(&no_line(6)), "{what}: {refused}");
     }
-    // The same line for a write of two pieces, of one piece and of one block.
-    let cut_short = |bytes: &[u8]| {
-        let lines = [write(0, FILL, bytes), unsent(0)];
-        replayed(&record_under(PAYLOAD_AT_FILL, &lines)).map(|(_, _, unjudged)| unjudged)
+    // The line for a write of `bytes` that the attach of `facts` passed on: the pieces the replay
+    // leaves unjudged, or `None` where the line refuses the replay.
+    let cut_short = |facts: &AttachFacts, bytes: &[u8]| {
+        let lines = [
+            second_attach(facts),
+            write_by(facts, 0, FILL, bytes),
+            unsent(0),
+        ];
+        match replayed(&record_under(PAYLOAD_AT_FILL, &lines)) {
+            Ok((_, _, unjudged)) => Some(unjudged),
+            Err(refused) => {
+                assert!(refused.contains(&no_line(6)), "{refused}");
+                None
+            }
+        }
     };
-    assert_eq!(cut_short(&pieces_of(7, 2)), Ok(2), "a write of two pieces");
-    for (what, bytes) in [("one piece", &piece(7)[..]), ("one block", &[7; 512][..])] {
-        let refused = cut_short(bytes).unwrap_err();
-        assert!(refused.contains(&no_line), "a write of {what}: {refused}");
+    let (ebs, nvme, hdd) = (DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd);
+    let rows = [
+        ("one block", cutting(1), vec![7; 512], None),
+        ("one piece", cutting(1), piece(7), None),
+        ("two pieces", cutting(1), pieces_of(7, 2), Some(2)),
+        (
+            "two pieces on an ebs attach of that command",
+            cutting_facts(ebs, 1, 0),
+            pieces_of(7, 2),
+            None,
+        ),
+        (
+            "two pieces on an nvme attach of that command",
+            cutting_facts(nvme, 1, 0),
+            pieces_of(7, 2),
+            None,
+        ),
+        (
+            "two pieces over a namespace that states a boundary",
+            cutting_facts(hdd, 1, 16),
+            pieces_of(7, 2),
+            None,
+        ),
+        (
+            "two pieces, a largest command of two",
+            cutting(2),
+            pieces_of(7, 2),
+            None,
+        ),
+        (
+            "three pieces, a largest command of two",
+            cutting(2),
+            pieces_of(7, 3),
+            Some(3),
+        ),
+        (
+            "16 pieces, a largest command of 64",
+            cutting(64),
+            pieces_of(7, 16),
+            None,
+        ),
+        (
+            "17 pieces, a largest command of 64",
+            cutting(64),
+            pieces_of(7, 17),
+            Some(17),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, facts, bytes, unjudged) in rows {
+        let replayed = cut_short(&facts, &bytes);
+        if replayed != unjudged {
+            wrong.push(format!("{what}: {replayed:?}, not {unjudged:?}"));
+        }
     }
+    // The cases' own attach, of the kind `ebs` with a largest command of 64 pieces.
+    let whole = [write(0, FILL, &pieces_of(7, 2)), unsent(0)];
+    if let Ok((.., unjudged)) = replayed(&record_under(PAYLOAD_AT_FILL, &whole)) {
+        wrong.push(format!("two pieces on the cases' ebs attach: {unjudged}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The usage text of the writes record and the guide's passage on it name the three forms of a
@@ -875,7 +1019,7 @@ fn the_usage_text_and_the_guide_name_the_three_forms_of_a_completion_s_status() 
 /// each rule of the replay that counts the writes ahead of a hold: its write is one a driver took,
 /// and its completion is no whole transfer. Each such row states one record twice, with the failed
 /// completion in one form and in the other, and holds both to the one answer. The write is of two
-/// pieces, which a driver can cut.
+/// pieces, on an `hdd` attach whose largest command is one piece, which cuts it.
 ///
 /// The rule of the hold's first write, under regions that begin the delta region at unit 21 and the
 /// payload at unit 32, for a kept segment at unit 52: a payload write at unit 36 that failed is a write a
@@ -883,13 +1027,26 @@ fn the_usage_text_and_the_guide_name_the_three_forms_of_a_completion_s_status() 
 /// the delta region at unit 24 that failed is none the state names, and the record replays with its
 /// hold.
 ///
+/// The writes a driver took. A payload write of two pieces at unit 40 that failed, in either form, is
+/// one a driver took: a kept header at unit 36 and a kept suffix block at unit 22 each replay behind
+/// it. Where the driver refused that payload write, the header and the block are writes that their
+/// hold passes on, and neither record replays. A replay that took a write that ended `unsent` for one
+/// that no driver took would refuse two records that it has to take.
+///
 /// The count of the publications ahead of a point's hold, a kept segment at unit 44: a block at unit 22
 /// behind a payload write at unit 40 is a publication only where its completion states a whole
 /// transfer. Where that one block failed with an `nvme` status, the hold waited for no publication and
 /// the record does not replay. Where it failed and a second block, at unit 23 behind a payload write at
 /// unit 41, completed whole, the record counts one publication. A block is one unit, which no driver
 /// cuts, so no run leaves a block whose completion states `unsent`: that line is none of the record's,
-/// and the record does not replay.
+/// and the record does not replay. The payload write that feeds a block counts from its accepted
+/// submit: behind a payload write of two pieces at unit 40 that failed, in either form, a block at
+/// unit 22 that completed whole is a publication, and behind one that the driver refused it is none.
+///
+/// The proof that a start was cut at its point's hold reads that count and the hold's line, and no
+/// image of the record's pieces. Over the record of the fed publication, with the kept segment at
+/// unit 44 and that hold's trip record, it gives the hold and one publication for the `unsent`
+/// status as for the `nvme` one, and no proof where the payload write was refused.
 ///
 /// What the writes ahead left under a landed hold's piece. A qualified write of the one piece that
 /// failed with an `nvme` status over a settled piece and states that piece's image again leaves the
@@ -904,8 +1061,10 @@ fn the_usage_text_and_the_guide_name_the_three_forms_of_a_completion_s_status() 
 fn an_unsent_completion_ahead_of_a_hold_counts_as_a_failed_one_and_leaves_its_last_piece_as_it_stood()
  {
     let failed = |number: u64| completed(number, false);
+    let turned_down = |number: u64| refused(number);
     let forms: [(&str, &dyn Fn(u64) -> Value); 2] = [("unsent", &unsent), ("nvme", &failed)];
     let regions = (21 * UNIT, 32 * UNIT);
+    let cut = cutting(1);
     let kept = |unit: u64| {
         json!({ "held": {
             "instant": HELD.name(), "kept": true, "start": unit * UNIT, "len": PIECE,
@@ -918,16 +1077,45 @@ fn an_unsent_completion_ahead_of_a_hold_counts_as_a_failed_one_and_leaves_its_la
         start: unit * UNIT,
         len: PIECE as u32,
     };
+    // A write of two pieces at `unit` that the cutting attach passed on, with its terminal.
+    let two = |unit: u64, ended: &dyn Fn(u64) -> Value| {
+        vec![
+            second_attach(&cut),
+            write_by(&cut, 0, unit * UNIT, &pieces_of(4, 2)),
+            ended(0),
+        ]
+    };
     for (form, ended) in forms {
         // The rule of the hold's first write.
         let ahead = |unit: u64| {
-            let lines = [write(0, unit * UNIT, &pieces_of(4, 2)), ended(0), kept(52)];
+            let lines = [two(unit, ended), vec![kept(52)]].concat();
             replay(&record_under(regions, &lines)).map(|replay| replay.parked)
         };
         let refused = ahead(36).unwrap_err();
         let not_first = "is not the first its state names";
         assert!(refused.contains(not_first), "{form}: {refused}");
         assert_eq!(ahead(24), Ok(Some(parked(52))), "{form}: a delta block");
+    }
+    // The writes a driver took: the payload write at unit 40, ahead of a kept header and of a kept
+    // suffix block.
+    let turned: [(&str, &dyn Fn(u64) -> Value); 3] =
+        [forms[0], forms[1], ("refused", &turned_down)];
+    let passed_on = "a hold that keeps its write passes such a write on";
+    for (instant, unit) in [(Instant::HeaderWrite, 36), (Instant::SuffixWrite, 22)] {
+        for (form, ended) in turned {
+            let lines = [two(40, ended), vec![kept(unit)]].concat();
+            let text = String::from_utf8(record_under(regions, &lines)).unwrap();
+            let replayed = replay(text.replace(HELD.name(), instant.name()).as_bytes());
+            let held = replayed.map(|replay| replay.parked.map(|hold| hold.start));
+            let what = format!("{}: {form}", instant.name());
+            match form {
+                "refused" => {
+                    let why = held.expect_err(&what);
+                    assert!(why.contains(passed_on), "{what}: {why}");
+                }
+                _ => assert_eq!(held, Ok(Some(unit * UNIT)), "{what}"),
+            }
+        }
     }
     // The count of the publications ahead of a point's hold.
     let fed = [write(0, 40 * UNIT, &piece(1)), completed(0, true)];
@@ -948,6 +1136,38 @@ fn an_unsent_completion_ahead_of_a_hold_counts_as_a_failed_one_and_leaves_its_la
     let no_line = format!("line 7 of {WRITES} is no line of the record");
     let refused = pointed(regions, &[&fed[..], &uncut, &[kept(44)]].concat()).unwrap_err();
     assert!(refused.contains(&no_line), "a block cut short: {refused}");
+    // The publication that the payload write of two pieces feeds, and the proof of a start that was
+    // cut at its point's hold.
+    let published = [write(1, 22 * UNIT, &piece(2)), completed(1, true)];
+    for (form, ended) in turned {
+        let ahead = [two(40, ended), published.to_vec()].concat();
+        let counted = pointed(regions, &[&ahead[..], &[kept(44)]].concat());
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        let stated = record_pointed(regions, &ahead);
+        held_within(dir, HELD, stated, (44 * UNIT, &piece(5), &piece(7)));
+        let judged = Base {
+            bytes: u64::MAX,
+            ..base(dir)
+        };
+        let proof = super::point::met(dir, (&judged, 2), (1, HELD));
+        let met = proof.map(|met| (met.kept, met.start, met.len, met.published));
+        match form {
+            "refused" => {
+                let why = counted.expect_err("a block that no payload write fed");
+                assert!(why.contains(none), "{form}: {why}");
+                let why = met.expect_err("no proof of a hold behind no publication");
+                assert!(why.contains(none), "{form}: {why}");
+            }
+            _ => {
+                assert_eq!(counted, Ok((true, Some(1))), "{form}: one publication");
+                let hold = (true, 44 * UNIT, PIECE as u32, 1);
+                assert_eq!(met, Ok(hold), "{form}: the proof of the cut start");
+            }
+        }
+    }
     // What the writes ahead left under a landed hold's piece: a qualified write that failed.
     let (landed, at) = (Instant::HeaderLanded, FILL);
     assert!(
@@ -985,9 +1205,10 @@ fn an_unsent_completion_ahead_of_a_hold_counts_as_a_failed_one_and_leaves_its_la
             "status": { "kernel": PIECE },
         } });
         let lines = [
+            second_attach(&cut),
             write(0, at, &piece(5)),
             completed(0, true),
-            write(1, start, &pieces_of(0x60, 2)),
+            write_by(&cut, 1, start, &pieces_of(0x60, 2)),
             unsent(1),
             write(2, 40 * UNIT, &piece(8)),
             completed(2, true),
@@ -3417,88 +3638,207 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
 /// A write whose completion states `unsent` went out as parts, in order from its start, each but the
 /// last a whole number of pieces, and the driver withheld one part or more behind the parts it sent.
 /// So no part of the write reached its last piece: that piece keeps the image it stood as and is held
-/// to that image alone. A piece ahead of the last lies in a part that the driver may have sent and
-/// the device may have failed, which the status does not tell, so it is read and judged by nothing.
+/// to that image alone. The line states neither how many parts went out nor what came of each, so a
+/// piece ahead of the last is read and judged by nothing, and for that reason the gated check gives
+/// the cycle no pass: it prints `ok` false with `check:unsent-write`.
 ///
-/// The record settles two pieces with one write and states a second write over both that ended
-/// `unsent`; each row is what the medium holds there. A last piece that reads as neither write's
-/// fails as a completed write that the device lost, and so does one that reads as the second
-/// write's own: no part carried those bytes. The piece ahead of it passes as the second write's, as
-/// the first write's and as a third image, each time counted among the pieces judged by nothing.
-/// The rows stand once for a write that the profile does not qualify and once for one it
-/// qualifies: a write that was cut is judged piece by piece whatever its line states, so the first
-/// part that landed ahead of the withheld last passes, and so does a first piece of a third image.
+/// Each row lays a record under regions that begin the delta region at unit 21 and the payload at
+/// unit 32, with a kept segment at unit 44 as its hold, the trip record of that hold, a medium that
+/// holds the held unit as it stood, and a passing result of the cell's own check. So the hold is good
+/// and the cell is green. Each row is judged twice: as it stands, and with a failed `nvme` status in
+/// the one `unsent` line's place. A failed write that the profile does not qualify opens each of its
+/// pieces, so that second record passes, and the `unsent` line alone is the reason that the first
+/// does not.
 ///
-/// Three wrong checks fail these rows. One that opens every piece of such a write passes a medium
-/// that lost the first write's last piece. One that admits both images at every piece passes the
-/// second write's bytes in a piece that no part reached, and fails a first piece that a failed part
-/// left with other bytes. One that holds a qualified write to one unit fails the part that landed
-/// ahead of the part that was never sent.
+/// The write that ends `unsent` lies over a completed write of the same pieces, and both are of an
+/// `hdd` attach, whose driver cuts a write above its largest command:
+///
+/// - Two pieces on an attach whose largest command is one piece: two parts, each one command that the
+///   profile qualifies. A third image in the first piece is one that no history gives: whatever came
+///   of the first part, its piece holds the first write's bytes or the second's. It earns no pass,
+///   and neither does a first part that landed, nor a medium that no part changed.
+/// - Four pieces on an attach whose largest command is two pieces: two parts of two pieces. The
+///   medium holds the second write's first part, a third image in the third piece and the first
+///   write's fourth: the first write's third piece is lost inside a part that never went out. It
+///   earns no pass.
+/// - A last piece that reads as neither write's, and one that reads as the second write's own, fail
+///   as a completed write that the device lost: `check:completed-write`.
+/// - A third write completes over the whole range of the write that ended `unsent`, and the medium
+///   holds the third write's bytes. The record still states a write that the check did not judge.
+///
+/// A fact that fails ahead of this one keeps its own code: with a completed write elsewhere that
+/// reads with other bytes the check reads `check:completed-write`, and with a held unit that reads as
+/// the held write's it reads `check:held-unit`. A result of the cell's check that fails keeps its own
+/// reason.
 ///
 /// An earlier qualified write with no terminal over the last piece keeps its unit: the `unsent`
-/// write takes nothing out from under it there, the record replays, and the unit is judged whole,
-/// as that write's bytes and as the bytes it stood over, and as no mix of the two.
+/// write takes nothing out from under it there, the record replays, and the unit is judged whole. A
+/// mix of its two images reads `check:completed-write`, and each image whole earns no pass.
 #[test]
 fn an_unsent_write_s_last_piece_is_held_to_the_image_it_stood_as_and_the_pieces_ahead_of_it_to_none()
  {
-    let (a, b, third) = (pieces_of(0x10, 2), pieces_of(0x20, 2), piece(0x77));
-    let (apart, aligned) = (5 * UNIT, 4 * UNIT);
-    assert!(
-        qualified(aligned, 2 * UNIT) && !qualified(apart, 2 * UNIT),
-        "premise: the profile qualifies two pieces at a multiple of their length alone"
-    );
-    let pair = |first: &[u8], last: &[u8]| [&first[..PIECE], &last[PIECE..]].concat();
-    let lost = [&b[..PIECE], &third[..]].concat();
-    let other = [&third[..], &a[PIECE..]].concat();
-    let rows: [(&str, Vec<u8>, bool); 5] = [
-        ("the last piece holds neither image", lost, true),
-        (
-            "the last piece holds the unsent write's own",
-            b.clone(),
-            true,
-        ),
-        ("the first part landed", pair(&b, &a), false),
-        ("no part changed the medium", a.clone(), false),
-        ("the first piece holds a third image", other, false),
-    ];
-    let laid = |lines: &[Value]| {
-        let scratch = Scratch::new();
-        tenured(scratch.path(), 1);
-        started(scratch.path(), 2);
-        std::fs::write(scratch.path().join(WRITES), record(lines)).unwrap();
-        scratch
+    let regions = (21 * UNIT, 32 * UNIT);
+    let (held_at, old, new) = (44 * UNIT, piece(5), piece(7));
+    let (a, b, third) = (pieces_of(0x10, 4), pieces_of(0x20, 4), piece(0x77));
+    let at = 12 * UNIT;
+    let (one, two) = (cutting(1), cutting(2));
+    let stated = |facts: &AttachFacts, count: usize| {
+        write_by(facts, 0, at, &a[..count * PIECE])["qualified"].as_bool()
     };
-    for at in [apart, aligned] {
-        let lines = [
-            write(0, at, &a),
+    let premise = [
+        stated(&one, 1),
+        stated(&one, 2),
+        stated(&two, 2),
+        stated(&two, 4),
+    ];
+    let expected = [Some(true), Some(false), Some(false), Some(false)];
+    assert_eq!(premise, expected, "one piece is one qualified command");
+    // A write of `count` pieces that the attach of `facts` completes, and a second write of them
+    // that ends `unsent`.
+    let rewritten = |facts: &AttachFacts, count: usize| {
+        vec![
+            second_attach(facts),
+            write_by(facts, 0, at, &a[..count * PIECE]),
             completed(0, true),
-            write(1, at, &b),
+            write_by(facts, 1, at, &b[..count * PIECE]),
             unsent(1),
-        ];
-        for (what, image, fails) in &rows {
-            let what = format!("a write at byte {at}: {what}");
-            let scratch = laid(&lines);
-            let (report, (ok, reason)) = read_back(scratch.path(), (at, image), None);
-            let failed = (report.observed.failed.as_ref()).map(|piece| (piece.write, piece.start));
-            assert_eq!(failed, fails.then_some((0, at + UNIT)), "{what}");
-            let verdict = if *fails { (false, UNSTORED) } else { WHOLE };
-            assert_eq!((ok, reason.as_str()), verdict, "{what}");
-            let read = (report.settled, report.unjudged, report.observed.touched);
-            assert_eq!(
-                read,
-                (1, 1, 1),
-                "{what}: one piece compared, one judged by nothing"
-            );
+        ]
+    };
+    // The same record with a failed `nvme` status in the `unsent` line's place.
+    let failed = |lines: &[Value]| -> Vec<Value> {
+        let ended = |line: &Value| match line["status"]["unsent"].is_boolean() {
+            true => completed(line["completed"].as_u64().unwrap(), false),
+            false => line.clone(),
+        };
+        lines.iter().map(ended).collect()
+    };
+    // A medium that holds each image of `laid` at its byte, and the held unit as `unit`.
+    let medium = |laid: &[(u64, &[u8])], unit: &[u8]| {
+        let mut bytes = vec![0xee; (held_at + UNIT) as usize];
+        for (at, image) in laid.iter().chain(&[(held_at, unit)]) {
+            bytes[*at as usize..][..image.len()].copy_from_slice(image);
+        }
+        bytes
+    };
+    // The reading of the start 2 over `medium`, and the gated check's verdict over the result `cell`.
+    let judged = |lines: &[Value], medium: &[u8], cell: &Value| {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        held_within(
+            dir,
+            HELD,
+            record_under(regions, lines),
+            (held_at, &old, &new),
+        );
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked(dir, None, cell);
+        let (ok, reason) = verdict(&result);
+        (report, (ok, reason.to_owned()))
+    };
+    let (pass, no_pass) = ((true, "Warm"), (false, "check:unsent-write"));
+    let (lost, unheld) = ((false, "check:completed-write"), (false, "check:held-unit"));
+    let last = (at + UNIT, &a[PIECE..2 * PIECE]);
+    let over = pieces_of(0x30, 2);
+    let settled_over = [write_by(&one, 2, at, &over), completed(2, true)];
+    let elsewhere = [write(2, 16 * UNIT, &piece(9)), completed(2, true)];
+    type Row<'r> = (&'r str, Vec<Value>, Vec<u8>, [(bool, &'static str); 2]);
+    let rows: [Row<'_>; 9] = [
+        (
+            "a third image in the first piece, whose part is one qualified command",
+            rewritten(&one, 2),
+            medium(&[(at, &third[..]), last], &old),
+            [no_pass, pass],
+        ),
+        (
+            "a first part that landed",
+            rewritten(&one, 2),
+            medium(&[(at, &b[..PIECE]), last], &old),
+            [no_pass, pass],
+        ),
+        (
+            "a medium that no part changed",
+            rewritten(&one, 2),
+            medium(&[(at, &a[..2 * PIECE])], &old),
+            [no_pass, pass],
+        ),
+        (
+            "a settled image lost inside a withheld part of two pieces",
+            rewritten(&two, 4),
+            medium(
+                &[
+                    (at, &b[..2 * PIECE]),
+                    (at + 2 * UNIT, &third[..]),
+                    (at + 3 * UNIT, &a[3 * PIECE..]),
+                ],
+                &old,
+            ),
+            [no_pass, pass],
+        ),
+        (
+            "a last piece that holds neither image",
+            rewritten(&one, 2),
+            medium(&[(at, &b[..PIECE]), (at + UNIT, &third[..])], &old),
+            [lost, pass],
+        ),
+        (
+            "a last piece that holds the second write's own",
+            rewritten(&one, 2),
+            medium(&[(at, &b[..2 * PIECE])], &old),
+            [lost, pass],
+        ),
+        (
+            "a later write completed over the whole range",
+            [&rewritten(&one, 2)[..], &settled_over].concat(),
+            medium(&[(at, &over[..])], &old),
+            [no_pass, pass],
+        ),
+        (
+            "a completed write elsewhere that reads with other bytes",
+            [&rewritten(&one, 2)[..], &elsewhere].concat(),
+            medium(&[(at, &third[..]), last], &old),
+            [lost, lost],
+        ),
+        (
+            "a held unit that reads as the held write's",
+            rewritten(&one, 2),
+            medium(&[(at, &third[..]), last], &new),
+            [unheld, unheld],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, lines, medium, [withheld, by_device]) in &rows {
+        let (report, (ok, reason)) = judged(lines, medium, &passing_cell());
+        if (ok, reason.as_str()) != *withheld {
+            wrong.push(format!("unsent: {what}: ok {ok} with {reason}"));
+        }
+        // The reading replayed the record to its end, and where it fails no piece it read each piece
+        // its plan names.
+        assert_eq!(report.writer, Some(1), "{what}: the record replays");
+        if *withheld == no_pass {
+            assert_eq!(report.observed.unread, None, "{what}");
+        }
+        let (_, (ok, reason)) = judged(&failed(lines), medium, &passing_cell());
+        if (ok, reason.as_str()) != *by_device {
+            wrong.push(format!("nvme: {what}: ok {ok} with {reason}"));
         }
     }
     // An earlier qualified write with no terminal over the pieces at units 4 and 5, and a write
     // of the units 3 and 4 that ended `unsent`.
-    let q = pieces_of(0x40, 2);
+    let aligned = 4 * UNIT;
+    assert!(
+        qualified(aligned, 2 * UNIT),
+        "premise: two pieces at a multiple of their length"
+    );
+    let (stood, q) = (&a[..2 * PIECE], pieces_of(0x40, 2));
     let under = [
-        write(0, aligned, &a),
+        second_attach(&one),
+        write(0, aligned, stood),
         completed(0, true),
         write(1, aligned, &q),
-        write(2, 3 * UNIT, &b),
+        write_by(&one, 2, 3 * UNIT, &b[..2 * PIECE]),
         unsent(2),
     ];
     let unit = |at: usize| Judged {
@@ -3508,7 +3848,11 @@ fn an_unsent_write_s_last_piece_is_held_to_the_image_it_stood_as_and_the_pieces_
             &q[at * PIECE..][..PIECE],
         )],
         whole: true,
-        ..settled_as(0, aligned + (at * PIECE) as u64, &a[at * PIECE..][..PIECE])
+        ..settled_as(
+            0,
+            aligned + (at * PIECE) as u64,
+            &stood[at * PIECE..][..PIECE],
+        )
     };
     let replayed_as = replayed(&record(&under));
     assert_eq!(
@@ -3516,23 +3860,36 @@ fn an_unsent_write_s_last_piece_is_held_to_the_image_it_stood_as_and_the_pieces_
         Ok((header(1), vec![unit(0), unit(1)], 1)),
         "the earlier write's unit stands whole"
     );
-    let mixed = pair(&a, &q);
-    for (what, image, fails) in [
-        ("the earlier write landed", &q, None),
-        ("the earlier write did not land", &a, None),
-        ("a mix of the two", &mixed, Some((0, aligned + UNIT))),
+    let mixed = [&stood[..PIECE], &q[PIECE..]].concat();
+    for (what, image, printed) in [
+        ("the earlier write landed", &q[..], no_pass),
+        ("the earlier write did not land", stood, no_pass),
+        ("a mix of the two", &mixed[..], lost),
     ] {
-        let scratch = laid(&under);
-        let (report, (ok, reason)) = read_back(scratch.path(), (aligned, image), None);
-        let failed = (report.observed.failed.as_ref()).map(|piece| (piece.write, piece.start));
-        assert_eq!(failed, fails, "{what}");
-        let verdict = if fails.is_some() {
-            (false, UNSTORED)
-        } else {
-            WHOLE
-        };
-        assert_eq!((ok, reason.as_str()), verdict, "{what}");
+        let (_, (ok, reason)) = judged(&under, &medium(&[(aligned, image)], &old), &passing_cell());
+        if (ok, reason.as_str()) != printed {
+            wrong.push(format!("an earlier unit: {what}: ok {ok} with {reason}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The last piece of the write that ended `unsent` is compared, and the piece ahead of it is
+    // read and judged by nothing.
+    let (_, lines, medium, _) = &rows[0];
+    let (report, _) = judged(lines, medium, &passing_cell());
+    let read = (report.settled, report.unjudged, report.observed.touched);
+    assert_eq!(read, (1, 1, 1), "one piece compared, one judged by nothing");
+    assert_eq!(report.observed.failed, None);
+    let failing = json!({
+        "ok": false, "open": "warm", "reason_code": "check:3",
+        "format_version": crate::storage::recovery::BLOCK_VERSION,
+        "first_hit_ms": null, "refill_s": null,
+    });
+    let (_, (ok, reason)) = judged(lines, medium, &failing);
+    assert_eq!(
+        (ok, reason.as_str()),
+        (false, "check:3"),
+        "the cell's reason"
+    );
 }
 
 /// A completed write that is shorter than the piece of an unresolved write it replaces leaves the rest of
@@ -10819,7 +11176,7 @@ fn a_kept_hold_counts_a_write_with_no_terminal_as_one_a_driver_took_and_a_refuse
 
 /// The gated check receives the refusal once the cell's own check has returned. Under
 /// `header-write` and the same regions the record states a write of two pieces at unit 12, below the
-/// delta region, that ended `unsent`; a payload write at unit 40 with no terminal; and the kept
+/// delta region, that the device failed; a payload write at unit 40 with no terminal; and the kept
 /// header at unit 36. Its trip record matches, the medium holds the unit as it stood, and the cell's
 /// own check passed. That record is one the wrapper writes, and the gated check passes it. With a
 /// refused payload write at
@@ -10832,7 +11189,10 @@ fn a_kept_header_behind_a_refused_write_its_hold_had_taken_reads_check_reading()
     let not_first = "is not the first its state names";
     let taken_ahead = "a hold that keeps its write takes such a write ahead of its line";
     let (old, new, at) = (piece(5), piece(7), 36 * UNIT);
-    let withheld = [write(0, 12 * UNIT, &pieces_of(0x40, 2)), unsent(0)];
+    let failed = [
+        write(0, 12 * UNIT, &pieces_of(0x40, 2)),
+        completed(0, false),
+    ];
     let flying = [write(1, 40 * UNIT, &piece(9))];
     let turned_down = [write(2, 38 * UNIT, &piece(4)), refused(2)];
     // The medium holds the held unit as it stood, and bytes of another content around it.
@@ -10842,7 +11202,7 @@ fn a_kept_header_behind_a_refused_write_its_hold_had_taken_reads_check_reading()
         let dir = scratch.path();
         tenured(dir, 1);
         started(dir, 2);
-        let lines = [&withheld[..], &flying, between].concat();
+        let lines = [&failed[..], &flying, between].concat();
         held_within(
             dir,
             instant,

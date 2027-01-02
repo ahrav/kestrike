@@ -99,16 +99,11 @@ of `gated/reading.rs` take from the line what that leaves certain:
   else. A reading holds the piece to what it stood as, and the write's own
   image is none the piece may read as.
 - Each piece ahead of the last is opened, as a piece of a write that the
-  device failed and the profile does not qualify is: the device may have
-  taken the piece's part and failed it, and such a write may leave any bytes
-  until a successful completion. This holds whatever the write's line states
-  as `qualified`. The profile qualifies a length up to the device's unit,
-  which fits one command of the device, and the driver of an `hdd` attach
-  can cut a write above 65,536 bytes all the same. A write that went out as
-  more than one command lands by no rule of one.
+  device failed and the profile does not qualify is. This holds whatever the
+  write's line states as `qualified`.
 - The counts stay: the write is one a driver took and its completion is a
   failed one, among the writes ahead of a hold and among the publications
-  ahead of a point's hold. No rule is laid on the write as a whole.
+  ahead of a point's hold.
 - A write of one piece or less has no such status. It goes out as one part,
   which the driver sends or refuses, so a line that states `unsent` for it is
   none the wrapper wrote, and the record does not replay.
@@ -122,13 +117,14 @@ line away as well: one that admits the write's own image at its last piece,
 which no part carried, and one that holds a qualified write to one unit, which
 fails the part that landed ahead of the part that was never sent.
 
-What the rule does not show: under a piece ahead of the last, an earlier
-completed write that the device lost is not seen, as it is not seen under a
-write that the device failed. A record that stated how many parts were sent
-would close that. Such a field is a change of the product's status and no part
-of this unit. The cases lay their records by hand, and one takes its record
-from the wrapper over the simulated driver; no exercise on a device stands
-behind the rule.
+[The entry on the `unsent` write](2027-01-02-0730-unsent-write-earns-no-pass.md)
+replaces three statements that this section made: that a piece ahead of the
+last may hold any bytes, that a reading of such a record can pass, and that
+the status stands for every write of more than one piece.
+
+The cases lay their records by hand, and one takes its record from the
+wrapper over the simulated driver; no exercise on a device stands behind the
+rule.
 
 ## 2027-01-02. Every hold is asked at each submit, a landed hold and a point's among them
 

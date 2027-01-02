@@ -37,7 +37,8 @@
 //!   write the profile does not qualify, whole as neither image, which the report counts. Every piece that
 //!   the record names under a write the device took or may have taken is read, also where the record holds
 //!   no image of it: a piece under unresolved writes that no completed write stands under, outside a
-//!   judged unit, a piece that an unqualified write failed over and opened, and a piece under two or more
+//!   judged unit, a piece that an unqualified write failed over and opened, a piece ahead of the last of a
+//!   write that ended `unsent`, and a piece under two or more
 //!   unresolved writes of which one is not qualified and one states another image than the piece stood as.
 //!   Such a piece is judged by nothing: read
 //!   whole, its bytes fail no verdict, and the report counts it as read and not compared. One that the road
@@ -92,6 +93,15 @@
 //!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
 //!   reading does not judge.
+//! - NO-PASS-UNSENT: A record that states a write whose completion's status is `unsent` replays to its
+//!   end and earns its cycle no pass. The status states neither how many parts of the write went out nor
+//!   what came of each, so the record does not tell which images a piece ahead of that write's last may
+//!   hold. The replay keeps the last piece, which no part reached, under the image it stood as, opens
+//!   each piece ahead of it, and states that the record holds such a write ([`Replay::unsent`]). The
+//!   check reads `check:unsent-write` where no other fact fails ([`Report::verdict`]), whatever a later
+//!   write settled over that write's range. A line that states the status for a write that the driver
+//!   of its attach sends as one command, by the facts that attach's line states ([`cuts_above`]), is
+//!   none of the wrapper's, and its record does not replay.
 //! - HELD-UNIT: The unit a hold left is read with the record's pieces, by the same road and the same
 //!   function, each piece once: a piece of the unit that the record's plan names too is read at its place
 //!   in the plan, and the plan's comparison and the unit's class are both taken from that one read
@@ -164,8 +174,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
-    PersistenceProfile, PoolKind, RefusalReason, ReservationLimits,
+    AttachFacts, AttachShape, BufferArena, Classification, CommandToken, CompletionSink,
+    DeviceRange, DeviceStatus, Disk, PersistenceProfile, PoolKind, RefusalReason,
+    ReservationLimits,
 };
 
 /// The name of the reading's report in the state directory.
@@ -179,6 +190,9 @@ pub(crate) const UNHELD: &str = "check:held-unit";
 /// The code of a completed write under a landed hold that the check did not judge: the record states that
 /// write at a greater length than the held piece.
 pub(crate) const UNCOMPARED: &str = "check:completed-length";
+/// The code of a record that states a write whose completion's status is `unsent`: the check did not
+/// judge what that write left, and gives its cycle no pass.
+pub(crate) const UNSENT: &str = "check:unsent-write";
 /// The classes a piece of a held unit reads as: as it stood at the hold, as the held write's, or as neither.
 pub(crate) const CLASSES: [&str; 3] = ["old", "new", "torn"];
 const FORM: u64 = 2;
@@ -284,12 +298,16 @@ pub(crate) enum Fate {
     /// A `completed` line whose status is `unsent`: a driver took the write, sent its parts in order from
     /// its start and withheld one part or more behind the first refusal of one. Each rule that counts
     /// completed writes counts its write as one that failed. Each part but the last is a whole number of
-    /// pieces, so no part reached the write's last piece, and each piece ahead of that one lies in a part
-    /// that the device may have taken and failed, which the status does not tell ([`folded`]).
+    /// pieces, so no part reached the write's last piece, which stands as it stood. The line states
+    /// neither how many parts went out nor what came of each, so the record tells of no piece ahead of
+    /// the last which images the device may hold there: those pieces are opened ([`folded`]), and the
+    /// record earns no pass ([`Replay::unsent`]).
     Unsent,
 }
 
 struct Stated {
+    /// The number of the attach that passed the write on, as the write's line names it.
+    attach: u64,
     start: u64,
     len: u64,
     digests: Vec<String>,
@@ -367,6 +385,26 @@ pub(crate) struct Attach {
     /// The persistence profile that the cache's own constructor derives from the facts the line states,
     /// `Some(None)` where the facts support none, and `None` for an attach whose driver stated no facts.
     derived: Option<Option<PersistenceProfile>>,
+    /// The count of bytes above which the attach's driver can have sent a write as more than one part, by
+    /// the facts the line states ([`cuts_above`]), or `None` where that driver sends each write it takes
+    /// as one command and for an attach whose driver stated no facts.
+    cuts_above: Option<u32>,
+}
+
+/// `cuts_above` is the count of bytes above which the driver of an attach with `facts` can send a write
+/// as more than one part, or `None` where it sends every write it takes as one command. The rule is the
+/// driver's own, of `storage/device/spdk/disk.rs`, read from the three facts an attach's line states of
+/// it: the kind, the largest command and the namespace's boundary. The driver cuts a write over its
+/// kind's software part (`parts_of`, `parted` and `submit_write` there), which
+/// [`AttachShape::write_part_bytes`] gives the kind `hdd` alone, and a write longer than its largest
+/// command, which it admits for that kind alone (`long_bytes`), and each only where the namespace states
+/// no boundary. Every other attach refuses a write above its largest command and sends a shorter one
+/// whole. The facts state neither the queue's depth nor a shared lane, which decide whether the driver
+/// does cut above that count: there the record does not show whether a cut happened.
+fn cuts_above(facts: &AttachFacts) -> Option<u32> {
+    let transfer = facts.identify.transfer();
+    let part = AttachShape::write_part_bytes(facts.kind).filter(|_| transfer.boundary == 0)?;
+    Some(part.min(transfer.command))
 }
 
 /// `attributed` holds a write's line to the attach it names, ahead of the line's own form: the attach's line
@@ -415,8 +453,10 @@ fn ranged(stated: &serde_json::Map<String, Value>) -> Option<DeviceRange> {
 /// [`armed_by`] takes, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
 /// device's, whose `ok` is not what that status
-/// states for its write's length or whose status is `unsent` for a write of one piece or less, which
-/// goes out as one part and has no part withheld, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
+/// states for its write's length or whose status is `unsent` for a write that went out as one part and
+/// has no part withheld: a write of one piece or less, and a write that the driver of its attach sends
+/// as one command, by the facts that attach's line states ([`cuts_above`]); for a `completed` or
+/// `refused` line [`fated`] refuses, for a hold's line
 /// of another form than a hold's ([`parked`]), for an `unheld` line that names no instant, states no
 /// reason or states a range the device cannot take, and for an attach's
 /// line out of the record's numbering of its attaches, whose facts are not of the form
@@ -444,7 +484,9 @@ fn lined(
             Value::Null => None,
             stated => Some(attested(stated)?),
         };
-        let derived = facts.map(|facts| PersistenceProfile::derive(&facts).ok());
+        let derived = facts
+            .as_ref()
+            .map(|facts| PersistenceProfile::derive(facts).ok());
         let profile = derived.as_ref().and_then(Option::as_ref);
         if line["profile"] != summary(profile) {
             return None;
@@ -452,11 +494,12 @@ fn lined(
         attaches.push(Attach {
             stated: line["profile"].clone(),
             derived,
+            cuts_above: facts.as_ref().and_then(cuts_above),
         });
         return Some(());
     }
     if keyed(&["write", "attach", "start", "len", "sha256", "qualified"]) {
-        line["attach"].as_u64()?;
+        let attach = line["attach"].as_u64()?;
         let range = ranged(object)?;
         let (start, len) = (range.start(), u64::from(range.byte_len()));
         let qualified = line["qualified"].as_bool()?;
@@ -469,6 +512,7 @@ fn lined(
         }
         let fate = Fate::Flying;
         writes.push(Stated {
+            attach,
             start,
             len,
             digests,
@@ -493,11 +537,16 @@ fn lined(
             return None;
         }
         // The driver cuts a write at whole pieces from its start and states `unsent` behind a part it
-        // sent and a part it withheld. A write of one piece or less is one part: a line that states
-        // the status for it is none of the wrapper's, and taken, it would excuse what the range holds.
+        // sent and a part it withheld. A write of one piece or less is one part, and so is a write that
+        // the driver of its attach sends as one command: a line that states the status for either is
+        // none of the wrapper's, and taken, it would excuse what the range holds.
         let unsent = device == DeviceStatus::Unsent;
-        if unsent && write.len <= PIECE as u64 {
-            return None;
+        if unsent {
+            let attach = attaches.get(usize::try_from(write.attach).ok()?)?;
+            let cut = (attach.cuts_above).is_some_and(|part| write.len > u64::from(part));
+            if write.len <= PIECE as u64 || !cut {
+                return None;
+            }
         }
         let fate = match unsent {
             true => Fate::Unsent,
@@ -789,10 +838,12 @@ fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
 /// whole number of pieces, so no part of the write reached its last piece: that piece stands as it
 /// stood, with its settled image, the unresolved writes over it and its bytes under no digest, and the
 /// write's own image is none it may read as. Each piece ahead of the last is opened as a failed write's
-/// is, whatever the profile gives for the whole write: the status does not tell which parts the driver
-/// sent or whether the device failed one, and a write that went out as more than one command lands by no
-/// rule of one. So under a piece ahead of the last a completed write that the device lost is not seen, as
-/// it is not seen under a write that the device failed.
+/// is, whatever the profile gives for the whole write. The line states no count of the parts that went
+/// out and not which of them the device failed, so the record does not tell which images such a piece
+/// may hold: a part that went out as one qualified command left the old bytes or the new, and a part
+/// that never went out left the old. An open piece passes any bytes, so a reading of that plan alone
+/// would pass a medium that no history of the record gives. The replay states that the record holds
+/// such a write ([`Replay::unsent`]), and no report of that record passes ([`Report::verdict`]).
 ///
 /// An unresolved qualified write that covers a settled piece is judged as one unit with
 /// all of its pieces, those no completed write stands under among them. Unresolved qualified writes that
@@ -1362,12 +1413,14 @@ pub(crate) fn replay_within(
     // the range held when the wrapper read it at the hold.
     let stood = landed.map_or_else(Vec::new, |held| stood_under(&writes[..held], &writes[held]));
     let landed = landed.map(|held| writes[held].digests.clone());
+    let unsent = (writes.iter()).any(|write| matches!(write.fate, Fate::Unsent));
     Ok(Replay {
         header,
         plan: pieces.plan,
         compared: pieces.compared,
         unjudged,
         overlapped: pieces.overlapped,
+        unsent,
         profiles,
         parked,
         landed,
@@ -2434,8 +2487,8 @@ impl Report {
 
     /// `verdict` is the first fact that fails this report for the gated check of the start `checked`,
     /// over `replay`, the check's own replay of the writes record the report states, and the trip record
-    /// of `dir`, or `None` where the reading stands whole, the held unit read as its hold requires and
-    /// no completed write under a landed hold stayed unjudged.
+    /// of `dir`, or `None` where the reading stands whole, the held unit read as its hold requires,
+    /// no completed write under a landed hold stayed unjudged and no write of the record ended `unsent`.
     /// It is the one composition of the check's codes for a report whose record replays: the check
     /// prints what it gives. It reads the trip record once and runs the comparison of the plan with the
     /// kept reads once.
@@ -2463,6 +2516,13 @@ impl Report {
     /// the piece are of two lengths, so nothing shows whether the write's bytes stood at the hold, and
     /// the held write then landed over them: the check did not judge that write, and passes no such
     /// cycle. A kept hold and a record that states no hold have no such piece.
+    ///
+    /// Last, where each fact above passes, the verdict is [`UNSENT`] for a record that states a write
+    /// whose completion's status is `unsent` ([`Replay::unsent`]), anywhere in it and whatever a later
+    /// write settled over that write's range. The record does not state which parts of that write went
+    /// out or what came of them, so no reading shows that the medium is one that a history of the
+    /// record gives: the check did not judge that write, and passes no such cycle. A fact above that
+    /// fails keeps its own code.
     pub(crate) fn verdict(
         &self,
         checked: &Start,
@@ -2490,6 +2550,7 @@ impl Report {
         };
         let uncompared = replay.stood.contains(&Beneath::OtherLength);
         fact.or(uncompared.then_some(UNCOMPARED))
+            .or(replay.unsent.then_some(UNSENT))
     }
 
     /// Whether the comparison of the completed writes, which `shown` is over the reads the report
@@ -2679,6 +2740,12 @@ pub(crate) struct Replay {
     /// trial, and are counted apart from the unjudged ones. A piece under such writes that the record
     /// holds an image or a set of images of is compared, and is none of them.
     pub(crate) overlapped: u64,
+    /// Whether a write of the record ended `unsent`: its completion's line states that the driver
+    /// withheld a part of it. The line states neither how many parts went out nor what came of each, so
+    /// the pieces ahead of that write's last stand in the plan under no image ([`settled`]), and a
+    /// reading of them shows nothing of what the device holds there against what the record admits.
+    /// [`Report::verdict`] passes no report of such a record, whatever the reading read.
+    pub(crate) unsent: bool,
     /// The summary of the persistence profile of each attach, in the record's order, as the attach's line
     /// states it and as the replay derived it again from that line's facts; null for an attach with none. A
     /// reading repeats them.
