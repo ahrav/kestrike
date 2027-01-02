@@ -1266,7 +1266,8 @@ fn unworded(event: &Value) -> Value {
 /// The observer's log `events` and the receipt `recorded` of one run of the release role, each
 /// with the word of one of the case's events alone changed: the log's line of the event of kind
 /// `kind` and, for an observation, of the name `name`, and the receipt's copy of that event,
-/// which is an item of the case's `observed` or, for the exit event, its `end`. The event holds
+/// which is the case's `start`, an item of its `observed` or, for the exit event, its `end`.
+/// The event holds
 /// `word` as its member `invocation`, and no such member for no word. Every other line of the
 /// log and every other member of the receipt stand as the lane wrote them, so the receipt
 /// still names its own events in the log.
@@ -1300,6 +1301,7 @@ fn with_one_word(
         .collect();
     let mut whole = parsed(recorded);
     let case = first_case(&mut whole);
+    case.insert("start", lone(&member(case, "start")));
     case.insert("end", lone(&member(case, "end")));
     let Value::Array(observed) = member(case, "observed") else {
         panic!("the case records its observations")
@@ -1352,8 +1354,9 @@ fn another_word(word: &str) -> String {
     format!("{first}{}", &word.trim_end_matches('\n')[1..])
 }
 
-/// The judge's answers over six rows that change the word of one event alone of the run whose
-/// log is `events` and whose receipt is `recorded`, by [`with_one_word`]: each of the two
+/// The judge's answers over eight rows that change the word of one event alone of the run whose
+/// log is `events` and whose receipt is `recorded`, by [`with_one_word`]: the start event, each
+/// of the two
 /// observations and then the exit event, once without the member and once with `other`.
 /// Beside them stand the refusals the case expects, each by `refused` over the sentence that
 /// names the row's event. The log and the receipt are left as the last row wrote them.
@@ -1366,6 +1369,7 @@ fn one_word_rows(
 ) -> [Vec<(u8, String)>; 2] {
     let log = log_of(receipt);
     let rows = [
+        ("start", None),
         ("observed", Some(RELEASED[0])),
         ("observed", Some(RELEASED[1])),
         ("exit", None),
@@ -1405,13 +1409,14 @@ fn one_word_rows(
 /// second, and one that holds a release to its word only where the directory or an event holds
 /// one credits the third.
 ///
-/// Six rows more hold the judge to each event behind the start event by itself, over each of
+/// Eight rows more hold the judge to each of the four events by itself, over each of
 /// two runs: the run above, which unlinks its record and ends on a null digest, and a second
 /// run of the role that leaves the record at its path, by [`kept`], so that its entry holds the
 /// recorded digest as its end digest and the judge names the case a release by its declared
-/// inputs. Each run is credited as the lane left it. In each row the directory holds its file,
-/// the start event holds the word, and the word of one event alone is changed, in the log's
-/// line and in the receipt's copy of it alike, by [`with_one_word`]: the observation of each of
+/// inputs. Each run is credited as the lane left it. In each row the directory holds its file
+/// and the word of one event alone is changed, in the log's
+/// line and in the receipt's copy of it alike, by [`with_one_word`]: the start event, the
+/// observation of each of
 /// the two names and the exit event, each once without the member and once with another word
 /// of the same digits. Each row is refused by the sentence that names its event. The case reads
 /// the run's word from the directory's file to make the other word and predicts none. Of the
@@ -1421,11 +1426,14 @@ fn one_word_rows(
 /// of all four events differs from the directory's, and the start event is the first the
 /// judge asks. So a judge
 /// that compares the directory's word with the start event alone refuses them all; it credits
-/// each of the twelve rows. A judge that holds each event to the word only where the end digest
-/// is the recorded one, and the start event alone where it is null, credits the six rows of
+/// the twelve rows of the three events behind the start event. A judge that holds each event to
+/// the word only where the end digest
+/// is the recorded one, and the start event alone where it is null, credits six rows of
 /// the run that unlinks its record. A judge that passes over one of
-/// the three events credits that event's rows, and one that passes over the start event
-/// refuses the second form by another sentence than the start event's.
+/// the four events credits that event's rows, one that passes over the start event
+/// refuses the second form by another sentence than the start event's, and one that passes
+/// over the start event only where the entry keeps its end digest credits the start event's
+/// two rows of the run that left its record.
 ///
 /// The run that left its record, put back as the lane left it, is credited again, and is
 /// refused by the file that the directory lacks once that file is gone, and still where no
@@ -1483,7 +1491,8 @@ fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
     assert_eq!(
         judged, refused,
         "over the run that unlinked its record, one event alone holds no word, and then another \
-         word, in the log and in the receipt's copy: each observation, then the exit event"
+         word, in the log and in the receipt's copy: the start event, each observation, then \
+         the exit event"
     );
     fs::write(&log, &unworded_log).expect("the log is written");
     fs::write(&receipt, &unworded_receipt).expect("the receipt is written");
@@ -1522,7 +1531,8 @@ fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
     assert_eq!(
         judged, refused,
         "over the run that left its record, one event alone holds no word, and then another \
-         word, in the log and in the receipt's copy: each observation, then the exit event"
+         word, in the log and in the receipt's copy: the start event, each observation, then \
+         the exit event"
     );
     fs::write(&log, &events).expect("the log is put back");
     fs::write(&receipt, &recorded).expect("the receipt is put back");
@@ -1629,7 +1639,9 @@ fn a_release_whose_receipt_alone_gives_its_selection_another_word_earns_no_credi
 /// The bound stands on the file's bytes. With a word of 127 bytes in the file, ahead of its
 /// line feed, and in each event of the log and of the receipt, the run is credited; with one
 /// of 128 bytes in all of them it is refused by the file's form. A judge that reads a line of
-/// any length credits the second.
+/// any length credits the second. The same two lengths are then made of characters of two
+/// bytes, so that the word of 128 bytes holds 80 characters: a judge that bounds the file by
+/// its characters credits it.
 #[test]
 fn a_release_beside_a_file_of_its_word_in_another_form_earns_no_credit() {
     let mut state = release_state(RELEASES);
@@ -1693,18 +1705,38 @@ fn a_release_beside_a_file_of_its_word_in_another_form_earns_no_credit() {
         "each of the run's five events holds the word once"
     );
     let of_length = |length: usize| format!("{payload}{}", "0".repeat(length - payload.len()));
+    // A word of as many bytes in fewer characters: U+00E9 takes two bytes.
+    let wide = |length: usize| {
+        let more = length - payload.len();
+        format!(
+            "{payload}{}{}",
+            "\u{e9}".repeat(more / 2),
+            "0".repeat(more % 2)
+        )
+    };
     let mut judged = Vec::new();
-    for length in [127, 128] {
-        let long = of_length(length);
+    for long in [of_length(127), of_length(128), wide(127), wide(128)] {
         fs::write(&word, format!("{long}\n")).expect("the word's file is written");
         fs::write(&log, events.replace(payload, &long)).expect("the log is written");
         fs::write(&receipt, recorded.replace(payload, &long)).expect("the receipt is written");
-        judged.push(state.judge(RELEASE, &[&receipt]));
+        judged.push((long.len(), state.judge(RELEASE, &[&receipt])));
     }
+    assert!(
+        wide(128).chars().count() < 127,
+        "the wide word of 128 bytes holds fewer characters"
+    );
+    let credited = (0, release_credited());
+    let refused = (1, release_refused(&form));
     assert_eq!(
         judged,
-        [(0, release_credited()), (1, release_refused(&form))],
-        "a word of 127 bytes and one of 128, in the file and in every event"
+        [
+            (127, credited.clone()),
+            (128, refused.clone()),
+            (127, credited),
+            (128, refused)
+        ],
+        "a word of 127 bytes and one of 128, in the file and in every event, of one byte a \
+         character and then of two"
     );
 }
 

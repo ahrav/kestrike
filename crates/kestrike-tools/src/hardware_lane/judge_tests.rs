@@ -4873,7 +4873,9 @@ fn a_log_that_says_the_same_in_another_form_keeps_the_credit() {
 /// then written with its section twice under `hardware`, the run's own and a copy that reads
 /// uncredited, in either order of the two, and is refused as no JSON document by the member's
 /// name. A judge that keeps the last of two members credits the order that ends on the run's
-/// own section.
+/// own section. The same holds within an event: with the `kind` of the recorded exit event
+/// twice, the run's own value last, the receipt is refused by that member's name, and a judge
+/// that refuses a repeated member of the receipt's own object alone credits it.
 #[test]
 fn a_receipt_that_names_a_member_twice_is_refused_in_either_order() {
     let [owner, client] = pair();
@@ -4908,6 +4910,19 @@ fn a_receipt_that_names_a_member_twice_is_refused_in_either_order() {
             "{order}"
         );
     }
+    let whole = json::text(&owner);
+    let nested = whole.replacen(r#""kind":"exit""#, r#""kind":"start","kind":"exit""#, 1);
+    assert_ne!(nested, whole, "the receipt records its exit event");
+    fs::write(&owner_at, nested).expect("the receipt is written");
+    let refused = format!(
+        "rejected input: the receipt {} is no JSON document: repeated member kind\n",
+        shown(&owner_at)
+    );
+    assert_eq!(
+        judged_over(&head, [&owner_at, &client_at]),
+        (2, refused, String::new()),
+        "a member of the recorded exit event twice, the run's own value last"
+    );
 }
 
 /// The stopped owner's receipt records two cases. With the second case's exit event gone from the
@@ -5957,7 +5972,11 @@ fn a_recorded_start_event_behind_its_exit_event_in_the_log_earns_no_credit() {
 /// the log reads start, start, exit, exit, and with it moved ahead of the first case's start
 /// event as well, the receipt is refused by its second case: the two cases overlap, and no one
 /// run of the role left them so. A judge that holds each case's start event ahead of its own
-/// exit event, and the exit events to their order, credits both.
+/// exit event, and the exit events to their order, credits both. Those two logs hold the
+/// events out of the order of their ordinals as well. A receipt whose second case starts at
+/// the ordinal 2 and whose first case exits at 3, beside a log that holds the four events in
+/// that order, is refused by the same sentence: a judge that takes an overlap whose ordinals
+/// agree with the log's lines credits it.
 #[test]
 fn a_recorded_case_starts_behind_the_exit_event_of_the_case_recorded_before_it() {
     let run = stamped(0);
@@ -5993,6 +6012,39 @@ fn a_recorded_case_starts_behind_the_exit_event_of_the_case_recorded_before_it()
         overlapped,
         "the second case's start ahead of the first case's start"
     );
+    // The observer numbers the events as the log holds them: the second case starts at 2 and
+    // the first exits at 3, in the receipt and in the log alike.
+    let mut crossed = run.clone();
+    for (at, key, reading) in [(0, "end", 3_u64), (1, "start", 2)] {
+        let Value::Object(case) = &mut cases_mut(&mut crossed)[at] else {
+            panic!("a recorded case is an object")
+        };
+        let Some(Value::Object(event)) = case.get_mut(key) else {
+            panic!("the case records its {key}")
+        };
+        event.insert("monotonic_ns", Value::Integer(reading.into()));
+        event.insert("ordinal", Value::Integer(reading.into()));
+    }
+    let mut written = Written::new();
+    let args = stopped_args(&mut written, &crossed);
+    let name = runs.log.file_name().expect("the log has a name");
+    let log = resolved(&written.scratch.0).join("../observer").join(name);
+    let kinds: Vec<String> = planted_log(&log)
+        .lines()
+        .map(|line| string(member(object(&parsed(line)), "kind")).to_owned())
+        .collect();
+    assert_eq!(kinds, ["start", "start", "exit", "exit", "end"]);
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    let crossing = stopped_refused(&format!(
+        "{case} records a start event that the observer's log {} holds ahead of the exit event \
+         of the case recorded before it",
+        shown(&log)
+    ));
+    assert_eq!(
+        (judged.code, judged.out, judged.err),
+        crossing,
+        "the two cases overlap in the order of their ordinals"
+    );
 }
 
 /// The lane's writer reads a case's `closed` out of the case's output: the role's closing line
@@ -6001,7 +6053,10 @@ fn a_recorded_case_starts_behind_the_exit_event_of_the_case_recorded_before_it()
 /// line appended to the owner's standard output behind the run, and the receipt as it was, with
 /// its null, the owner is refused by both values: the pass refuses a receipt that records the
 /// line, so a receipt whose `closed` alone was set back to null is one that the pass takes. A
-/// judge that trusts the receipt's `closed` credits it. The same line in the client's output,
+/// judge that trusts the receipt's `closed` credits it. The owner is refused so as well where
+/// the line stands on its standard error with the time it served behind it, as the serving
+/// loop writes it: a judge that reads standard output alone, or asks for a line that is the
+/// closing line and no more, credits that. The same line in the client's output,
 /// whose role declares no closing line, keeps the credit.
 #[test]
 fn a_closing_line_in_a_case_s_output_that_its_receipt_does_not_record_earns_no_credit() {
@@ -6014,6 +6069,21 @@ fn a_closing_line_in_a_case_s_output_that_its_receipt_does_not_record_earns_no_c
     refuses(
         "the closing line in the owner's output",
         |run, _| appended(run.join(OWNER_STDOUT)),
+        |_, _| {
+            let defect =
+                format!("records None as its closing line where its transcripts give '{closing}'");
+            vec![uncredited("owner", OWNER_CASE, &defect)]
+        },
+    );
+    // The serving loop writes the line on standard error, with the time it served behind it.
+    refuses(
+        "the closing line within a line of the owner's standard error",
+        |run, _| {
+            let transcript = run.join(OWNER_STDERR);
+            let mut printed = fs::read_to_string(&transcript).expect("the transcript reads");
+            printed.push_str(&format!("{closing} after 2.000341s\n"));
+            fs::write(&transcript, printed).expect("the transcript is written");
+        },
         |_, _| {
             let defect =
                 format!("records None as its closing line where its transcripts give '{closing}'");
@@ -6333,7 +6403,9 @@ fn a_recorded_kill_is_held_to_the_word_of_its_run_where_the_run_left_one() {
 /// reading alone, as another attempt that left no start event would leave it under the same
 /// ordinal, the receipt is refused: the `end` event behind the two names the ordinal of both,
 /// so it names neither. A judge that takes the `end` event's link by the ordinal alone credits
-/// the receipt by the other attempt's end.
+/// the receipt by the other attempt's end. The same holds of an exit event of the first case
+/// under that ordinal, of the first case's status: a judge that looks under the ordinal for
+/// another exit event of the last case alone credits that log.
 #[test]
 fn two_exit_events_of_a_role_under_one_ordinal_leave_its_end_event_naming_neither() {
     let run = stamped(0);
@@ -6367,15 +6439,29 @@ fn two_exit_events_of_a_role_under_one_ordinal_leave_its_end_event_naming_neithe
         twice,
         "another exit event under the ordinal of the recorded one"
     );
+    let sibling = first.replacen(r#""ordinal": 2"#, r#""ordinal": 4"#, 1);
+    let sibling = sibling.replacen(r#""monotonic_ns": 2"#, r#""monotonic_ns": 9"#, 1);
+    assert!(
+        !sibling.contains(r#""ordinal": 2"#) && sibling.contains(r#""monotonic_ns": 9"#),
+        "the first case's exit event under the ordinal 4, at another reading: {sibling}"
+    );
+    assert_eq!(
+        judged(format!("{cases}{sibling}\n{end}\n")),
+        twice,
+        "an exit event of the first case under the ordinal of the last case's"
+    );
 }
 
 /// The lane looks for a custody notice in a case's output ahead of a kill and withholds the
 /// kill where it finds one: a line of either transcript that ends with the words of a park.
 /// The judge makes the same look over the transcripts of a case that records a kill. The killed
 /// set credits. With a notice appended to the killed owner's standard error behind the run,
-/// and then to its standard output, the owner is refused by the transcript that holds it: the
-/// owner had parked when the kill reached it. A judge that reads a kill from the receipt and
-/// the log alone credits both. The credit stands where a line of the killed owner's output
+/// and then to its standard output, the owner is refused by the transcript that holds it. A
+/// judge that reads a kill from the receipt and
+/// the log alone credits both. It is refused as well by a notice of another opening that
+/// stands ahead of the stream's last line: a judge that looks at a stream's last line alone,
+/// or for the whole line of one program, credits that. The credit stands where a line of the
+/// killed owner's output
 /// holds the words ahead of its end, which is no notice, and where the notice stands in the
 /// output of the second owner, whose case records no kill.
 #[test]
@@ -6436,6 +6522,12 @@ fn a_recorded_kill_of_a_case_whose_output_holds_a_custody_notice_earns_no_credit
         judged("killed-owner-a", "stdout", notice),
         refused("standard output"),
         "a notice in the killed owner's standard output"
+    );
+    let earlier = "another line; custody stays held until the host is contained\na line behind it";
+    assert_eq!(
+        judged("killed-owner-a", "stderr", earlier),
+        refused("standard error"),
+        "a notice of another opening, ahead of the stream's last line"
     );
     assert_eq!(
         judged("killed-owner-a", "stderr", &format!("{notice}, it said")),
