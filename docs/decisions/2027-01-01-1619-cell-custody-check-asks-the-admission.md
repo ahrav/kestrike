@@ -90,6 +90,17 @@ the line that names that entry by its path. This holds with a mark of
 the running boot at the mark's own name and with none there. The read
 does not touch the controller, lifts no mark and starts no environment.
 
+The read decides from one pass of the check, `judged_mark` of
+`cell/measure.rs`. The pass's refusal carries whether the entry that
+refuses holds the running boot's id and whether it stands at the mark's
+own name or at an aside name. The read makes the proof for a mark of the
+running boot at the mark's own name, starts its environment where the
+pass refuses nothing, and returns every other refusal by its own line. It
+asks no second pass. So a pass that failed at a read, a listing or an
+open refuses the start by that failure, whatever a later pass would
+read. The proof's last step still removes the mark only where two reads
+of the entry through one descriptor hold the running boot's id.
+
 Reason: the proof's last step removes the mark at its own name alone.
 Two histories went wrong before. With a mark of the running boot at both
 kinds of name, the check answered on the mark's own name, the proof

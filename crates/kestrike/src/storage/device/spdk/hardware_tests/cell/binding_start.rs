@@ -62,7 +62,7 @@ pub(crate) fn claimed(_: &Host, _: &Recorded) -> Result<(), Refused> {
 }
 
 /// `unmarked_boot` stands where the head form asks an owner's admission for its judgment of the stop marks of a state directory. The start commit's crate holds no admission, so the start form judges no entry's bytes: it returns the answer of `aside_unjudged` of `cell/measure.rs`, which lists the directory, refuses an entry at a name that a removal sets the stop mark aside to, whatever the entry holds, and fails where the directory does not list. The entry at the mark's own name stays the check's own read.
-pub(crate) fn unmarked_boot(state: &Path, _: &str) -> Result<(), (bool, String)> {
+pub(crate) fn unmarked_boot(state: &Path, _: &str) -> Result<(), super::measure::Refusal> {
     super::measure::aside_unjudged(state)
 }
 

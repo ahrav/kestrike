@@ -387,13 +387,44 @@ fn well_formed(boot: &[u8]) -> bool {
 pub(crate) const UNPROVEN: &str =
     "a driver's stop was unproven in this boot: reboot the host before the next bind";
 
+/// Where a refusal of the custody check stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// At the mark's own name: the entry there, or the state directory where it did not open or did not list, which the refusal's line words behind that name.
+    Own,
+    /// At an entry at a name that a removal set the mark aside to, which the refusal's line names by its path.
+    Aside,
+}
+
+/// A refusal of the custody check, from one pass of it ([`judged_mark`]). It carries what each reader of the check decides by, so none asks the marks a second time for what this pass answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    /// Whether the entry that refuses holds the running boot's id.
+    pub(crate) current: bool,
+    pub(crate) place: Place,
+    /// The refusal's line, as [`marked`] gives it.
+    pub(crate) line: String,
+}
+
+impl Refusal {
+    /// Whether the refusal is of a mark of the running boot at the mark's own name, in a boot whose id `boot` is well formed: the one refusal that the owner's proof of a quiet controller answers ([`binding::quiet`]). The check judges each entry at a name aside ahead of the mark's own name, so where this reads true the pass turned down no entry aside.
+    pub(crate) fn own_mark(&self, boot: &str) -> bool {
+        self.current && self.place == Place::Own && well_formed(boot.as_bytes())
+    }
+}
+
 /// `judged_mark` is the custody check: `Ok` says whether a stale mark stands at the mark's own name, where no entry refuses at that name or at a name that a removal set the mark aside to. The cell's own read judges the entry at the mark's own name first, and an entry there that does not read, that holds no boot's id or that stands beside a malformed boot id refuses at once. Behind every other reading of that name, a mark of the running boot among them, an owner's admission is asked for its judgment of the directory ([`binding::unmarked_boot`]): each entry at a name aside, and then the entry at the mark's own name once more, by the admission's one rule. So an entry at a name aside that the judgment turns down refuses ahead of a mark of the running boot at the mark's own name, which refuses by the standing words where the judgment turned nothing down. A stale mark at a name aside is not turned down and stays where it stands. The start form of the binding file holds no admission to ask: its `unmarked_boot` lists the directory and refuses each entry at a name aside, a stale mark among them, with the entry unread (`aside_unjudged`).
 ///
 /// # Errors
 ///
-/// Whether the entry that refuses holds the running boot's id, and the refusal's line: the cell's standing words for the entry at the mark's own name, and for an entry at a name aside a line that names the entry's path, with the standing words behind it for a mark of the running boot.
-fn judged_mark(state: &Path, boot: &str) -> Result<bool, (bool, String)> {
-    let failed = |error: io::Error| (false, format!("{UNSTOPPED}: {error}"));
+/// The refusal, which says whether the entry that refuses holds the running boot's id, where it stands, and its line: the cell's standing words for the entry at the mark's own name, and for an entry at a name aside a line that names the entry's path, with the standing words behind it for a mark of the running boot.
+pub(crate) fn judged_mark(state: &Path, boot: &str) -> Result<bool, Refusal> {
+    let own = |current: bool, line: String| Refusal {
+        current,
+        place: Place::Own,
+        line,
+    };
+    let failed = |error: io::Error| own(false, format!("{UNSTOPPED}: {error}"));
     let stale = match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
         None => Some(false),
         Some(held) if held == boot.as_bytes() => None,
@@ -401,22 +432,22 @@ fn judged_mark(state: &Path, boot: &str) -> Result<bool, (bool, String)> {
             let unformed = format!(
                 "{UNSTOPPED} holds no boot's id: reboot the host before the next bind and remove the file"
             );
-            return Err((false, unformed));
+            return Err(own(false, unformed));
         }
         Some(_) if !well_formed(boot.as_bytes()) => {
             let unbooted = format!(
                 "{UNSTOPPED} stands and the host's boot id is malformed: reboot the host before the next bind"
             );
-            return Err((false, unbooted));
+            return Err(own(false, unbooted));
         }
         Some(_) => Some(true),
     };
     binding::unmarked_boot(state, boot)?;
-    stale.ok_or_else(|| (true, UNPROVEN.to_owned()))
+    stale.ok_or_else(|| own(true, UNPROVEN.to_owned()))
 }
 
 fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
-    judged_mark(state, boot).map_err(|(_, why)| why)
+    judged_mark(state, boot).map_err(|refusal| refusal.line)
 }
 
 /// The words, behind the entry's path, by which the start form's check refuses an entry at a name that a removal sets the stop mark aside to.
@@ -427,17 +458,26 @@ const UNJUDGED: &str = "the entry stands at a name that a removal of the stop ma
 ///
 /// # Errors
 ///
-/// `false`, since the entry's bytes are not read, and the refusal's line: the entry's path, under the directory's resolved path where `state` resolves, with [`UNJUDGED`] behind it. A directory that does not open or does not list is refused by the system's error behind [`UNSTOPPED`]: a listing that was not made shows no name free of an entry.
+/// The refusal, which reads no mark of the running boot, since the entry's bytes are not read, and its line: at the entry, its path, under the directory's resolved path where `state` resolves, with [`UNJUDGED`] behind it. A directory that does not open or does not list is refused by the system's error behind [`UNSTOPPED`]: a listing that was not made shows no name free of an entry.
 #[cfg(test)]
-pub(crate) fn aside_unjudged(state: &Path) -> Result<(), (bool, String)> {
+pub(crate) fn aside_unjudged(state: &Path) -> Result<(), Refusal> {
     use std::os::unix::ffi::OsStrExt;
-    let unlisted = |error: io::Error| (false, format!("{UNSTOPPED}: the state directory: {error}"));
+    let refused = |place: Place, line: String| Refusal {
+        current: false,
+        place,
+        line,
+    };
+    let unlisted = |error: io::Error| {
+        let line = format!("{UNSTOPPED}: the state directory: {error}");
+        refused(Place::Own, line)
+    };
     for entry in fs::read_dir(state).map_err(unlisted)? {
         let name = entry.map_err(unlisted)?.file_name();
         if state::set_aside(name.as_bytes(), UNSTOPPED) {
             let held = fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
             let entry = held.join(name);
-            return Err((false, format!("{}: {UNJUDGED}", entry.display())));
+            let line = format!("{}: {UNJUDGED}", entry.display());
+            return Err(refused(Place::Aside, line));
         }
     }
     Ok(())
@@ -451,14 +491,9 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
 /// `carried` is a start's read of the stop mark ahead of its owner, made by one pass of the custody check ([`judged_mark`]). A well-formed mark of the running boot, at the mark's own name or at a name that a removal set it aside to, is carried, untouched, to the owner's own read ([`binding::quiet`]), which lifts a mark at its own name behind the proof alone and refuses, ahead of the proof, beside an entry at a name aside that the check turns down: the answer is `Ok` with [`marked`]'s line for that mark, for whatever may not run under such a mark. Every other reading is [`marked`]'s: `Ok(None)` for no mark and for a stale one, and its refusal for a malformed mark, an unread one and a mark that equals a malformed boot id. The read writes nothing.
 pub(crate) fn carried(state: &Path, boot: &str) -> Result<Option<String>, String> {
     match judged_mark(state, boot) {
-        Err((true, standing)) if well_formed(boot.as_bytes()) => Ok(Some(standing)),
-        read => read.map(|_| None).map_err(|(_, why)| why),
+        Err(refusal) if refusal.current && well_formed(boot.as_bytes()) => Ok(Some(refusal.line)),
+        read => read.map(|_| None).map_err(|refusal| refusal.line),
     }
-}
-
-/// Whether the custody check refuses a stop mark that holds the well-formed `boot`, at the mark's own name or at a name that a removal set it aside to: the mark that a killed owner of this boot leaves, and that an unproven stop of this boot writes. [`marked`] refuses it. The answer does not say at which kind of name that mark stands: the read of the mark ahead of an environment, [`binding::quiet`], asks the admission's judgment for that, and lifts the mark behind its proof alone, at the mark's own name alone, where that judgment turned down no entry at a name aside. A mark that cannot be read is no mark of this boot here, and `marked` answers for it.
-pub(crate) fn marked_now(state: &Path, boot: &str) -> bool {
-    well_formed(boot.as_bytes()) && matches!(judged_mark(state, boot), Err((true, _)))
 }
 
 /// The host's overcommit setting for hugepages, under its proc.

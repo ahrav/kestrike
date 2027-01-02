@@ -15,10 +15,11 @@ use super::measure::{
     admitted, admitted_by, advanced, aside_unjudged, attribute_within, awaited, begun, carried,
     claim_kind, claimed, cleared, closed, collides, concluded, custody_begun, custody_ended,
     device as probed, device_started, finished, handed_back, load_of, mark, mark_written, marked,
-    marked_now, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
-    published, published_admitted, read_label, read_within, released_then, retired, reused_under,
-    runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
+    node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed, published,
+    published_admitted, read_label, read_within, released_then, retired, reused_under, runnable,
+    sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
+use super::measure::{Place, Refusal};
 use super::measure_tests::{
     Quoted, cell_checked, clock, inputs, on_low_cpus, provenance, released, sh, shell_in,
     shell_word, stand_in, whole, with_shell,
@@ -4592,15 +4593,14 @@ fn set_aside(scratch: &Scratch, planted: impl FnOnce(&Path)) -> (PathBuf, PathBu
 }
 
 /// Holds the cell's reads over `dir` in the boot [`LATER`] to the turn-down of the entry at [`aside_of_another`] by a line
-/// that opens with `opens`: `marked` refuses, a start's read is refused and carries nothing, `marked_now` reads
-/// no mark of this boot, and a tenure of either kind is refused as marked with no entry installed or removed.
+/// that opens with `opens`: `marked` refuses, a start's read is refused and carries nothing, and a tenure of
+/// either kind is refused as marked with no entry installed or removed.
 #[track_caller]
 fn turned_down(dir: &Path, opens: &str) {
     let refused = marked(dir, LATER);
     let line = refused.clone().err().unwrap_or_default();
     assert!(line.starts_with(opens), "{refused:?}");
-    let started = (carried(dir, LATER), marked_now(dir, LATER));
-    assert_eq!(started, (Err(line.clone()), false));
+    assert_eq!(carried(dir, LATER), Err(line.clone()));
     for early in [false, true] {
         let begun = custody_begun(dir, LATER, early);
         assert_eq!(begun, Err(Untenured::marked(line.clone())), "{early}");
@@ -4612,10 +4612,9 @@ fn turned_down(dir: &Path, opens: &str) {
 /// stop mark at the removing process's name with the mark's own name free. A mark of the running boot there
 /// refuses each read, also where the check is handed the path of a descriptor of the directory, and no tenure
 /// begins or installs a mark behind it. The head form refuses it as it does at the mark's own name, which the
-/// second directory gives: `marked` by the standing words behind the entry's path, a start's read carries
-/// that line to the owner's read, and `marked_now` reads true, since the refusal is of a mark of this boot. The start
-/// form judges no entry there: `marked` and a start's read refuse by the start form's words behind the entry's
-/// path.
+/// second directory gives: `marked` by the standing words behind the entry's path, and a start's read carries
+/// that line to the owner's read. The start form judges no entry there: `marked` and a start's read refuse by
+/// the start form's words behind the entry's path.
 #[test]
 fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s_own_name() {
     use std::os::fd::AsRawFd;
@@ -4630,7 +4629,6 @@ fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s
         marked(&dir, LATER),
         marked(&anchored, LATER),
         carried(&dir, LATER),
-        marked_now(&dir, LATER),
         [false, true].map(|early| custody_begun(&dir, LATER, early)),
     );
     let refused = Err(Untenured::marked(line.clone()));
@@ -4638,7 +4636,6 @@ fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s
         Err(line.clone()),
         Err(line),
         started,
-        !start_form(),
         [refused.clone(), refused],
     );
     assert_eq!(read, expected);
@@ -4664,16 +4661,10 @@ fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of
     let read = (
         marked(&dir, LATER),
         carried(&dir, LATER),
-        marked_now(&dir, LATER),
         [false, true].map(|early| custody_begun(&dir, LATER, early)),
     );
     let refused = Err(Untenured::marked(line.clone()));
-    let expected = (
-        Err(line),
-        started,
-        !start_form(),
-        [refused.clone(), refused],
-    );
+    let expected = (Err(line), started, [refused.clone(), refused]);
     assert_eq!(read, expected);
     assert_eq!(entries(&dir), ["cell-unstopped", aside_of_another()]);
     let held =
@@ -4729,12 +4720,8 @@ fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_i
         );
         return;
     }
-    let read = (
-        marked(dir, LATER),
-        carried(dir, LATER),
-        marked_now(dir, LATER),
-    );
-    assert_eq!(read, (Ok(()), Ok(None), false));
+    let read = (marked(dir, LATER), carried(dir, LATER));
+    assert_eq!(read, (Ok(()), Ok(None)));
     assert_eq!(custody_begun(dir, LATER, false), Ok(()));
     assert_eq!(entries(dir), [aside_of_another()]);
     assert_eq!(custody_begun(dir, LATER, true), Ok(()));
@@ -4823,7 +4810,11 @@ fn the_start_form_refuses_an_entry_at_a_removal_name_of_the_stop_mark_whatever_i
             std::fs::create_dir(&dir).unwrap();
             planted(&dir.join(name));
             let entry = std::fs::canonicalize(&dir).unwrap().join(name);
-            let refused = Err((false, unjudged(&entry)));
+            let refused = Err(Refusal {
+                current: false,
+                place: Place::Aside,
+                line: unjudged(&entry),
+            });
             assert_eq!(aside_unjudged(&dir), refused, "{name}");
             assert_eq!(entries(&dir), [name]);
         }
@@ -4838,10 +4829,11 @@ fn the_start_form_fails_where_the_state_directory_does_not_list() {
     let scratch = Scratch::new();
     let failed = |errno: i32| {
         let error = io::Error::from_raw_os_error(errno);
-        Err((
-            false,
-            format!("cell-unstopped: the state directory: {error}"),
-        ))
+        Err(Refusal {
+            current: false,
+            place: Place::Own,
+            line: format!("cell-unstopped: the state directory: {error}"),
+        })
     };
     let file = scratch.path().join("file");
     std::fs::write(&file, LATER).unwrap();

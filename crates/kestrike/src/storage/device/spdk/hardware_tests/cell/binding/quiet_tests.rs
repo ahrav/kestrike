@@ -1,9 +1,10 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and the cause of an environment that does not initialize.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold ten obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold eleven obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - ASIDE-REFUSES: a start beside a mark of this boot at a name that a removal set the mark aside to, with a mark of this boot at the mark's own name or with none there, is refused ahead of the proof by the standing words behind the aside entry's path: the controller is not called, each entry stands with its bytes, and no environment starts.
+//! - ONE-PASS: a start whose one pass of the custody check failed at a read of an entry aside is refused by that failure's own line, with no call of the controller, no entry changed and no environment started, also where a second pass would pass the entry or would refuse by a mark of this boot at the mark's own name.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
@@ -378,6 +379,135 @@ fn the_cell_s_form_of_a_removal_name_of_the_stop_mark_is_the_admission_s() {
         assert_eq!(listed, aside, "the admission at {name}: {judged:?}");
         let read = state::set_aside(name.as_bytes(), UNSTOPPED);
         assert_eq!(read, aside, "the cell's form at {name}");
+    }
+}
+
+/// The start's read with the next mount comparison of an entry failed once: the read of the first entry that the admission's judgment opens fails, and every read behind it answers.
+fn unread_once(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    bind::UNREAD.set(Some(libc::EIO));
+    let read = proof(host, double, at, state, boot);
+    match bind::UNREAD.take() {
+        None => read,
+        Some(_) => Err("no read of an entry took the scripted failure".to_owned()),
+    }
+}
+
+/// A start in a place whose state directory holds a mark of an earlier boot at a name aside, which the admission passes wherever it reads it, and a mark of this boot at the mark's own name where `own` is set, with the first read of an entry failed once. It returns what the start left and what ONE-PASS holds that to: the refusal by the line of the read that failed, which names the entry aside by its path; no call of the controller; each entry with the bytes it held; and no environment.
+fn beside_a_read_that_fails_once(own: bool) -> [Left; 2] {
+    let place = Place::new();
+    let name = aside_of_another();
+    fs::write(place.state.join(name), OTHER).unwrap();
+    if own {
+        place.killed();
+    }
+    let double = Double::over(Scene::killed());
+    let (began, starts, _) = place.begin_by(&double, true, unread_once);
+    let held = [place.marker(), place.state.join(name)].map(|entry| fs::read_to_string(entry).ok());
+    let entry = fs::canonicalize(&place.state).unwrap().join(name);
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    let refused = format!(
+        "{}: read: the mount of the file {name} or of its directory could not be read: {unread}",
+        entry.display()
+    );
+    let kept = [own.then(|| place.boot.clone()), Some(OTHER.to_owned())];
+    [
+        (began, double.log(), held, starts),
+        (Err(Untenured::marked(refused)), Vec::new(), kept, 0),
+    ]
+}
+
+/// ONE-PASS, with no mark at the mark's own name: a judgment that failed at an entry aside shows no directory free of a mark, so the start is refused by that failure and starts no environment, though a second judgment of the same directory would pass the entry as a mark of an earlier boot.
+#[test]
+fn a_read_of_an_entry_aside_that_fails_once_refuses_the_start_and_starts_no_environment() {
+    let _quiet = spawn_quiet();
+    let [
+        (began, calls, held, starts),
+        (refused, none, kept, unstarted),
+    ] = beside_a_read_that_fails_once(false);
+    assert_eq!(starts, unstarted, "the environments started");
+    assert_eq!(began, refused);
+    assert_eq!((calls, held), (none, kept));
+}
+
+/// ONE-PASS, beside a mark of this boot at the mark's own name: the judgment that failed at the entry aside is the start's answer, in the failed read's own words. The start is not refused by the standing words of a mark of this boot, which a second judgment of the directory would give, and no proof is made: the controller is not called and both entries keep their bytes.
+#[test]
+fn a_read_of_an_entry_aside_that_fails_once_is_not_worded_as_the_mark_of_this_boot_beside_it() {
+    let _quiet = spawn_quiet();
+    let [
+        (began, calls, held, starts),
+        (refused, none, kept, unstarted),
+    ] = beside_a_read_that_fails_once(true);
+    assert_eq!(began, refused);
+    assert_eq!((calls, held, starts), (none, kept, unstarted));
+}
+
+/// What a row of ONE-PASS plants at a name aside: a mark of this boot, other bytes, or a directory.
+enum Aside {
+    ThisBoot,
+    Bytes(&'static str),
+    Directory,
+}
+
+/// ONE-PASS, for each reading of a name aside that the pass does not answer with a mark of this boot at the mark's own name. Bytes that are no boot's id and an entry that is no regular file refuse the start by the entry's own line. A mark of this boot aside refuses it by the standing words behind the entry's path, beside a mark of an earlier boot at the mark's own name. A mark of an earlier boot aside refuses nothing, so the environment starts, once. In none of the four is the controller called, and each entry stands as it stood.
+#[test]
+fn a_start_takes_the_one_pass_s_answer_for_each_entry_at_a_name_aside_and_makes_no_proof() {
+    let _quiet = spawn_quiet();
+    let rows = [
+        (
+            None,
+            Aside::Bytes("no boot's id"),
+            Some(" holds no boot's id; reboot the host before the next start and remove the file"),
+        ),
+        (None, Aside::Directory, Some(": read: ")),
+        (
+            Some(OTHER),
+            Aside::ThisBoot,
+            Some(
+                ": a driver's stop was unproven in this boot: reboot the host before the next bind",
+            ),
+        ),
+        (None, Aside::Bytes(OTHER), None),
+    ];
+    for (own, aside, refused) in rows {
+        let place = Place::new();
+        let entry = place.state.join(aside_of_another());
+        match &aside {
+            Aside::ThisBoot => fs::write(&entry, &place.boot).unwrap(),
+            Aside::Bytes(held) => fs::write(&entry, held).unwrap(),
+            Aside::Directory => fs::create_dir(&entry).unwrap(),
+        }
+        if let Some(own) = own {
+            fs::write(place.marker(), own).unwrap();
+        }
+        let double = Double::over(Scene::killed());
+        let (began, starts, _) = place.begin(&double, true);
+        let named = fs::canonicalize(&place.state)
+            .unwrap()
+            .join(aside_of_another());
+        let environments = match (refused, &began) {
+            (None, Ok(())) => 1,
+            (Some(behind), Err(refusal)) => {
+                let opens = format!("{}{behind}", named.display());
+                assert!(refusal.is_marked(), "{refusal:?}");
+                assert!(refusal.why().starts_with(&opens), "{refusal:?}");
+                0
+            }
+            (refused, began) => panic!("the start ended {began:?} where {refused:?} stands"),
+        };
+        assert_eq!((double.log(), starts), (Vec::new(), environments));
+        let standing = fs::read_to_string(place.marker()).ok();
+        assert_eq!(standing.as_deref(), own, "the mark's own name");
+        match aside {
+            Aside::ThisBoot => assert_eq!(fs::read_to_string(&entry).unwrap(), place.boot),
+            Aside::Bytes(held) => assert_eq!(fs::read_to_string(&entry).unwrap(), held),
+            Aside::Directory => assert!(entry.is_dir()),
+        }
     }
 }
 
