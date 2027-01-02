@@ -470,7 +470,6 @@ use std::time::{Duration, Instant};
 use kept_threads::{Kept, forget_payload};
 
 use super::bringup::{self, DataplaneConfig, Held, KeptLog, Native, ReleaseReport, Stages};
-use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
@@ -2522,26 +2521,14 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
         return None;
     };
     let file = &words.mappings;
-    // The hosted start words its refusal of another instance's or another boot's file, and this reads those words.
-    let told = |tag: &'static str| {
-        let (_, words) = runtime::unheld(&DataplaneError::Inventory(tag));
-        said.sentence() == format!("{file:?}: {words}")
-    };
-    if told("instance") {
-        let written = MappingsError::Instance;
-        return Some(format!(
-            "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
-        ));
-    }
-    if told("boot") {
-        let (differs, clears) = (MappingsError::Boot, runtime::CLEARS_NOTHING);
-        return Some(format!("the mappings: {file:?}: {differs}; {clears}: "));
-    }
-    told("host").then(|| {
-        format!(
+    // The hosted start names the check that refused the file by its kind. Its sentence of a file that is not this host's from this boot opens with the file's path, as the start was given it, and is the line's own: the mappings' sentence of another instance with the program that writes the file, or of another boot with the clause that clears nothing.
+    match said.kind() {
+        MappingsKind::NotCurrent => Some(format!("the mappings: {}: ", said.sentence())),
+        MappingsKind::HostUnread => Some(format!(
             "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings {file:?} were held against no identity: "
-        )
-    })
+        )),
+        _ => None,
+    }
 }
 
 fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<String> {
