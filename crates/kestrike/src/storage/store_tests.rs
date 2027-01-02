@@ -3309,9 +3309,11 @@ fn shard_writes_refuse_a_store_of_another_namespace() {
 /// namespaces hold one volume key at one version and value, and the reads of the two compare equal. A client of
 /// the second store refuses the first store's read with no request sent and withdraws, whether the first store's
 /// client holds the read from its own acknowledged create or from a read of the store, and the second store
-/// commits nothing. The first store's own client then commits the same read. The whole of a namespace tells two
-/// stores apart: the second store's differs from the first's in every byte, in the last byte alone and in the
-/// first byte alone, so an instance that kept a part of the sixteen bytes takes one of the pairs for one store.
+/// commits nothing. The first store's own client then commits the same read. That holds over every other namespace;
+/// three pairs are its examples. In the first the first store stays as the double made it and the second store's
+/// namespace differs from it in every byte. In the other two the namespaces differ in the last byte alone and in the
+/// first byte alone, so an instance that kept a part of a namespace's sixteen bytes takes one of those pairs for
+/// one store.
 #[test]
 fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_instance() {
     let volume = volume_with(Vec::new());
@@ -3327,9 +3329,9 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
         crate::failover::records::Namespace::new(bytes).unwrap()
     };
     let pairs = [
-        ("every byte", super::store::sim::NAMESPACE, base),
-        ("the last byte alone", base, beside(15)),
-        ("the first byte alone", base, beside(0)),
+        ("every byte", None, base),
+        ("the last byte alone", Some(base), beside(15)),
+        ("the first byte alone", Some(base), beside(0)),
     ];
     let origins = [
         ("its own acknowledged create", false),
@@ -3356,7 +3358,9 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
     {
         let seen = origins.map(|(origin, reread)| {
             let (first, second) = (Shared::new(), Shared::new());
-            first.0.borrow_mut().namespace = from;
+            if let Some(from) = from {
+                first.0.borrow_mut().namespace = from;
+            }
             second.0.borrow_mut().namespace = to;
             let (mut own, mut other) = (client(&first), client(&second));
             let created = own.create(key, volume.clone()).unwrap();
