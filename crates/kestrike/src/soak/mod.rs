@@ -197,8 +197,9 @@ const TRIES: usize = 4;
 /// Steps a window holds at most; each step records up to three decisions.
 pub const STEPS_PER_WINDOW: u32 = 4096;
 
-/// [`SoakFailure::Unrenewed`] requires [`CLOSED_READS`] consecutive due shard-record reads that return
-/// [`open::Step::Closed`].
+/// A due shard-record read fails the run [`SoakFailure::Unrenewed`] where it is the [`CLOSED_READS`]th in a row
+/// to return [`open::Step::Closed`]. The close asks for no such count: it fails the run so at one sample of the
+/// record window that reads closed.
 pub const CLOSED_READS: u32 = 3;
 
 #[derive(Debug, Clone, Copy)]
@@ -371,8 +372,12 @@ pub enum SoakFailure {
         class: crate::failover::report::StoreClass,
         error: crate::storage::store::StoreError,
     },
-    /// [`CLOSED_READS`] consecutive due reads each answered [`open::Step::Closed`]. `store` comes from the final
-    /// [`open::Step::Closed`] response.
+    /// The tenure's record window closed and no read renewed it. A due shard-record read records this where it
+    /// is the [`CLOSED_READS`]th in a row to answer [`open::Step::Closed`]. The close records it with no such
+    /// count, where one sample of the window reads closed with no withdrawal behind it: at its entry, at a
+    /// blocked pass of its read-back and at the pass that ends the read-back. `reads` counts the consecutive due
+    /// reads that answered [`open::Step::Closed`] since the last renewal, zero where none did. `store` comes from
+    /// the last of those responses and is `None` where none stands.
     Unrenewed {
         reads: u32,
         store: Option<crate::failover::report::StoreClass>,

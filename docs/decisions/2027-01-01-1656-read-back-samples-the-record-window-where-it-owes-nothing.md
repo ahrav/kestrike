@@ -17,15 +17,20 @@ the entry's words and says what holds beside them.
   can be the first to see a withdrawal, as a suspend is seen at a reading
   of the serving clock: the pass then records nothing, and the withdrawal
   is left to the close's own precedence of failures. The read-back's
-  return is the boundary. The close's drain behind it takes no new check
-  of the record window, so a window that closes there fails no run by
+  return is the boundary. That sample is the soak's last check for
+  `Unrenewed`, and it is not its last look at the window: each poll that
+  the close takes behind the return, in its collection, its drain and the
+  volume's stop, samples the window where a read or the open fill is
+  still live, and counts a closure it sees. No step behind the return
+  fails a run `Unrenewed`, so a window that closes there fails no run by
   that closure.
 
 Reason: the read-back returned where it owed nothing with no sample of the
 window. A run whose record window closed inside the read-back, with each
 record it held already whole, recorded no failure, though the soak's help
 text says that a run whose record window closed ahead of the read-back's
-end fails `Unrenewed`. Three cases of
+end, with no withdrawal of the run's authority by the check that finds it
+closed, fails `Unrenewed`. Three cases of
 `crates/kestrike/src/soak/reach_tests.rs` hold the three parts:
 `a_window_that_closes_with_the_read_back_s_read_owed_on_a_key_already_whole_ends_the_run_unrenewed`
 reads the failure at the read-back's own return,
@@ -48,7 +53,11 @@ withdrawal again behind its sample. The three places that record
 blocked pass of the read-back and the pass that ends it. For the answer
 withdrawn they record nothing, and a blocked pass goes to the head of the
 read-back's loop, which reports the withdrawal, so no `Inconclusive` for
-a spent patience stands ahead of it.
+a spent patience stands ahead of it. The help text and the runbook say so
+in their sentence on `Unrenewed`, which excepts a withdrawal of the run's
+authority by the check that finds the window closed, and they promise
+nothing less by it: the run fails in each case, and their sentence on a
+withdrawal says with which word.
 
 Reason: a suspend closes the window and withdraws the authority at one
 reading of the serving clock, and any sample of the soak can be that
@@ -59,17 +68,18 @@ does not replace. One suspend has one verdict, whichever of the three
 sees it first.
 
 The soak's other looks at the window ask whether a turn is paused
-(`paused`): the turn's own check, a refused write, refused bytes and a
-refused publication in `advance`, a refused read, and a read that ends
-`Quiesced`. There a window that a withdrawal closed at the check's own
-sample goes on reading as closed, and a withdrawal that stood ahead
-reads as not paused; neither changed. Asking for the withdrawal behind
-the sample at these checks too would differ in two things. A turn whose
-check is the first to see a suspend would run one action of the workload
-on a withdrawn volume, where it counts as paused and draws none. A
-refusal at such a check would be recorded at that call, as `Withdrawn`
-once the run has served, where it records nothing there. The run ends
-`Withdrawn` either way.
+(`paused`): the turn's own check, the samples that count a closure
+behind a poll and behind a collection's takes, a refused write, refused
+bytes and a refused publication in `advance`, a refused read, and a read
+that ends `Quiesced`. There a window that a withdrawal closed at the
+check's own sample goes on reading as closed, and a withdrawal that
+stood ahead reads as not paused; neither changed. Asking for the
+withdrawal behind the sample at these checks too would differ in two
+things. A turn whose check is the first to see a suspend would run one
+action of the workload on a withdrawn volume, where it counts as paused
+and draws none. A refusal at such a check would be recorded at that
+call, as `Withdrawn` once the run has served, where it records nothing
+there. The run ends `Withdrawn` either way.
 
 **A deadline's collection samples the window behind its takes in two
 cases and in no other** (`collect_ready`). The first is a held grant that

@@ -530,7 +530,8 @@ from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
 unread, the run fails `Inconclusive`. A run whose record window closed
-ahead of the read-back's end fails `Unrenewed`. A read's deadline is
+ahead of the read-back's end, with no withdrawal of the run's authority
+by the check that finds it closed, fails `Unrenewed`. A read's deadline is
 judged in a deadline collection: the first poll at or behind a read's 30
 seconds, the takes behind that poll and the judgment behind the last
 take. The poll is one whole poll and may dispatch: it gives a waiting

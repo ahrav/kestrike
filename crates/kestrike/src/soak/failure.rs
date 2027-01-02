@@ -28,7 +28,9 @@ impl fmt::Display for FillCause {
             }
             Self::Receive => "the volume refused its bytes with a refusal the soak does not retry",
             Self::Write => "a write of it failed",
-            Self::Overdue => "a write of it was still outstanding when the soak stopped waiting",
+            Self::Overdue => {
+                "it was not finished when the soak stopped waiting for it, at its patience or at the end of the close's drain"
+            }
             Self::Publication => "the volume refused its publication",
         })
     }

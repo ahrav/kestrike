@@ -2856,12 +2856,12 @@ enum End {
 /// Watches each sample of the serving clock up to the selected reading or its disarming. The first sample behind
 /// a call that the driver took since it had taken `calls` posts the completions of `held`: the first call of a
 /// poll with no command to submit is its pick, so that pick hands none of them over and the collection's first
-/// take reaps them. The clock moves to the window's end at the sample `end` names.
+/// take reaps them. The clock moves to `at`, the window's end, at the sample `end` names.
 fn watch(
     control: crate::storage::device::sim::SimControl,
     calls: usize,
     held: Vec<crate::storage::device::CommandToken>,
-    end: End,
+    (end, at): (End, u64),
     watched: Rc<Watched>,
 ) {
     AT_READING.set(Some(Box::new(move || {
@@ -2879,13 +2879,14 @@ fn watch(
         };
         match (reached, end) {
             (true, End::Behind(behind, skip)) if skip > 0 => {
-                watch(control, calls, held, End::Behind(behind, skip - 1), watched);
+                let end = End::Behind(behind, skip - 1);
+                watch(control, calls, held, (end, at), watched);
             }
             (true, _) => {
-                STEP_AT.set(Some((1, WINDOW)));
+                STEP_AT.set(Some((1, at)));
                 watched.moved.set(true);
             }
-            (false, _) => watch(control, calls, held, end, watched),
+            (false, _) => watch(control, calls, held, (end, at), watched),
         }
     })));
 }
@@ -2960,6 +2961,9 @@ enum Place {
     /// The reading that opens the collection's second take, ahead of the held grants. A sample ahead of the
     /// grants sees this end as one behind them does.
     SecondTake,
+    /// The first reading behind the device's acceptance of the last held grant's command. The device accepts each
+    /// held grant's command, and a sample ahead of the last grant reads the window open.
+    BehindGrants,
     /// No reading: the window stays open and the device accepts each held grant's command.
     Nowhere,
 }
@@ -3004,17 +3008,39 @@ fn a_collection_with_held_grants(
     let lens: Vec<usize> = reads.iter().map(|read| read.len).collect();
     let admitted = reads[0].closures;
     let firsts = captured_read_ranges(&control);
+    let mut starts: Vec<_> = firsts[1..].iter().map(|first| first.start()).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    assert_eq!(
+        starts.len(),
+        twos.len(),
+        "premise: each held read starts at a range of its own, which ties a later command to its read"
+    );
     let sent = control.accepted(Operation::Read);
     let (end, taken) = match place {
         Place::SecondGrant => (End::Accepted(sent + 1), 1),
         Place::SecondTake => (End::Behind(2, 1), 0),
+        Place::BehindGrants => (End::Accepted(sent + twos.len()), twos.len()),
         Place::Nowhere => (End::Open, twos.len()),
     };
     let watched = Rc::new(Watched::default());
     let calls = control.driver_calls();
-    watch(control.clone(), calls, tokens, end, Rc::clone(&watched));
+    let window = scene.soak.volume.serving_window();
+    let at = window.1.expect("premise: the record window has an end");
+    watch(
+        control.clone(),
+        calls,
+        tokens,
+        (end, at),
+        Rc::clone(&watched),
+    );
     scene.soak.poll();
     AT_READING.take();
+    // The window's end lies behind the last grant whether or not the collection took a reading there.
+    let moved = watched.moved.get() || place == Place::BehindGrants;
+    if place == Place::BehindGrants {
+        scene.now.set(at);
+    }
     let first_buffer_alone = (held.iter().zip(&lens)).all(|((op, ..), len)| {
         let mut reads = scene.soak.reads.iter();
         reads.any(|read| read.op == *op && !read.bytes.is_empty() && read.bytes.len() < *len)
@@ -3023,7 +3049,7 @@ fn a_collection_with_held_grants(
     assert_eq!(
         (
             watched.posted.get(),
-            watched.moved.get(),
+            moved,
             scene.soak.reads.len(),
             first_buffer_alone,
             control.accepted(Operation::Read) - sent,
@@ -3117,7 +3143,10 @@ fn ends_in_real_turns(
 /// opens the second take: the volume refuses both, both reads end `Quiesced`, and the closure is counted once. A
 /// sample ahead of the grants passes that leg by its nature, since the window reads closed there already. A
 /// third leg holds one grant with the window's end at that reading: the volume refuses it, its read ends
-/// `Quiesced`, and the closure is counted once.
+/// `Quiesced`, and the closure is counted once. A fourth leg puts the window's end behind both grants, at the
+/// first reading once the device has accepted the last grant's command: both reads end whole, and the collection
+/// counts the closure ahead of the renewal. A soak that samples ahead of each grant reads the window open at its
+/// last sample and counts no closure there.
 #[test]
 fn a_held_grant_refused_at_a_closure_the_next_read_renews_ends_its_read_as_the_pause_s() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -3126,6 +3155,7 @@ fn a_held_grant_refused_at_a_closure_the_next_read_renews_ends_its_read_as_the_p
         (Place::SecondGrant, vec![refused, taken]),
         (Place::SecondTake, vec![refused, refused]),
         (Place::SecondTake, vec![refused]),
+        (Place::BehindGrants, vec![taken, taken]),
     ];
     for (place, ended) in legs {
         let grants = ended.len();
@@ -3259,15 +3289,17 @@ fn a_fill_of_one_held_write(
     (write, filling.key, keys)
 }
 
-/// A collection with no held grant to attempt takes no sample behind the takes, so an open fill that passes its
-/// patience is left to the next turn's poll. The soak's clock steps one second a reading: the poll reads the
-/// fill's age inside the patience, the due read and the fill's one write return in the first take, which leaves
-/// no read for a second take and none for a grant, and a reading behind that take stands past the patience. The
-/// window's end is the first reading of the serving clock behind that take, inside the collection where it takes
-/// one there and behind its return where it takes none. The next turn's shard read reopens the window, and its
+/// A collection with no held grant to attempt, and with no write that the volume refused, takes no sample behind
+/// the takes, so an open fill that passes its patience is left to the next turn's poll. The soak's clock steps
+/// one second a reading: the poll reads the fill's age inside the patience, the due read and the fill's one
+/// write return in the first take, under an open window, which leaves no read for a second take and none for a
+/// grant, and a reading behind that take stands past the patience. A reading of the serving clock behind that
+/// take, inside the collection, would be the window's end: the case requires that the collection takes none
+/// there, and sets the window's end behind its return. The next turn's shard read reopens the window, and its
 /// poll fails the fill `Overdue`. A collection that samples the window with no grant attempted, for every fill
 /// or for one past its patience alone, pauses the fill at the closed sample and aborts it with its write
-/// returned, and the run records no failure.
+/// returned, and the run records no failure; one that reads the window there and does nothing with the answer
+/// still takes the reading, which can be the first to see a suspend.
 #[test]
 fn a_collection_with_no_grant_to_attempt_leaves_a_fill_past_its_patience_to_the_next_turn() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -3293,9 +3325,14 @@ fn a_collection_with_no_grant_to_attempt_leaves_a_fill_past_its_patience_to_the_
         read.deadline = read.admitted_at;
         let watched = Rc::new(Watched::default());
         let calls = control.driver_calls();
-        watch(control.clone(), calls, vec![due, write], End::Behind(2, 1), Rc::clone(&watched));
+        let ends = (End::Behind(2, 1), WINDOW);
+        watch(control.clone(), calls, vec![due, write], ends, Rc::clone(&watched));
         scene.soak.poll();
         AT_READING.take();
+        assert!(
+            !watched.moved.get(),
+            "the collection took no reading of the serving clock behind its takes"
+        );
         scene.now.set(WINDOW);
         let closed = scene.soak.paused();
         let age = scene.soak.filling.as_ref().map(|filling| scene.soak.age(filling.begun));
@@ -3363,7 +3400,7 @@ fn a_write_that_a_take_applies_behind_the_window_s_end_pauses_its_fill_at_the_co
         let watched = Rc::new(Watched::default());
         let calls = control.driver_calls();
         // The first reading behind the first take's pick is the deadline pass ahead of the terminals it applies.
-        let end = End::Behind(2, 0);
+        let end = (End::Behind(2, 0), WINDOW);
         watch(control.clone(), calls, vec![due, write], end, Rc::clone(&watched));
         scene.soak.poll();
         AT_READING.take();
@@ -3406,89 +3443,123 @@ fn a_write_that_a_take_applies_behind_the_window_s_end_pauses_its_fill_at_the_co
 
 /// The collection's sample behind its grants judges no fill that an earlier turn paused. A turn's pause holds a
 /// fill for its one write, which the device keeps, and the next shard read reopens the window. A later
-/// collection attempts two held grants on the open window; the fill's age lies inside the patience where the
-/// collection's poll services it and past the patience behind the takes. The run then closes, the write returns
-/// during the close's read-back, and the fill is aborted with no failure. A collection that services a paused
-/// fill behind its grants reads the write as outstanding past the patience there and fails the run `Fill` with
-/// cause `Overdue`.
+/// collection attempts two held grants, of two keys; the fill's age lies inside the patience where the
+/// collection's poll services it and past the patience behind the takes. In one leg the window stays open. In
+/// the other the renewed window ends at the second grant's submit: the collection counts that closure and leaves
+/// the paused fill as it stands, with no failure at its return. Real turns then renew the window and end the
+/// held reads, the run closes, the write returns during the close's read-back, and the fill is aborted with no
+/// failure. A collection that services a paused fill behind its grants reads the write as outstanding past the
+/// patience there and fails the run `Fill` with cause `Overdue`: one that services it at every sample, as a poll
+/// does, fails both legs, and one that pauses it again at a sample that reads closed fails the second.
 #[test]
 fn a_fill_paused_on_an_earlier_turn_is_not_judged_behind_the_grants_of_a_later_collection() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    super::ABORTED.set(None);
-    let (state, mut lock) = scratch("reach-paused-fill-behind-grants");
-    let device = media(MEDIA);
-    let mut held_key = None;
-    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        let (write, key, _) = a_fill_of_one_held_write(scene, 1);
-        held_key = Some(key);
-        let control = scene.soak.device.clone().unwrap();
-        close_by_an_unavailable_read(scene, lock);
-        let paused = |soak: &SimSoak<'_, '_>| soak.filling.as_ref().is_some_and(|fill| fill.paused);
-        assert!(
-            paused(&scene.soak),
-            "premise: a turn's pause holds the fill"
-        );
-        scene.now.set(2 * PERIOD);
-        scene.step_at_zero_age();
-        assert!(scene.soak.volume.record_window_open(), "premise: renewed");
-        assert!(
-            scene.until(4000, |soak| one_and_two(soak, true).is_some()),
-            "premise: the two bodies stand published beside the paused fill, with no read in flight"
-        );
-        let (one, two) = one_and_two(&scene.soak, true).unwrap();
-        assert!(
-            paused(&scene.soak) && scene.soak.failure().is_none(),
-            "premise: the fill waits inside the patience: {:?}",
-            scene.soak.failure()
-        );
-        // The soak's clock steps one second a reading from here. The poll's first reading sets the fill's age,
-        // its two pauses of the fill read the age one and three readings on, inside the patience, and a pause
-        // behind the grants would read it six readings on, past the patience.
-        let second = std::time::Duration::from_secs(1);
-        scene.soak.clock = Some(super::stepped::Stepped::by(scene.soak.now(), 1_000_000));
-        super::AGE_FILL.set(Some(scene.soak.config.patience - 9 * second / 2));
-        let collected = a_collection_with_held_grants(scene, one, &[two, two], Place::Nowhere);
-        assert!(
-            super::AGE_FILL.take().is_none(),
-            "premise: the collection's poll set the fill's age"
-        );
+    let (refused, taken) = ((false, false), (true, true));
+    let legs = [
+        (Place::Nowhere, 0, [taken, taken]),
+        (Place::SecondGrant, 1, [refused, taken]),
+    ];
+    for (place, closures, ended) in legs {
+        super::ABORTED.set(None);
+        let (state, mut lock) = scratch(&format!("reach-paused-fill-behind-grants-{place:?}"));
+        let device = media(MEDIA);
+        let mut held_key = None;
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let (write, key, _) = a_fill_of_one_held_write(scene, 2);
+            held_key = Some(key);
+            let control = scene.soak.device.clone().unwrap();
+            close_by_an_unavailable_read(scene, lock);
+            let paused =
+                |soak: &SimSoak<'_, '_>| soak.filling.as_ref().is_some_and(|fill| fill.paused);
+            assert!(
+                paused(&scene.soak),
+                "premise: a turn's pause holds the fill"
+            );
+            scene.now.set(2 * PERIOD);
+            scene.step_at_zero_age();
+            assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+            let bodies = |soak: &SimSoak<'_, '_>| {
+                one_and_twos(soak, true).filter(|(_, twos)| twos.len() >= 2)
+            };
+            assert!(
+                scene.until(4000, |soak| bodies(soak).is_some()),
+                "premise: the three bodies stand published beside the paused fill, with no read in flight"
+            );
+            let (one, twos) = bodies(&scene.soak).unwrap();
+            assert!(
+                paused(&scene.soak) && scene.soak.failure().is_none(),
+                "premise: the fill waits inside the patience: {:?}",
+                scene.soak.failure()
+            );
+            scene.soak.whole.fill(false);
+            // The soak's clock steps one second a reading from here. The poll's first reading sets the fill's
+            // age, its two pauses of the fill read the age one and three readings on, inside the patience, and
+            // a pause behind the grants would read it six readings on, past the patience.
+            let second = std::time::Duration::from_secs(1);
+            scene.soak.clock = Some(super::stepped::Stepped::by(scene.soak.now(), 1_000_000));
+            super::AGE_FILL.set(Some(scene.soak.config.patience - 9 * second / 2));
+            let collected = a_collection_with_held_grants(scene, one, &twos[..2], place);
+            assert!(
+                super::AGE_FILL.take().is_none(),
+                "premise: the collection's poll set the fill's age"
+            );
+            assert_eq!(
+                (
+                    collected.failure,
+                    paused(&scene.soak),
+                    collected.counted - collected.admitted,
+                ),
+                (None, true, closures),
+                "{place:?}: (the failure behind the collection, whether the fill stands paused for its write, \
+                 the closures the collection counted): the sample behind the grants judged no fill that an \
+                 earlier turn paused"
+            );
+            // The soak's clock stands still from here, and the next poll reads the fill's age from that reading.
+            let now = scene.soak.now();
+            scene.soak.clock = Some(super::stepped::Stepped::still(now));
+            super::AGE_FILL.set(Some(std::time::Duration::ZERO));
+            let ends = ends_in_real_turns(scene, &collected);
+            assert_eq!(
+                (ends, scene.soak.failure(), paused(&scene.soak)),
+                (ended.to_vec(), None, true),
+                "{place:?}: ((whether the device took the operation's held grant, whether its key reads \
+                 whole) by operation, the failure, whether the fill stands paused)"
+            );
+            control.release(write);
+        })
+        .unwrap();
+        let key = held_key.expect("the drive ran");
+        assert_eq!(run.failure, None, "{place:?}: {run:?}");
         assert_eq!(
-            collected.failure, None,
-            "the sample behind the grants judged no fill that an earlier turn paused"
+            super::ABORTED
+                .get()
+                .map(|aborted| (aborted.key, aborted.failed)),
+            Some((key, false)),
+            "{place:?}: the close aborted the fill behind its write's return, during its read-back: {run:?}"
         );
-        assert!(paused(&scene.soak), "the fill stands paused for its write");
-        assert_eq!(
-            collected.counted, collected.admitted,
-            "the window read open"
+        assert!(
+            unpublished(&run, key),
+            "{place:?}: the run published: {run:?}"
         );
-        let now = scene.soak.now();
-        scene.soak.clock = Some(super::stepped::Stepped::still(now));
-        control.release(write);
-    })
-    .unwrap();
-    let key = held_key.expect("the drive ran");
-    assert_eq!(run.failure, None, "{run:?}");
-    assert_eq!(
-        super::ABORTED
-            .get()
-            .map(|aborted| (aborted.key, aborted.failed)),
-        Some((key, false)),
-        "the close aborted the fill behind its write's return, during its read-back: {run:?}"
-    );
-    assert!(unpublished(&run, key), "the run published: {run:?}");
-    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
-    drop(lock);
-    remove(&state);
+        assert!(
+            run.line.contains("\"aborted_fill\": true"),
+            "{place:?}: {run:?}"
+        );
+        drop(lock);
+        remove(&state);
+    }
 }
 
 /// Leaves one published key, a body of two commands, with a workload read of it live, and arms the read-back's
 /// hook: it holds the first command of the read-back's own read of the key, and two passes behind the workload
 /// read's second completion it moves the clock to the window's end and lets the held command return, setting
-/// `closed`.
+/// `closed`. Returns the key. `retried` counts the reads that the read-back goes on to attempt behind that
+/// release: a pass asks for its patience ahead of each attempt and for no other key.
 fn a_read_back_read_owed_on_a_key_already_whole(
     scene: &mut Scene<'_, '_, '_, '_>,
     closed: Rc<Cell<bool>>,
-) {
+    retried: Rc<Cell<u32>>,
+) -> u8 {
     assert!(
         scene.until(4000, |soak| one_and_two(soak, false).is_some()),
         "premise: a published body of two commands, with no read in flight"
@@ -3516,6 +3587,10 @@ fn a_read_back_read_owed_on_a_key_already_whole(
     );
     let now = Rc::clone(&scene.now);
     let (mut held, mut behind) = (None, 0);
+    let released = Rc::clone(&closed);
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        retried.set(retried.get() + u32::from(!head && released.get()));
+    })));
     super::AT_READ_BACK.set(Some(Box::new(move || match held {
         None => {
             assert_eq!(
@@ -3537,6 +3612,7 @@ fn a_read_back_read_owed_on_a_key_already_whole(
         }
         Some(_) => {}
     })));
+    key
 }
 
 /// The read-back ends with no success while the record window reads closed. One key is published, a body of two
@@ -3548,7 +3624,10 @@ fn a_read_back_read_owed_on_a_key_already_whole(
 /// One leg calls `read_back` and reads the failure at its return; a read-back that samples the window only
 /// where a pass is blocked returns there with no failure, and so does one whose caller takes the sample behind
 /// the call. The other leg runs the close, whose read-back meets the same closure, and reads the run's failure;
-/// a close that skips its read-back never moves the clock and ends with no failure.
+/// a close that skips its read-back never moves the clock and ends with no failure. A read-back that takes the
+/// key for unread behind the workload read's end attempts it again, is blocked at the closed window and fails
+/// the run `Unrenewed` from its blocked pass: each leg requires that the read-back attempts no read behind the
+/// release, and the first reads the key's whole mark and an empty ledger at the return.
 #[test]
 fn a_window_that_closes_with_the_read_back_s_read_owed_on_a_key_already_whole_ends_the_run_unrenewed()
  {
@@ -3561,8 +3640,10 @@ fn a_window_that_closes_with_the_read_back_s_read_owed_on_a_key_already_whole_en
         let (state, mut lock) = scratch(&format!("reach-closure-in-read-back-{direct}"));
         let device = media(MEDIA);
         let closed = Rc::new(Cell::new(false));
+        let retried = Rc::new(Cell::new(0));
         let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
-            a_read_back_read_owed_on_a_key_already_whole(scene, Rc::clone(&closed));
+            let (closes, retries) = (Rc::clone(&closed), Rc::clone(&retried));
+            let key = a_read_back_read_owed_on_a_key_already_whole(scene, closes, retries);
             if direct {
                 let _ = scene.soak.read_back();
                 super::AT_READ_BACK.take();
@@ -3572,19 +3653,25 @@ fn a_window_that_closes_with_the_read_back_s_read_owed_on_a_key_already_whole_en
                      with the read-back's first command still held"
                 );
                 assert_eq!(
-                    scene.soak.failure(),
-                    unrenewed,
-                    "the read-back's own return holds the failure"
+                    (
+                        scene.soak.whole[usize::from(key)],
+                        scene.soak.reads.len(),
+                        scene.soak.failure(),
+                    ),
+                    (true, 0, unrenewed),
+                    "(whether the key reads whole, the reads the ledger holds, the failure): the pass that \
+                     owed nothing holds the failure at the read-back's own return"
                 );
             }
         })
         .unwrap();
         super::AT_READ_BACK.take();
+        super::AT_EXPIRY.take();
         assert_eq!(
-            (closed.get(), run.failure),
-            (true, unrenewed),
-            "direct call {direct}: (whether the window closed with the read-back's read owed, the run's \
-             failure): {run:?}"
+            (closed.get(), retried.get(), run.failure),
+            (true, 0, unrenewed),
+            "direct call {direct}: (whether the window closed with the read-back's read owed, the reads a \
+             read-back attempted behind the release, the run's failure): {run:?}"
         );
         drop(lock);
         remove(&state);
@@ -3596,9 +3683,11 @@ fn a_window_that_closes_with_the_read_back_s_read_owed_on_a_key_already_whole_en
 /// behind its read-back run on the closed window: the cut, the collection ahead of the cancels, the cancels and
 /// the drain's polls. None of them samples the window for this verdict, so the soak holds no failure. A drain
 /// step that fails a closed window fails this case `Unrenewed`. That leg calls the pass and the steps, and not
-/// the close. The other leg runs the close: the window's end comes at the flush of the cut it takes behind its
-/// read-back, and the run ends with no failure. A close that samples the window for this verdict behind its cut
-/// fails that leg `Unrenewed`.
+/// the close. The other leg runs the close with a workload read live, whose first command the device holds: the
+/// window's end comes at the flush of the cut that the close takes behind its read-back, the read is still live
+/// where the close asks its cancel, and its command returns there, so the drain polls for its end on the closed
+/// window. The run ends with no failure. A close that samples the window for this verdict behind its cut, or
+/// in a poll of its drain, fails that leg `Unrenewed`.
 #[test]
 fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -3611,11 +3700,21 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
         );
         assert!(scene.soak.witnesses.served, "premise: the volume served");
         let _ = scene.soak.read_back();
+        let marks = scene.soak.published.iter().zip(&scene.soak.whole);
+        let whole = marks.fold(true, |all, (published, whole)| {
+            all && (published.is_none() || *whole)
+        });
         assert_eq!(
-            (scene.soak.failure(), scene.soak.reads.len(), scene.soak.paused()),
-            (None, 0, false),
-            "premise: (the failure, the reads the ledger holds, whether the window reads closed): the \
-             read-back returned on an open window with every record whole"
+            (
+                scene.soak.failure(),
+                scene.soak.reads.len(),
+                whole,
+                scene.soak.paused()
+            ),
+            (None, 0, true, false),
+            "premise: (the failure, the reads the ledger holds, whether each published key reads whole, \
+             whether the window reads closed): the read-back returned on an open window with every record \
+             whole"
         );
         scene.now.set(WINDOW);
         assert!(
@@ -3650,6 +3749,11 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
             scene.until(4000, read_back_and_cut),
             "premise: published records for the read-back, with no read in flight, and a step for the close's cut"
         );
+        let (one, _) = one_and_two(&scene.soak, false).unwrap();
+        let held = held_first(&mut scene.soak, one);
+        let control = scene.soak.device.clone().unwrap();
+        HELD_TO_CANCEL.set(Some((control, held)));
+        scene.soak.observe_cancel = Some(release_at_cancel);
         let (now, flushes) = (Rc::clone(&scene.now), Rc::clone(&flushes));
         super::AT_FLUSH.set(Some(Box::new(move || {
             now.set(WINDOW);
@@ -3659,14 +3763,40 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
     })
     .unwrap();
     super::AT_FLUSH.take();
+    assert!(
+        HELD_TO_CANCEL.take().is_none(),
+        "premise: the workload read was live where the close asked its cancel, behind the read-back and the \
+         cut, and its command returned there"
+    );
     assert_eq!(
         (flushes.get(), run.failure),
         (2, None),
         "(the flushes of the close, its cut's and its last line's, each with the clock at the window's end; \
          the run's failure): {run:?}"
     );
+    assert!(
+        run.line.contains("\"unsettled\": 0, \"reads\": 0, "),
+        "the drain's polls ended the read: {run:?}"
+    );
     drop(lock);
     remove(&state);
+}
+
+thread_local! {
+    /// The command that [`release_at_cancel`] lets return.
+    static HELD_TO_CANCEL: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
+}
+
+type Held = (
+    crate::storage::device::sim::SimControl,
+    crate::storage::device::CommandToken,
+);
+
+/// Lets the command of [`HELD_TO_CANCEL`] return where the close asks the cancel of its first read.
+fn release_at_cancel(_: &super::Read) {
+    if let Some((control, held)) = HELD_TO_CANCEL.take() {
+        control.release(held);
+    }
 }
 
 /// A withdrawal that the read-back's last sample is the first to see is the close's to report, not `Unrenewed`.
@@ -3675,6 +3805,11 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
 /// The read-back records no failure there, and the close that follows fails the run `Withdrawn` with cause
 /// `Suspend`, as the help text states for a withdrawal the close learns of. A read-back that reads the
 /// withdrawal ahead of its sample takes the closed window for an unrenewed one and fails the run `Unrenewed`.
+/// One leg calls the read-back and reads the failure at its return; the close that follows runs a read-back of
+/// its own, which finds the withdrawal standing at its loop's head. The other leg runs the close alone: a hook at
+/// the head of its read-back's first pass arms the suspend behind the close's entry check, so the one read-back
+/// of that run is the first to see it. A close that collects no withdrawal behind its read-back ends that leg
+/// with no failure.
 #[test]
 fn a_suspend_that_the_read_back_s_last_sample_is_first_to_see_fails_the_run_withdrawn() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -3720,6 +3855,48 @@ fn a_suspend_that_the_read_back_s_last_sample_is_first_to_see_fails_the_run_with
         cause: Cause::Suspend,
     };
     assert_eq!(run.failure, Some(withdrawn), "{run:?}");
+    drop(lock);
+    remove(&state);
+    let (state, mut lock) = scratch("reach-suspend-at-read-back-in-the-close");
+    let device = media(MEDIA);
+    let armed = Rc::new(Cell::new(false));
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        assert!(
+            scene.until(4000, |soak| one_and_two(soak, false).is_some()),
+            "premise: a live volume that served, with no read in flight"
+        );
+        for n in 0..CONFIG.keys.get() {
+            let _ = scene.soak.invalidate(n);
+        }
+        assert_eq!(
+            (
+                scene.soak.published.iter().flatten().count(),
+                scene.soak.witnesses.served,
+                scene.soak.failure(),
+                scene.soak.volume.authority_withdrawal(),
+            ),
+            (0, true, None, None),
+            "premise: (the records held, whether the volume served, the failure, the withdrawal)"
+        );
+        let arms = Rc::clone(&armed);
+        super::AT_EXPIRY.set(Some(Box::new(move |head| {
+            if head && !arms.replace(true) {
+                suspend_at_reading(1);
+            }
+        })));
+    })
+    .unwrap();
+    super::AT_EXPIRY.take();
+    assert!(
+        armed.get() && AT_READING.take().is_none() && !SUSPEND.get(),
+        "premise: the close's read-back began its pass behind the entry check, its sample read the serving \
+         clock, and the authority acknowledged the suspend"
+    );
+    assert_eq!(
+        run.failure,
+        Some(withdrawn),
+        "the close collects the withdrawal that its one read-back left to it: {run:?}"
+    );
     drop(lock);
     remove(&state);
 }
@@ -5944,11 +6121,7 @@ fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_
 #[test]
 fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_written_and_fails_the_run_only_ahead_of_the_read_back_s_end()
  {
-    let readings = [
-        (7, UNRENEWED, true),
-        (18, UNRENEWED, false),
-        (19, None, false),
-    ];
+    let readings = [(7, UNRENEWED, 1), (18, UNRENEWED, 0), (19, None, 0)];
     for (reading, failure, closures) in readings {
         let name = format!("reach-close-behind-write-{reading}");
         let (run, key, (failed, done)) = closed_at_the_close_s_reading(&name, reading);
@@ -5967,10 +6140,10 @@ fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_writ
         assert!(unpublished(&run, key), "the run published: {run:?}");
         assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
         assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
-        assert_eq!(
-            run.line.contains("\"closures\": 1}"),
-            closures,
-            "reading {reading}: a closure the read-back's polls observed is counted: {run:?}"
+        assert!(
+            run.line.contains(&format!("\"closures\": {closures}}}")),
+            "reading {reading}: the last line counts {closures} closures, one that the read-back's polls \
+             observed and none else: {run:?}"
         );
     }
 }
