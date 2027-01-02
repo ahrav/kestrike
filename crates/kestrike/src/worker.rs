@@ -4797,6 +4797,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// bytes behind the choice's tag, at offset 5.
     const EVENT: std::ops::Range<usize> = 12..12 + CANDIDATE;
 
+    /// Where a turn's record holds the low byte of its outcome, right
+    /// behind its event.
+    const OUTCOME: usize = 12 + CANDIDATE;
+
     /// The place at which `printed`, the first output of a replay of the
     /// bundle `changed`, says that the replay diverged, where the case
     /// accepts it. The place is the first semantic record, counting `Begin`
@@ -4812,7 +4816,11 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// selection stands no later than the changed bundle's, since the
     /// tape gives that turn no more decisions than the recorded turn
     /// drew, and its event is `chosen`, the candidate at the selection's
-    /// new index. A replay that stops ahead of the turn, or applies
+    /// new index. Between the selection and that turn stand the draws of
+    /// the selected action alone, as the recorder writes a turn behind its
+    /// own choices: a clock's record, an event's or any other that is no
+    /// draw there is a boundary that the changed selection did not
+    /// choose. A replay that stops ahead of the turn, or applies
     /// another candidate than the one the tape's selection names, holds
     /// no such record.
     fn divergence_placed(
@@ -4841,13 +4849,19 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             ));
         }
         let turn = crate::sim::trace::Tag::Turn as u8;
+        let draw = crate::sim::trace::Tag::Choice as u8;
         let theirs = records_of(&replayed, semantic)?;
+        let strays =
+            |place: usize| (theirs[drawn + 1..place].iter()).any(|record| record[0] != draw);
         let applied =
             (theirs.iter().enumerate().skip(drawn + 1)).find(|(_, record)| record[0] == turn);
         match applied {
             None => Err("no turn record behind the changed selection".to_owned()),
             Some((place, _)) if place > turned => Err(format!(
                 "the turn behind the changed selection stands at {place}, behind the changed bundle's at {turned}"
+            )),
+            Some((place, _)) if strays(place) => Err(format!(
+                "a record that is no draw stands between the changed selection and its turn at {place}"
             )),
             Some((place, record)) if record[EVENT] != chosen[..] => Err(format!(
                 "the turn at {place} names another candidate than the changed selection's"
@@ -4879,17 +4893,25 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// of its own run differ, by the case's reading of both files, which
     /// lies behind the changed draw and no later than the record of the
     /// turn that the draw selected, and the bundle of its own run holds
-    /// behind the changed draw, no later than that record, the turn of the
-    /// candidate that the changed draw names. The case rejects six wrong
+    /// behind the changed draw, no later than that record and behind no
+    /// record but the selected turn's own draws, the turn of the
+    /// candidate that the changed draw names. The case takes, under the
+    /// line that names the turn's record, a bundle that differs from the
+    /// changed bundle in its turn's event alone, which a correct replay
+    /// writes where the selected turn draws what the recorded turn drew.
+    /// The case rejects seven wrong
     /// forms of a
     /// replaying process on what its own processes wrote: the changed
     /// bundle handed in as the replay's output, the recorded bundle handed
     /// in as the output of the replay that reproduced, the replay's line
     /// with its place moved to another place inside the interval, the
     /// fifth process's bundle with its last checkpoint taken out, that
-    /// bundle sealed behind the changed draw with no turn, and that
+    /// bundle sealed behind the changed draw with no turn, that
     /// bundle with its turn behind the changed draw naming the candidate
-    /// that the recording chose. It
+    /// that the recording chose, under another outcome by one bit, and
+    /// that bundle sealed behind the changed draw with a clock's record
+    /// and then that turn. The last three are made a second time of the
+    /// bundle that differs in its turn's event alone. It
     /// rejects one wrong form of its own edit, on records it builds: a
     /// rule that takes a bounded draw, or a fault's draw among candidates,
     /// for the scheduler's.
@@ -5082,8 +5104,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         // that reproduced, one that prints another place inside the interval
         // than the one where its run left the tape, one whose bundle
         // lost its last checkpoint, one that takes the changed draw and
-        // seals its bundle behind it with no turn, and one whose turn behind
-        // the changed draw names the candidate that the recording chose.
+        // seals its bundle behind it with no turn, one whose turn behind
+        // the changed draw names the candidate that the recording chose,
+        // and one whose bundle holds a clock's record between the changed
+        // draw and its turn.
         // And a wrong form of this case's own
         // edit: one that takes a bounded draw, or a fault's draw among
         // candidates, for the scheduler's.
@@ -5120,50 +5144,115 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         if divergence_placed(&parsed, &changed, &short, &printed, interval, &chosen).is_ok() {
             passed.push("a replay whose bundle lost its last checkpoint".to_owned());
         }
-        // The replay's own bundle sealed behind the changed selection, its
-        // records up to that selection under its terminal, and the same
-        // bundle with the event of its first turn behind the selection
-        // replaced by the candidate that the recording chose. Each is
-        // judged under a line that names the place where it first differs
-        // from the changed bundle, so the line is true of its bundle.
-        let own = std::fs::read(&written).map_err(|error| error.to_string())?;
-        let sealed = crate::sim::trace::reseal(&own, parsed.capacity(), |records| {
-            records.truncate(drawn);
+        // A bundle that differs from the changed bundle in its turn's event
+        // alone: the changed bundle with the event of the turn behind the
+        // changed selection replaced by the candidate that the selection
+        // names. It is what a correct replay writes where the selected
+        // turn draws what the recorded turn drew, and the control takes it
+        // under the line that names the turn's record, the one place
+        // where the two differ.
+        let alone = crate::sim::trace::reseal(&changed, parsed.capacity(), |records| {
+            records[turned - 1][EVENT].copy_from_slice(&chosen);
         });
-        let stale = crate::sim::trace::reseal(&own, parsed.capacity(), |records| {
+        create(dir, "alone.bundle", &alone)?;
+        let line = format!("replay: diverged at semantic record {turned}: the turn's event");
+        let taken = dir.join("alone.bundle");
+        if let Err(refused) = divergence_placed(&parsed, &changed, &taken, &line, interval, &chosen)
+        {
+            return Err(format!(
+                "the control refused a replay whose bundle differs from the changed bundle in its turn's event alone: {refused}"
+            ));
+        }
+        // Three wrong forms, each made of the replay's own bundle and again
+        // of the bundle that differs in its turn's event alone: the bundle
+        // sealed behind the changed selection, its records up to that
+        // selection under its terminal; the bundle with the event of its
+        // first turn behind the selection replaced by the candidate that
+        // the recording chose, and that turn's outcome changed by one bit,
+        // so that it differs from the changed bundle no later than at its
+        // turn whatever the event's bytes are; and the bundle sealed behind
+        // the selection with a clock's record and then that turn behind
+        // it, in the place of the turn's own draws. Each is judged under a
+        // line that names the place where it first differs from the
+        // changed bundle, so the line is true of its bundle.
+        let own = std::fs::read(&written).map_err(|error| error.to_string())?;
+        let turn_behind = |records: &[[u8; RECORD]]| {
             let turn = crate::sim::trace::Tag::Turn as u8;
             let behind = (records[drawn..].iter())
                 .position(|record| record[0] == turn)
                 .expect("a turn record behind the selection in the replay's bundle");
-            records[drawn + behind][EVENT].copy_from_slice(&left);
-        });
-        for (name, bytes, form) in [
+            drawn + behind
+        };
+        for (made, of, own) in [
+            ("", "the replay's own bundle", &own),
             (
-                "sealed.bundle",
-                &sealed,
-                "a replay that took the changed draw and sealed its bundle behind it with no turn",
-            ),
-            (
-                "stale.bundle",
-                &stale,
-                "a replay whose turn behind the changed draw names the candidate that the recording chose",
+                "alone-",
+                "a bundle that differs in its turn's event alone",
+                &alone,
             ),
         ] {
-            create(dir, name, bytes)?;
-            let place = parted(&changed, bytes)?.ok_or("a wrong form that differs nowhere")?;
-            let line = format!("replay: diverged at semantic record {place}: a wrong form");
-            if divergence_placed(&parsed, &changed, &dir.join(name), &line, interval, &chosen)
+            let sealed = crate::sim::trace::reseal(own, parsed.capacity(), |records| {
+                records.truncate(drawn);
+            });
+            let stale = crate::sim::trace::reseal(own, parsed.capacity(), |records| {
+                let at = turn_behind(records);
+                records[at][EVENT].copy_from_slice(&left);
+                records[at][OUTCOME] ^= 1;
+            });
+            let strayed = crate::sim::trace::reseal(own, parsed.capacity(), |records| {
+                let clock = crate::sim::trace::Tag::Clock as u8;
+                let turn = records[turn_behind(records)];
+                let clock = *(records.iter())
+                    .find(|record| record[0] == clock)
+                    .expect("a clock's record in the replay's bundle");
+                records.truncate(drawn);
+                records.extend([clock, turn]);
+            });
+            for (name, bytes, form) in [
+                (
+                    "sealed.bundle",
+                    &sealed,
+                    "a replay that took the changed draw and sealed its bundle behind it with no turn",
+                ),
+                (
+                    "stale.bundle",
+                    &stale,
+                    "a replay whose turn behind the changed draw names the candidate that the recording chose",
+                ),
+                (
+                    "strayed.bundle",
+                    &strayed,
+                    "a replay whose bundle holds a clock's record between the changed draw and the turn of the candidate it names",
+                ),
+            ] {
+                let name = format!("{made}{name}");
+                create(dir, &name, bytes)?;
+                let place = parted(&changed, bytes)?.ok_or("a wrong form that differs nowhere")?;
+                let line = format!("replay: diverged at semantic record {place}: a wrong form");
+                if divergence_placed(
+                    &parsed,
+                    &changed,
+                    &dir.join(&name),
+                    &line,
+                    interval,
+                    &chosen,
+                )
                 .is_ok()
-            {
-                passed.push(form.to_owned());
+                {
+                    passed.push(format!("{form}, made of {of}"));
+                }
             }
         }
         // One turn of one candidate, whose selection has no several to
-        // choose among, with a fault's draw among two candidates and two
-        // bounded draws behind it, ahead of the first scheduler's draw among
+        // choose among, with a fault's draw among two candidates, a bounded
+        // draw at the scheduler's own site and a bounded draw of a link
+        // behind it, ahead of the first scheduler's draw among
         // several whose turn draws a decision, which stands at records 12 to
         // 15 of these, counted from 0: its identity, its two candidates and
-        // its selection, record 15. The choices are written as the
+        // its selection, record 15. The bounded draw at the scheduler's
+        // site holds a bound above one and a decision behind it, so a rule
+        // that read the site and the bound and not the candidates ahead of
+        // a selection would take record 8. The choices are written as the
         // recorder writes them: an identity record holds its site's
         // canonical identity with the site's next occurrence, the
         // decision's kind, 1 for an index and 2 for a bounded value, and
@@ -5219,16 +5308,16 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 candidate(0),
                 candidate(1),
                 selection(1, 2),
-                identity(link, 1, (bounded, 0)),
+                identity(scheduler, 1, (bounded, 0)),
                 selection(3, 8),
-                identity(link, 2, (bounded, 0)),
+                identity(link, 1, (bounded, 0)),
                 selection(1, 4),
                 turn,
-                identity(scheduler, 1, (index, 2)),
+                identity(scheduler, 2, (index, 2)),
                 candidate(0),
                 candidate(1),
                 selection(0, 2),
-                identity(link, 3, (bounded, 0)),
+                identity(link, 2, (bounded, 0)),
                 selection(0, 2),
                 turn,
             ]
