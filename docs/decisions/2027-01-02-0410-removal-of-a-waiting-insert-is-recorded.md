@@ -13,24 +13,29 @@ exception for a waiting object, which this entry ends.
 Reason: `docs/durability-guarantees.md` says that the invalidation of a
 resident object appends its record ahead of any change, and that a required
 suffix must accept the removal record before the clear. Neither sentence names
-an exception. The code gives way, and no sentence of the guarantees changes.
+an exception. "Ahead of any change" is the order against the resident, the
+membership and the replacement: an attempt of the key that is still running can
+be revoked ahead of the append, as for every other object. The code gives way,
+and no sentence of the guarantees changes.
 
 What follows from the record:
 
-- A log that refuses it, a required log that is not open among them, leaves the
-  object a hit with its INSERT still to come. A log that is not required takes
-  no record, as before.
-- The object's slot returns once the REMOVE's block is durable and certified,
-  and no longer as soon as its page and its readers let go of it.
+- A refusal, also by a required log that is not open, leaves the binding as it
+  was, and an INSERT that still waits can still be recorded. A log that is not
+  required takes no record, as before.
+- Beside the rights of its page and of its readers, the object's slot also waits
+  for the recorded position while the volume admits work: the REMOVE's block, or
+  that of a later removal, has to be durable and certified past.
 - A start that reads the REMOVE finds no entry that it names, counts it among
   the removals and goes on.
 
 One way out keeps no record. Where a page fails, or the log takes no INSERT
-inside the time that the guarantees give it, the volume gives the INSERT up and
-takes the object out of the index by a step of its own (`Step::GivenUp`, which
-`leave_index` in `crates/kestrike/src/storage/volume/tail.rs` asks for). No
-INSERT waits any more then, and the log that refused the INSERT would refuse the
-REMOVE and hold the object in the index.
+inside the time that the guarantees give it, the volume stops trying the INSERT
+and tries the exact removal with no record, by a step of its own
+(`Step::GivenUp`, which `leave_index` in
+`crates/kestrike/src/storage/volume/tail.rs` asks for). No INSERT waits any more
+then, and a log that refused the REMOVE as well would hold the object in the
+index.
 
 `quint/tail.qnt` and `quint/tails.qnt` keep the step in which a waiting object
 leaves with no record. `quint/README.md` says beside each such step what the
@@ -47,16 +52,24 @@ The replay keeps the name of each REMOVE that meets no INSERT of the log, and
 the bound charges one such name for each entry of the checkpoint. Until now each
 REMOVE named a row of the checkpoint or an INSERT of the log. A REMOVE of a
 waiting object names neither, and one upload over a waiting version writes one.
-A log that passes the bound is refused, and the start installs nothing.
 
-The case `a_log_of_removals_that_name_no_entry_passes_the_bound_and_installs_nothing`
-of `crates/kestrike/src/storage/recovery/held_tests.rs` holds what happens
-today.
+The case
+`the_fold_reports_a_log_of_removals_that_name_no_entry_past_the_bound_and_not_installable`
+of `crates/kestrike/src/storage/recovery/held_tests.rs` drives the replay's fold
+over such a log and reads its report: the log passes the bound and cannot be
+installed. It runs no start. That a warm start refuses such a log and installs
+nothing is the rule of `stage_warm` in
+`crates/kestrike/src/storage/volume/warm.rs`, which refuses a report that names a
+block past the bound (`suffix.crowded`). The case
+`each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it` of
+`warm_tests.rs` beside it holds that refusal.
 
-For a table of 1,024 slots the bound is passed at block 1,469 of such a log. By
-the same bound a table of 1,834,944 slots that holds the tables of shared pages
-passes it from about 104,400 blocks on, at 16.6 million names. A region of
-262,147 blocks asks its next pass when half of it is left.
+In that case a table of 1,024 slots, with one extent an object and no tables of
+shared pages, passes the bound at LSN 1,469, in atomic blocks of short removals
+that state no session. With those tables, and packed as tightly, a table of
+1,834,944 slots passes it at 16.6 million names: at LSN 104,893 in atomic blocks
+and at LSN 107,844 in sealed ones. A region of 262,147 blocks asks its next pass
+when half of it is left.
 
 So the sentence of 2026-12-30 on the short removals in `docs/DECISIONS.md`, that
 each log that an owner can write stays below the count that the long form set,
@@ -72,12 +85,9 @@ Four forms were weighed for that change, and none is built here:
 3. The bound charges each of them. A full region then costs a multiple of
    today's charge, which every start on that kind of device would pay.
 4. Past its bound, the table drops each name of a slot but the first. It rests
-   on a premise that is not shown: that the first name of a slot behind the cut
-   is the only one that can name a row of the checkpoint. It fails where the
-   checkpoint can hold the row of an object whose INSERT stands behind the first
-   block that the replay reads. A REMOVE of a waiting object, the INSERT of the
-   slot's next object and that object's own REMOVE can then stand there in this
-   order, and dropping the last one brings back what an INVALIDATE took out. The
-   place to settle it is `begin_capture` in
-   `crates/kestrike/src/storage/capture.rs`, which reads the last step of the
-   membership and seals the cut under one hold.
+   on a premise that is not shown for each level, hole and cut that a replay can
+   meet: that the first name of a slot behind the cut is the only one that can
+   name a row of the checkpoint. A later name could do so only where a
+   checkpoint holds the row of an object whose INSERT stands at or behind its
+   cut, which `begin_capture` in `crates/kestrike/src/storage/capture.rs`
+   forbids, as `docs/durability-guarantees.md` says.

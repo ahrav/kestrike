@@ -277,8 +277,8 @@ enum Step<'k> {
     Required,
     /// The volume gave up the INSERT that the pair's object waited for. Only
     /// an ended mapping moves the sequence, and the suffix gets no record:
-    /// no INSERT comes any more, and the log that refused it would hold the
-    /// object in the index by refusing its removal.
+    /// no INSERT comes any more, and a log that refuses the removal as well
+    /// would hold the object in the index.
     GivenUp,
 }
 
@@ -394,8 +394,7 @@ impl<P: Platform> Storage<P> {
         self.remove_by(fingerprint, id, Step::GivenUp, tries, budget)
     }
 
-    /// Always inlined: each of the two callers hands over a step of its own kind, and the hold drops the arms of the
-    /// others.
+    /// Always inlined: each of the two callers hands over a step of its own kind.
     #[inline(always)]
     fn remove_by(
         &self,

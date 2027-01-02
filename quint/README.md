@@ -17212,9 +17212,10 @@ owner answers behind its page because no memory keeps its row.
   gets no REMOVE, and its first page comes back once no hit reads it. Where the INSERT
   is queued already, a REMOVE follows it
   (`tail-reach-fill-that-left-behind-its-INSERT-gets-a-REMOVE`). The writer's code does
-  more than the model here: it queues a REMOVE of the pending fill too, ahead of the step
-  that takes it out of the index, and its first page comes back below that record's
-  certified end. A load finds nothing that this REMOVE names.
+  more than the model here: where the suffix is required and takes the record, it queues a
+  REMOVE of the pending fill too, ahead of the step that takes it out of the index, and
+  while the volume admits work its first page comes back below that record's certified end.
+  A load finds nothing that this REMOVE names.
 - **The slot and the tail page stay held to the end of the page's write**, also with
   every fill gone. The page finds its fills by their slots, so a slot used again earlier
   puts the INSERT of another fill, whose page is still open, into the journal
@@ -18380,11 +18381,11 @@ its version and stands for its bytes.
 |---|---|
 | `begin` | A fill takes its own unit, whose write leaves, the lowest free slot, and a row of the open page. Where no page is open it opens the lowest blank one. |
 | `endOwn`, `abandon` | The terminal of the own unit's write, good or bad. A fill with no answer can end: its client left, or the owner refused its publication. Its row stays on the page. |
-| `answer` | Behind the good end of the own unit. Ahead of the page's end the object joins the index with its row in the list, and its INSERT waits. The REMOVE of a recorded version that it replaces joins the journal in this step, and a version whose own INSERT still waits loses that INSERT for good; the writer's code puts a REMOVE of that version into the journal as well. Behind the page's good end the answer is one record with the INSERT. A version that an INVALIDATE covers gets no answer. |
+| `answer` | Behind the good end of the own unit. Ahead of the page's end the object joins the index with its row in the list, and its INSERT waits. The REMOVE of a recorded version that it replaces joins the journal in this step, and a version whose own INSERT still waits loses that INSERT for good; where the suffix is required and takes the record, the writer's code puts a REMOVE of that version into the journal as well. Behind the page's good end the answer is one record with the INSERT. A version that an INVALIDATE covers gets no answer. |
 | `send`, `endPage` | The one write of the open page, and its terminal: good with the whole page on the drive, or bad with none, a part or the whole of it there. |
 | `record` | The INSERT, behind the page's good end. The row leaves the list, and a read takes it from the page. |
 | `expire`, `leave` | The wait for the INSERT ends, and from there the object gets none. An object whose wait ended, or whose page ended badly, leaves the index and the list in a step of its own. Until then a read still takes its row from the list. |
-| `invalidate` | An acknowledged INVALIDATE of a key covers each version that a fill has begun. A recorded object leaves with its REMOVE in the journal. One whose INSERT waits leaves with no record, and that INSERT is dropped for good; the writer's code puts its REMOVE into the journal as well, which names nothing that a start finds. Its row stays in the list until its page ends. |
+| `invalidate` | An acknowledged INVALIDATE of a key covers each version that a fill has begun. A recorded object leaves with its REMOVE in the journal. One whose INSERT waits leaves with no record, and that INSERT is dropped for good; where the suffix is required and takes the record, the writer's code puts its REMOVE into the journal as well, which names nothing that a start finds. Its row stays in the list until its page ends. |
 | `beginHit`, `endHit` | A read takes the object from the index and then its row: from the list while the list holds it, asked by the object's whole identity, else from the page on the drive. |
 | `flush` | The journal's next record becomes durable. |
 | `stop`, `endStop` | A requested stop takes no fill, answers none and sends the open page. Pages end and INSERTs join the journal while it waits. At the end of its wait it counts the answered objects whose INSERT still waits. |

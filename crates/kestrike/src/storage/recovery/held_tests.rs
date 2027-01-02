@@ -1124,10 +1124,12 @@ fn random_logs_of_an_owner_stay_below_the_bound_and_some_pass_one_that_is_short_
 }
 
 /// A REMOVE of an object that leaves while its INSERT waits names no INSERT and no row, so its name stays in the
-/// table, whose bound charges one such name for each entry of the checkpoint. No owner of this build writes such a
-/// log, and the change that lets an owner write one has to keep this start warm.
+/// table, whose bound charges one such name for each entry of the checkpoint. The case drives the fold over a log of
+/// such removals and reads its report: the log passes the bound, and the report is not installable. It runs no start.
+/// No owner of this build writes such a log, and the change that lets an owner write one has to keep it below the
+/// bound.
 #[test]
-fn a_log_of_removals_that_name_no_entry_passes_the_bound_and_installs_nothing() {
+fn the_fold_reports_a_log_of_removals_that_name_no_entry_past_the_bound_and_not_installable() {
     const SLOTS: usize = 1_024;
     const REMOVALS: usize = 300_256;
     let mut packer = Packer::default();
