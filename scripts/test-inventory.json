@@ -441,6 +441,7 @@
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_record_whose_serial_breaks_its_row_s_rule_is_refused_by_the_read_of_the_mark_with_the_mark_kept",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_record_with_no_row_over_a_function_of_another_pair_is_refused_by_the_line_that_names_the_pair_read",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_second_incarnation_and_a_bind_each_keep_the_proof_from_the_controller",
+            "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_that_lifts_the_mark",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_start_whose_proof_is_refused_keeps_the_mark_and_starts_no_environment",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::negative_control_a_read_that_lifts_the_mark_on_a_word_fails_the_check_of_a_refused_start",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::the_removal_of_a_mark_of_this_boot_takes_the_certificate_by_value_from_the_proof_alone",

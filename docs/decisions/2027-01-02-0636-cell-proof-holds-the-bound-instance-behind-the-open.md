@@ -6,9 +6,11 @@ reaches its controller through `Bound::on`, as the owner's start does.
 Behind the open of the device file the host's instance mark at the
 recorded address is read again. The registers that the device file opens
 are read and written only behind a look that shows the bound mark. A
-function that took the address between the claim and that open, and a
-mark that cannot be read behind it, are refused at step 3 with
-`Unopened::Exchanged`, with nothing written and the mark kept.
+function that took the address between the claim and that open, where
+the open succeeds, and a mark that cannot be read behind it, are refused
+at step 3 with `Unopened::Exchanged`, with nothing written and the mark
+kept. Where the open itself fails, the proof ends at step 3 by that
+open's own line, with no look, nothing written and the mark kept.
 
 The look stands behind the open of the device file alone. The function's
 `config` is opened by the address with no look, so the configuration space
