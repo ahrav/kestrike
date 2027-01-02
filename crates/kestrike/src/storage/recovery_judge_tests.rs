@@ -98,17 +98,19 @@ fn entry_alone(entries: &[Placed]) -> Vec<Placed> {
 /// alone do not show its loss.
 fn loads_whole(stored: &Generation, image: &[u8], entries: &[Placed]) {
     let states_places = stored.entries.iter().any(|(_, place)| place.is_some());
-    let runs = match stored.format {
+    let keeps = match stored.format {
         Format::Slot(checkpoint) => {
             let load = stored.loaded(checkpoint, image);
             assert!(load.damage.is_none(), "{:?}", load.damage);
             assert_eq!(load.slot_withheld, 0);
-            1
+            vec![true]
         }
-        Format::Blocks(_) => 2 + 2 * usize::from(states_places),
+        Format::Blocks(_) if states_places => vec![false, false, true, true],
+        Format::Blocks(_) => vec![false, false],
     };
     let installs = stored.installs(image);
-    assert_eq!(installs.len(), runs);
+    let kept: Vec<bool> = installs.iter().map(|install| install.placed).collect();
+    assert_eq!(kept, keeps);
     for install in installs {
         let expected = if install.placed {
             entries.to_vec()
@@ -262,7 +264,8 @@ fn the_generations_that_state_places_hold_the_entries_written_by_hand_in_form_2_
 
 /// [`EDITS`] edits of each generation from [`SEED`], each of one to four bytes in one unit up to all of them, judged
 /// beside that generation. Every edited unit is damaged, so ENTRIES-OF-THE-STORED-IMAGE bears on every image. Each
-/// generation's sweep reaches images whose load installs an entry and images whose load installs none. Each image
+/// generation's sweep reaches images whose load installs an entry and images whose load installs none, and so does the
+/// sweep of each volume that [`Generation::keeps_places`] gives, so no replay witnesses for the other. Each image
 /// agrees through [`judge_recovery`] as well, which judges it beside the same generation, or beside the first of its
 /// length where every unit differs, also where the image shares more bytes with another one.
 #[test]
@@ -271,6 +274,7 @@ fn a_seeded_sweep_of_edits_of_each_stored_generation_agrees() {
     for (n, stored) in GENERATIONS.iter().enumerate() {
         let units = stored.units();
         let (mut installing, mut empty) = (0, 0);
+        let mut by_volume = vec![0; stored.keeps_places().len()];
         for edit in 0..EDITS {
             let mut image = stored.bytes.to_vec();
             let first = words.below(units as u64) as usize;
@@ -288,6 +292,12 @@ fn a_seeded_sweep_of_edits_of_each_stored_generation_agrees() {
                 Ok(false) => empty += 1,
                 Err(fails) => panic!("generation {n}, edit {edit}: {fails}"),
             }
+            let installs = stored.installs(&image);
+            for (count, &placed) in by_volume.iter_mut().zip(stored.keeps_places()) {
+                let some =
+                    |install: &Install| install.placed == placed && !install.entries.is_empty();
+                *count += usize::from(installs.iter().any(some));
+            }
             let tied = stored.differing(&image).len() == units;
             let alike = |other: &&Generation| other.bytes.len() == stored.bytes.len();
             let first = GENERATIONS.iter().find(alike);
@@ -301,6 +311,10 @@ fn a_seeded_sweep_of_edits_of_each_stored_generation_agrees() {
         assert!(
             installing > 0 && empty > 0,
             "generation {n}: {installing} and {empty}"
+        );
+        assert!(
+            by_volume.iter().all(|count| (1..EDITS).contains(count)),
+            "generation {n}: {by_volume:?} of {EDITS}"
         );
     }
 }
@@ -465,16 +479,16 @@ fn a_nonzero_spare_table_entry_is_the_one_difference_an_accepted_unit_may_hold()
 /// The test recomputes the other two checksums so only the edited checksum fails. Every
 /// other byte is edited under its unit's three checksums computed again, so the edit lies behind every checksum: in
 /// the header's identity and lengths, in a sealed unit's write identities, in a count, a form, a reserved byte, a
-/// part's header or a record's body. The judge agrees with each image. In each generation some load installs an entry
-/// edited in a field of its own and not in its place alone, so the walk reaches units that a reader accepts with their
-/// edit. A reader that passes over one of these bytes
-/// accepts a unit that the sealer or the encoder writes otherwise, or reads past a unit's end. The walk takes seconds,
-/// so each generation's runs on a thread of its own.
+/// part's header or a record's body. The judge agrees with each image. In each generation some load on each of its
+/// volumes installs an entry edited in a field of its own and not in its place alone, so the walk reaches units that a
+/// reader accepts with their edit. A reader that passes over one of these bytes accepts a unit that the sealer or the
+/// encoder writes otherwise, or reads past a unit's end. The walk takes seconds, so each generation's runs on a thread
+/// of its own.
 #[test]
 fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_agrees() {
     let walk = |(n, stored): (usize, &Generation)| {
         let foreign = |(entry, _): &Placed| !stored.entries.iter().any(|(held, _)| held == entry);
-        let mut edited = 0;
+        let mut edited = vec![0; stored.keeps_places().len()];
         for place in 0..stored.bytes.len() {
             // The stored checksum that holds the byte, where one does, stays as the edit leaves it.
             let within = place % UNIT_LEN;
@@ -494,11 +508,18 @@ fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_a
                 let judged = stored.judged(&image);
                 assert!(judged.is_ok(), "{at}: {judged:?}");
                 let installs = stored.installs(&image);
-                let mut installed = installs.iter().flat_map(|install| &install.entries);
-                edited += usize::from(installed.any(foreign));
+                for (count, &placed) in edited.iter_mut().zip(stored.keeps_places()) {
+                    let some = |install: &Install| {
+                        install.placed == placed && install.entries.iter().any(foreign)
+                    };
+                    *count += usize::from(installs.iter().any(some));
+                }
             }
         }
-        assert!(edited > 0, "generation {n}");
+        assert!(
+            edited.iter().all(|&count| count > 0),
+            "generation {n}: {edited:?}"
+        );
     };
     std::thread::scope(|scope| {
         for generation in GENERATIONS.iter().enumerate() {

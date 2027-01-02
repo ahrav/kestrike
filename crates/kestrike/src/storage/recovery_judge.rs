@@ -586,15 +586,24 @@ impl Generation {
                 Vec::from_iter(installed(&load).map(install))
             }
             Format::Blocks(first) => {
-                let states_places = self.entries.iter().any(|(_, place)| place.is_some());
-                let volumes = [false, true]
-                    .into_iter()
-                    .take(1 + usize::from(states_places));
                 let ends = [self.units() as u64, 0];
-                let runs = volumes.flat_map(|shares| ends.map(|end| (end, shares)));
+                let volumes = self.keeps_places().iter();
+                let runs = volumes.flat_map(|&shares| ends.map(|end| (end, shares)));
                 runs.filter_map(|run| self.replayed(first, run, image))
                     .collect()
             }
+        }
+    }
+
+    /// Whether each volume that a load of this generation runs on keeps places. Blocks replay on one whose objects
+    /// share no tail page, and those that state places on one whose objects do as well. A slot's rows give their places
+    /// on either, so it loads once.
+    fn keeps_places(&self) -> &'static [bool] {
+        let states_places = self.entries.iter().any(|(_, place)| place.is_some());
+        match self.format {
+            Format::Slot(_) => &[true],
+            Format::Blocks(_) if states_places => &[false, true],
+            Format::Blocks(_) => &[false],
         }
     }
 
@@ -670,12 +679,15 @@ impl Generation {
             tails: shares,
             ..LIMITS
         };
-        let places = ReadPlaces::new(limits.slot_count);
-        let bounds = (&prefix, &limits, shares.then_some(&places));
+        let places = shares.then(|| ReadPlaces::new(limits.slot_count));
+        let bounds = (&prefix, &limits, places.as_ref());
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then(|| Install {
-            entries: given(live, &places),
+            entries: match &places {
+                Some(places) => given(live, places),
+                None => unplaced(live),
+            },
             placed: shares,
         })
     }
