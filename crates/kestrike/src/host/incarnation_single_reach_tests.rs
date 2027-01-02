@@ -2136,6 +2136,21 @@ fn parks_on_the_device(
     );
 }
 
+/// The entries of the shard in each report of the host through the park of a single-reach restart whose device
+/// is blank under the record's committed label.
+pub(super) fn reported_over_a_blank_device() -> Vec<Vec<VolumeEntry>> {
+    let reach = instance();
+    let (store, _, _) = warm_single(reach);
+    let handed = (Handed::Single(reach), false);
+    let blank = media(MEDIA);
+    let ran = incarnation((&store, &blank), &mut holding(), handed, Drive::LongPark);
+    let Exit::Refused(Refusal::Device { outcome, .. }) = &ran.exit else {
+        panic!("premise: the restart parks on its device: {:?}", ran.exit);
+    };
+    assert_eq!(*outcome, MetadataOutcome::BlankDevice);
+    ran.reported
+}
+
 #[test]
 fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded_device_opens_warm()
 {

@@ -482,6 +482,9 @@ impl<'a> Builder<'a> {
                 count_one(&mut hosts.self_suspect);
             }
             for entry in &report.entries {
+                // The claim is taken from the serving state alone, under every phase: no producer publishes
+                // `serving` under the phase `Parked` or `Held`, so such an entry is a fault's, and counting it
+                // raises `stale_serving` where reading it through `VolumeEntry::in_service` would silence it.
                 if entry.serving == Some(State::Serving)
                     && let Some(held) = entry.tenure
                 {

@@ -878,7 +878,9 @@ fn pairs_above_the_pair_cap_read_beside_the_cap() {
 
 /// STALE-SERVING: a fresh entry of host 12 that reads serving at `(g, 2)` while the shard record stands at `(g, 4)`
 /// is stale from the first tick and counts once it has been stale for longer than the fresh window, its age growing
-/// across ticks, whatever the host's verdict. Its clean twins count nothing: the same entry withdrawn, the same entry
+/// across ticks, whatever the host's verdict. The claim is the serving state's alone: the same entry laid by hand
+/// under the phase `parked` or `held`, which no producer publishes, counts as it does under the phase `serving`.
+/// Its clean twins count nothing: the same entry withdrawn, the same entry
 /// from a silent report, the same entry at the record's own tenure, and an entry of another shard.
 #[test]
 fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
@@ -909,6 +911,15 @@ fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
             stale(|_| {}, verdict, false, 2),
             ([0, 0, 1], Some(3_000)),
             "{verdict:?}"
+        );
+    }
+    let parked: fn(&mut VolumeEntry) = |e| e.phase = Some(Phase::Parked);
+    let held: fn(&mut VolumeEntry) = |e| e.phase = Some(Phase::Held);
+    for (phase, by_hand) in [("parked", parked), ("held", held)] {
+        assert_eq!(
+            stale(by_hand, live, false, 2),
+            ([0, 0, 1], Some(3_000)),
+            "an entry that reads serving under the phase {phase}"
         );
     }
     let withdrawn: fn(&mut VolumeEntry) = |e| e.serving = Some(State::Withdrawn);
