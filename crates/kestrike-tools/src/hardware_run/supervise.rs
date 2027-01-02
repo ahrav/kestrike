@@ -394,7 +394,7 @@ impl<C: Clocks> Lane<'_, C> {
         relayed: &mut [(PathBuf, u64)],
     ) -> Result<Ended, Error> {
         let mut ready_at = None;
-        let mut sought = Search::of(start);
+        let mut sought = Search::of(start, self.transcripts.as_ref().and_then(pairs));
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         loop {
@@ -855,48 +855,66 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
     relayed
 }
 
-/// The readiness search of one case: the search of the case's readiness file, by the file's
-/// device and inode and the search's place in it, from the first look that shows a regular
-/// file at its path; the search's place in each of the case's streams; and whether a look has
-/// shown an entry at the file's path.
+/// The readiness search of one case: the search of the entry that the first look showed at
+/// the path of the case's readiness file, by that entry's device and inode and the search's
+/// place in it; the search's place in each of the case's streams; and the device and inode of
+/// each of the case's two transcripts, or none where either is not known.
 ///
 /// A case's streams also carry lines that the case forwards or quotes from the programs it
 /// starts, and such a line can hold the role's readiness string ahead of the case's readiness.
 /// So a case that made the file [`Start::ready`] names is read from that file alone, by whole
 /// lines, and a case that made none is read from its two streams, where the string counts
-/// anywhere, in a forwarded line as in the case's own.
+/// anywhere, in a forwarded line as in the case's own. A file counts only where it is shown
+/// to be neither of the two transcripts, which carry such lines.
 struct Search {
     path: PathBuf,
     file: Option<Sought>,
-    made: bool,
+    own: Option<[(u64, u64); 2]>,
     streams: Vec<Sought>,
 }
 
+/// The device and inode of each of a case's two transcripts, by a status call of each handle
+/// that the lane holds of them, which takes no path: a transcript that the case replaced at
+/// its name keeps the pair of the file the lane made. None where either call fails.
+fn pairs(made: &[File; 2]) -> Option<[(u64, u64); 2]> {
+    let pair = |file: &File| {
+        file.metadata()
+            .ok()
+            .map(|status| (status.dev(), status.ino()))
+    };
+    Some([pair(&made[0])?, pair(&made[1])?])
+}
+
 impl Search {
-    fn of(start: &Start<'_>) -> Self {
+    /// The search of the case that `start` starts, with `own` as the pairs of its transcripts.
+    fn of(start: &Start<'_>, own: Option<[(u64, u64); 2]>) -> Self {
         let paths = streams(start).into_iter().map(|(stream, _)| stream);
         Self {
             path: start.ready.to_owned(),
             file: None,
-            made: false,
+            own,
             streams: paths.map(Stream::Path).map(Sought::of).collect(),
         }
     }
 
-    /// Whether this turn finds the role's readiness `ready`. While the search holds no file, the
-    /// turn looks first at the path of the readiness file, through [`Search::looked`]. Where the
-    /// look shows no entry there, and no earlier look showed one, the turn searches the two
+    /// Whether this turn finds the role's readiness `ready`. While no look has shown an entry,
+    /// the turn looks first at the path of the readiness file, through [`Search::looked`]. Where
+    /// the look shows no entry there, the turn searches the two
     /// streams, each through its [`Sought`]. A string it finds there counts unless a second
     /// look, made behind that search, shows an entry: a case that made its file
     /// behind the first look and then forwarded a line had its file ahead of the line, so the
     /// file rules, and the second look finds the file of every such case that has not removed
-    /// it. From the first look that finds an entry, the streams count for nothing, also where
-    /// the entry is gone again. From the first look that shows a regular file, that turn and
-    /// each later one read that file, and no turn looks at the path again. Each read opens the
-    /// path for the turn, takes the file only where the file it opened has the device and
-    /// inode that the look showed, and closes it ahead of the turn's answer. So another file
-    /// put at the path is not read, a file whose entry is gone is read no more while its latch
-    /// stands, and the search holds no descriptor between two looks: the append of the role's
+    /// it. From the first look that shows an entry, of whatever kind, the streams count for
+    /// nothing for the rest of the case, also where the entry is gone again, and no turn looks
+    /// at the path again: that turn and each later one read the entry that the look showed,
+    /// and no other. Each read opens the path for the turn, through [`past_of`], and takes the
+    /// file it opened only where one status call of that descriptor shows a regular file with
+    /// the device and inode of the entry that the look showed, which is neither of the case's
+    /// transcripts; it closes the file ahead of the turn's answer. So an entry that is no
+    /// regular file gives nothing, and neither does another file put at the path, one that took
+    /// the name between the look and the first open among them, nor a transcript that stands
+    /// there by a hard link. A file whose entry is gone is read no more. The search holds no
+    /// descriptor between two looks: the append of the role's
     /// event, the relay and the looks for a dump and for survivors, which follow it in a turn,
     /// have every descriptor that the process has free. A file that was removed gives its
     /// inode's number free, and a later file at the path that gets the number is read from the
@@ -930,24 +948,22 @@ impl Search {
     }
 
     /// Whether a look has shown an entry at the path of the readiness file, behind one look
-    /// more where no look has shown a regular file there. The look is a status call of the
-    /// entry itself, which follows no link and takes no descriptor, and it alone sets the
-    /// latch: an entry of any kind latches, a link, a directory and a FIFO among them. A call
-    /// that fails shows no entry, whatever its error: a missing entry, a directory on the way
-    /// that cannot be searched and the kernel's want of memory read alike, and none of them
-    /// latches. Where the call shows a regular file the look keeps the file's device and
-    /// inode, and the turns read that file from then on; the look opens nothing.
+    /// more where none has. The look is a status call of the entry itself, which follows no
+    /// link and takes no descriptor and opens nothing. The first call that shows an entry
+    /// latches, whatever the entry is, a link, a directory, a FIFO and one of the case's own
+    /// transcripts among them: the search keeps that entry's device and inode, and the turns
+    /// read that entry or nothing from then on. A call that fails shows no entry, whatever its
+    /// error: a missing entry, a directory on the way that cannot be searched and the kernel's
+    /// want of memory read alike, and none of them latches.
     fn looked(&mut self) -> bool {
         if self.file.is_none()
             && let Ok(entry) = fs::symlink_metadata(&self.path)
         {
-            self.made = true;
-            if entry.is_file() {
-                let file = Stream::Lines(self.path.clone(), (entry.dev(), entry.ino()));
-                self.file = Some(Sought::of(file));
-            }
+            let first = (entry.dev(), entry.ino());
+            let file = Stream::Lines(self.path.clone(), first, self.own);
+            self.file = Some(Sought::of(file));
         }
-        self.made
+        self.file.is_some()
     }
 }
 
@@ -963,12 +979,14 @@ struct Sought {
 }
 
 /// What a [`Sought`] reads: a stream of the case, by its path, which each turn opens anew
-/// through [`past`], or the case's readiness file, by its path and the device and inode that
-/// [`Search::looked`] showed, which each turn opens anew through [`past_of`] and where the
-/// string counts only where it opens a whole line.
+/// through [`past`], or the entry that the first look showed at the path of the case's
+/// readiness file, by that path, the entry's device and inode and those of the case's two
+/// transcripts, where they are known. Each turn opens it anew through [`past_of`], and the
+/// string counts only where it opens a whole line. Where the transcripts' pairs are not
+/// known, no file is shown to be neither of them, and the entry gives nothing.
 enum Stream {
     Path(PathBuf),
-    Lines(PathBuf, (u64, u64)),
+    Lines(PathBuf, (u64, u64), Option<[(u64, u64); 2]>),
 }
 
 impl Sought {
@@ -1014,8 +1032,9 @@ impl Sought {
     /// copy of that length, and the turn that reads its line feed judges the line by them, so
     /// the search's memory does not follow a line's length either. A string that holds a line
     /// feed ahead of its last byte opens no line. The file is read through [`past_of`], which
-    /// opens the path for the turn and gives the bytes only of the file that has the kept
-    /// device and inode, so the place is a place in that file and in no other that stands at
+    /// opens the path for the turn and gives the bytes only of a regular file that has the
+    /// kept device and inode and is neither of the case's transcripts, so the place is a place
+    /// in that file and in no other that stands at
     /// its path. The place and the budget hold as in a stream: a file that is cut and
     /// written again is not read from its first byte, so a case appends its lines, and a file
     /// past the budget gives nothing.
@@ -1027,7 +1046,15 @@ impl Sought {
         let most = (budget - self.offset).saturating_add(1);
         let fresh = match &self.stream {
             Stream::Path(stream) => past(stream, self.offset, most),
-            Stream::Lines(file, pair) => past_of(file, *pair, self.offset, most),
+            Stream::Lines(file, first, own) => {
+                let apart = |read| own.is_some_and(|own| !own.contains(&read));
+                past_of(
+                    file,
+                    |read| read == *first && apart(read),
+                    self.offset,
+                    most,
+                )
+            }
         };
         let fresh = fresh.unwrap_or_default();
         if fresh.is_empty() {

@@ -2736,6 +2736,10 @@ fn a_case_that_made_its_file_is_not_ready_by_a_line_of_its_streams() {
     );
 }
 
+/// Two pairs of device and inode that no file has, for the search of a case that puts neither
+/// of its transcripts at the path of its readiness file.
+const APART: [(u64, u64); 2] = [(0, 0); 2];
+
 /// A search over the three paths of `place`, at which nothing stands until a case writes
 /// there. The cases that call it reach the module's private `Search`.
 fn searched(place: &Place) -> super::Search {
@@ -2748,7 +2752,7 @@ fn searched(place: &Place) -> super::Search {
         stderr: place.stderr(),
         ready: place.ready(),
     };
-    super::Search::of(&start)
+    super::Search::of(&start, Some(APART))
 }
 
 /// A file that a turn found rules its case for good, also where it is gone ahead of any word.
@@ -2789,7 +2793,6 @@ fn an_entry_that_was_never_held_and_is_gone_again_keeps_the_streams_from_countin
     let ready = Text::from("READY");
     fs::create_dir(place.ready()).expect("a directory is put at the path");
     assert!(!search.holds(&ready), "a directory is the readiness");
-    assert!(search.file.is_none(), "the search holds a directory");
     fs::remove_dir(place.ready()).expect("the directory is removed");
     fs::write(place.stdout(), "READY\n").expect("the stream is written");
     for turn in 0..2 {
@@ -2932,7 +2935,7 @@ fn a_file_made_between_a_turn_s_look_and_its_search_of_the_streams_rules_from_th
         ready: place.ready(),
     };
     let ready = Text::from("READY");
-    let mut search = super::Search::of(&start);
+    let mut search = super::Search::of(&start, Some(APART));
     let forwards = || {
         let made = File::options()
             .write(true)
@@ -2976,7 +2979,7 @@ fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_
         ready: place.ready(),
     };
     let ready = Text::from("READY");
-    let mut search = super::Search::of(&start);
+    let mut search = super::Search::of(&start, Some(APART));
     fs::write(place.stdout(), format!("{FORWARDED}\n")).expect("the line is forwarded");
     let made = File::create_new(place.ready()).expect("the case makes its file");
     assert!(
@@ -3181,7 +3184,7 @@ fn searched_below(place: &Place) -> (PathBuf, super::Search) {
         stderr: place.stderr(),
         ready: &within.join("ready"),
     };
-    let search = super::Search::of(&start);
+    let search = super::Search::of(&start, Some(APART));
     (within, search)
 }
 
@@ -3327,7 +3330,194 @@ fn a_file_that_stood_behind_a_failed_look_takes_nothing_back_from_the_stream_s_l
         !search.holds(&ready),
         "a file with no line is the readiness"
     );
-    assert!(search.made, "the look behind the failed one shows the file");
+    assert!(
+        search.file.is_some(),
+        "the look behind the failed one shows the file"
+    );
+}
+
+/// The `ready` events of a case at whose readiness path one of its own two transcripts
+/// stands, by a hard link that the case's hand makes ahead of the first turn. `stream` gives
+/// that transcript, and the one whole line `READY` is written to it alone. A signal stops the
+/// case on its third turn.
+fn aliased(label: &str, stream: fn(&Place) -> &Path) -> usize {
+    let place = Place::new(label);
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let mut clocks = stepped(&place, 50_000_000);
+    clocks.on_read = Box::new(|at| {
+        if at == 0 {
+            assert!(run.armed(), "the role arms its parent-death signal");
+            fs::hard_link(stream(&place), place.ready()).expect("the link is made");
+            let file = fs::OpenOptions::new().append(true).open(stream(&place));
+            wrote(file.expect("the stream opens"), "\nREADY\n");
+        }
+    });
+    clocks.on_sleep = Box::new(|slept| {
+        if slept == 2 {
+            interrupt.record(libc::SIGTERM);
+        }
+    });
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let events = observer_events(&place, "ready");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    events
+}
+
+/// A transcript of the case is no readiness file. Where the path of the readiness file holds
+/// the case's standard error, or its standard output, by a hard link, a whole line of that
+/// transcript that opens with the role's string gives no readiness, and neither does the
+/// string in a transcript: an entry stands at the path, and a transcript also carries the
+/// lines that a case forwards. A search that reads whatever regular file stands at the path
+/// appends the `ready` event from a line of a transcript. The case reaches `Hooked`, the
+/// crate's clock of a lane's cases.
+#[test]
+fn a_transcript_at_the_path_of_the_readiness_file_gives_no_readiness() {
+    let error = aliased("run-ready-alias-err", Place::stderr);
+    let output = aliased("run-ready-alias-out", Place::stdout);
+    assert_eq!(
+        (error, output),
+        (0, 0),
+        "(the ready events where the path holds standard error, and standard output)"
+    );
+}
+
+/// A search over the three paths of `place` that holds no pair of a transcript to compare a
+/// file with, as where a status call of a held transcript failed when the search was made.
+fn searched_with_no_pair(place: &Place) -> super::Search {
+    let mut search = searched(place);
+    search.own = None;
+    search
+}
+
+/// A file counts only where it is shown to be neither of the case's two transcripts. Where
+/// the search holds no pair of a transcript to compare with, a regular file at the path
+/// latches and gives no readiness: its whole line `READY` does not count at any turn, and
+/// neither does the string in a transcript, also behind the file's removal. A search that
+/// compares a file with nothing where a pair is missing reads a hard link to that transcript
+/// as the case's file. The case reaches the module's private `Search`.
+#[test]
+fn a_file_gives_no_readiness_where_a_transcript_s_pair_is_missing() {
+    let place = Place::new("run-ready-no-pair");
+    let mut search = searched_with_no_pair(&place);
+    let ready = Text::from("READY");
+    fs::write(place.ready(), "READY\n").expect("the file is written");
+    fs::write(place.stdout(), "READY\n").expect("the stream is written");
+    for turn in 0..2 {
+        assert!(
+            !search.holds(&ready),
+            "turn {turn}: a file that no transcript was compared with gives the readiness"
+        );
+    }
+    fs::remove_file(place.ready()).expect("the file is removed");
+    assert!(
+        !search.holds(&ready),
+        "a transcript's line counts behind a file that a look found"
+    );
+}
+
+/// From the first look that shows an entry at the path no string of a stream counts, also
+/// where the entry is one of the case's own transcripts and the looks behind it fail. The path
+/// holds standard error by a hard link, and a look shows it. The forwarded line [`FORWARDED`]
+/// then comes to standard output, and both looks of the next turn fail: that turn notes
+/// nothing. Neither does a turn behind a right file that takes the name, with the line
+/// `READY` in it: the file is not the entry that the first look showed. A search in which a
+/// transcript at the path does not latch counts the forwarded line on the turn whose looks
+/// fail. The case reaches the module's private `Search`.
+#[test]
+fn a_transcript_that_a_look_showed_at_the_path_keeps_the_streams_from_counting() {
+    use std::os::unix::fs::MetadataExt;
+    let place = Place::new("run-ready-alias-latched");
+    let within = place.scratch.0.join("within");
+    fs::create_dir(&within).expect("the directory is made");
+    let pair = |stream: &Path| {
+        fs::write(stream, "").expect("the transcript is made");
+        let status = fs::metadata(stream).expect("the transcript stands");
+        (status.dev(), status.ino())
+    };
+    let own = [pair(place.stdout()), pair(place.stderr())];
+    let environ = Environ::new();
+    let start = Start {
+        argv: &[],
+        environ: &environ,
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+        ready: &within.join("ready"),
+    };
+    let mut search = super::Search::of(&start, Some(own));
+    let ready = Text::from("READY");
+    fs::hard_link(place.stderr(), within.join("ready")).expect("the link is made");
+    assert!(
+        !search.holds(&ready),
+        "a transcript with no line is the readiness"
+    );
+    fs::write(place.stdout(), format!("{FORWARDED}\n")).expect("the line is forwarded");
+    lookable(&within, false);
+    assert!(
+        !search.holds(&ready),
+        "a stream's line counts behind a transcript that a look showed at the path"
+    );
+    lookable(&within, true);
+    fs::remove_file(within.join("ready")).expect("the link goes");
+    fs::write(within.join("ready"), "READY\n").expect("a right file takes the name");
+    assert!(
+        !search.holds(&ready),
+        "a file that takes the name behind a transcript is read"
+    );
+}
+
+const TAKEN_NAME: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_TAKEN_NAME";
+
+/// A file that took the name between the first look and the first open is not the case's
+/// file. The case runs alone in a child of the test executable, which takes the claim of its
+/// start, since it fills its process's descriptor table. That child reaches the module's
+/// private `Search`.
+#[test]
+fn a_file_that_takes_the_name_ahead_of_the_first_open_is_not_read() {
+    let executable = std::env::current_exe().expect("the test executable is named");
+    crate::restart::rerun(
+        std::process::Command::new(executable),
+        module_path!(),
+        "a_name_taken_ahead_of_the_first_open_alone",
+        TAKEN_NAME,
+    );
+}
+
+/// The first look shows the case's file, with no byte in it, while the process's descriptor
+/// table is full, so that turn opens nothing. Another file, which holds the line `READY`, then
+/// takes the name, the case's file staying alive by its handle, and the table is given free.
+/// The next turn opens the other file, whose device and inode are not those of the entry
+/// that the first look showed, and finds no readiness. A search that reads whatever regular
+/// file its first open finds notes the other file's line.
+#[test]
+fn a_name_taken_ahead_of_the_first_open_alone() {
+    if started_again(TAKEN_NAME).is_none() {
+        return;
+    }
+    let place = Place::new("run-ready-taken-name");
+    let mut search = searched(&place);
+    let ready = Text::from("READY");
+    let other = place.scratch.0.join("other");
+    fs::write(&other, "READY\n").expect("the other file is written");
+    let made = File::create_new(place.ready()).expect("the case makes its file");
+    let held = table_filled();
+    assert!(
+        !search.holds(&ready),
+        "a turn with no free descriptor finds a readiness"
+    );
+    drop(held);
+    fs::rename(&other, place.ready()).expect("the other file takes the name");
+    assert!(
+        !search.holds(&ready),
+        "a file that took the name ahead of the first open is read"
+    );
+    drop(made);
 }
 
 /// Fills the descriptor table of this process, which the calling case has alone: it lowers the
@@ -3394,7 +3584,7 @@ fn the_last_free_descriptor_alone() {
         ready: place.ready(),
     };
     let ready = Text::from("READY");
-    let mut search = super::Search::of(&start);
+    let mut search = super::Search::of(&start, Some(APART));
     fs::write(place.ready(), "READY\n").expect("the case writes its line");
     let mut held = table_filled();
     held.pop();
@@ -3765,7 +3955,7 @@ fn three_turns(
 fn lines(path: &Path) -> super::Stream {
     use std::os::unix::fs::MetadataExt;
     let entry = fs::symlink_metadata(path).expect("the file stands");
-    super::Stream::Lines(path.to_owned(), (entry.dev(), entry.ino()))
+    super::Stream::Lines(path.to_owned(), (entry.dev(), entry.ino()), Some(APART))
 }
 
 /// A readiness file is read within the budget of a transcript, as a stream is. A file one byte

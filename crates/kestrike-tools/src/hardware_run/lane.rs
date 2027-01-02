@@ -653,16 +653,23 @@ fn past_in(mut file: &File, offset: u64, most: u64) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// [`past`] of the file at `path`, only where the file that it opened has the device and inode
-/// `pair`. The pair is read from the open descriptor and not from the path, so the bytes are
-/// those of the compared file; another file at the path gives none. The readiness search reads
-/// a case's readiness file through it and holds no descriptor behind the call.
-pub(super) fn past_of(path: &Path, pair: (u64, u64), offset: u64, most: u64) -> Option<Vec<u8>> {
+/// [`past`] of the file at `path`, only where `ours` holds of the device and inode of the
+/// file that it opened and that file is a regular file. Both are read by one status call of
+/// the open descriptor and not from the path, so the bytes are those of the compared file;
+/// another file at the path gives none. The opener waits for no end of a FIFO and opens none.
+/// The readiness search reads a case's readiness file through it and holds no descriptor
+/// behind the call.
+pub(super) fn past_of(
+    path: &Path,
+    ours: impl Fn((u64, u64)) -> bool,
+    offset: u64,
+    most: u64,
+) -> Option<Vec<u8>> {
     let Ok(Opened::File(file)) = open_regular(path) else {
         return None;
     };
     let status = file.metadata().ok()?;
-    if (status.dev(), status.ino()) != pair {
+    if !status.is_file() || !ours((status.dev(), status.ino())) {
         return None;
     }
     past_in(&file, offset, most)
