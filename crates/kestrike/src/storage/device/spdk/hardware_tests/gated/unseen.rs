@@ -1,6 +1,6 @@
 //! The hold of the store lane at the page write of an invalidation whose reply the owner has not seen, the record
-//! of the coverage that the next start adopted, and what a fill behind such a
-//! hold takes its reply for.
+//! of the coverage that the next start adopted, and the judgments of the crash exercise's `check` behind such a
+//! hold.
 //!
 //! Invariants:
 //!
@@ -15,20 +15,26 @@
 //!   held behind it gives the owner no completion.
 //! - ADOPTED-AHEAD-OF-SERVICE: the owner of a start behind such a hold records what its recovery adopted for the
 //!   key on its first serving turn, ahead of the socket's bind, and no later reading of the store takes its place.
+//! - FAILURE-FIRST: behind a committed write a hit inside the invalidated interval fails ahead of every reason to
+//!   give no result but the absence of the hold itself, and so does an adopted coverage that lacks the exclusion.
+//!   No absent or foreign record passes a cycle.
 
 use std::num::NonZeroU16;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::exercise::record_name;
+use super::super::cell::inputs::Base;
 use super::super::cell::measure::inside;
 use super::super::cell::ops::{Op, Request, key_bytes};
 use super::super::cell::owner::FORM;
 use super::crash::{Shared, Word, window};
-use super::instants::{self, Flight, Turn, line};
+use super::instants::{self, Armed, Flight, Instant, Record, Turn, line, recorded};
 use super::pass::{Removal, Removals};
 use crate::failover::records::CoveragePage;
 use crate::host::lane::{LANE_HOOK, PAGE_ASK, Point};
@@ -295,6 +301,43 @@ pub(crate) struct Adopted {
 
 impl Adopted {
     pub(super) const KIND: &'static str = "adopted";
+
+    /// The entry of judged start `ordinal`, whose open names `session`, behind the hold `of` of its earlier start.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the record, and a text for an absent one, for one of another session, earlier start or
+    /// invalidation, and for one whose intervals hold the version that it reads as not excluded.
+    fn standing(
+        (dir, base, ordinal): (&Path, &Base, u64),
+        session: Option<u64>,
+        (earlier, removal): (u64, Removal),
+    ) -> Result<Self, String> {
+        let name = record_name(Self::KIND, ordinal);
+        let Some(entry) = recorded::<Self>(dir, Self::KIND, ordinal, base)? else {
+            return Err(format!(
+                "no {name} stands: what the recovery adopted is unread"
+            ));
+        };
+        if Some(entry.session) != session {
+            return Err(format!(
+                "{name} names another session than the open of its start"
+            ));
+        }
+        let named = (entry.earlier, entry.key, entry.version);
+        if named != (earlier, removal.key, removal.version) {
+            return Err(format!(
+                "{name} names another invalidation than the one that start {earlier} held"
+            ));
+        }
+        let holds = |[low, high]: &[u64; 2]| (*low..=*high).contains(&entry.version);
+        if !entry.excludes && entry.intervals.iter().any(holds) {
+            return Err(format!(
+                "{name} reads a version of its own intervals as not excluded"
+            ));
+        }
+        Ok(entry)
+    }
 }
 
 /// `adopted` publishes the record of what `coverage` holds of the invalidation that the earlier start of the calling
@@ -335,6 +378,134 @@ pub(super) fn adopted(
         line(&record).as_bytes(),
     )
     .map_err(|error| format!("adopted record {:?}", error.kind()))
+}
+
+/// What the standing check read of a key: the version whose bytes its hit held, or a miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answer {
+    Hit(u64),
+    Miss,
+}
+
+/// The interrupted start that a judged one stands behind, where it was armed at one of the two instants, with the hold
+/// that its owner's record shows or why it shows none.
+pub(super) struct Behind {
+    start: u64,
+    side: Side,
+    hold: Result<PageWrite, String>,
+}
+
+impl Behind {
+    /// Reads the start that start `last` stands behind by its armed record. `None` for a start behind none, behind one
+    /// that was armed with another word or with none, and behind one of whose history no reading is had: [`super::crash`]
+    /// refuses such a history.
+    pub(super) fn of(dir: &Path, base: &Base, last: u64) -> Option<Self> {
+        let (start, opening) = instants::earlier(dir, base, last).ok()??;
+        let armed = Armed::read(dir, base, start).ok()??;
+        let side = armed.instant.unseen()?;
+        let name = record_name("instant", start);
+        let hold = Record::read(dir, base, start).and_then(|record| {
+            let record =
+                record.ok_or_else(|| format!("no {name} stands: start {start} shows no hold"))?;
+            if Some(record.session) != opening.session {
+                return Err(format!(
+                    "{name} names another session than the open of its start"
+                ));
+            }
+            (record.page_write.filter(|write| write.point == side))
+                .ok_or_else(|| format!("{name} shows no hold at {}", side.word()))
+        });
+        Some(Self { start, side, hold })
+    }
+}
+
+/// The sentence of a cycle that was held ahead of the page's write.
+pub(super) const UNJUDGED: &str = "no rule of this check judges the key of an invalidation that was held at \
+                                   invalidation-unwritten";
+
+/// The sentence of a recovery that adopted what its record says was never written.
+const EXCLUDED: &str = "the recovery adopted an exclusion of the version whose page write was held ahead of its \
+                        request";
+
+/// `ruled` applies the rules of a hold at a page write to the verdict of `check` over start `last`, whose open names
+/// `session`, and states the hold, the adopted entry and the key's answer under the report's member `page_write`.
+/// `standing` is the result that the standing check printed, for a failure behind a verdict that gave none, and
+/// `answered` what that check read of a key.
+///
+/// Ahead of the write no cycle has a result: the reason is the standing failure of rule 1 or rule 2 where one stands,
+/// then the reason that `verdict` gives, then the hold or the entry that does not stand, an entry that excludes the
+/// version, and at last [`UNJUDGED`]. Behind it those two failures stay as they are, and a record that shows no hold
+/// gives no result. A hit of the key at a version that the invalidation covers then fails with
+/// `check:unanswered-commit-served`, and behind it an entry that does not exclude the version fails with
+/// `check:adopted-coverage`, whatever the key's answer. Each of the two stands ahead of a reason of `verdict` to give no
+/// result. An entry that does not stand, or a key with no answer, gives no result in the place of a verdict that
+/// passes, and every other cycle keeps `verdict`.
+pub(super) fn ruled(
+    (dir, base, last): (&Path, &Base, u64),
+    (behind, session): (&Behind, Option<u64>),
+    (standing, answered): (Option<Value>, impl FnOnce(u64) -> Option<Answer>),
+    (mut report, verdict): (Value, Result<Value, String>),
+) -> (Value, Result<Value, String>) {
+    let held = behind.hold.as_ref();
+    let adopted = held.map_err(String::clone).and_then(|write| {
+        Adopted::standing((dir, base, last), session, (behind.start, write.removal))
+    });
+    let answer = held.ok().and_then(|write| answered(write.removal.key));
+    let (said, version) = match answer {
+        Some(Answer::Hit(version)) => (Some("hit"), Some(version)),
+        Some(Answer::Miss) => (Some("miss"), None),
+        None => (None, None),
+    };
+    report["page_write"] = json!({
+        "instant": behind.side.word(),
+        "hold": held.ok(),
+        "adopted": adopted.as_ref().ok(),
+        "answer": said,
+        "version": version,
+    });
+    let stood = (verdict.as_ref().ok()).and_then(super::crash::stood);
+    let verdict = match behind.side {
+        Side::Ahead => {
+            let excluded = || match &adopted {
+                Err(why) => Some(why.clone()),
+                Ok(entry) => entry.excludes.then(|| EXCLUDED.to_owned()),
+            };
+            Err(stood
+                .map(|code| format!("{code} fails behind a hold at {}", behind.side.word()))
+                .or_else(|| verdict.err())
+                .or_else(excluded)
+                .unwrap_or_else(|| UNJUDGED.to_owned()))
+        }
+        Side::Behind if stood.is_some() => verdict,
+        Side::Behind => held.map_err(String::clone).and_then(|write| {
+            let served = matches!(answer, Some(Answer::Hit(at)) if at <= write.removal.version);
+            let unadopted = adopted.as_ref().is_ok_and(|entry| !entry.excludes);
+            let rule = match (served, unadopted) {
+                (true, _) => Some("check:unanswered-commit-served"),
+                (false, true) => Some("check:adopted-coverage"),
+                (false, false) => None,
+            };
+            match rule {
+                Some(rule) => {
+                    let mut result = verdict.or_else(|why| standing.ok_or(why))?;
+                    super::check::failed_as(&mut result, rule);
+                    Ok(result)
+                }
+                None => verdict.and_then(|result| {
+                    if result["ok"].as_bool() == Some(true) {
+                        adopted?;
+                        answer.ok_or("the standing check read no answer of the invalidated key")?;
+                    }
+                    Ok(result)
+                }),
+            }
+        }),
+    };
+    match &verdict {
+        Ok(result) => (report["result"], report["no_result"]) = (result.clone(), Value::Null),
+        Err(why) => (report["result"], report["no_result"]) = (Value::Null, why.as_str().into()),
+    }
+    (report, verdict)
 }
 
 /// How often a fill behind a relayed hold asks whether its owner still answers.

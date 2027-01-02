@@ -8,7 +8,7 @@ use super::super::commands::ended_clean;
 use super::super::commands_tests::{Clocked, asked, remote};
 use super::super::owner_tests::shard_read;
 use super::super::pass::Removal;
-use super::super::unseen::{Adopted, PageWrite, Side, replied};
+use super::super::unseen::{Adopted, PageWrite, Side, UNJUDGED, replied};
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::failover::retire::Target;
@@ -608,4 +608,218 @@ fn the_next_owner_records_what_its_recovery_adopted_behind_a_kill_at_each_side()
             );
         }
     });
+}
+
+/// What one `check` of start 2 gave: its exit, the `ok` and the code of its `RESULT`, where it printed one, and its
+/// report.
+struct Checked {
+    exit: i32,
+    result: Option<(bool, String)>,
+    report: Value,
+}
+
+impl Checked {
+    /// Runs `check` over a connection that answers the read of a key as `hit` states, and with other bytes in the hit
+    /// of `other`.
+    fn of(exercise: &Exercise, hit: Option<(u64, Vec<u8>)>, other: Option<u64>) -> Self {
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = Changing {
+                call: commands::remote(exercise, acts, opening)?,
+                miss: None,
+                other,
+                sent: None,
+            };
+            Ok(Stale { call, hit })
+        };
+        let (exit, result, report) = check_over(exercise, connect, 2);
+        let code = |result: &Value| {
+            let code = result["reason_code"].as_str().unwrap().to_owned();
+            (result["ok"].as_bool().unwrap(), code)
+        };
+        Self {
+            exit,
+            result: result.is_object().then(|| code(&result)),
+            report,
+        }
+    }
+
+    fn failed(&self, code: &str) {
+        let stated = (self.exit, self.result.clone());
+        assert_eq!(
+            stated,
+            (0, Some((false, code.to_owned()))),
+            "{}",
+            self.report
+        );
+        assert_eq!(
+            self.report["result"]["reason_code"], code,
+            "{}",
+            self.report
+        );
+        assert_eq!(self.report["no_result"], Value::Null, "{}", self.report);
+    }
+
+    /// Requires no result, for a reason that holds `text`.
+    fn withheld(&self, text: &str) {
+        assert_eq!((self.exit, &self.result), (1, &None), "{}", self.report);
+        assert_eq!(self.report["result"], Value::Null, "{}", self.report);
+        let why = self.report["no_result"].as_str().unwrap();
+        assert!(why.contains(text), "{}", self.report);
+    }
+
+    fn answered(&self) -> (&Value, &Value) {
+        let member = &self.report["page_write"];
+        (&member["answer"], &member["adopted"]["excludes"])
+    }
+
+    /// Requires the hold and the entry in the report as the two owners wrote them.
+    fn states(&self, record: &Record, entry: &Adopted) {
+        let member = &self.report["page_write"];
+        let written = [
+            serde_json::to_value(record.page_write),
+            serde_json::to_value(entry),
+        ];
+        assert_eq!(
+            [&member["hold"], &member["adopted"]],
+            written.each_ref().map(|of| of.as_ref().unwrap())
+        );
+    }
+}
+
+/// A key of the pattern other than `key`.
+fn another(acts: &Acts, key: u64) -> Option<u64> {
+    acts.steps().map(|act| act.key).find(|other| *other != key)
+}
+
+/// Each history that fails behind a committed write, and its counterpart that passes. The ledger holds no row of the
+/// invalidation in any of them, so a judge that asks for one passes the served version; a judge that reads a miss as
+/// an adoption passes the third; and a judge that takes the hold from the job's return passes the cycle whose record
+/// shows no committed page.
+#[test]
+fn a_check_behind_a_committed_unanswered_write_fails_a_served_version_and_an_unadopted_exclusion() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::unseen::a_check_behind_a_committed_unanswered_write_fails_a_served_version_and_an_unadopted_exclusion";
+    crate::exact_child::run(id, CHILD, || {
+        let cycle = Cycle::new();
+        let (exercise, dir, acts) = (&cycle.exercise, cycle.dir(), &cycle.acts);
+        let (served, unadopted) = ("check:unanswered-commit-served", "check:adopted-coverage");
+        judged(&cycle, Side::Behind, |record, entry| {
+            let removal = record.page_write.unwrap().removal;
+            let bytes = acts.content(removal.key, removal.version);
+            let hit = || Some((removal.key, bytes.clone()));
+            let (miss, held) = (json!("miss"), json!("hit"));
+
+            let passed = Checked::of(exercise, None, None);
+            let ok = (passed.exit, passed.result.as_ref().map(|(ok, _)| *ok));
+            assert_eq!(ok, (0, Some(true)), "{}", passed.report);
+            assert_eq!(passed.answered(), (&miss, &json!(true)));
+            passed.states(record, entry);
+            let missed = ["missed_failing", "missed_passing"].map(|of| passed.report[of].clone());
+            assert_eq!(
+                missed,
+                [json!(0), json!(1)],
+                "the key stays out of the missed fills"
+            );
+            let failed = Checked::of(exercise, hit(), None);
+            failed.failed(served);
+            assert_eq!(failed.answered(), (&held, &json!(true)));
+
+            let name = record_name(Adopted::KIND, 2);
+            let mut lacking = entry.clone();
+            (lacking.intervals, lacking.excludes) = (Vec::new(), false);
+            publish(dir, &name, &line(&lacking));
+            let failed = Checked::of(exercise, None, None);
+            failed.failed(unadopted);
+            assert_eq!(failed.answered(), (&miss, &json!(false)));
+            let both = Checked::of(exercise, hit(), None);
+            both.failed(served);
+            assert_eq!(
+                both.answered(),
+                (&held, &json!(false)),
+                "the entry stands beside it"
+            );
+
+            let mut foreign = entry.clone();
+            foreign.session += 1;
+            publish(dir, &name, &line(&foreign));
+            Checked::of(exercise, None, None).withheld("another session");
+            std::fs::remove_file(dir.join(&name)).unwrap();
+            Checked::of(exercise, None, None).withheld("no cell-adopted.2 stands");
+            Checked::of(exercise, hit(), None).failed(served);
+            publish(dir, &name, &line(entry));
+            Checked::of(exercise, None, another(acts, removal.key)).failed("check:1");
+
+            let held = record_name("instant", 1);
+            let mut waited = record.clone();
+            waited.in_flight = None;
+            publish(dir, &held, &line(&waited));
+            let behind = Checked::of(exercise, None, None);
+            assert_eq!(behind.result, passed.result, "the wire's wait ended first");
+            let mut returned = record.clone();
+            returned.page_write.as_mut().unwrap().committed = false;
+            publish(dir, &held, &line(&returned));
+            Checked::of(exercise, hit(), None).withheld("no hold writes");
+            std::fs::remove_file(dir.join(&held)).unwrap();
+            Checked::of(exercise, None, None).withheld("");
+            publish(dir, &held, &line(record));
+
+            let open = record_name("open", 1);
+            let stands = std::fs::read_to_string(dir.join(&open)).unwrap();
+            std::fs::remove_file(dir.join(&open)).unwrap();
+            Checked::of(exercise, None, None).withheld("an instant of a page write");
+            publish(dir, &open, &stands);
+            let again = Checked::of(exercise, None, None);
+            assert_eq!(again.result, passed.result, "the records as they stood");
+        });
+    });
+}
+
+/// Ahead of the write no rule judges the key, whatever it answers. An entry that excludes the version is evidence of a
+/// write that the record says was never made, and a standing failure is named ahead of every other reason.
+#[test]
+fn a_check_behind_a_write_held_ahead_of_its_request_gives_no_result_and_states_what_it_read() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::unseen::a_check_behind_a_write_held_ahead_of_its_request_gives_no_result_and_states_what_it_read";
+    crate::exact_child::run(id, CHILD, || {
+        let cycle = Cycle::new();
+        let (exercise, dir, acts) = (&cycle.exercise, cycle.dir(), &cycle.acts);
+        judged(&cycle, Side::Ahead, |record, entry| {
+            let removal = record.page_write.unwrap().removal;
+            let bytes = acts.content(removal.key, removal.version);
+            let plain = Checked::of(exercise, None, None);
+            plain.withheld(UNJUDGED);
+            plain.states(record, entry);
+            assert!([json!("hit"), json!("miss")].contains(plain.answered().0));
+            let hit = Checked::of(exercise, Some((removal.key, bytes)), None);
+            hit.withheld(UNJUDGED);
+            assert_eq!(hit.answered(), (&json!("hit"), &json!(false)));
+
+            let name = record_name(Adopted::KIND, 2);
+            let mut written = entry.clone();
+            written.intervals = vec![[removal.version, removal.version]];
+            written.excludes = true;
+            publish(dir, &name, &line(&written));
+            Checked::of(exercise, None, another(acts, removal.key)).withheld("check:1 fails");
+            Checked::of(exercise, None, None).withheld("adopted an exclusion");
+            std::fs::remove_file(dir.join(&name)).unwrap();
+            Checked::of(exercise, None, None).withheld("no cell-adopted.2 stands");
+        });
+    });
+}
+
+/// The rules of a hold at a page write read the recovery directly behind it. Behind a later interruption they judge
+/// nothing, and the standing verdict alone would pass the cycle.
+#[test]
+fn an_earlier_start_armed_at_a_page_write_withholds_the_result_behind_a_later_interruption() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (plain, armed) = behind_two_kills(&cycle, || {
+        let plain = check_with(exercise, None, 3);
+        arm(dir, base, 1, Instant::Unseen(Side::Behind));
+        (plain, check_with(exercise, None, 3))
+    });
+    assert_eq!((plain.0, &plain.1["ok"]), (0, &json!(true)), "{}", plain.2);
+    assert_eq!((armed.0, &armed.1), (1, &Value::Null), "{}", armed.2);
+    let why = armed.2["no_result"].as_str().unwrap();
+    let rule =
+        "start 1 was armed with invalidation-committed-unanswered, an instant of a page write";
+    assert!(why.starts_with(rule), "{why}");
 }

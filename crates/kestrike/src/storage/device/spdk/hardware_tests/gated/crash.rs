@@ -191,6 +191,7 @@ use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record, recorded};
 use super::late_completion::{self, Settled};
 use super::takeover::{self, Form, Taken, Taking};
+use super::unseen::{Answer, Behind, PageWrite};
 
 const SECOND: &str = "second-fill";
 /// The period at which a command reads the state directory for the owner's record.
@@ -2676,7 +2677,9 @@ pub(super) fn misses(
 }
 
 /// `late_marked` names the first mark of `late` that a start of the cycle at or below `last` holds: an armed
-/// record that names `late`, or an owner's record that keeps the counts of `late`. [`judged`] asks it for a
+/// record that names `late`, or an owner's record that keeps the counts of `late`. An armed record that names an
+/// instant of a page write is a mark too, since the rules of such a hold judge no cycle in which no start reads as
+/// interrupted. [`judged`] asks it for a
 /// last start that stands behind no interrupted start and was given no instant: such a cycle is graded by no
 /// rule of the late completion, so a mark of `late` in it is evidence that does not agree, and the cycle is no
 /// result. It reads no settle record: `settle` refuses a start that was not armed with `late`, and behind such
@@ -2713,8 +2716,10 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
         if record.is_none() && records.contains(&start) {
             return Err(left("instant", start));
         }
-        let mark = if armed.is_some_and(|armed| armed.instant == Instant::Late) {
+        let mark = if (armed.as_ref()).is_some_and(|armed| armed.instant == Instant::Late) {
             "was armed with late"
+        } else if armed.is_some_and(|armed| armed.instant.unseen().is_some()) {
+            "was armed at an instant of a page write"
         } else if record.is_some_and(|record| record.late.is_some()) {
             "has an owner's record that keeps the counts of late"
         } else {
@@ -3068,7 +3073,9 @@ pub(super) fn in_flight(
         };
         let acted = |line: &&Line| Some(line.session) == start.session;
         let written = ledger.lines.iter().filter(acted).count() as u64;
-        match &hold.in_flight {
+        // A hold at a page write keeps its invalidation in flight also behind the end of the wire's own wait.
+        let flown = (hold.page_write.as_ref().map(PageWrite::flight)).or(hold.in_flight.clone());
+        match &flown {
             Some(flight) if matching(flight) && hold.acked == written => {}
             // The owner counts an act as acknowledged behind its flight's end, so a hold that names the
             // invalidation in flight counts no acknowledgment beyond its session's rows.
@@ -3907,7 +3914,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// start's own, as [`reported`] reads it; a refusal of one of these, and of the workload or the last open,
 /// stands whatever the standing verdict reads.
 ///
-/// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
+/// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`. Behind a start
+/// that was armed at an instant of a page write, [`super::unseen::ruled`] takes the report and the verdict last.
 ///
 /// # Errors
 ///
@@ -4168,6 +4176,22 @@ pub(super) fn judged(
     {
         (report["other"], report["invalidated"]) = (json!(other), json!(removed));
     }
+    let (report, verdict) = match Behind::of(dir, base, last) {
+        None => (report, verdict),
+        Some(behind) => {
+            let standing = left(exercise, last, (handed, printed)).ok();
+            let answered = |key: u64| match reads.versions.get(&key) {
+                Some(&version) => Some(Answer::Hit(version)),
+                None => reads.missed.contains(&key).then_some(Answer::Miss),
+            };
+            super::unseen::ruled(
+                (dir, base, last),
+                (&behind, opening.session),
+                (standing.map(|(result, ..)| result), answered),
+                (report, verdict),
+            )
+        }
+    };
     Ok(Some((report, verdict.map(|result| (result, clock)))))
 }
 
@@ -4234,7 +4258,8 @@ pub(crate) fn ledger_named(dir: &Path) -> Result<(), String> {
 /// order [`ruled`] holds them: an interrupted start that opened under the session of another interrupted start
 /// or of another start of `opens`; a ledger row under a session that no start of `opens` names, as [`unbound`]
 /// reads the rows; any interrupted start that was armed at an instant of the pass, since the rules read a parked
-/// owner and an owner that holds its pass serves on behind its record; what [`unreached`] names for the latest
+/// owner and an owner that holds its pass serves on behind its record, and any but the latest that was armed at an
+/// instant of a page write; what [`unreached`] names for the latest
 /// interrupted start and `reused`, its reuse record;
 /// an interrupted session that holds ledger rows and whose owner left no record; and an interrupted session
 /// whose rows cannot be placed against its record's acknowledged acts. The doc of [`ruled`] states each rule.
@@ -4354,10 +4379,16 @@ fn withheld_by(
     };
     let on_pass = || {
         interrupted.iter().find_map(|interrupted| {
-            let instant = interrupted.instant().filter(|instant| instant.pass().is_some())?;
-            let (start, word) = (interrupted.ordinal, instant.word());
+            let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
+            // The rules of a hold at a page write judge the recovery directly behind it alone.
+            let of = match (instant.pass(), instant.unseen()) {
+                (Some(_), _) => "the capture pass",
+                (None, Some(_)) if start != latest.ordinal => "a page write",
+                _ => return None,
+            };
+            let word = instant.word();
             Some(format!(
-                "start {start} was armed with {word}, an instant of the capture pass, and no rule of this \
+                "start {start} was armed with {word}, an instant of {of}, and no rule of this \
                  check judges a cycle behind one"
             ))
         })
