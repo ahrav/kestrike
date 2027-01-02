@@ -65,6 +65,18 @@ fn sealed(body: &[u8], key: &[u8; 32], label: &[u8; 16]) -> Vec<u8> {
     [body, &seal[..]].concat()
 }
 
+/// The volume's field of a word.
+const VOLUME: core::ops::Range<usize> = HEAD + 64..HEAD + 128;
+
+/// The word under `number` that states no volume, as the host holding `key` seals it: the body of that number's
+/// own word with the volume's field zero throughout, under the reference HMAC's seal. The case lays the form
+/// out itself, so its bytes are no maker's.
+fn bare(number: u64, key: &[u8; 32]) -> Vec<u8> {
+    let mut body = own(number)[..BODY].to_vec();
+    body[VOLUME].fill(0);
+    sealed(&body, key, LABEL)
+}
+
 /// The directory's hosts 11, 12 and 13, each with its instance and the report key of its host key.
 fn listing() -> Vec<Listed> {
     let listed = |number| Listed {
@@ -302,4 +314,98 @@ fn a_word_whose_host_left_the_directory_names_no_volume() {
     assert!(zone.holds());
     assert!(zone.names(&named(&volume(11))) && zone.names(&named(&volume(13))));
     assert!(!zone.names(&named(&volume(12))));
+}
+
+/// YES-NAMES-VOLUMES: host 13 holds no volume and says so, in a word whose volume field is zero throughout,
+/// beside two hosts that give their full words. The whole set holds, the yes names the two volumes, and it names
+/// none for host 13. A judgment that takes a word only with a volume's text reads host 13 as `Bytes` and
+/// answers no for a zone of hosts that are all the lab's own.
+#[test]
+fn a_host_that_holds_no_volume_gives_a_word_that_holds_and_names_none() {
+    let zone = judged(&[own(11), own(12), bare(13, &key(13))]);
+    assert_eq!(zone.hosts(), answers(Ok(())));
+    assert!(zone.holds());
+    assert!(zone.names(&named(&volume(11))) && zone.names(&named(&volume(12))));
+    assert!(!zone.names(&named(&volume(13))));
+}
+
+/// WORD-FORM and WORD-SEALED over the word that states no volume. Bytes in the volume's field that are neither
+/// zero throughout nor a text, here one letter behind five zero bytes, read `Bytes`: a judgment that takes a
+/// field for empty by its first byte would hold a word whose field no rule reads. And the word of no volume
+/// that host 13's key seals under host 12's number reads `Seal` for host 12.
+#[test]
+fn a_word_of_no_volume_with_bytes_in_that_field_or_under_another_host_s_number_does_not_hold() {
+    let mut body = bare(12, &key(12))[..BODY].to_vec();
+    body[VOLUME.start + 5] = b'x';
+    let zone = judged(&[own(11), sealed(&body, &key(12), LABEL), own(13)]);
+    assert_eq!(zone.hosts(), answers(Err(Unheld::Bytes)));
+    assert!(!zone.holds());
+
+    let zone = judged(&[own(11), bare(12, &key(13)), own(13)]);
+    assert_eq!(zone.hosts(), answers(Err(Unheld::Seal)));
+    assert!(!zone.holds());
+}
+
+/// ZONE-WHOLE over the word that states no volume: it holds under every rule of a full word. Host 12's word of
+/// no volume that states the instance that stood under its number before reads `Instance`, and the one that
+/// states the neighbouring zone reads `Zone`, each under host 12's own seal. A judgment that reads a word of no
+/// volume as holding by its seal alone takes both.
+#[test]
+fn a_word_of_no_volume_of_another_instance_or_zone_does_not_hold() {
+    let stating = |instance: &str, zone: &str| {
+        let mut body = word(12, &key(12), instance, &volume(12), zone)[..BODY].to_vec();
+        body[VOLUME].fill(0);
+        sealed(&body, &key(12), LABEL)
+    };
+    let earlier = stating("i-0000000000000000a", ZONE);
+    let zone = judged(&[own(11), earlier, own(13)]);
+    assert_eq!(zone.hosts(), answers(Err(Unheld::Instance)));
+    assert!(!zone.holds());
+
+    let elsewhere = stating(&instance(12), "us-east-1b");
+    let zone = judged(&[own(11), elsewhere, own(13)]);
+    assert_eq!(zone.hosts(), answers(Err(Unheld::Zone)));
+    assert!(!zone.holds());
+}
+
+/// YES-NAMES-VOLUMES: each of the three listed hosts gives the word of no volume. Every host holds, the zone's
+/// answer is yes, and the yes names no volume, each host's own among them. A judgment that gives a yes only
+/// where a word names a volume answers no here.
+#[test]
+fn a_yes_over_words_of_no_volume_alone_names_no_volume() {
+    let zone = judged(&[11, 12, 13].map(|number| bare(number, &key(number))));
+    assert_eq!(zone.hosts(), answers(Ok(())));
+    assert!(zone.holds());
+    for number in [11, 12, 13] {
+        assert!(!zone.names(&named(&volume(number))), "host {number}");
+    }
+}
+
+/// YES-NAMES-VOLUMES: host 12 holds a volume and hands in the word that states none. The judgment does not see
+/// the volume: the word holds for host 12 and the zone's answer is yes. Nobody names host 12's volume, so a
+/// plan that holds it is not carried out, while the volumes of the two full words stay named.
+#[test]
+fn a_full_host_that_hands_in_the_word_of_no_volume_leaves_its_volume_unnamed() {
+    let zone = judged(&[own(11), bare(12, &key(12)), own(13)]);
+    assert_eq!(zone.hosts(), answers(Ok(())));
+    assert!(zone.holds());
+    assert!(!zone.names(&named(&volume(12))));
+    assert!(zone.names(&named(&volume(11))) && zone.names(&named(&volume(13))));
+}
+
+/// YES-NAMES-VOLUMES: host 12 gave the word of no volume, got its volume behind it and gives its full word,
+/// and the earlier word still stands in the service's place. Both words hold, in either order, and the full
+/// word names the volume. A judgment in which a host's word of no volume takes its volumes back, or which
+/// reads two such words of one host as a fault, names nothing for host 12 or answers no.
+#[test]
+fn a_host_s_full_word_beside_its_earlier_word_of_no_volume_names_its_volume() {
+    for words in [
+        [own(11), bare(12, &key(12)), own(12), own(13)],
+        [own(11), own(12), bare(12, &key(12)), own(13)],
+    ] {
+        let zone = judged(&words);
+        assert_eq!(zone.hosts(), answers(Ok(())));
+        assert!(zone.holds());
+        assert!(zone.names(&named(&volume(12))));
+    }
 }
