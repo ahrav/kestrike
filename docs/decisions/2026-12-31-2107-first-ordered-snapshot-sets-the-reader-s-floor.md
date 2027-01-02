@@ -41,10 +41,13 @@ that floor, and at it where the floor is that sample and the closing sample of
 the attempt and both samples of the bracket equal the pair's `as_of`: the
 floor alone then passes a body that stood in the segment before the reading.
 The verdict refuses the pair at the check that refuses the pair found ahead,
-with the same causes: `Suspended` where a bracket has shown a suspend and
-`NoWriterUpdate` otherwise, and each earlier cause comes first. The floor is
-not raised: another update dated at the floor, one that differs in its
-generation or in one field of its body, is trusted.
+and each earlier cause comes first. The cause is `NoWriterUpdate`, also behind
+a shown suspend where the pair is dated at the second monotonic sample of the
+bracket that last set the floor; it is `Suspended` where a bracket has shown a
+suspend and the pair is dated before that sample or is also the pair last
+found ahead of the clock. The floor is not raised: another update dated at the
+floor, one that differs in its generation or in one field of its body, passes
+the floor's check, and each other check still judges it.
 
 The refusal lasts while the reader keeps the pair. A later reading puts
 another pair in its place only where it sets the floor over an ordered
@@ -56,7 +59,8 @@ unordered attempt alone keeps the pair. A reading behind a detected suspend
 keeps it as well, unless that reading also sets the floor over an ordered
 snapshot: the bracket that shows the suspend moves the floor to one nanosecond
 after its second monotonic sample and replaces no pair, and the pair then
-reads `Suspended`.
+reads `Suspended` where it is dated before that sample and `NoWriterUpdate`
+where it is dated at it.
 
 **Behind a detected suspend.** The bracket that shows a suspend moves the
 floor to one nanosecond after its second monotonic sample, so behind it the
@@ -66,24 +70,47 @@ the later of the floor that stands and its bracket's second sample, so the
 floor that a suspend set stays where a bracket with the same second sample
 also judges the snapshot that sets the floor. Where no bracket with that
 second sample has shown a suspend, the floor that such a reading sets is that
-sample, as before, and another update dated at it is trusted. The reason: a
+sample, as before, and another update dated at it passes the floor's check,
+and each other check still judges it. The reason: a
 body dated at exactly that sample can have stood in the segment ahead of the
 suspend, where the reader can have read and trusted it. With the floor on the
 sample itself the same bytes read trusted behind the suspend with no update of
-the writer, where `Suspended` is due; on a host that admits its writer the
+the writer, where a refusal is due; on a host that admits its writer the
 reader's held sample gave that answer with no read of the segment. A reading
 that sets the floor over an ordered snapshot at such a bracket would put the
 floor back on the sample, so it keeps the later floor. A reading trusted
 behind a suspend therefore rests on a publication dated after the bracket that
 showed the suspend. The cost: an update that the writer stamps at exactly that
-sample behind the resume reads `Suspended`, and the writer's next publication
-is trusted.
+sample behind the resume is refused, with the cause `NoWriterUpdate`, and the
+writer's next publication is judged like any other.
 `behind_a_detected_suspend_only_a_snapshot_dated_after_the_bracket_that_showed_it_is_trusted`
 of `segment_v2_tests.rs` holds the rule on both kinds of host, from the held
 sample and behind a new attempt, and
 `a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_floor_after_that_bracket`
 holds that the reading which shows the suspend and sets the floor leaves the
 floor after its bracket.
+
+**The cause of a refusal behind a detected suspend.** The floor's check names
+`Suspended` where a bracket has shown a suspend and the snapshot is dated
+before the second monotonic sample of the bracket that last set the floor, or
+is the pair last found ahead of the clock. Every other refusal of that check
+reads `NoWriterUpdate`. Behind a shown suspend those are a snapshot dated at
+exactly that sample, which the floor one nanosecond after it refuses, and the
+pair whose judgment set the floor where it is dated at that sample. Every
+bracket that showed a suspend took its second sample at or before such a date,
+and a body stamped at the second sample of the bracket that showed the suspend
+can have been written on either side of it, so the cause names no suspend. The
+reader keeps that sample beside the floor in its bracket chain, as `set_at` of
+`Chain`: the bracket that shows a suspend and the reading that sets the floor
+over an ordered snapshot each write it.
+`behind_a_detected_suspend_an_update_stamped_at_the_second_sample_of_the_bracket_that_showed_it_reads_no_writer_update`
+holds the cause of an update stamped at that sample and stored behind the
+resume,
+`behind_a_detected_suspend_the_body_that_set_the_floor_at_its_own_date_reads_no_writer_update`
+the cause of the pair that set the floor, at the reading that sets it and at
+the next, and
+`behind_a_detected_suspend_a_snapshot_trusted_ahead_of_it_and_the_pair_found_ahead_read_suspended`
+the two refusals that keep `Suspended`, each on both kinds of host.
 
 **Reason.** Construction takes a clock bracket and reads no segment. On a host
 with no recorded writer the floor stood at that bracket until an attempt read
@@ -144,13 +171,17 @@ and over a real file through `Live::updated`, whose update goes in through a
 shared mapping that stored before the reader opened, since a write call moves
 the file's status-change time.
 
-**Limits.** No case shows the kept pair refused behind a detected suspend or
-through an unordered attempt. One case reads it behind a detected suspend,
-`a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_floor_after_that_bracket`,
-at the reading that keeps it, and dates it below the floor, which refuses it
-as well. Cases put another pair in its place behind a wiped header and behind
-an unordered attempt, each with a body dated below the new floor, so none
-shows the exchange by itself. No x86-64 host
+**Limits.** No case shows the kept pair refused through an unordered attempt.
+Behind a detected suspend,
+`behind_a_detected_suspend_the_body_that_set_the_floor_at_its_own_date_reads_no_writer_update`
+shows it refused by the pair alone, dated at the floor, and
+`a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_floor_after_that_bracket`
+reads it at the reading that keeps it and dates it below the floor, which
+refuses it as well. Cases put another pair in its place behind a wiped header
+and behind an unordered attempt. Behind a wiped header the first of the two
+cases above dates the new pair at the new floor and so shows it kept; every
+other such case dates the body below the new floor, so none shows the exchange
+behind an unordered attempt by itself. No x86-64 host
 ran the change. The case
 `the_production_reader_trusts_a_fresh_segment_on_the_host_clocks` compiles on
 x86-64 alone, and the x86-64 arm of the inspector's case

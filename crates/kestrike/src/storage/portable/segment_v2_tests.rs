@@ -1878,7 +1878,7 @@ fn unheld(reader: &mut Reader<Fake>) {
     reader.host_mut().failing = vec![read + 1];
 }
 
-/// Behind a bracket that shows a suspend the reader trusts only a snapshot dated after that bracket's second monotonic sample, on a host with no recorded writer as on one that admits its writer. A reader trusts generation 4 at the instant of its date, on a clock that stands there, and the boot clock then gains one second, so both monotonic samples of the bracket that shows the suspend equal that date. The bytes that the reader read and trusted ahead of the suspend read `Suspended` at that bracket: judged behind a new attempt, and on the host that admits its writer also from its held sample, with no read of the segment. Generation 6 with the same date reads `Suspended` as well, since a stamp at that sample does not say on which side of the suspend the body was written. Generation 8, dated one nanosecond later and read 1 ms on, is trusted. A reader that trusts a snapshot dated at that sample trusts the first reading behind the suspend.
+/// Behind a bracket that shows a suspend the reader trusts only a snapshot dated after that bracket's second monotonic sample, on a host with no recorded writer as on one that admits its writer. A reader trusts generation 4 at the instant of its date, on a clock that stands there, and the boot clock then gains one second, so both monotonic samples of the bracket that shows the suspend equal that date. The bytes that the reader read and trusted ahead of the suspend are refused at that bracket: judged behind a new attempt, and on the host that admits its writer also from its held sample, with no read of the segment. Generation 6 with the same date is refused as well. Each reads `NoWriterUpdate`: a stamp at that sample does not say on which side of the suspend the body was written, so the cause names no suspend. Generation 8, dated one nanosecond later and read 1 ms on, is trusted. A reader that trusts a snapshot dated at that sample trusts the first reading behind the suspend.
 #[test]
 fn behind_a_detected_suspend_only_a_snapshot_dated_after_the_bracket_that_showed_it_is_trusted() {
     for (recorded, held) in [
@@ -1894,7 +1894,7 @@ fn behind_a_detected_suspend_only_a_snapshot_dated_after_the_bracket_that_showed
         let sampled = reader.host_mut().segment_reads;
         assert_eq!(
             cause(reader.read()),
-            Some(Untrusted::Suspended),
+            Some(Untrusted::NoWriterUpdate),
             "writer {recorded:?}, held {held}: generation 4, trusted ahead of the suspend, at the bracket that shows it"
         );
         assert_eq!(
@@ -1905,7 +1905,7 @@ fn behind_a_detected_suspend_only_a_snapshot_dated_after_the_bracket_that_showed
         reader.host_mut().current = Some(image(update(6, MONO)));
         assert_eq!(
             cause(reader.read()),
-            Some(Untrusted::Suspended),
+            Some(Untrusted::NoWriterUpdate),
             "writer {recorded:?}, held {held}: another generation dated at that bracket's second sample"
         );
         reader.host_mut().current = Some(image(update(8, MONO + 1)));
@@ -1918,7 +1918,7 @@ fn behind_a_detected_suspend_only_a_snapshot_dated_after_the_bracket_that_showed
     }
 }
 
-/// A reading that sets the floor over an ordered snapshot does not lower the floor that a suspend shown by its own bracket set, on a host with no recorded writer as on one that admits its writer. A reader trusts generation 4 at the instant of its date, on a clock that stands there. Each attempt of the next reading reads a header of generation zero, so the next ordered snapshot sets the floor, and the boot clock then gains one second. The reading that judges generation 6, dated at that instant, shows the suspend and sets the floor over generation 6, which it keeps and reads as `Suspended`. Generation 4 then returns with its date and reads `Suspended`: the reader read and trusted those bytes ahead of the suspend. A reader that sets the floor at that bracket's second sample, below the floor the suspend set, trusts them.
+/// A reading that sets the floor over an ordered snapshot does not lower the floor that a suspend shown by its own bracket set, on a host with no recorded writer as on one that admits its writer. A reader trusts generation 4 at the instant of its date, on a clock that stands there. Each attempt of the next reading reads a header of generation zero, so the next ordered snapshot sets the floor, and the boot clock then gains one second. The reading that judges generation 6, dated at that instant, shows the suspend and sets the floor over generation 6, which it keeps and refuses. Generation 4 then returns with its date and is refused: the reader read and trusted those bytes ahead of the suspend. Each reads `NoWriterUpdate`: it is dated at that bracket's second sample, which does not say on which side of the suspend the body was written. A reader that sets the floor at that bracket's second sample, below the floor the suspend set, trusts them.
 #[test]
 fn a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_floor_after_that_bracket()
  {
@@ -1937,14 +1937,120 @@ fn a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_fl
         reader.host_mut().current = Some(image(update(6, MONO)));
         assert_eq!(
             cause(reader.read()),
-            Some(Untrusted::Suspended),
+            Some(Untrusted::NoWriterUpdate),
             "writer {recorded:?}: generation 6, judged by the reading that shows the suspend and sets the floor"
         );
         reader.host_mut().current = Some(image(update(4, MONO)));
         assert_eq!(
             cause(reader.read()),
-            Some(Untrusted::Suspended),
+            Some(Untrusted::NoWriterUpdate),
             "writer {recorded:?}: generation 4 again, which the reader trusted ahead of the suspend"
+        );
+    }
+}
+
+/// Behind a shown suspend an update stamped at exactly the second monotonic sample of the bracket that showed it reads `NoWriterUpdate`, on a host with no recorded writer as on one that admits its writer: the floor stands 1 ns after that sample and refuses the update, and every bracket that showed a suspend took its second sample at or before that stamp, which leaves `NoWriterUpdate` as the cause. A reader trusts generation 4 at the instant of its date; the boot clock gains one second, and the reading 1 ms on shows the suspend over generation 4, which is dated before that bracket and reads `Suspended`. The writer then stores generation 6, stamped at that bracket's second sample, and the reading 1 ms on refuses it as no writer update. Generation 8, dated 1 ns later, is trusted. A reader that names `Suspended` for every snapshot it refuses behind a shown suspend names it for generation 6.
+#[test]
+fn behind_a_detected_suspend_an_update_stamped_at_the_second_sample_of_the_bracket_that_showed_it_reads_no_writer_update()
+ {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = trusting_at_its_date(recorded);
+        reader.host_mut().slept = NANOS_PER_SECOND;
+        now.set(MONO + MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}, premise: generation 4, dated before the bracket that shows the suspend"
+        );
+        reader.host_mut().current = Some(image(update(6, MONO + MS)));
+        now.set(MONO + 2 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: an update stamped at that bracket's second sample and stored behind it"
+        );
+        reader.host_mut().current = Some(image(update(8, MONO + MS + 1)));
+        now.set(MONO + 3 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}: an update dated 1 ns after that sample"
+        );
+    }
+}
+
+/// Behind a shown suspend the generation and body whose judgment set the floor read `NoWriterUpdate` where they are dated at the second monotonic sample of the bracket that judged them, on a host with no recorded writer as on one that admits its writer: every bracket that showed a suspend took its second sample at or before that date, which leaves `NoWriterUpdate` as the cause. A reader that trusted generation 4 ahead of a suspend reads it as `Suspended` at the bracket that shows the suspend. Each attempt of the next reading reads a header of generation zero, so the next ordered snapshot sets the floor. The writer stores generation 6 behind the suspend, and the reader judges it at the instant of its date on a clock that stands there: the floor stands at that date, so the kept pair alone refuses generation 6, at that reading and at the next, 1 ms on. Generation 8, dated 1 ns before the bracket that set the floor and read 200 ms on, reads `Suspended`: behind a shown suspend that is the cause of each snapshot dated before the bracket that last set the floor, on whichever side of the suspend it was written, and the case holds that cause as it stands. Generation 10, dated at the floor, is trusted. A reader that names `Suspended` wherever a bracket has shown a suspend names it for generation 6, and one that names it only before the bracket that showed the suspend names none for generation 8.
+#[test]
+fn behind_a_detected_suspend_the_body_that_set_the_floor_at_its_own_date_reads_no_writer_update() {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = trusting_at_its_date(recorded);
+        reader.host_mut().slept = NANOS_PER_SECOND;
+        now.set(MONO + MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}, premise: generation 4, trusted ahead of the suspend, at the bracket that shows it"
+        );
+        reader.host_mut().current = Some(image(update(0, MONO)));
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoSnapshot),
+            "writer {recorded:?}, premise: three attempts that each read a header of generation zero"
+        );
+        reader.host_mut().current = Some(image(update(6, MONO + 2 * MS)));
+        now.set(MONO + 2 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: generation 6, written behind the suspend, at the reading that sets the floor at its date"
+        );
+        now.set(MONO + 3 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the same bytes at the next reading"
+        );
+        reader.host_mut().current = Some(image(update(8, MONO + 2 * MS - 1)));
+        now.set(MONO + 200 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: an update dated 1 ns before the bracket that set the floor"
+        );
+        reader.host_mut().current = Some(image(update(10, MONO + 2 * MS)));
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}: another generation dated at the floor"
+        );
+    }
+}
+
+/// Behind a shown suspend two refusals keep the cause `Suspended`, on a host with no recorded writer as on one that admits its writer: a snapshot that the reader read and trusted ahead of the suspend, dated before the bracket that shows it, and the generation and body last found ahead of the clock, also where their `as_of` lies after that bracket. A reader trusts generation 4 at the instant of its date; the boot clock gains one second, and the reading 1 ms on shows the suspend over generation 4. Generation 6, dated one second ahead of the clock, reads `Malformed` and is the pair found ahead; once the clock has passed its `as_of` the floor passes it and the memory of that find refuses it.
+#[test]
+fn behind_a_detected_suspend_a_snapshot_trusted_ahead_of_it_and_the_pair_found_ahead_read_suspended()
+ {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = trusting_at_its_date(recorded);
+        reader.host_mut().slept = NANOS_PER_SECOND;
+        now.set(MONO + MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: generation 4, trusted ahead of the suspend, at the bracket that shows it"
+        );
+        reader.host_mut().current = Some(image(update(6, MONO + NANOS_PER_SECOND)));
+        now.set(MONO + 2 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}, premise: generation 6, dated ahead of the reading's monotonic sample"
+        );
+        now.set(MONO + 2 * NANOS_PER_SECOND);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: the pair found ahead, dated after the bracket that showed the suspend"
         );
     }
 }
