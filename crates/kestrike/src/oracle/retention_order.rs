@@ -383,11 +383,6 @@ impl Kept {
         self.lost.extend(other.lost);
         self
     }
-
-    /// The row of a loss in one of the readings that [`Self::beside`] put together.
-    pub(super) fn lost_in_one(&self) -> Option<OpId> {
-        self.lost.first().map(|(_, (_, violation))| violation.op)
-    }
 }
 
 /// `ops`, and the publications that landed in `order`.
@@ -633,8 +628,9 @@ impl<'r, 'l> Orders<'r, 'l> {
                     next.refused[label] = Some(bounds.unopened & !done != 0);
                 }
             }
-            // A visibility end reports a removal that an earlier row made.
-            _ => {}
+            // A visibility end reports a removal that an earlier row made. Where that was a
+            // cover of unknown outcome, the report shows that it took hold.
+            _ => next.loosely[label] = false,
         }
         if let Some(rule) = broken {
             if !all {

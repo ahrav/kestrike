@@ -236,6 +236,10 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A B2? hB eB T<0", unknown(2)),
         ("A1 0<A eA B2? hB T<0", members(0)),
         ("A1 0<A B2? hB x1 T<0", members(0)),
+        // So it is with an end behind a cover of unknown outcome, which ended A or reports it.
+        ("A1 0<A x1? neA T<0", members(0)),
+        ("A1 x1? 0<A nxA T<0", members(0)),
+        ("A1 0<A x1? T<0", unknown(2)),
         // A binding says that the unanswered invalidation left A in place. In the first two
         // B has not expired, so its end shows that the invalidation landed, over A as well.
         // In the third A's capture stands ahead of its one landing. So no order bears the
@@ -396,6 +400,10 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
         "{said:?}"
     );
     assert_eq!(failure(&steps("B1w 0<B T<0 A1<5 C2?@10 nxA")), Ok(None));
+    // The other key was published behind the sample, ahead of a deadline that it had reached. So
+    // the later tenure did not read it, and the end came too early.
+    let refused = "B1w 0<B T<0 A1<5 C2?~@10 C3<9 nxA";
+    assert_eq!(word(&steps(refused)), Ok(Some(EARLY_END)));
     // Another failure of the key stands on no sample.
     let lost = "B1 0<B T<0 A1<5 C2?~@10 nxA";
     assert_eq!(word(&steps(lost)), Ok(Some(LOST)));
@@ -416,6 +424,8 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
         // second 6.
         "B1w 0<B (1C3?~@10 T<0 A2<5 nxA C5?~@8 )1 C2?~@6",
         "B1w 0<B (1C3?~@10 T<0 A2<5 nxA )1 C2?~@6",
+        // No one tenure read both, so the end read one of the two. No row places either.
+        "T A1<5 B4w? C3?~@10 C2?~@6 0<B nxA T<0",
     ] {
         let steps = steps(history);
         let defined = definition(&rows(&steps).expect(history), K);

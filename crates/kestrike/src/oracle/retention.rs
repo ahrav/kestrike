@@ -810,11 +810,11 @@ fn joined(readings: Vec<Result<Kept, Failure>>) -> Judged {
     let Some(kept) = readings.into_iter().flatten().reduce(Kept::beside) else {
         return Ok(Err(failed.expect("the empty set")));
     };
-    if let Some(loss) = kept.loss() {
-        return Ok(Err(loss));
+    match (kept.loss(), failed) {
+        (Some(loss), _) => Ok(Err(loss)),
+        (None, Some((_, failed))) => Err(Inconclusive::UnplacedSample { op: failed.op }),
+        (None, None) => Ok(Ok(kept)),
     }
-    let parted = failed.map(|(_, failed)| failed.op).or(kept.lost_in_one());
-    parted.map_or(Ok(Ok(kept)), |op| Err(Inconclusive::UnplacedSample { op }))
 }
 
 /// What a key that passes as `kept` keeps beside another reading of its rows. Where it fails
