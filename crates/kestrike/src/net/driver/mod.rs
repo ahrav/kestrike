@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
-//! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record, its place in its slot's list and its stops of a turn's offers), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record, its place in its slot's list and its stops of a turn's offers), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged and returns the transport it was given. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one. The promise stands for a driver that is turned: [`Driver::close`] runs no turn and writes no terminal, and leaves each operation that has none to its caller.
 //! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The two passes of a turn over every operation, the pass behind an activating READY and the pass behind an unsent INVALIDATE, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
@@ -83,8 +83,8 @@ use super::client::Invalidated;
 use super::driver_tests::{Plant, planted};
 use asking::Asking;
 pub use config::{
-    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, KeyFunction, PeerMemory, Slot,
-    boxes_fit, key_number, routes_needed, slots_stand,
+    DriverConfig, DriverError, DriverMemory, DriverRefusal, KEY_NUMBER_BASE, KeyFunction,
+    PeerMemory, Slot, boxes_fit, key_number, routes_needed, slots_stand,
 };
 use gets::Gets;
 use hub::{Hub, Port};
@@ -337,7 +337,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, a fetch or an upload retry interval under one microsecond among its refusals, as the client's `Config` naming the interval's field, `Nonce` for a fill that handed two clients one nonce, and last `Routes` for a table whose vacant places do not take the declared shards that have none; `budget` and `memory.routes` are unchanged on every error, `nonce` runs only where a client's own checks reach it, a nonce drawn for a build that is then refused reached no owner, since no client polls inside the build, and a refused build drops `transport`: a client that refuses hands back its port of the hub, and the build drops that port and the hub, which holds `transport`.
+    /// A [`DriverRefusal`] that holds the cause and `transport`: `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, a fetch or an upload retry interval under one microsecond among its refusals, as the client's `Config` naming the interval's field, `Nonce` for a fill that handed two clients one nonce, and last `Routes` for a table whose vacant places do not take the declared shards that have none; `budget` and `memory.routes` are unchanged on every error, `nonce` runs only where a client's own checks reach it, a nonce drawn for a build that is then refused reached no owner, since no client polls inside the build, and a refused build returns `transport` as it was given, read through its receive ring's size alone, for the caller to build over again or to stop: a refusal ahead of the hub's making takes it as it stands, and behind the hub the build drops each client it built, with that client's port of the hub, and the port a refusing client hands back, and then takes `transport` out of the hub as [`close`](Self::close) does.
     ///
     /// The build holds a place of `memory.routes` for each slot's declared shard, all of them or none, as its last refusal, ahead of its first turn, so the frames of other shards, which a client that no driver built can hand the shared table, share the spare places and a declared shard's READY finds its own. The build hands each client its slot's declared shard (`Client::declare`), so the driver's own clients hand the table the frames of their slots' shards alone. A client takes a frame only in a turn, so no frame reaches the table between a client's build and the claim. A held place holds no route and stays for the table's life, and a later build over the same table finds it held.
     pub fn new(
@@ -348,89 +348,107 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         key_epoch: u32,
         budget: &mut EngineBudget,
         mut nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
-    ) -> Result<Self, DriverError> {
-        if config.entries == 0 {
-            return Err(DriverError::Entries);
-        }
+    ) -> Result<Self, DriverRefusal<D>> {
         let endpoints = config.clients.len();
-        if !config::clients_stand(endpoints, memory.peers.len()) {
-            return Err(DriverError::Clients);
-        }
-        if !slots_stand(config.slots, endpoints) {
-            return Err(DriverError::Slots);
-        }
-        if (config.clients.iter()).any(|client| client.batch > INVALIDATED_INBOX) {
-            return Err(DriverError::Batch);
-        }
-        let bounds = (config.clients.iter())
-            .map(|client| Bounds::new(config.policy, client))
-            .collect::<Result<Vec<_>, _>>()?;
-        let asking = config.clients.iter().map(Asking::new).collect();
-        if !boxes_fit(config.clients, memory.receive.data_cap()) {
-            return Err(DriverError::Boxes);
-        }
-        if memory.routes.capacity() < routes_needed(config.slots.len(), endpoints) {
-            return Err(DriverError::Routes);
-        }
-        let entries = config.entries as usize;
         let request_slots = memory.endpoint.request_slots();
+        // THE SHAPE CHECKS READ NO TRANSPORT: they and the driver's own debit stand ahead of the hub's making, so a refusal among them returns `transport` as it was given.
+        let shaped = (|| {
+            if config.entries == 0 {
+                return Err(DriverError::Entries);
+            }
+            if !config::clients_stand(endpoints, memory.peers.len()) {
+                return Err(DriverError::Clients);
+            }
+            if !slots_stand(config.slots, endpoints) {
+                return Err(DriverError::Slots);
+            }
+            if (config.clients.iter()).any(|client| client.batch > INVALIDATED_INBOX) {
+                return Err(DriverError::Batch);
+            }
+            let bounds = (config.clients.iter())
+                .map(|client| Bounds::new(config.policy, client))
+                .collect::<Result<Vec<_>, _>>()?;
+            let asking = config.clients.iter().map(Asking::new).collect();
+            if !boxes_fit(config.clients, memory.receive.data_cap()) {
+                return Err(DriverError::Boxes);
+            }
+            if memory.routes.capacity() < routes_needed(config.slots.len(), endpoints) {
+                return Err(DriverError::Routes);
+            }
+            let mut staged = *budget;
+            // The driver's own records are one debit, sized by the function a caller sums them with.
+            let table = Self::charge(
+                config.clients,
+                config.entries,
+                config.slots.len(),
+                request_slots,
+            );
+            staged.charge(table).map_err(DriverError::Budget)?;
+            Ok((bounds, asking, staged))
+        })();
+        let (bounds, asking, mut staged) = match shaped {
+            Ok(shaped) => shaped,
+            Err(error) => return Err(DriverRefusal { error, transport }),
+        };
+        let entries = config.entries as usize;
         let batch = hub_batch(config.clients);
-        let mut staged = *budget;
-        // The driver's own records are one debit, sized by the function a caller sums them with.
-        let table = Self::charge(
-            config.clients,
-            config.entries,
-            config.slots.len(),
-            request_slots,
-        );
-        staged.charge(table).map_err(DriverError::Budget)?;
         let hub = Hub::new(transport, memory.receive, batch, endpoints as u16);
         // Each nonce the fill handed out, so a fill that hands two clients one nonce is refused.
         let mut drawn = Vec::with_capacity(endpoints);
-        let mut repeated = false;
         let mut clients = Vec::with_capacity(endpoints);
-        for (at, (client, peer)) in config.clients.iter().zip(memory.peers).enumerate() {
-            let requests =
-                (memory.endpoint.request_table(&mut staged)).map_err(DriverError::Budget)?;
-            let memory = ClientMemory {
-                receive: memory.receive,
-                releases: peer.releases,
-                requests,
-                sources: peer.sources,
-                routes: memory.routes.clone(),
-            };
-            let fill = |filled: &mut [u8; 16]| {
-                nonce(filled)?;
-                repeated |= drawn.contains(filled);
-                drawn.push(*filled);
-                Ok(())
-            };
-            let port = Port::new(&hub, PeerId(at as u16));
-            let built = Client::initialize_with_nonce(
-                *client,
-                memory,
-                port,
-                keys,
-                key_epoch,
-                &mut staged,
-                fill,
-            );
-            // A refused client hands back its port of the hub, which drops here; the hub keeps the transport, and the refused build drops it.
-            let built = built.map_err(|refused| refused.error);
-            clients.push(built.map_err(DriverError::Client)?);
-            if repeated {
-                return Err(DriverError::Nonce);
+        // EVERY PORT STANDS IN `clients` BEHIND THIS PART: a port is made here alone and moves into its client's build in the same pass. It comes back inside the built client, which joins `clients`, or inside the client's refusal, which is read to its cause here, where the port drops.
+        let built = (|| {
+            let mut repeated = false;
+            for (at, (client, peer)) in config.clients.iter().zip(memory.peers).enumerate() {
+                let requests =
+                    (memory.endpoint.request_table(&mut staged)).map_err(DriverError::Budget)?;
+                let memory = ClientMemory {
+                    receive: memory.receive,
+                    releases: peer.releases,
+                    requests,
+                    sources: peer.sources,
+                    routes: memory.routes.clone(),
+                };
+                let fill = |filled: &mut [u8; 16]| {
+                    nonce(filled)?;
+                    repeated |= drawn.contains(filled);
+                    drawn.push(*filled);
+                    Ok(())
+                };
+                let port = Port::new(&hub, PeerId(at as u16));
+                let built = Client::initialize_with_nonce(
+                    *client,
+                    memory,
+                    port,
+                    keys,
+                    key_epoch,
+                    &mut staged,
+                    fill,
+                );
+                // A refused client hands back its port of the hub, which drops here; the hub keeps the transport for the refusal this build returns.
+                let built = built.map_err(|refused| refused.error);
+                clients.push(built.map_err(DriverError::Client)?);
+                if repeated {
+                    return Err(DriverError::Nonce);
+                }
             }
-        }
-        // EACH CLIENT HOLDS ITS SLOT'S SHARD: the slot list stands, so each endpoint is listed once and names a client. A client takes a frame only in a turn, so none reaches a client ahead of its declaration.
-        for slot in config.slots {
-            for &endpoint in slot.endpoints {
-                clients[endpoint as usize].declare(slot.shard);
+            // EACH CLIENT HOLDS ITS SLOT'S SHARD: the slot list stands, so each endpoint is listed once and names a client. A client takes a frame only in a turn, so none reaches a client ahead of its declaration.
+            for slot in config.slots {
+                for &endpoint in slot.endpoints {
+                    clients[endpoint as usize].declare(slot.shard);
+                }
             }
-        }
-        // A PLACE FOR EACH DECLARED SHARD, ALL OR NONE: the build's last refusal, so a refused build leaves the table as it leaves the budget. A client takes a frame only in a turn, so no frame takes a place for another shard ahead of the claim.
-        if !(memory.routes).hold(config.slots.iter().map(|slot| slot.shard)) {
-            return Err(DriverError::Routes);
+            // A PLACE FOR EACH DECLARED SHARD, ALL OR NONE: the build's last refusal, so a refused build leaves the table as it leaves the budget. A client takes a frame only in a turn, so no frame takes a place for another shard ahead of the claim.
+            if !(memory.routes).hold(config.slots.iter().map(|slot| slot.shard)) {
+                return Err(DriverError::Routes);
+            }
+            Ok(())
+        })();
+        if let Err(error) = built {
+            // THE TRANSPORT MOVES TO EXACTLY ONE OF THE DRIVER AND THE REFUSAL: the clients built ahead of the refusal go first, each with its port, so the hub's one share is this frame's and the hub gives the transport out as it does behind a close.
+            drop(clients);
+            let transport = Hub::into_transport(hub);
+            return Err(DriverRefusal { error, transport });
         }
         *budget = staged;
         Ok(Self {

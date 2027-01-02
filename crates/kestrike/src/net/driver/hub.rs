@@ -167,11 +167,11 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         self.filing.strangers
     }
 
-    /// Takes `hub` apart and gives its transport back. The caller holds the hub's last share: a port of a driver lives only inside the engine client it was built into, one a client, since a build whose client is refused takes that client's port back, drops it and makes no driver; and the driver's close hands `hub` over once each client is gone with the port its own close returned.
+    /// Takes `hub` apart and gives its transport back. The caller holds the hub's last share: a port of a driver lives only inside the engine client it was built into, one a client, since a build whose client is refused takes that client's port back and drops it; a refused build hands `hub` over once each client it built is dropped with its port, and makes no driver; and the driver's close hands `hub` over once each client is gone with the port its own close returned.
     ///
     /// # Panics
     ///
-    /// Where a port of `hub` still stands, which a driver that closed each of its clients cannot leave.
+    /// Where a port of `hub` still stands, which a driver that closed each of its clients cannot leave, and neither can a refused build that dropped each client it built.
     pub(in crate::net) fn into_transport(hub: Rc<RefCell<Self>>) -> D {
         let Some(hub) = Rc::into_inner(hub) else {
             unreachable!("a port of the hub outlived its client")

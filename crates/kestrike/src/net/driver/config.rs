@@ -151,6 +151,20 @@ pub enum DriverError {
     Client(ClientError),
 }
 
+/// A refused build: why, and the transport it was given. The build read the transport's receive ring size and nothing else of it, so the caller holds it as it stood before the call. It may own a started port, which the caller reuses or stops.
+#[must_use = "the refusal holds the transport the caller must reuse or stop"]
+pub struct DriverRefusal<D> {
+    pub error: DriverError,
+    pub transport: D,
+}
+
+/// Prints the cause as [`DriverError`] prints it and nothing of the transport, so the message of an `expect` on a refused build opens with the cause.
+impl<D> std::fmt::Debug for DriverRefusal<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.error, f)
+    }
+}
+
 /// Whether `clients` is a count of clients a driver takes, with `memory` the count of boards and sources its memory holds for them: at least one client, no more than a peer index names, and as many in the memory.
 pub(super) fn clients_stand(clients: usize, memory: usize) -> bool {
     (1..=MAX_PEERS).contains(&clients) && clients == memory

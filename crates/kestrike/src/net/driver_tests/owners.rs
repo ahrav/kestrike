@@ -14,6 +14,8 @@ use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{ClientConfig, ClientError, PollReport, SessionState};
+use crate::net::client_namespace::ClientRequest;
+use crate::net::client_tests::Counting;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
@@ -23,7 +25,7 @@ use crate::net::driver::{
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, OtherVersion, Status, VERSION};
 use crate::net::link::{Counts, Faults, LinkEnd, Net, network};
-use crate::net::memory::sources;
+use crate::net::memory::{ValidEndpointConfig, sources};
 use crate::net::owner_tenure_tests::{
     install_deposed_view_of, install_flipped_view_of, install_retired_view_of,
     install_returned_view_of, install_view_of,
@@ -43,12 +45,13 @@ use crate::storage::owner_fixture::{SimControl, TestPlatform, arena};
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::volume_fixture::{MEDIA, prefix_layout};
-use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
+use crate::storage::{CacheVersion, EngineBudget, EngineBudgetExceeded, ServingAuthority, Storage};
 
 use super::{
     Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
-    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
-    refusal_over, rows_kept, sealed_holder, sealed_holder_of, sealed_invalidated,
+    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, on_stand, plant,
+    refusal_and_table, refusal_over, refused_build, rows_kept, sealed_holder, sealed_holder_of,
+    sealed_invalidated,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -4046,6 +4049,190 @@ fn a_build_refused_by_a_client_or_by_the_nonce_leaves_the_route_table_as_it_was(
         [[(0, 0); 2]; 2],
         "the table ahead of each build and behind it, for the client's refusal and for the nonce's"
     );
+}
+
+/// A refused build returns the transport it was given, whichever check refuses it. Each row builds over a transport that counts its drops in a cell of the row's own, which is the transport's mark, and asks four things of the refusal: its cause whole, with the count of nonces the build drew; that the refusal holds the transport of the row's own cell; that the transport has not dropped while the refusal lives; and that the transport drops once, where the row drops the refusal. The rows reach every kind of the build's refusals on both sides of the hub's making: the shape checks and the driver's own debit ahead of it, and behind it a request table's charge, a client's own refusal, the nonce's and the claim's, each with no client built and behind a built one. A build that kept a port of the hub past a refusal, a refused client's or a built client's, could not take the transport out of the hub; one that dropped the transport read one drop while the refusal lives; and one that handed back another transport failed the mark.
+#[test]
+fn a_refused_build_returns_the_transport_it_was_given_whichever_check_refuses() {
+    let (pair_stand, apart) = a_table_of_four_for_two_slots();
+    let one = [client_config(0)];
+    let two = [client_config(0); 2];
+    let narrowed = |mut client: ClientConfig| {
+        client.caps.window = 0;
+        client
+    };
+    let (narrow_one, narrow_second) = ([narrowed(one[0])], [two[0], narrowed(two[1])]);
+    let wide_batch = [ClientConfig {
+        batch: 65,
+        ..one[0]
+    }];
+    let boxed = |boxes| ClientConfig {
+        fetch: FetchConfig {
+            boxes,
+            ..one[0].fetch
+        },
+        ..one[0]
+    };
+    let nine_boxes = [boxed(5), boxed(4)];
+    let single = |clients| DriverConfig {
+        clients,
+        ..config()
+    };
+    let paired = |clients| DriverConfig {
+        clients,
+        slots: &apart,
+        key_function: key_number,
+        ..config()
+    };
+    let policy = |backoff_ceiling_us, silence_floor_us| SessionPolicy {
+        backoff_ceiling_us,
+        silence_floor_us,
+    };
+    // Builds one row over a transport of its own and returns the refusal's cause with the nonces drawn, once the row's four questions are answered; `None` for a build that was not refused.
+    let row = |config: DriverConfig<'_>, stand: Stand, limit: usize| {
+        let drops = std::cell::Cell::new(0);
+        let mut budget = EngineBudget::new(limit);
+        let ((refused, drawn), _) = on_stand(config.clients.len(), stand, |memory| {
+            refused_build(
+                config,
+                memory,
+                Counting(&drops),
+                &mut budget,
+                stand.one_nonce,
+            )
+        });
+        let Some(refused) = refused else {
+            return (None, drawn, budget.used());
+        };
+        assert!(
+            std::ptr::eq(refused.transport.0, &drops),
+            "{refused:?} holds another transport than the build was given"
+        );
+        assert_eq!(drops.get(), 0, "{refused:?} dropped its transport");
+        let error = refused.error;
+        drop(refused);
+        assert_eq!(drops.get(), 1, "the transport of {error:?} drops once");
+        (Some(error), drawn, budget.used())
+    };
+    let wide = 1 << 24;
+    let asks = |config, stand, limit, error, drawn| {
+        assert_eq!(row(config, stand, limit), (Some(error), drawn, 0));
+    };
+    // The shape checks, ahead of the hub's making: none draws a nonce.
+    let no_entry = DriverConfig {
+        entries: 0,
+        ..single(&one)
+    };
+    asks(no_entry, STAND, wide, DriverError::Entries, 0);
+    asks(single(&[]), STAND, wide, DriverError::Clients, 0);
+    let no_slot = DriverConfig {
+        slots: &[],
+        ..single(&one)
+    };
+    asks(no_slot, STAND, wide, DriverError::Slots, 0);
+    asks(single(&wide_batch), STAND, wide, DriverError::Batch, 0);
+    let low_ceiling = DriverConfig {
+        policy: policy(OPEN_US - 1, 3_000),
+        ..single(&one)
+    };
+    asks(low_ceiling, STAND, wide, DriverError::BackoffCeiling, 0);
+    let low_floor = DriverConfig {
+        policy: policy(OPEN_US, 2_999),
+        ..single(&one)
+    };
+    asks(low_floor, STAND, wide, DriverError::SilenceFloor, 0);
+    // Nine boxes over a view of eight data buffers.
+    let eight = Stand {
+        buffers: 32,
+        reserve: 24,
+        ..STAND
+    };
+    asks(paired(&nine_boxes), eight, wide, DriverError::Boxes, 0);
+    // A table of three routes where two slots of one endpoint each ask four: the refusal for the table's size, which draws no nonce, as the claim's below draws both.
+    let three_routes = Stand {
+        routes: 3,
+        ..pair_stand
+    };
+    asks(paired(&two), three_routes, wide, DriverError::Routes, 0);
+    // The driver's own debit, the last refusal ahead of the hub: a budget of one byte.
+    let table = Driver::<Counting<'_>>::charge(&one, ENTRIES, 1, SHAPE.request_slots);
+    let short = |limit, used, requested| {
+        DriverError::Budget(EngineBudgetExceeded {
+            limit,
+            used,
+            requested,
+        })
+    };
+    asks(single(&one), STAND, 1, short(1, 0, table), 0);
+    // Behind the hub's making. A budget of the driver's own debit alone refuses the first client's request table, with no client built.
+    let endpoint: ValidEndpointConfig<ClientRequest> = SHAPE
+        .validate(test_arena(STAND.buffers, 16384).config(), 0)
+        .unwrap();
+    let requests = endpoint.charge();
+    asks(single(&one), STAND, table, short(table, table, requests), 0);
+    // One client, which its own check refuses ahead of its nonce; then two, of which the first is built, with its nonce drawn, and the second refused.
+    let caps = DriverError::Client(ClientError::Caps);
+    asks(single(&narrow_one), STAND, wide, caps, 0);
+    asks(paired(&narrow_second), pair_stand, wide, caps, 1);
+    // A budget that holds the driver's own debit and the first client whole refuses the second client's request table behind the built first. Two clients of one configuration charge alike, so the first client's part is half of what a whole build charges past the driver's own debit.
+    let (built, drawn, whole) = row(paired(&two), pair_stand, wide);
+    assert_eq!((built, drawn), (None, 2), "premise: the pair builds");
+    let pair = Driver::<Counting<'_>>::charge(&two, ENTRIES, 2, SHAPE.request_slots);
+    assert_eq!((whole - pair) % 2, 0, "premise: two clients charge alike");
+    let first = pair + (whole - pair) / 2;
+    let behind_first = short(first, first, requests);
+    asks(paired(&two), pair_stand, first, behind_first, 1);
+    // Both clients built: a fill that hands both one nonce, and a table in which three other shards hold places, so the two declared shards do not fit the one place left.
+    let one_nonce = Stand {
+        one_nonce: true,
+        ..pair_stand
+    };
+    asks(paired(&two), one_nonce, wide, DriverError::Nonce, 2);
+    let one_place = Stand {
+        taken: 3,
+        ..pair_stand
+    };
+    asks(paired(&two), one_place, wide, DriverError::Routes, 2);
+}
+
+/// A build that unwinds returns nothing, so its transport drops in the unwind, once. The fill panics at its first draw, behind the hub's making with no client built, and then at its second, behind a built client, and each time the transport's count of its drops reads one behind the caught unwind. A build that kept the transport, or a port of the hub, outside what an unwind drops would read none, and one that held the transport twice would read two.
+#[test]
+fn a_build_that_unwinds_drops_its_transport_once() {
+    let (stand, apart) = a_table_of_four_for_two_slots();
+    let two = [client_config(0); 2];
+    for last in [0, 1] {
+        let drops = std::cell::Cell::new(0);
+        let build = || {
+            on_stand(two.len(), stand, |memory| {
+                let config = DriverConfig {
+                    clients: &two,
+                    slots: &apart,
+                    key_function: key_number,
+                    ..config()
+                };
+                let mut drawn = 0;
+                let fill = |nonce: &mut [u8; 16]| {
+                    assert!(drawn < last, "the fill panics behind {last} draws");
+                    drawn += 1;
+                    fixed(0xC0 + drawn)(nonce)
+                };
+                let (keys, budget) = (entries(), &mut EngineBudget::new(1 << 24));
+                Driver::new(
+                    config,
+                    memory,
+                    Counting(&drops),
+                    &keys[..1],
+                    1,
+                    budget,
+                    fill,
+                )
+                .is_ok()
+            })
+        };
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(build));
+        assert!(unwound.is_err(), "premise: the fill unwinds the build");
+        assert_eq!(drops.get(), 1, "behind an unwind at draw {}", last + 1);
+    }
 }
 
 /// The control: a build that holds each client's boxes to the data capacity alone, with no sum over the clients, takes the two clients whose boxes each fit and together pass it.

@@ -6475,6 +6475,7 @@
             "net::driver_tests::owners::a_ready_of_the_endpoints_own_slots_shard_above_the_serving_tenure_raises_the_route",
             "net::driver_tests::owners::a_ready_to_an_opening_in_flight_at_the_serving_owners_leaving_is_classified",
             "net::driver_tests::owners::a_recovery_classifies_no_ready_of_another_slot",
+            "net::driver_tests::owners::a_refused_build_returns_the_transport_it_was_given_whichever_check_refuses",
             "net::driver_tests::owners::a_response_under_a_session_of_another_slots_shard_is_dropped_and_raises_no_route",
             "net::driver_tests::owners::a_retired_former_owner_s_late_holder_leaves_its_successor_s_generation_bound",
             "net::driver_tests::owners::a_revisit_that_finds_no_room_waits_at_the_earlier_endpoint_and_is_admitted_there",

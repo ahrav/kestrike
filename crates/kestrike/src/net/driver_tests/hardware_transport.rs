@@ -19,7 +19,8 @@ fn every_public_function<'m, D: Datagrams<'m>>(
     budget: &mut EngineBudget,
     submit: Submit,
 ) -> Result<Counters, DriverError> {
-    let mut driver = Driver::new(config, memory, transport, keys, 1, budget, fixed(0xC0))?;
+    let mut driver = Driver::new(config, memory, transport, keys, 1, budget, fixed(0xC0))
+        .map_err(|refused| refused.error)?;
     let _generation = driver.session_generation(0);
     let _next = driver.turn(0);
     if let Ok(id) = driver.submit(submit, 0) {

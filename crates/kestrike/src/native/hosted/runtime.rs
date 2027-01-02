@@ -1808,6 +1808,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
     // The configuration's checks leave one slot that lists each client once under a shard number. A list that holds a zero, which those checks refuse, is no slot list of the driver's.
     let slots = (config.slots()).ok_or((Stage::Driver, Failure::Driver(DriverError::Slots)))?;
+    // THE TRANSPORT IS ON LOAN: a refused build hands back the driver's transport, which is the shared borrow of the loan and no more, so this frame stops and releases nothing of the loan for it.
     let mut driver = Driver::new(
         DriverConfig {
             clients: &config.clients,
@@ -1836,7 +1837,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         // The driver draws one boot nonce for each client it builds, each from the start's fill, and refuses a fill that hands two of its clients one nonce.
         &mut nonce,
     )
-    .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
+    .map_err(|refused| (Stage::Driver, Failure::Driver(refused.error)))?;
     // A rekey names the configuration's one principal and draws its boot nonces from the start's fill.
     let mut rekey = |driver: &mut Driver<'m, _>, asked: Rekey| {
         let keys = [KeyEntry {

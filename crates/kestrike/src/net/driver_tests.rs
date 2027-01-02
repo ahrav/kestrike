@@ -21,9 +21,9 @@ use super::client::route::ShardRoutes;
 use super::client::{Client, ClientConfig, ClientError, SessionState};
 use super::datagram::{Datagrams, PeerId};
 use super::driver::{
-    Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, PeerMemory, PeerRow, Refusal, Request, SessionPolicy, Slot, Standing,
-    Submit, Taken, Terminal,
+    Counters, Driver, DriverConfig, DriverError, DriverMemory, DriverRefusal, KeyFunction, Limits,
+    Object, OperationId, Outcome, PeerMemory, PeerRow, Refusal, Request, SessionPolicy, Slot,
+    Standing, Submit, Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -4191,13 +4191,13 @@ const STAND: Stand = Stand {
     one_nonce: false,
 };
 
-/// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew and the places and the refused frames of the shard route table, `(held(), refused())`, ahead of the build and behind it. A refused build left the budget as it was.
-fn refusal_and_table(
-    config: DriverConfig<'_>,
-    budget: &mut EngineBudget,
+/// Builds the memory of a driver of `clients` clients on `stand`, hands it to `build`, and returns what `build` returned with the places and the refused frames of the shard route table, `(held(), refused())`, ahead of `build` and behind it.
+fn on_stand<R>(
+    clients: usize,
     stand: Stand,
-) -> (Option<DriverError>, u8, [(usize, u64); 2]) {
-    let endpoints = stand.boards.unwrap_or(config.clients.len());
+    build: impl for<'m> FnOnce(DriverMemory<'m>) -> R,
+) -> (R, [(usize, u64); 2]) {
+    let endpoints = stand.boards.unwrap_or(clients);
     let (packets, sourcing) = (
         test_arena(stand.buffers, 16384),
         arena(4 * endpoints.max(1) as u32),
@@ -4230,20 +4230,45 @@ fn refusal_and_table(
         peers,
         routes,
     };
-    let (mut end, _owner_end) = super::link::link(64, 8400);
-    end.set_ring(stand.ring);
+    let built = build(memory);
+    (built, [ahead, (table.held(), table.refused())])
+}
+
+/// Builds a driver from `config` over `transport` and `memory`, charged to `budget`, under a fill that hands each client a nonce of its own, or every client one nonce where `one_nonce` holds, and returns the build's refusal whole, if it was refused, with the count of nonces the build drew. A driver that was built drops here with its transport. A refused build left the budget as it was.
+fn refused_build<'m, D: Datagrams<'m>>(
+    config: DriverConfig<'_>,
+    memory: DriverMemory<'m>,
+    transport: D,
+    budget: &mut EngineBudget,
+    one_nonce: bool,
+) -> (Option<DriverRefusal<D>>, u8) {
     let before = *budget;
     let mut drawn = 0;
     let nonce = |nonce: &mut [u8; 16]| {
         drawn += 1;
-        fixed(if stand.one_nonce { 0xC0 } else { 0xC0 + drawn })(nonce)
+        fixed(if one_nonce { 0xC0 } else { 0xC0 + drawn })(nonce)
     };
-    let built = Driver::new(config, memory, end, &entries()[..1], 1, budget, nonce);
+    let built = Driver::new(config, memory, transport, &entries()[..1], 1, budget, nonce);
     let refused = built.err();
-    if let Some(refused) = refused {
+    if let Some(refused) = &refused {
         assert_eq!(*budget, before, "{refused:?} left the budget charged");
     }
-    (refused, drawn, [ahead, (table.held(), table.refused())])
+    (refused, drawn)
+}
+
+/// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew and the places and the refused frames of the shard route table, `(held(), refused())`, ahead of the build and behind it. A refused build left the budget as it was.
+fn refusal_and_table(
+    config: DriverConfig<'_>,
+    budget: &mut EngineBudget,
+    stand: Stand,
+) -> (Option<DriverError>, u8, [(usize, u64); 2]) {
+    let ((refused, drawn), table) = on_stand(config.clients.len(), stand, |memory| {
+        let (mut end, _owner_end) = super::link::link(64, 8400);
+        end.set_ring(stand.ring);
+        let (refused, drawn) = refused_build(config, memory, end, budget, stand.one_nonce);
+        (refused.map(|refused| refused.error), drawn)
+    });
+    (refused, drawn, table)
 }
 
 /// [`refusal_and_table`] without the table's counts.
