@@ -1297,6 +1297,12 @@ groups of 16, the most a source keeps in flight, each of a time `r`:
 retired ones among them
 ([The reports a tick reads](#the-reports-a-tick-reads)).
 
+The sum leaves out the local log: with `y` for the time of one write of
+`watermark` and its sync, a survey takes up to `ceil(shards / 16) x y` more
+for its shard records, since a group of 16 shards in which a record has
+moved makes its marks durable by one such write ahead of the next group
+(`Client::settle` in `crates/kestrike/src/storage/store/client.rs`).
+
 The store's part is one call for the census and three for each group of 16
 listed shards. The added reads of the list above add their calls on the
 ticks that make them: one call for a group whose shards name spares, one
@@ -1316,7 +1322,8 @@ send. At the default `tick_us` of 10 s, with listings and report reads
 that take no time and a survey of three reads a shard, a zone fits a tick
 up to these
 counts. The directory admits 4,096 shards (`MAX_SLOTS` in
-`crates/kestrike/src/failover/standbys.rs`):
+`crates/kestrike/src/failover/standbys.rs`), and the table counts no write
+of the log, so a zone near its bound reads the overrun line for the truth:
 
 | Call time `c` | Largest zone whose survey ends under `tick_us` | Its calls | Its survey |
 | --- | --- | --- | --- |
@@ -6362,8 +6369,14 @@ reads of the last `status.json` that
 `docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
 under "What the code does": `part.owners_ended` beside
 `part.flags.store`, and `directory_read`. Restart the unit
-(`systemctl restart kestrike-reconciler`), since without a restart the
-former file runs until its next exit. Read the new run as step 3 of
+(`systemctl try-restart kestrike-reconciler`), since without a restart the
+former file runs until its next exit. Read `ActiveState` and `InvocationID`
+at once behind it
+(`systemctl show -p ActiveState -p InvocationID kestrike-reconciler`). A
+unit that reads `inactive` or `failed` with the `InvocationID` that it had
+ahead of the command was not restarted, and its next start goes by
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
+Read the new run as step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
 run prints its `status_schema=` line, take its running-file record, also
 where a record of the status reader entry covers the file: that step
