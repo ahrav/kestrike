@@ -951,6 +951,16 @@
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub(crate) struct Envelope",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/client/route.rs",
+     "symbol": "pub struct ShardRoutes",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/native/hosted/words.rs",
+     "symbol": "pub(crate) struct Service",
+     "sha256": null
     }
    ],
    "alarms": [],

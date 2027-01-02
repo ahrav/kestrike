@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
-| Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
+| Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. The requests are that proof for a process of the service whose slot lists one owner. For a process whose slot lists more than one, step 5 reads `not shown`: its acts are done, no reply shows which listed owner answered, and the procedure ends at that step's escalation. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
 | Entry conditions | `{security_owner}` has stated in writing that the key of principal `{principal}` has left its service's custody, and holds a new key for that principal: 32 bytes from a random source, which no key file holds for another principal. |
 | Global abort | A step would write a key file under a name that a configuration names or has named; a step would stop a process of a shard whose row reads another state than `Protected`; or a page of the ownership, recovery, store or device routes fires for a shard that step 1 names. |
@@ -13,10 +13,10 @@
 | Decision authority | `{security_owner}` decides the revocation; `{oncall}` requests and `{approver}` approves each publication and each restart. |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 4, an owner's restart); the other mutating steps REVERSIBLE, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 2 to 5. |
-| Verification | Step 5, for each owner that serves the principal: a request of the service under the leaked key fails behind the owner's restart, and the same request under the new key is answered by the same tenure of that owner, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. For each waiting standby, that its process started behind its host's publication: the read is `TBD - BLOCKS EXECUTION`. |
+| Verification | Step 5, for each owner that serves the principal: a request of the service under the leaked key fails behind the owner's restart, and the same request under the new key is answered by the same tenure of that owner, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Step 5 shows this for a process of the service whose slot lists one owner, as a unit over `kestrike-client` that names one `--peer` is. For a process whose slot lists more than one owner it reads `not shown`: a proof has to show that the endpoint which decided the passing request is the shard's owner, and that this endpoint's session is bound to the tenure that the shard record names, and the read of the two is `TBD - BLOCKS EXECUTION`. For each waiting standby, that its process started behind its host's publication: the read is `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: the statement of `{security_owner}` that a principal's key has leaked. No alarm row names this runbook. |
-| Evidence | For each host: the names of the earlier key file, the new key file and the configuration, the SHA-256 of each file's bytes and the time of each rename. For each process: the times of its stop and its start. For each owner: the three `kestrike-client` replies of step 5 with their exit statuses and times. All in `{evidence_store}`, with no byte of a key. |
+| Evidence | For each host: the names of the earlier key file, the new key file and the configuration, the SHA-256 of each file's bytes and the time of each rename. For each process: the times of its stop and its start. For each owner: the three `kestrike-client` replies of step 5 with their exit statuses and times; for a process whose slot lists more than one owner, the reading `not shown` and the endpoints its slot lists. All in `{evidence_store}`, with no byte of a key. |
 
 ## What the code does
 
@@ -63,6 +63,18 @@ session at the owner's stop and opens a new one by its session policy once the n
 unsettled requests end as stands in the same guide under
 [a session that is replaced](../../agents/hosted-client.md#a-session-that-is-replaced).
 
+A reply shows which owner answered only where one owner could answer. A process sends a request to one endpoint
+of its one slot, the one that holds the shard's route (`crates/kestrike/src/bin/kestrike-client.rs`). A process
+starts with no route, and a route's high-water mark turns away the answer of a tenure below one that the process
+has heard and never proves an answer current (`crates/kestrike/src/net/client/route.rs`): a fresh process that
+has not heard the successor can take the answer of a deposed owner. A request word's reply names no endpoint and
+no session: the reply of `miss` holds the key's name, the get's ending and its time
+(`crates/kestrike/src/native/hosted/words.rs`). So a process whose slot lists one owner is answered by that owner
+or by none. For a process whose slot lists more than one owner, no word of this tree shows which of them decided
+a get, or under which tenure. The word `status` of `kestrike-client` states a deciding endpoint and that
+endpoint's session for a put that the start published, and for no get. Step 5 makes no put: its request words
+write nothing at the owner.
+
 The revocation removes no object. Where the principal is on the configuration's `put` line, the holder of the
 leaked key could put objects, and each one stays served until it expires, is evicted, is replaced or is purged.
 The same grant takes invalidates: an interval that the holder had acknowledged stays, and each fill at a version
@@ -102,8 +114,10 @@ process has started again.
   ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)): a
   unit over `kestrike-client` that names one `--peer` lists its one peer, so the service runs one such unit for each owner endpoint it
   reaches, and a service that links the hosted client or the C interface may list a shard's owner and its
-  standbys in one process's slot. Keep, for each process, the endpoints its slot lists, which step 4's
-  Deviation reads: the `--peer` word of a unit that names one `--peer` names its one, and the read of a linked service's slot is
+  standbys in one process's slot. A unit that names two `--peer` words lists the two owners they name, a shard's
+  owner and its standby. Keep, for each process, the endpoints its slot lists, which step 4's
+  Deviation reads: the `--peer` word of a unit that names one `--peer` names its one, the two `--peer` words of a
+  unit that names two name its two, and the read of a linked service's slot is
   `TBD - BLOCKS EXECUTION`, since no program of this tree prints a running service's configuration.
 - **Expected invariant:** each shard's record names an owner and a standby, and the list holds a configuration
   for each of the two hosts.
@@ -211,11 +225,14 @@ process has started again.
   step 3 as owner: that process holds the new keys. Where the slot of the service's process does not list
   the new owner, as the slot of a unit over `kestrike-client` that names one `--peer` does not, go on to step 5 at that owner behind
   [RB-handoff](RB-handoff.md) step C1: the process's start toward the new owner carries the new key, and the
-  `miss` that then exits 0 is the proof, with no first request under the leaked key. Where the slot of the
-  service's process lists the new owner, step C1 starts nothing for it: the process follows the shard to the
+  `miss` that then exits 0 is the proof, with no first request under the leaked key. It is the proof where that
+  start names the new owner as its one `--peer`; a start whose slot lists a second owner reads `not shown` at
+  step 5. Where the slot of the service's process lists the new owner, step C1 starts nothing for it: the process follows the shard to the
   new owner with the leaked key of its start, and that owner answers no frame under it. Take step 5 in full
   at that owner, its request under the leaked key and its fresh start of the service with the new key
-  among its acts. The former owner's next start reads the files of step 2. The record names another owner or another standby than step 3 read, ahead of
+  among its acts. Such a slot lists the former owner beside the new one. The step's acts are done for it and its
+  proof is not: step 5's Target proof names one `--peer`, no reply shows which of the two listed owners answered,
+  and the step reads `not shown` for this process. The former owner's next start reads the files of step 2. The record names another owner or another standby than step 3 read, ahead of
   the stop: restart nothing and take step 1 again for this shard.
 - **Retry or reconcile:** read the shard record and the row first.
 - **Rollback or roll-forward:** roll forward. No step publishes the leaked key again.
@@ -227,9 +244,12 @@ process has started again.
 - **Precondition:** step 4 passed for this shard: its row reads the class `Served`. The service's process on
   `{client_host}` whose slot lists this owner still runs from its start with the leaked key.
 - **Target proof:** the `--principal` word of the unit `{client_unit}` reads `{principal}`, and its `--peer`
-  word names the address and port of this shard's owner.
+  word names the address and port of this shard's owner. The unit names that one `--peer` and no second, and its
+  `--state` word names `{client_state}`: the step's proof holds for such a unit. A process
+  whose slot lists more than one owner, a unit that names two `--peer` words or a linked service, has no such
+  proof: its acts go on, and the Expected invariant states what its replies do not show.
 - **Action:** for a unit over `kestrike-client`, whose rules `docs/client-host.md` states. Read the shard
-  record as in step 1 and keep its `owner:` and `attempts:` lines. Then run
+  record as in step 1 and keep its `generation:`, `owner:` and `attempts:` lines. Then run
   `kestrike-client miss --state {client_state} --seed {seed} --limit-ms {limit_ms}` against the running
   service, which holds the leaked key: it exits 1 with a reply whose first word is `failed`. Run the same word once
   more, two seconds or longer behind that reply: it exits 1 again. The first of the two goes out on the session from
@@ -244,15 +264,28 @@ process has started again.
   `miss` word under the new key: it exits 0 with a reply whose first word is `ok`. Read the shard record once more. A
   service that links the hosted client
   or the C interface has no request word: it ends its process and starts a fresh one whose configuration holds
-  the new credential, and the command that shows its three requests is `TBD - BLOCKS EXECUTION`.
-- **Expected invariant:** the second `miss` under the leaked key fails because the owner answers no frame under that key. A
+  the new credential, and the command that shows its three requests is `TBD - BLOCKS EXECUTION`. That command
+  has to print, for the request that passes, the endpoint that decided it and that endpoint's session, its owner
+  boot nonce and its tenure. A unit that names two `--peer` words takes the acts above as a unit of one does; its
+  replies are kept as evidence and are no proof.
+- **Expected invariant:** for a unit that names one `--peer`: the second `miss` under the leaked key fails because
+  the owner answers no frame under that key. A
   request that fails for another cause reads the same, so a reply that reads `failed` proves nothing by itself. The
-  `miss` under the new key passes only where its get ended `Missing`, which the owner decided, so the owner admits the new key
+  `miss` under the new key passes only where its get ended `Missing`, which the owner decided: the unit's one slot
+  lists its one peer, so no other owner's answer reaches its get, and the owner admits the new key
   from the service's address. Where both reads of the shard record name the same owner at the same
-  `attempts:` line, the replies show one tenure that serves the principal and answers nothing under the
+  `generation:` and `attempts:` lines, the replies show one tenure that serves the principal and answers nothing under the
   leaked key. The owner's own count of the frames it dropped as `Unauthenticated` would show that refusal
   directly; its read is `TBD - BLOCKS EXECUTION`. The replies show nothing of a
-  waiting standby, which no request reaches: its proof is the start of step 3.
+  waiting standby, which no request reaches: its proof is the start of step 3. For a process whose slot lists
+  more than one owner the replies show less. An endpoint of the slot decided a get that ended `Missing`, and no
+  reply names it. A fresh process holds no high-water mark for the shard, so nothing turns the former owner's
+  answer away until the process has heard the new tenure. A proof for such a process has to show two facts: that
+  the endpoint which decided the passing request is the shard's owner, and that this endpoint's session is bound
+  to the tenure that the shard record names, its `generation:` with an epoch of twice its `attempts:`. The read
+  of the two is `TBD - BLOCKS EXECUTION`: no program of this tree prints the endpoint that decided a get, and so
+  none prints that endpoint's session for it. So the proof reads `not shown` for that process, whatever its
+  replies read, and it does not read as passed.
 - **Timeout:** `{limit_ms}` and one minute for each request word, from its start: the word ends by itself inside that
   bound. One that prints no reply line and exits 1 names its cause on the error stream and reads nothing of a key: run
   it once more. One that has not returned by then: end its process, which writes nothing at the owner, leave the unit
@@ -262,13 +295,17 @@ process has started again.
   key. No start with the leaked key ends that wait.
 - **Deviation:** a `miss` under the leaked key exits 0: the owner admits that key, so its process did not start behind
   its host's publication, or the key file of that publication still holds the leaked key. Stop, leave the service as it runs, and escalate to `{escalation_owner}` with the
-  reply and the evidence of steps 2 and 4. The `miss` under the new key exits 1: read the reply's `code=check:` fact and
+  reply and the evidence of steps 2 and 4. For a unit whose slot lists two owners, one of the two admits that key
+  and the reply does not say which: the acts are the same, with the evidence of steps 2 to 4 for both. The `miss` under the new key exits 1: read the reply's `code=check:` fact and
   the service's key file against the line step 2 published for `{principal}`, and escalate with both. A stop
   of the unit that `docs/client-host.md` reads as unresolved: start no hosted client on that host and escalate.
   The two reads of the shard record differ: another tenure took the shard between them, and the replies
   show nothing of it. Escalate to `{escalation_owner}` with both readings: that tenure's proof is its
-  process's start behind its host's publication.
+  process's start behind its host's publication. The process's slot lists more than one owner: do the step's
+  acts, record the proof as `not shown` with the endpoints that its slot lists and each reply in hand, and
+  escalate to `{escalation_owner}`. Nothing of it reads as passed.
 - **Retry or reconcile:** a request word may run again; it writes nothing at the owner.
 - **Rollback or roll-forward:** roll forward. The service does not start with the leaked key again.
 - **Evidence:** the three replies with their exit statuses and times, both readings of the shard record, and the
-  lines of the stop and the `check`.
+  lines of the stop and the `check`. For a process whose slot lists more than one owner, the reading `not shown`
+  and the endpoints its slot lists beside them.
