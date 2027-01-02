@@ -2803,36 +2803,57 @@ fn a_binding_behind_a_retried_flip_s_read_refuses_a_displaced_record_that_alread
     assert!(cell.store().0.borrow().flips.is_empty());
 }
 
+fn stamping_turn(cell: &mut Cell, returned: impl Fn(&Cell) -> Option<u64>) {
+    let at = cell.now_us;
+    assert_eq!(returned(cell), None, "no return ahead of the survey");
+    let survey = cell.survey();
+    assert_eq!(
+        returned(cell),
+        Some(at),
+        "the survey stamps its time as the return, ahead of the actuation"
+    );
+    cell.actuate(&survey);
+    cell.after_actuate();
+}
+
 #[test]
 fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced_entry() {
-    let Fenced { mut cell, lost, .. } = fenced_zone();
-    let first = turn(&mut cell);
-    assert!(!first.detaches.is_empty());
-    while cell.now_us < first.at + SETTLE_US / 2 {
-        turn(&mut cell);
+    for behind in [TICK_US, 2 * TICK_US] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let first = turn(&mut cell);
+        assert!(!first.detaches.is_empty());
+        while cell.now_us < first.at + SETTLE_US / 2 {
+            turn(&mut cell);
+        }
+        // The case models a pending attach request: it sets the stored request's `last_us` one tick ahead of the
+        // clock, clears its return stamp and puts the next survey `behind` the send, one tick in the first fixture
+        // and two in the second. That survey stamps the return, and the settle counts from the return: a fence that
+        // counted a fixed number of ticks from the send would settle early or late in one fixture.
+        let requests = cell.zone.requests.iter_mut();
+        let mut entries = requests.filter(|((volume, _), _)| *volume == lost.active);
+        let (&entry, requested) = entries
+            .next()
+            .expect("the loop keeps an attach request of a displaced entry");
+        let sent = cell.now_us - TICK_US;
+        (requested.last_us, requested.returned_us) = (sent, None);
+        cell.now_us = sent + behind;
+        let returned = cell.now_us;
+        stamping_turn(&mut cell, |cell| cell.zone.requests[&entry].returned_us);
+        let at = keeping(&mut cell);
+        assert!(at >= returned + SETTLE_US, "{at} {returned} {behind}");
+        assert!(
+            at < returned + SETTLE_US + TICK_US,
+            "{at} {returned} {behind}"
+        );
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        assert!(
+            flip_at >= returned + TICK_US + 2 * SETTLE_US,
+            "{flip_at} {returned} {behind}"
+        );
+        generation_once(&cell, &lost);
+        cell.clean();
     }
-    // The case models a pending attach request: it sets the stored request's `last_us` two ticks ahead of the next
-    // survey and clears its return stamp. That survey stamps the return, two ticks behind the send, and the settle
-    // counts from the return.
-    let requests = cell.zone.requests.iter_mut();
-    let mut entries = requests.filter(|((volume, _), _)| *volume == lost.active);
-    let (_, requested) = entries
-        .next()
-        .expect("the loop keeps an attach request of a displaced entry");
-    (requested.last_us, requested.returned_us) = (cell.now_us - TICK_US, None);
-    cell.now_us += TICK_US;
-    let returned = cell.now_us;
-    let at = keeping(&mut cell);
-    assert!(at >= returned + SETTLE_US, "{at} {returned}");
-    assert!(at < returned + SETTLE_US + TICK_US, "{at} {returned}");
-    let turns = turns_to_flip(&mut cell, &lost);
-    let flip_at = turns.last().unwrap().at;
-    assert!(
-        flip_at >= returned + TICK_US + 2 * SETTLE_US,
-        "{flip_at} {returned}"
-    );
-    generation_once(&cell, &lost);
-    cell.clean();
 }
 
 #[test]
@@ -2873,6 +2894,8 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     let held = record_of(&cell, lost.active);
     assert!(held.latest(host(shed)).is_none(), "{:?}", held.events);
     assert_eq!(held.events.len(), MAX_EVENTS);
+    let stamp = |cell: &Cell| cell.zone.detached[&(lost.active, relisted)].returned_us;
+    stamping_turn(&mut cell, stamp);
     named(&mut cell);
     let made = cell.now_us;
     let from = cell.fixture.world.events().len();
@@ -2882,14 +2905,16 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     turn(&mut cell);
     let floor = cell.zone.fence_origin(shard(1)).expect("the fence stands");
     assert_eq!(floor, made + 2 * TICK_US, "the fence's floor");
-    // Further turns run through the last survey less than a settle time behind the detach's return, which stands
-    // past the floor. The loop drops a detach by its age since its return, so it still holds this one, and the
-    // fence's origin rests at the floor.
+    // Further turns run through the last survey under a settle time behind the detach's return, one microsecond short
+    // of it: the return stands ahead of the fence's floor, and the floor ahead of that survey. The loop drops a detach
+    // by its age since its return, so it still holds this one, and the fence's origin rests at the floor.
     let mut past = floor;
     while cell.now_us < first_return + SETTLE_US {
         past = turn(&mut cell).at;
     }
     assert!(past > floor, "{past} {floor}");
+    cell.now_us = first_return + SETTLE_US - 1;
+    turn(&mut cell);
     assert_eq!(cell.zone.fence_origin(shard(1)), Some(floor));
     // The record no longer binds the detached instance, and the loop still holds its detach, under the return that
     // the first survey behind it stamped. The request then moves past the floor, to two ticks ahead of the next
@@ -2908,6 +2933,7 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     cell.now_us += TICK_US;
     let returned = cell.now_us;
     assert!(returned > floor, "{returned} {floor}");
+    stamping_turn(&mut cell, stamp);
     let at = keeping(&mut cell);
     assert!(at >= returned + SETTLE_US, "{at} {returned}");
     assert!(at < returned + SETTLE_US + TICK_US, "{at} {returned}");
