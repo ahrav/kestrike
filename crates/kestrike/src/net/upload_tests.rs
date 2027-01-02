@@ -4998,6 +4998,72 @@ mod shared_oracle {
         });
     }
 
+    /// A record holds its header ahead of the object and ends on a whole unit, so its commands can add up to the
+    /// object's length and still leave the record's last unit unwritten. Each arm changes the last command alike in
+    /// the capture and in the row, as an owner that submitted that command would leave both.
+    #[test]
+    fn a_publication_whose_commands_leave_a_unit_of_its_record_unwritten_fails_history() {
+        const UNIT: u32 = crate::storage::IO_UNIT as u32;
+        fn short(_: &mut u64, len: &mut u32) {
+            *len -= UNIT;
+        }
+        fn astray(start: &mut u64, _: &mut u32) {
+            *start += 1 << 40;
+        }
+        type Change = fn(&mut u64, &mut u32);
+        let arms: [(&str, Change); 2] = [("short", short), ("astray", astray)];
+        let mut judged = Vec::new();
+        scene(&PRINCIPALS, |mut scene| {
+            let mut rec = Recorder::new(1);
+            let mut tenures = tenures(&scene);
+            let mut attempt =
+                Attempt::begin(&mut scene, &mut rec, (6, Label(1)), LEN, &mut tenures);
+            attempt.run(&mut scene, &mut rec, 600);
+            assert_eq!(attempt.outcome, Some(UploadOutcome::Published));
+            let capture = scene.control.capture();
+            let bindings = write_bindings(scene.owner.volume_bound());
+            for (arm, change) in arms {
+                let mut rows = rec.rows().to_vec();
+                let mut events = boundary(&capture);
+                let done = rows
+                    .iter_mut()
+                    .find(|r| r.kind == ActionKind::WriteCompleted)
+                    .expect("a write completion");
+                let commands = done.commands.as_mut().expect("command evidence");
+                let last = commands
+                    .iter_mut()
+                    .max_by_key(|command| command.start)
+                    .expect("a command");
+                assert!(last.len > UNIT, "premise: the last command is longer");
+                change(&mut last.start, &mut last.len);
+                let token = last.token;
+                let sum: u64 = commands.iter().map(|c| u64::from(c.len)).sum();
+                assert!(sum >= LEN, "premise: {arm}: {sum} bytes of commands");
+                for event in &mut events {
+                    if let BoundaryEvent::Submitted {
+                        token: of,
+                        start,
+                        len,
+                        ..
+                    } = event
+                        && *of == token
+                    {
+                        change(start, len);
+                    }
+                }
+                assert_eq!(
+                    census(&events, (false, capture.accepted), &bindings, &rows),
+                    Ok(()),
+                    "premise: {arm}: the row names what the device took"
+                );
+                let violated = check(&Recorder::rebuilt(rows)).violated();
+                judged.push((arm, violated.map(|(obligation, _)| obligation)));
+            }
+        });
+        let refused = Some(Obligation::History);
+        assert_eq!(judged, [("short", refused), ("astray", refused)]);
+    }
+
     #[test]
     fn a_completion_omitting_or_repeating_a_bound_write_fails_the_census() {
         scene(&PRINCIPALS, |mut scene| {
