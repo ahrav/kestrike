@@ -18,7 +18,7 @@ use super::binder_tests::private_base;
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, FakeKernel, Fixture, INSTANCE, RELEASE, Slots, euid, group_of, hold_ring, not_run,
-    ring_info_listing,
+    ring_info_listing, temp_base,
 };
 use super::held_directory::{PLACES_SPARED, UNPLACED, UNREPORTED};
 use super::host::{ATTRIBUTE_BYTES, Host};
@@ -1545,5 +1545,221 @@ fn a_miss_under_a_cover_that_is_gone_is_no_absence_whatever_the_next_directory_l
         Some(false),
         "whether the group device's number is absent where `vfio` missed under a cover that is gone and the \
          kernel's own group lacks `dev`"
+    );
+}
+
+/// The walk misses a name in a directory that it holds, and another directory of the same mount stands at
+/// that directory's name when the answer is given. Held anew by its name, the directory is another one than
+/// the walk's, and the name is not absent, whatever the second directory holds: with the name in it, where a
+/// lookup in the walk's own directory alone would miss again, and with the name missing in it too, where a
+/// lookup in the second directory alone would miss. The class that stays reads as the kernel's absence ahead
+/// of the swap, and the class that stands reads by itself behind it.
+#[test]
+fn a_directory_put_in_the_place_of_the_one_that_lacks_a_name_is_no_absence() {
+    for (with_the_name, behind) in [(true, Some(true)), (false, Some(false))] {
+        let fixture = Fixture::new(512);
+        let host = &fixture.host;
+        tabled(&fixture, WHOLE);
+        let (class, old, new) = (
+            host.sys.join("class"),
+            host.sys.join("old-class"),
+            host.sys.join("new-class"),
+        );
+        fs::remove_dir_all(class.join("iommu")).unwrap();
+        fs::create_dir(&new).unwrap();
+        if with_the_name {
+            fs::create_dir_all(new.join("iommu/dmar0")).unwrap();
+        }
+        let _own = kernels_own(host, 22, Vec::new());
+        assert_eq!(
+            (host.guest_iommu(), refused(host, &class.join("iommu"))),
+            (Some(false), Some(io::ErrorKind::NotFound)),
+            "premise: (the guest IOMMU's answer, the class's held read) where the kernel's class lacks \
+             `iommu`"
+        );
+        let swapped = Rc::new(Cell::new(false));
+        let (once, held) = (Rc::clone(&swapped), class.clone());
+        OPENED.set(Some(Box::new(move |at: &Path| {
+            if at == held && !once.replace(true) {
+                fs::rename(&held, &old).unwrap();
+                fs::rename(&new, &held).unwrap();
+            }
+        })));
+        let unit = host.guest_iommu();
+        OPENED.set(None);
+        assert!(
+            swapped.get(),
+            "premise: the walk held the directory that lacks the name"
+        );
+        assert_eq!(
+            unit, None,
+            "the guest IOMMU's answer where the walk missed `iommu` in a class that another class stands \
+             in the place of, the second with the name: {with_the_name}"
+        );
+        assert_eq!(
+            host.guest_iommu(),
+            behind,
+            "the guest IOMMU's answer behind the swap, by a walk of the class that stands, with the name: \
+             {with_the_name}"
+        );
+    }
+}
+
+/// A name of the base's own spelling is missing: the `sys` base is gone from the fixture's root. No entry
+/// below it is absent by that, since no directory of an accepted mount was held to lack a name: the held
+/// read gives an error of another kind, and the readers that take an absent name as an answer give none.
+#[test]
+fn a_miss_in_the_base_s_own_spelling_is_no_absence() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    tabled(&fixture, WHOLE);
+    let _own = kernels_own(host, 22, Vec::new());
+    let class = host.sys.join("class/iommu");
+    fs::remove_dir_all(&class).unwrap();
+    assert_eq!(
+        (host.guest_iommu(), refused(host, &class)),
+        (Some(false), Some(io::ErrorKind::NotFound)),
+        "premise: (the guest IOMMU's answer, the class's held read) where the kernel's class lacks `iommu`"
+    );
+    fs::rename(&host.sys, fixture.root.join("sys-gone")).unwrap();
+    let kind = refused(host, &class);
+    assert!(
+        kind.is_some_and(|kind| kind != io::ErrorKind::NotFound),
+        "the class's held read where the root directory lacks `sys`: {kind:?}"
+    );
+    assert_eq!(
+        host.guest_iommu(),
+        None,
+        "the guest IOMMU's answer where the root directory lacks `sys`"
+    );
+}
+
+/// An entry spelled past its last name, as `class/iommu/` and `class/iommu/.` are, names no child of a
+/// directory, and a miss on its way is no absence: the held read turns it down as an input it does not
+/// take. The same name with nothing behind it reads as absent, and the spelling reads where the directory
+/// stands.
+#[test]
+fn a_miss_on_the_way_of_an_entry_spelled_past_its_last_name_is_turned_down_and_is_no_absence() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    tabled(&fixture, WHOLE);
+    let _own = kernels_own(host, 22, Vec::new());
+    let class = host.sys.join("class");
+    for spelled in ["iommu/", "iommu/."] {
+        assert_eq!(
+            refused(host, &class.join(spelled)),
+            None,
+            "premise: the held read of `class/{spelled}` where the directory stands"
+        );
+    }
+    fs::remove_dir_all(class.join("iommu")).unwrap();
+    assert_eq!(
+        refused(host, &class.join("iommu")),
+        Some(io::ErrorKind::NotFound),
+        "premise: the held read of `class/iommu` where the class lacks the name"
+    );
+    for spelled in ["iommu/", "iommu/.", "iommu/../iommu"] {
+        assert_eq!(
+            refused(host, &class.join(spelled)),
+            Some(io::ErrorKind::InvalidInput),
+            "the held read of `class/{spelled}` where the class lacks `iommu`"
+        );
+    }
+}
+
+/// The listing of the network class reads each device's `address` by name, and its own steps are looks at a
+/// directory that is open: a listing of the held class that answers `ENOENT` is the class unread, and no
+/// absent name.
+#[test]
+fn a_listing_of_the_held_network_class_that_answers_not_there_is_the_class_unread() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let listed = || host.netdevs_with_mac([0; 6]).map_err(|error| error.kind());
+    assert_eq!(
+        listed(),
+        Ok(Vec::new()),
+        "premise: the class lists, and no device carries the address"
+    );
+    let asked = failing_once("list", "class/net");
+    let unread = listed();
+    STAND_IN_READ.set(None);
+    assert_eq!(
+        (asked.get(), unread),
+        (true, Err(io::ErrorKind::Other)),
+        "(whether the class's listing went through the guard of an open object, the devices of an address) \
+         where the listing answers ENOENT"
+    );
+}
+
+/// A reader that lists a held directory, or looks a child up in it, takes a duplicate of the descriptor it
+/// holds, and the duplicate's look is a look at the directory that is open. The network class is held, and
+/// the look of its duplicate answers `ENOENT`, behind the walk's look at the class and the held read's: the
+/// class is then unread, with the look named, and is no absent name.
+#[test]
+fn a_duplicate_of_the_held_network_class_whose_look_answers_not_there_is_the_class_unread() {
+    // Below the canonical name of its base, so that the walk names the class as the reader spells it.
+    let fixture = Fixture::under(&fs::canonicalize(temp_base()).unwrap(), 512);
+    let host = &fixture.host;
+    let named = host.sys.join("class/net").display().to_string();
+    let look = StandIn::not_found("fstat", &named, 2);
+    let listed = host.netdevs_with_mac([0; 6]).map_err(|error| {
+        let look = BehindOpen::of(&error).map(|cause| cause.operation);
+        (error.kind(), look)
+    });
+    let asked = look.asked_of(&named);
+    drop(look);
+    assert_eq!(
+        asked,
+        [
+            ("fstat", false),
+            ("fstatfs", false),
+            ("fstat", false),
+            ("fstat", true)
+        ],
+        "premise: the walk looked at the class and at its file system, the held read looked at the kept \
+         descriptor, and the duplicate's look failed"
+    );
+    assert_eq!(
+        listed,
+        Err((io::ErrorKind::Other, Some("fstat"))),
+        "the devices of an address, as the kind of the error and the look that the error names"
+    );
+}
+
+/// The walk of a path that is not absolute starts at the working directory. Where that directory stands and
+/// lacks the path's first name, the walk hands out the miss. Where it is gone, the question for it answers
+/// `ENOENT` ahead of every name: the walk is unread, and hands out no miss. The working directory is the
+/// process's, so the case runs in a child of its own.
+#[test]
+fn a_walk_from_a_working_directory_that_is_gone_is_unread_and_hands_out_no_miss() {
+    exact_child::run(
+        "bind::held_tie_tests::a_walk_from_a_working_directory_that_is_gone_is_unread_and_hands_out_no_miss",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(512);
+            let gone = fixture.root.join("gone");
+            fs::create_dir(&gone).unwrap();
+            std::env::set_current_dir(&gone).unwrap();
+            let walked = || {
+                let walk = super::binder::pinned(Path::new("class/iommu"));
+                walk.map(|walk| walk.missed).map_err(|error| error.kind())
+            };
+            assert_eq!(
+                walked(),
+                Ok(Some("class".into())),
+                "premise: the walk from a working directory that lacks the first name"
+            );
+            fs::remove_dir(&gone).unwrap();
+            assert_eq!(
+                std::env::current_dir().map_err(|error| error.kind()).err(),
+                Some(io::ErrorKind::NotFound),
+                "premise: the working directory is gone"
+            );
+            assert_eq!(
+                walked(),
+                Err(io::ErrorKind::Other),
+                "the walk from a working directory that is gone"
+            );
+        },
     );
 }

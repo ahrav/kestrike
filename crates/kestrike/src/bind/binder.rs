@@ -1145,6 +1145,10 @@ struct Resolution {
     current: Option<File>,
     links: u32,
     keep: bool,
+    /// Whether the step that [`take`](Self::take) made last failed at its lookup of a child, in the
+    /// directory the walk holds, with the answer that the directory lacks the name. No other failure of
+    /// a step is an absent name, whatever its number.
+    lacked: bool,
 }
 
 impl Resolution {
@@ -1153,6 +1157,7 @@ impl Resolution {
     fn take(&mut self, name: &OsStr) -> io::Result<usize> {
         let not_a_directory = || io::Error::from_raw_os_error(libc::ENOTDIR);
         let pin = libc::O_PATH | libc::O_NOFOLLOW;
+        self.lacked = false;
         match Path::new(name).components().next() {
             Some(Component::RootDir) => {
                 let path = PathBuf::from("/");
@@ -1170,10 +1175,13 @@ impl Resolution {
                     Err(error)
                         if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) =>
                     {
-                        examined(entry_of(above, name, pin))?
+                        examined(entry_of(above, name, pin))
                     }
-                    opened => opened?,
+                    opened => opened,
                 };
+                self.lacked =
+                    matches!(&held, Err(error) if error.kind() == io::ErrorKind::NotFound);
+                let held = held?;
                 let above = self.chain.last().ok_or_else(not_a_directory)?;
                 return self.enter(self.opened[*above].path.join(name), held);
             }
@@ -1346,11 +1354,7 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
                     true => PathFault::Unread,
                     false => PathFault::Unresolved,
                 };
-                let lookup = matches!(
-                    Path::new(&name).components().next(),
-                    Some(Component::Normal(_))
-                );
-                if lookup && error.kind() == io::ErrorKind::NotFound {
+                if walk.lacked {
                     missed = Some((name, marked));
                 }
                 stopped = Some(unexamined(fault, error));

@@ -34,8 +34,9 @@ descriptor the walk ended at only where two rules pass:
 The invariant: a held read answers from one walk, and each fact of its
 verdict is read from that walk's own descriptors: where the base ends, on
 which mount it stands, which name was missing and in which directory.
-"Absent" is the answer of a lookup of a name alone; a failed look at
-something open is "unread".
+"Absent" is the answer of a lookup of a name in a held directory alone, and
+is said only where that directory is shown to be one directory from the walk
+to the answer; every other failure is "unread".
 
 What follows from it:
 
@@ -56,15 +57,21 @@ What follows from it:
 - **A base whose mount the table prints under another spelling is turned
   down,** for the entries below that base: the second rule finds no record
   above the name the walk resolved.
-- **An absent name reads `NotFound`** only where the walk's own lookup of a
-  name of the entry as spelled found it absent, the directory the walk held
-  above that name passes both rules, and a second lookup of the name in that
-  directory's kept descriptor, behind the verdict, finds it absent still. A
-  name of a link's text that its directory lacks, and a name that stands at
-  the second lookup, are errors of another kind.
-- **A failed look at or read of something a held read has open is unread:**
-  its `NotFound` is an error of another kind, in the walk, behind the
-  verdict, and in the readers of the held object's text, listing and link.
+- **An absent name reads `NotFound`** from one place alone, the lookup of a
+  name in a directory that the read holds. The walk's own lookup of a name of
+  the entry as spelled found it absent; the directory the walk held above
+  that name passes both rules; the same directory, held anew by its name
+  through a held read of its own, is the walk's by device, inode and mount;
+  and a lookup of the name in it finds it absent still. A directory that
+  another one stands in the place of, a name of a link's text that its
+  directory lacks, and a name that stands at the last lookup are errors of
+  another kind. An entry spelled past a name, as `class/iommu/` is, is turned
+  down as an input where a name on its way is missing.
+- **Every other failure of a held read is unread, whatever its number:** a
+  failed step of the walk, of the table's read and of the judgment, a failed
+  look behind the verdict, and a failed look, read or listing in the readers
+  of the held object's text, listing and link, the listing of the network
+  class among them.
 - **The kernel's release and the IPv6 switch for new devices are held ahead
   of the table's read,** as the boot ID and the two `vm` switches of
   `Host::soft_offline` already were; the five stand below `proc/sys` and
@@ -95,7 +102,8 @@ Three sentences of the entry of 2026-12-28 read beside this file as follows.
 - "An absent name reads `NotFound` only where the entry's directory, held the
   same way, lists no such name, and a name that the directory lists while the
   lookup ended at no object, as a link with no target, reads as an error of
-  another kind.": kept. The directory is the one the entry's own walk held.
+  another kind.": kept. The directory is the one the entry's own walk held,
+  and the one that stands at its name behind the walk.
 - "Every other read of the bind that judges a path by the table and then opens
   it by name stands as it was, `Host::kernel_text` and the directory check of
   the `vfio-pci` driver in `Binder::vfio_ready` among them.": changed for two
@@ -134,16 +142,13 @@ Limits:
   of `proc/sys` is refused. No caller passes one.
 - A held read keeps a descriptor of each entry of its walk until the verdict,
   and the walk has no bound on its entries. A read that cannot take a
-  descriptor is unread.
-- The name that confirms an absence is looked up behind the verdict. A name
+  descriptor is unread. The read of an absent name holds its directory by two
+  walks at once.
+- The name that confirms an absence is looked up behind both verdicts. A name
   that is absent at the walk, comes, and goes again before that lookup reads
   as absent: it was absent at both instants, and between them nothing is
-  seen. The directory of the miss, removed behind its hold, answers the
-  lookup as absent too.
-- The class listing of `Host::listed_netdevs_with_mac`
-  (`crates/kestrike/src/bind/host.rs`) reads each device's `address` by name
-  inside its listing, and the listing's own error is handed on as it is. Its
-  caller, `Host::netdevs_with_mac`, tells no absence from an error.
+  seen. A directory of a miss that is removed behind the walk cannot be held
+  anew, and the entry is then unread.
 - The readers of `crates/kestrike/src/bind/eni.rs` that go by
   `Host::kernel_text` open a name again behind the verdict, and the link of
   `Host::shown_target` is judged on its caller's table and then opened in its

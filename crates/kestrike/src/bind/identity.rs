@@ -38,7 +38,7 @@ use super::binder::Walked;
 use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{
-    HeldDirectory, Place, entry_of, link_target, opened_path, reopened_evidence,
+    HeldDirectory, Place, entry_of, link_target, opened_path, past_pin, reopened_evidence,
 };
 use super::host::{
     ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
@@ -2789,21 +2789,67 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `NotFound` only where the walk's own lookup of a name of the entry as spelled found the name
-    /// absent, the directory it held above that name passes both rules as the walk's end does, and a
-    /// second lookup of the name in that directory's kept descriptor, behind the verdict, finds it absent
-    /// still, so a caller reads the kernel's own absence. Otherwise an error of another kind: that of
+    /// `NotFound` from one place alone, the lookup of a name in a directory that the read holds: the
+    /// walk's own lookup of a name of the entry as spelled found the name absent; the directory it held
+    /// above that name passes both rules as the walk's end does; the same directory, held anew by its
+    /// name as spelled through a held read of its own, is the walk's by device, inode and mount; and a
+    /// lookup of the name in it, behind both verdicts, finds it absent still. A caller then reads the
+    /// kernel's own absence. `InvalidInput` for a miss on the way of an entry spelled past a name, as
+    /// `class/iommu/` is. Every other failure is an error of another kind, whatever its number: that of
     /// [`mount_table`](Self::mount_table) and of [`Mounts::of`], that of [`shown`](Self::shown) for an
     /// entry that counts as covered, that of the [walk](super::binder::pinned), a failed look at an
-    /// object the walk opened, `Other` where an entry of the walk stands on another mount than the one
-    /// that answers or the table lists the mount of the walk's end nowhere above it, and `Other` where
-    /// the lookup ended at no object, as under a link with no target or a name that came behind the walk.
+    /// object the walk opened, an entry of the walk on another mount than the one that answers, a walk's
+    /// end whose mount the table lists nowhere above it, a directory of a miss that cannot be held anew
+    /// or is another one by then, and a lookup that ended at no object, as under a link with no target or
+    /// a name that came behind the walk.
     pub(super) fn held(&self, entry: &Path) -> io::Result<File> {
+        self.ended(entry).map(|(held, _)| held)
+    }
+
+    /// [`held`](Self::held), with the [`Look`] that the read took at the object it hands out.
+    fn ended(&self, entry: &Path) -> io::Result<(File, Look)> {
+        // No step up to the verdict is the lookup of a name in a held directory for its caller: each
+        // looks at something that is open, reads the table or judges a name. A `NotFound` among their
+        // errors is the entry unread.
+        let (mut walk, look, end) =
+            (self.walked(entry)).map_err(past_pin("judgment of a held read"))?;
+        let Some(missed) = walk.missed.take() else {
+            #[cfg(test)]
+            JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
+            return Ok((walk.entries.swap_remove(end).held, look));
+        };
+        // The walk stopped on a name that its own directory lacks, and that directory passed both rules
+        // as the walk's end. The entry as spelled is split at each name down to the missing one, which
+        // turns down a spelling that continues past a name. The directory is then held anew by its name,
+        // through a held read of its own, and the name is absent only where that directory is the walk's,
+        // by device, inode and mount, and lacks the name.
+        let (mut above, mut name) = (entry, OsStr::new(""));
+        for _ in walk.resolved.len()..entry.components().count() {
+            (above, name) = HeldDirectory::split(above)?;
+        }
+        let (anew, found) = (self.ended(above)).map_err(past_pin("hold of a miss's directory"))?;
+        if name != missed || found != look {
+            return Err(io::Error::other(
+                "the directory of the entry's miss is not the one that stands at its name",
+            ));
+        }
+        Err(
+            match entry_of(&anew, &missed, libc::O_PATH | libc::O_NOFOLLOW) {
+                Ok(_) => io::Error::other("the entry's lookup ended at no object"),
+                Err(absent) => absent,
+            },
+        )
+    }
+
+    /// The walk of `entry` with the verdict on it: the walk, the [`Look`] at its end, and the index of
+    /// that end among the walk's entries. The end is the object the entry leads to, or the directory
+    /// that lacks the walk's [missed](super::binder::Walk::missed) name.
+    fn walked(&self, entry: &Path) -> io::Result<(super::binder::Walk, Look, usize)> {
         let pinned = super::binder::pinned(entry);
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         let accepted = self.accepted(&mounts, entry)?;
-        let mut walk = pinned?;
+        let walk = pinned?;
         let mut looks = Vec::with_capacity(walk.entries.len());
         for kept in &walk.entries {
             looks.push(self.looked(kept)?);
@@ -2821,22 +2867,7 @@ impl Host {
         if !accepted.holds(&looks, from) || !self.stands(&mounts, entry, resolved, stood) {
             return Err(io::Error::other("a mount covers the entry"));
         }
-        if let Some(name) = &walk.missed {
-            // The walk stopped on a name that its own directory lacks, and that directory passed both
-            // rules above as the walk's end. Behind the verdict the name is looked up once more in that
-            // directory's kept descriptor: absent still is the kernel's absence, and a name that stands
-            // by then came behind the walk.
-            let above = &walk.entries[end].held;
-            return Err(
-                match entry_of(above, name, libc::O_PATH | libc::O_NOFOLLOW) {
-                    Ok(_) => io::Error::other("the entry's lookup ended at no object"),
-                    Err(absent) => absent,
-                },
-            );
-        }
-        #[cfg(test)]
-        JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
-        Ok(walk.entries.swap_remove(end).held)
+        Ok((walk, looks[end], end))
     }
 
     /// The [`Look`] at `kept`, an entry of a held read's walk.

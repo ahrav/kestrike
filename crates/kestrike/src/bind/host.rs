@@ -1952,7 +1952,9 @@ impl Host {
     /// The error of the mount table, of the listing, of an entry of it, or
     /// of reading a device's `address`, a [covered](Self::shown) one
     /// included: a device that cannot be read may carry `mac`, so the list
-    /// would not show the match unique. `NotFound` when each of
+    /// would not show the match unique. A step of the listing itself that
+    /// fails looks at the class that is open, so its `NotFound` is `Other`.
+    /// `NotFound` when each of
     /// [`NETDEV_LISTINGS`] listings differed from the listing before.
     /// `InvalidData` for a device that
     /// carries `mac` under a name outside UTF-8: the list cannot hold that
@@ -2005,12 +2007,17 @@ impl Host {
             Ok(())
         };
         let mut read = Ok(());
-        held.names_where(|name| {
-            if read.is_ok() {
-                read = entry(OsString::from_vec(name.to_vec()));
-            }
-            false
-        })?;
+        // The listing's own steps look at the class that is open, so one that fails is the class unread;
+        // an entry's result, a device's absent `address` among them, is kept apart in `read`.
+        let listing = || {
+            held.names_where(|name| {
+                if read.is_ok() {
+                    read = entry(OsString::from_vec(name.to_vec()));
+                }
+                false
+            })
+        };
+        Opened::Named(class.as_os_str()).read("list", listing)?;
         read?;
         listed.sort_unstable();
         Ok((found, listed))
