@@ -144,11 +144,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   that refuses at it reads `next` `restart` and fires no row; the restart behind it holds. NOT KEPT for one
   input: a takeover of the named standby whose attach refuses `SpdkAttachError::Geometry` behind its
   acknowledged compare-and-swap. The code ends that incarnation as a rerun and not held, and hands its host no
-  final status (`unbegun` in `host/incarnation.rs`; `held_status` in `recover.rs` builds one for a held
-  end alone), so no report carries an entry of that refusal. The case
+  final status, so no report carries an entry of that refusal. The case
   `host::standby_tests::a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_names_the_mismatch`
-  runs that input to its rerun, and the entry it decodes is one that the case builds around the attempt's
-  recovery part. The entry carries
+  runs that input to its rerun and builds the entry that it decodes; no case runs it to the incarnation's end.
+  The entry carries
   neither size. An install on a withheld attachment, which a lab build of `kestrike-owner` alone calls
   (`Pending::install_restart`), hands the fencer its attach error, and the fencer reads from it a host ID that
   did not confirm and nothing else, so a size that changed between that attach and the install still reads

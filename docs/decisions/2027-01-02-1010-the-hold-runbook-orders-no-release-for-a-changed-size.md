@@ -53,11 +53,15 @@ runs no second release and escalates.
 Step D1 keeps its two sentences on a takeover byte for byte and sets one
 notice behind them. A takeover whose attach refuses for the size behind its
 acknowledged compare-and-swap ends its incarnation as a rerun and hands its
-host no final status (`unbegun` in `crates/kestrike/src/host/incarnation.rs`),
-so no report carries an entry of that refusal. The case of
-`crates/kestrike/src/host/standby_tests.rs` that runs this input says in its
-document what it shows: the recovery part that the attempt returns, which
-the case puts into an entry it builds.
+host no final status, so no report carries an entry of that refusal. The
+notice says what the code does and not where. Where: the wait ends such a
+takeover with a rerun (`stand_by` in `crates/kestrike/src/host/recover.rs`),
+`unbegun` in `crates/kestrike/src/host/incarnation.rs` builds the end of a
+standby's incarnation with no status to hand over, and `held_status` in
+`crates/kestrike/src/host/recover.rs` builds a final status for a held end
+alone. The case of `crates/kestrike/src/host/standby_tests.rs` that runs
+this input runs it to its rerun and builds the entry that it decodes, and
+its document now says so. No case runs the input to the incarnation's end.
 
 Limits: this changes words of the hold runbook, the rows that pin them and
 one comment. No code and no assertion changes. The entry of 2026-12-29 under
