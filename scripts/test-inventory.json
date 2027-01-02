@@ -11359,7 +11359,11 @@
             "pins::control_the_assertions_comparison_fails_on_a_changed_line_a_condition_and_a_lesser_macro",
             "pins::on_aarch64_the_release_build_stops_at_its_row_where_two_members_change_places_in_it_alone",
             "pins::the_library_is_copied_while_the_build_s_lock_is_held",
+            "pins::of_two_builders_each_copies_the_file_its_own_build_left",
+            "pins::a_snapshot_that_cannot_be_claimed_is_an_error_of_the_call",
             "pins::a_copy_stays_while_a_process_holds_it_and_goes_once_none_does",
+            "pins::the_sweep_takes_a_snapshot_of_the_helper_s_alone_and_follows_no_link",
+            "pins::a_linked_probe_is_held_to_the_file_its_loader_maps",
             "pins::a_file_whose_name_holds_a_backslash_reads_the_digest_of_its_bytes",
             "table::rust_reads_each_value_and_each_call_of_the_table_as_the_library_s_own",
             "table::c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header",
@@ -11435,6 +11439,7 @@
             "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
             "library::control_each_check_fails_on_its_planted_defect",
             "library::a_library_below_a_target_triple_s_directory_is_found_by_the_build_s_message",
+            "library::a_library_under_another_name_or_recorded_name_is_refused_ahead_of_any_copy",
             "library::a_library_s_path_is_decoded_as_json_writes_it"
           ]
         }

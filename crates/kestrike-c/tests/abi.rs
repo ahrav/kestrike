@@ -55,18 +55,25 @@
 //! compiles a second definition of an export in the place of the one this
 //! target types.
 //!
-//! Every reading of the shipped library here is of this process's one
+//! The readings of the shipped library here are of this process's one
 //! copy, which [`shipped::library`] takes under the lock of the build's
-//! directory: the digest, the two listings, the host's load, and the link
-//! and the load of the table's probe. Two cases hold the helper to what
-//! that needs: the copy is made while the build's lock is held, and a copy
-//! stays while a process holds it and goes once none does.
+//! directory: the digest, the two listings, the host's load by the copy's
+//! path, and the link and the load of the table's probe, which the helper
+//! holds to the copy by the name the probe needs and by the file its
+//! loader maps. Cases here hold the helper to what that needs: the lock is
+//! held from inside the build to inside the copy, of two builders each
+//! copies its own build's file, a linked probe that needs or maps another
+//! file is refused, a claim that fails is an error of the call, and the
+//! sweep of the copies takes a snapshot of the helper's own that no
+//! process holds and nothing else.
 //!
-//! The cases need `cc`, `c++`, `nm`, `readelf`, `sha256sum` and `git` beside
+//! The cases need `cc`, `c++`, `nm`, `readelf`, `sha256sum`, `mkfifo` and
+//! `git` beside
 //! the native install, and have no skip: a host without one of them fails
 //! the case that starts it, with the tool's name in the failure.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
+mod digest;
 mod languages;
 #[path = "../src/lib.rs"]
 mod root;
@@ -432,20 +439,6 @@ fn listing(tool: &str, flags: &[&str], object: &Path) -> String {
     )
 }
 
-/// The SHA-256 of `file` as `sha256sum` prints it: sixty-four hexadecimal
-/// digits. The tool reads the file as its standard input and is given no
-/// name, since it marks its line and escapes the name where a name holds a
-/// backslash or a line feed, as a directory of the tests can.
-fn digest(file: &Path) -> String {
-    let opened = fs::File::open(file);
-    let opened = opened.unwrap_or_else(|error| panic!("{} did not open: {error}", file.display()));
-    let printed = shipped::output(Command::new("sha256sum").stdin(opened));
-    let digest = printed.split(' ').next().unwrap_or_default();
-    let whole = digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit());
-    assert!(whole, "sha256sum printed {printed:?}");
-    digest.to_owned()
-}
-
 /// One reading of the shared object at `object`: the file's SHA-256, what
 /// `nm -D --defined-only` and `readelf -d` list for it, and what the C host
 /// prints of it. The shipped library's is of this process's copy, which no
@@ -453,7 +446,7 @@ fn digest(file: &Path) -> String {
 fn reading(object: &Path) -> [String; 4] {
     let symbols = listing("nm", &["-D", "--defined-only"], object);
     let dynamic = listing("readelf", &["-d"], object);
-    [digest(object), symbols, dynamic, hosted(object)]
+    [digest::sha256(object), symbols, dynamic, hosted(object)]
 }
 
 /// The shipped library's one reading, taken on the first call of the
@@ -479,7 +472,10 @@ fn kept(dynamic: &str) -> bool {
 /// What the C host `abi/host.c` prints of `object`, a shared object that
 /// defines `kestrike_version`: the answer of its close of the first load's
 /// handle, whether its map still names the object behind that close, and
-/// whether a second load gives the first one's handle and address.
+/// whether a second load gives the first one's handle and address. The
+/// host compares the object's path with its map's lines as bytes, and the
+/// map writes a line feed of a path as an escape: under a path that holds
+/// one the host reports an object that stayed mapped as unmapped.
 fn hosted(object: &Path) -> String {
     let (compiler, language) = LANGUAGES[0];
     let host = shipped::crate_dir().join("tests/abi/host.c");
@@ -995,8 +991,9 @@ fn git(directory: &Path, ceiling: &Path) -> Command {
 /// changes where one is named. The command's target directory stands in
 /// `own` as well. The command states the release profile's debug
 /// assertions itself, as `asserted`, so a caller's setting of them does not
-/// reach it.
-fn private(own: &Path, plant: Option<&str>, act: &str, asserted: bool) -> Command {
+/// reach it. The command names no manifest: it is returned with the copy's
+/// manifest of the crate, which [`shipped::built`] names to a build.
+fn private(own: &Path, plant: Option<&str>, act: &str, asserted: bool) -> (Command, PathBuf) {
     let top = fs::canonicalize(shipped::crate_dir().join("../..")).expect("the checkout's top");
     let (tree, target) = (own.join("tree"), own.join("target"));
     fs::create_dir_all(&tree).expect("the copy's directory is made");
@@ -1012,7 +1009,6 @@ fn private(own: &Path, plant: Option<&str>, act: &str, asserted: bool) -> Comman
     let manifest = tree.join("crates/kestrike-c/Cargo.toml");
     let mut cargo = Command::new(env!("CARGO"));
     cargo.args([act, "--locked", "--release", "-p", "kestrike-c"]);
-    cargo.arg("--manifest-path").arg(manifest);
     cargo.env("CARGO_TARGET_DIR", &target);
     cargo.env("CARGO_BUILD_BUILD_DIR", &target);
     cargo.env(
@@ -1020,7 +1016,7 @@ fn private(own: &Path, plant: Option<&str>, act: &str, asserted: bool) -> Comman
         asserted.to_string(),
     );
     cargo.current_dir(shipped::crate_dir());
-    cargo
+    (cargo, manifest)
 }
 
 /// Whether `cargo` ran to a status of 0, and its error stream where not.
@@ -1103,7 +1099,9 @@ fn written<Read>(text: &str, read: impl FnOnce(&Path) -> Read) -> Read {
 
 /// What `compiler` reads of the table: the lines the probe of `text` prints,
 /// built under `language`'s words and [`STRICT`], linked against `library`
-/// and run with the loader's search in that library's directory.
+/// and run with the loader's search in that library's directory. The
+/// helper holds the probe to `library` ahead of its run, by the name it
+/// needs and by the file its loader maps.
 fn compiler_reads(library: &Path, compiler: &str, language: &[&str], text: &str) -> String {
     written(text, |source| {
         let mut compile = Command::new(compiler);
@@ -1188,12 +1186,15 @@ fn stated(header: &str) -> Result<Vec<String>, String> {
 /// target must hold.
 mod pins {
     use std::fs;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use super::{
         BOUNDARY, EXPORTS, LANGUAGES, LAYOUT, Row, STRICT, alike, asserting, behind, compiled,
-        compiler_reads, declared, defined, digest, exported, git, header, kept, object, passed,
-        printed, private, probe, reading, rows, rust, shipped, symlink, table, uncommented,
+        compiler_reads, declared, defined, digest, exported, git, header, include, kept, object,
+        passed, printed, private, probe, reading, rows, rust, shipped, symlink, table, uncommented,
         unconditional, written,
     };
 
@@ -1461,6 +1462,10 @@ mod pins {
     /// build's path is linked the other way, and every reading is still the
     /// first object's: the four of [`reading`], and the number the table's
     /// probe reads from its version call, linked against the copy and run.
+    /// The probe refers to a variable that the first object alone defines,
+    /// so a link against the object at the build's path fails, and the
+    /// planted version call has the header's type, which the probe calls
+    /// it by.
     #[test]
     fn control_the_flag_s_read_is_red_on_an_object_linked_without_it() {
         let flags = " 0x000000006ffffffb (FLAGS_1)            Flags: NOW";
@@ -1474,14 +1479,18 @@ mod pins {
         let (compiler, language) = LANGUAGES[0];
         let linked = |flagged: bool| {
             let answer = u8::from(flagged) + 1;
-            let text =
-                format!("int kestrike_version(void) {{ return {answer}; }}\nint kept_{flagged};\n");
+            let text = format!(
+                "#include <stdint.h>\nuint32_t kestrike_version(void) {{ return {answer}; }}\nint kept_{flagged};\n"
+            );
             fs::write(&source, text).expect("the planted object's source");
             let mut link = Command::new(compiler);
             link.args(language).args(STRICT).args(["-shared", "-fPIC"]);
             link.args(flagged.then_some("-Wl,-z,nodelete"));
             shipped::output(link.arg(&source).arg("-o").arg(&object));
-            (digest(&object), format!("kestrike_version() {answer}\n"))
+            (
+                digest::sha256(&object),
+                format!("kestrike_version() {answer}\n"),
+            )
         };
         for (flagged, hosts) in [
             (false, "closed 0\nmapped 0\nsame 0\n"),
@@ -1494,13 +1503,23 @@ mod pins {
             let (copy, _held) = taken.expect("a copy of the planted object");
             drop(linked(!flagged));
             let [copied, symbols, dynamic, hosted] = reading(&copy);
-            let read = compiler_reads(&copy, compiler, &language, &table(&[], &[""; 0]));
+            let main = "int main(void)\n{\n";
+            let refers = format!(
+                "extern int kept_{flagged};\n\n{main}\tprintf(\"kept %d\\n\", kept_{flagged});\n"
+            );
+            let probe = table(&[], &[""; 0]).replacen(main, &refers, 1);
+            assert!(probe.contains(&refers), "the probe refers to the object");
+            let read = compiler_reads(&copy, compiler, &language, &probe);
             assert_eq!(
                 (copied.as_str(), read.ends_with(&answer)),
                 (ahead.as_str(), true),
                 "the copy's digest, and whether the table's probe read its answer in {read:?}"
             );
-            assert_ne!(copied, digest(&object), "another object stands at the path");
+            assert_ne!(
+                copied,
+                digest::sha256(&object),
+                "another object stands at the path"
+            );
             assert!(symbols.contains(&format!(" B kept_{flagged}\n")));
             assert_eq!(kept(&dynamic), flagged, "{dynamic}");
             assert_eq!(hosted, hosts, "flagged: {flagged}");
@@ -1682,10 +1701,15 @@ mod pins {
         let copy =
             |name: &str, plant, act, asserted| private(&own.join(name), plant, act, asserted);
         let (plain, planted, asserted) = std::thread::scope(|acts| {
-            let build = |name: &str, plant| shipped::built(&mut copy(name, plant, "build", false));
+            let build = |name: &str, plant| {
+                let (mut cargo, manifest) = copy(name, plant, "build", false);
+                shipped::built(&mut cargo, &manifest)
+            };
             let planted = acts.spawn(move || build("planted", Some(EXCHANGED)));
-            let asserted =
-                acts.spawn(|| passed(&mut copy("asserted", Some(EXCHANGED), "check", true)));
+            let asserted = acts.spawn(|| {
+                let (mut cargo, manifest) = copy("asserted", Some(EXCHANGED), "check", true);
+                passed(cargo.arg("--manifest-path").arg(manifest))
+            });
             let plain = build("plain", None);
             let planted = planted.join().expect("the planted copy's build");
             (
@@ -1711,38 +1735,161 @@ mod pins {
         assert!(refused.contains(row), "the planted copy: {refused}");
     }
 
+    /// Holds that the lock of `file` goes: waits until a second handle takes
+    /// it, and fails where none does inside five seconds. A lock goes with
+    /// the last copy of its handle, and a child that another case of this
+    /// process starts holds a copy of each handle the process had open, a
+    /// dropped one among them, from its fork to its exec.
+    fn released(file: &Path) {
+        let free = || fs::File::open(file).is_ok_and(|second| second.try_lock().is_ok());
+        let waits = (0..500).take_while(|_| !free());
+        let waited = waits.map(|_| std::thread::sleep(Duration::from_millis(10)));
+        assert!(waited.count() < 500, "{} stays locked", file.display());
+    }
+
+    /// Takes copies with `take` until the sweep of one has removed `gone`,
+    /// a snapshot whose holder is dropped, and returns the last one taken;
+    /// fails where five hundred do not. One call does, but for a child
+    /// that holds a copy of the dropped handle at that moment, as under
+    /// [`released`].
+    fn swept<Taken>(take: impl Fn() -> Taken, gone: &Path) -> Taken {
+        for _ in 0..500 {
+            let taken = take();
+            if !gone.exists() {
+                return taken;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{} stands with no holder", gone.display());
+    }
+
+    /// What a second handle on the lock's file of `shared` finds: whether
+    /// the lock is held, by the one refusal that says so, and the error's
+    /// words where the look fails in another way.
+    fn looked(shared: &Path) -> Result<bool, String> {
+        let second = fs::File::open(shared.join(shipped::LOCK));
+        let second = second.map_err(|error| format!("the lock's file: {error}"))?;
+        match second.try_lock() {
+            Ok(()) => Ok(false),
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(error)) => Err(format!("the look: {error}")),
+        }
+    }
+
     /// The build and the copy are one act under the build's lock. While
-    /// [`shipped::snapshot`] copies the file its build named, a second
-    /// handle on the lock's file cannot take the lock; behind the call it
-    /// can. A helper that lets the lock go at the build's end, ahead of the
-    /// copy, lets another run's build replace the file in between.
+    /// [`shipped::snapshot`] builds, and while it copies the file its build
+    /// named, a second handle on the lock's file finds the lock held, by
+    /// the refusal that says so and by no other error; behind the call it
+    /// finds it free. A helper that takes the lock behind the build lets
+    /// another run build between this run's build and its copy, and one
+    /// that lets the lock go at the build's end lets another run's build
+    /// replace the file ahead of the copy.
     #[test]
     fn the_library_is_copied_while_the_build_s_lock_is_held() {
         let own = shipped::own_dir("abi");
         let (shared, built) = (own.join("shared"), own.join("built"));
         fs::write(&built, "a library").expect("the built file");
-        let free = || {
-            let second = fs::File::open(shared.join(shipped::LOCK)).expect("the lock's file");
-            second.try_lock().is_ok()
-        };
-        let mut held = None;
+        let (mut building, mut copying) = (None, None);
         let taken = shipped::snapshot(
             &shared,
-            || Ok(built.clone()),
+            || {
+                building = Some(looked(&shared));
+                Ok(built.clone())
+            },
             |from, to| {
-                held = Some(!free());
+                copying = Some(looked(&shared));
                 fs::copy(from, to)
             },
         );
         let (copy, _holder) = taken.expect("a copy of the built file");
         assert_eq!(
-            held,
-            Some(true),
-            "the lock was free while the copy was made"
+            (building, copying),
+            (Some(Ok(true)), Some(Ok(true))),
+            "the lock, from inside the build and from inside the copy"
         );
-        assert!(free(), "the lock is held behind the call");
+        released(&shared.join(shipped::LOCK));
         assert_eq!(fs::read(&copy).ok().as_deref(), Some(&b"a library"[..]));
         assert_eq!(copy.file_name(), Some(shipped::LIBRARY.as_ref()));
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// Two builders of one shared directory, each leaving its own bytes at
+    /// the one path a build writes, run against each other once. The second
+    /// starts while the first stands between its build and its copy, and
+    /// the first waits there for the second's build to begin. It does not
+    /// begin, and each builder's copy holds its own build's bytes. Under a
+    /// helper that takes the lock behind the build the second builds
+    /// meanwhile, and the first copies the second's file.
+    #[test]
+    fn of_two_builders_each_copies_the_file_its_own_build_left() {
+        let own = shipped::own_dir("abi");
+        let (shared, built) = (&own.join("shared"), &own.join("built"));
+        let (started, starts) = mpsc::channel();
+        let (entered, enters) = mpsc::channel();
+        let build = |bytes: &str| {
+            fs::write(built, bytes).expect("the build's file is written");
+            Ok(built.clone())
+        };
+        let copied = |taken: Result<(PathBuf, fs::File), String>| {
+            let (copy, _holder) = taken.expect("a copy of the built file");
+            fs::read_to_string(copy).expect("the copy is read")
+        };
+        let (first, overtaken, second) = std::thread::scope(|builders| {
+            let first = builders.spawn(move || {
+                let mut overtaken = None;
+                let building = || {
+                    let built = build("the first build");
+                    started.send(()).expect("the second builder waits");
+                    let begun = enters.recv_timeout(Duration::from_millis(300));
+                    overtaken = Some(begun.is_ok());
+                    built
+                };
+                let taken = shipped::snapshot(shared, building, |from, to| fs::copy(from, to));
+                (copied(taken), overtaken)
+            });
+            starts.recv().expect("the first builder builds");
+            let building = || {
+                entered.send(()).ok();
+                build("the second build")
+            };
+            let second = shipped::snapshot(shared, building, |from, to| fs::copy(from, to));
+            let (first, overtaken) = first.join().expect("the first builder");
+            (first, overtaken, copied(second))
+        });
+        assert_eq!(
+            overtaken,
+            Some(false),
+            "whether the second build began between the first build and its copy"
+        );
+        assert_eq!(
+            (first.as_str(), second.as_str()),
+            ("the first build", "the second build")
+        );
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// A snapshot that cannot be claimed is an error of the call, which a
+    /// process keeps as it keeps a failed build, and no panic: the build
+    /// leaves a file where the directory of copies stood, and the call
+    /// returns the error of the claim. A helper whose claim panics leaves
+    /// the process with no result, and its next call builds again.
+    #[test]
+    fn a_snapshot_that_cannot_be_claimed_is_an_error_of_the_call() {
+        let own = shipped::own_dir("abi");
+        let (shared, built) = (own.join("shared"), own.join("built"));
+        fs::write(&built, "a library").expect("the built file");
+        let building = || {
+            let read = shared.join("read");
+            fs::remove_dir(&read).expect("the directory of copies is taken away");
+            fs::write(&read, "").expect("a file in its place");
+            Ok(built.clone())
+        };
+        let taken = shipped::snapshot(&shared, building, |from, to| fs::copy(from, to));
+        let refused = taken.expect_err("a snapshot with no directory to stand in");
+        assert!(
+            refused.starts_with("no snapshot of the caller's own in "),
+            "{refused}"
+        );
         fs::remove_dir_all(&own).expect("the case's directory is removed");
     }
 
@@ -1769,12 +1916,167 @@ mod pins {
         fs::create_dir(&other).expect("a directory under another name");
         fs::write(own.join("kept"), "").expect("a file beside the built one");
         symlink(&own, &linked).expect("a link under a copy's name");
-        let (last, _last) = take();
-        assert!(held.is_file() && last.is_file(), "a held copy is gone");
         let gone = left.parent().expect("the copy's directory");
-        assert!(!gone.exists(), "{} stands with no holder", gone.display());
+        let (last, _last) = swept(take, gone);
+        assert!(held.is_file() && last.is_file(), "a held copy is gone");
         assert!(other.is_dir() && linked.is_symlink() && own.join("kept").is_file());
         drop(holder);
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// The sweep takes away what this helper made and nothing else. Below
+    /// a directory of copies stand, beside one free snapshot: a directory
+    /// whose name is digits and a hyphen and not the form the helper
+    /// writes, with notes in it; a directory under the helper's form of
+    /// name with a library and no mark; a marked one whose library is a
+    /// FIFO, which an open that waits hangs on; a marked one whose library
+    /// is a link to a file outside; and a free snapshot that holds one
+    /// file more. The next call removes the free snapshot and, of the last,
+    /// the library and the mark alone; each other entry stands as it
+    /// stood, and the link's file keeps its bytes. A directory of copies
+    /// that is itself a link is refused, and so is a lock's file that is a
+    /// link, whose target keeps its bytes. The names hold a first number
+    /// that is no process's id.
+    #[test]
+    fn the_sweep_takes_a_snapshot_of_the_helper_s_alone_and_follows_no_link() {
+        let own = shipped::own_dir("abi");
+        let (shared, built) = (own.join("shared"), own.join("built"));
+        fs::write(&built, "a library").expect("the built file");
+        let take = |shared: &Path| {
+            shipped::snapshot(shared, || Ok(built.clone()), |from, to| fs::copy(from, to))
+        };
+        let (free, holder) = take(&shared).expect("a copy of the built file");
+        drop(holder);
+        let read = shared.join("read");
+        let entry = |name: &str, files: &[&str]| {
+            let directory = read.join(name);
+            fs::create_dir(&directory).expect("an entry of the directory of copies");
+            for file in files {
+                fs::write(directory.join(file), "kept").expect("a file of the entry");
+            }
+            directory
+        };
+        let named = |count: u32| format!("{}-{count}", u32::MAX);
+        let (library, mark) = (shipped::LIBRARY, shipped::MARK);
+        let notes = entry("001-00", &["notes"]);
+        let unmarked = entry(&named(0), &[library]);
+        let waiting = entry(&named(1), &[mark]);
+        shipped::output(Command::new("mkfifo").arg(waiting.join(library)));
+        let linked = entry(&named(2), &[mark]);
+        fs::write(own.join("outside"), "kept").expect("a file outside");
+        symlink(own.join("outside"), linked.join(library)).expect("a link at a library's name");
+        let more = entry(&named(3), &[mark, library, "more"]);
+        let gone = free.parent().expect("the snapshot's directory");
+        let again = || take(&shared).expect("a copy of the built file");
+        let (last, _last) = swept(again, gone);
+        assert!(last.is_file(), "the last copy");
+        let kept = |file: PathBuf| fs::read_to_string(file).ok();
+        let kept = |file: PathBuf| kept(file).as_deref() == Some("kept");
+        assert!(
+            kept(notes.join("notes")),
+            "a directory under another form of name"
+        );
+        assert!(kept(unmarked.join(library)), "a directory with no mark");
+        let stands = |directory: &Path| {
+            let library = fs::symlink_metadata(directory.join(library));
+            library.is_ok_and(|file| !file.is_file()) && directory.join(mark).is_file()
+        };
+        assert!(
+            stands(&waiting) && stands(&linked),
+            "a library that is no plain file"
+        );
+        assert!(kept(own.join("outside")), "the file a link leads to");
+        let left = fs::read_dir(&more).expect("the snapshot with one file more");
+        let left: Vec<_> = left
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(left, ["more"], "what the helper did not make stays");
+        let (other, third) = (own.join("other"), own.join("third"));
+        for directory in [&other, &third] {
+            fs::create_dir(directory).expect("a further shared directory");
+        }
+        symlink(&read, other.join("read")).expect("a link in the directory of copies' place");
+        let refused = take(&other).expect_err("a directory of copies that is a link");
+        assert!(refused.ends_with("is no directory of its own"), "{refused}");
+        symlink(own.join("outside"), third.join(shipped::LOCK)).expect("a link at the lock's name");
+        let refused = take(&third).expect_err("a lock's file that is a link");
+        assert!(refused.starts_with("no lock on the build in "), "{refused}");
+        assert!(
+            kept(own.join("outside")),
+            "the file the lock's link leads to"
+        );
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// A shared object that answers `answer` to the version call, linked
+    /// into `directory` under `name` with `soname` as the name it records,
+    /// or with none.
+    fn planted(directory: &Path, name: &str, soname: Option<&str>, answer: u32) -> PathBuf {
+        let (compiler, language) = LANGUAGES[0];
+        let (source, object) = (directory.join("planted.c"), directory.join(name));
+        let text = format!(
+            "#include <stdint.h>\nuint32_t kestrike_version(void) {{ return {answer}; }}\n"
+        );
+        fs::write(&source, text).expect("the planted object's source");
+        let mut link = Command::new(compiler);
+        link.args(language).args(STRICT).args(["-shared", "-fPIC"]);
+        link.args(soname.map(|soname| format!("-Wl,-soname,{soname}")));
+        shipped::output(link.arg(&source).arg("-o").arg(&object));
+        object
+    }
+
+    /// A linked probe is held to the file it was linked against, by the
+    /// name it needs and by the file its loader maps, and not by its run
+    /// path. Of two objects in one directory, one under the library's name
+    /// that records another name and one under that other name, a probe
+    /// linked against the first needs the second, and the loader gives it
+    /// the second's call: the helper refuses the probe by the name it
+    /// needs. And a probe linked against one of two objects of one name
+    /// and one text, in two directories, is held to the one and refused
+    /// for the other, a file of another number. A helper that trusts the
+    /// run path reports the other file's answer as the library's.
+    #[test]
+    fn a_linked_probe_is_held_to_the_file_its_loader_maps() {
+        let own = shipped::own_dir("abi");
+        let (compiler, language) = LANGUAGES[0];
+        let probe = |library: &Path| {
+            written(&table(&[], &[""; 0]), |source| {
+                let mut compile = Command::new(compiler);
+                compile.args(language).args(STRICT).arg("-I").arg(include());
+                let link = ["-lkestrike_c"];
+                shipped::compiled(library, "abi", "table", compile.arg(source), &link)
+            })
+        };
+        let directory = |name: &str| {
+            let directory = own.join(name);
+            fs::create_dir(&directory).expect("a directory of planted objects");
+            directory
+        };
+        let renamed = directory("renamed");
+        let older = planted(&renamed, "libolder.so", Some("libolder.so"), 2);
+        let library = planted(&renamed, shipped::LIBRARY, Some("libolder.so"), 1);
+        let (built, binary) = probe(&library);
+        let refused = shipped::answers(&binary, &library).expect_err("a probe of another name");
+        assert!(refused.contains("needs [\"libolder.so\""), "{refused}");
+        let printed = shipped::output(Command::new(&binary).env_clear());
+        assert!(
+            printed.ends_with("kestrike_version() 2\n") && older.is_file(),
+            "the loader gives the probe the other object's call: {printed}"
+        );
+        fs::remove_dir_all(&built).expect("the probe's directory is removed");
+        let [first, second] = ["first", "second"].map(|name| {
+            planted(
+                &directory(name),
+                shipped::LIBRARY,
+                Some(shipped::LIBRARY),
+                1,
+            )
+        });
+        let (built, binary) = probe(&first);
+        assert_eq!(shipped::answers(&binary, &first), Ok(()));
+        let refused = shipped::answers(&binary, &second).expect_err("another file of the name");
+        assert!(refused.starts_with("the loader maps ["), "{refused}");
+        fs::remove_dir_all(&built).expect("the probe's directory is removed");
         fs::remove_dir_all(&own).expect("the case's directory is removed");
     }
 
@@ -1789,7 +2091,7 @@ mod pins {
         let marked = own.join("a\\b");
         fs::write(&marked, "abc").expect("the file is written");
         let vector = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert_eq!(digest(&marked), vector);
+        assert_eq!(digest::sha256(&marked), vector);
         fs::remove_dir_all(&own).expect("the case's directory is removed");
     }
 }

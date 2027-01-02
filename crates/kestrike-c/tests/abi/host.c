@@ -1,14 +1,18 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * The ABI test's C host. It loads the shared object its one argument names,
- * an absolute path with no link in it, looks up `kestrike_version`, closes
+ * an absolute path with no link and no line feed in it, looks up
+ * `kestrike_version`, closes
  * the handle and loads the object a second time. It prints three lines:
  * `closed <answer>`, what dlclose returned; `mapped <0 or 1>`, whether its
  * own map, /proc/self/maps, still names the object behind the close; and
  * `same <0 or 1>`, whether the object stayed mapped and the second load gave
  * the first one's handle and the first one's address of the call. The two
  * are compared only where it stayed mapped: behind an unload the first
- * load's pointers have no value to compare. A failed load, lookup or read of
+ * load's pointers have no value to compare. The map is compared by the
+ * path's own bytes: it writes a line feed of a path as an escape, so an
+ * object under a path that holds one reads as not mapped. A failed load,
+ * lookup or read of
  * the map prints its reason on standard error and exits 1.
  */
 

@@ -91,7 +91,7 @@ C caller links is the release build. An assertion that the release build
 evaluates is the one reading of the layout that cannot be of another
 build.
 
-## One copy of the library for every reading of a test process
+## One copy of the library for the readings of a test process
 
 Every test target of the crate takes the library through
 `crates/kestrike-c/tests/shipped/mod.rs`, which builds it into a directory
@@ -105,21 +105,35 @@ stands below a directory of the triple's name, was reported as one that
 left no library, and so was a path that JSON escapes.
 
 **The decision.** The library's path is the one the build's own artifact
-message names, decoded as JSON writes a string; no path is composed, and
-no dependency is added for the reading. The build and the copy are one
-act: the helper holds one lock on a file of the shared directory from
-ahead of the build to behind the copy, and each test process reads a copy
-in a directory of its own, the `abi` target's table among its readers.
+message names. The helper reads each line of the build's messages whole as
+JSON, with a reader of its own and no dependency, and takes the messages
+of the crate's own `cdylib` target, by their manifest; no path is
+composed. The one file those messages name is `libkestrike_c.so`, and it
+records that name as its own, or the helper fails ahead of any copy: a
+copy under the right name would repair a wrong one and hide it. The build
+and the copy are one act: the helper holds one lock on a file of the
+shared directory from ahead of the build to behind the copy, and each test
+process reads a copy in a snapshot of its own, the `abi` target's table
+among its readers. A program that the helper links against the copy is
+held to it ahead of its run, by the name it needs and by the device and
+number of the file its loader maps: a run path does not say which file
+answers a call.
 
 **The lock holds two runs of one checkout apart.** A run that waits for
 the lock builds behind the run that holds it. The file a run copies is
 therefore the one its own Cargo invocation named, as that invocation built
-it or found it fresh, and no other run writes there between that build and
-that copy. Behind the copy a later build changes no reading. A process
-takes a lock on its copy before the build's lock is let go, and a later
-run removes, under the build's lock, each copy that no process holds, so
-the copies of a checkout's runs do not pile up and a running process keeps
-its own.
+it or found it fresh, and no other run that takes the lock writes there
+between that build and that copy. Behind the copy a later build changes no
+reading. A process takes a lock on its copy before the build's lock is let
+go. A later run removes, under the build's lock, each snapshot that no
+process holds: a directory under a name of the helper's own form that
+carries the helper's mark, of which it removes the library, the mark and
+then the directory. What else stands below the directory of copies stays,
+a file that something else left in a snapshot among it, and so does a
+snapshot of which one reading fails. The sweep follows no link and waits
+on no file: the directory of copies is a directory of its own, and the
+lock's file and a snapshot's library are opened as regular files, with no
+link followed.
 
 **What the lock does not hold off.** A writer that builds into the shared
 directory without the lock, as a Cargo started there by hand. Two

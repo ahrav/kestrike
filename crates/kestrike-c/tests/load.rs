@@ -7,7 +7,9 @@
 //! then maps at program start, and once with no library named, which loads
 //! it through `dlopen`. It then reads the library's dynamic section through
 //! `readelf -d`, its soname among the entries, and its symbol table through
-//! `nm`. The control case plants a
+//! `nm`. The name's case holds the library's own name ahead of any copy:
+//! a build's message that names its file otherwise, and an object that
+//! records another name or none, are refused. The control case plants a
 //! defect for the constructors' check, for the dynamic section's check, for
 //! the soname's reading, for
 //! the probe's count of its map and for the helper's reading of Cargo's
@@ -20,7 +22,7 @@
 
 mod shipped;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use shipped::output;
@@ -33,15 +35,25 @@ const LOADED: &str = "version 6\nmapped 0\n";
 /// The opening of a shared SPDK or DPDK library's file name.
 const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
 
+/// The manifest of the crate in the messages of [`message`].
+const MANIFEST: &str = "/t/crates/kestrike-c/Cargo.toml";
+
 /// The line Cargo prints as JSON for the crate's shared library, with
 /// `files` as the elements of its list of files, each as JSON writes it.
 fn message(files: &str) -> String {
     format!(
         "{{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///t/crates/kestrike-c#0.1.0\",\
+         \"manifest_path\":\"{MANIFEST}\",\
          \"target\":{{\"kind\":[\"cdylib\"],\"crate_types\":[\"cdylib\"],\"name\":\"kestrike_c\",\
          \"src_path\":\"/t/crates/kestrike-c/src/lib.rs\",\"test\":false}},\"features\":[],\
          \"filenames\":[{files}],\"executable\":null,\"fresh\":false}}"
     )
+}
+
+/// The library's path as the helper reads it from `messages`, for the
+/// crate at [`MANIFEST`].
+fn named(messages: &str) -> Result<PathBuf, String> {
+    shipped::named(messages, Path::new(MANIFEST))
 }
 
 /// The constructor that registers the ENA PMD.
@@ -136,8 +148,7 @@ fn foreign_entries(dynamic: &str) -> Vec<&str> {
 /// object's file records this name as the library a program needs, and the
 /// file's own path where the object states none.
 fn soname(dynamic: &str) -> Option<&str> {
-    let line = dynamic.lines().find(|line| line.contains("(SONAME)"))?;
-    line.split_once('[')?.1.trim_end().strip_suffix(']')
+    shipped::entries(dynamic, "(SONAME)").first().copied()
 }
 
 /// `constructors` skips the first field of each `nm` line and requires exactly
@@ -167,10 +178,11 @@ fn constructors(symbols: &str) -> Result<(), String> {
 /// them as cases the target must hold.
 mod library {
     use std::path::PathBuf;
+    use std::process::Command;
 
     use super::{
-        ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, message,
-        probe, shipped, soname,
+        ENA_CONSTRUCTOR, LOADED, MANIFEST, SHARED_NATIVE, constructors, foreign_entries, listing,
+        message, named, output, probe, shipped, soname,
     };
 
     /// The shipped library loads at program start and through `dlopen`,
@@ -211,9 +223,11 @@ mod library {
     /// prints a count other than 0 behind the version call's answer. The
     /// helper's reading of Cargo's artifact messages fails, with the
     /// message, on one that names no file of the library's suffix, on one
-    /// that names two, and on a file's name that holds a `\u` of a
-    /// surrogate half or an escape JSON does not define; and it takes no
-    /// file from a message of another reason or of another target.
+    /// that names two, with a space between them or with none, on one whose
+    /// list of files does not close, and on a file's name that holds a `\u`
+    /// of a surrogate half alone or an escape JSON does not define; and it
+    /// takes no file from a message of another reason, of another target or
+    /// of another crate's manifest.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let library = shipped::library();
@@ -239,9 +253,9 @@ mod library {
         let dynamic = [&foreign[..], &[needed]].concat().join("\n");
         assert_eq!(foreign_entries(&dynamic), foreign);
         assert_eq!(soname(&dynamic), None);
-        let named = " 0x000000000000000e (SONAME)             Library soname: [libplanted.so]";
+        let planted = " 0x000000000000000e (SONAME)             Library soname: [libplanted.so]";
         assert_eq!(
-            soname(&format!("{dynamic}\n{named}")),
+            soname(&format!("{dynamic}\n{planted}")),
             Some("libplanted.so")
         );
 
@@ -257,27 +271,33 @@ mod library {
         }
 
         let library = "\"/t/release/libkestrike_c.so\"";
-        let named = message(library);
+        let stated = message(library);
         assert_eq!(
-            shipped::named(&named),
+            named(&stated),
             Ok(PathBuf::from("/t/release/libkestrike_c.so"))
         );
         let two = format!("{library},{library}");
+        let spaced = format!("{library}, {library}");
         for (defect, files) in [
             ("no file of the suffix", "\"/t/release/libkestrike_c.d\""),
             ("two files of the suffix", two.as_str()),
+            ("two files with a space between them", spaced.as_str()),
             ("a surrogate half", r#""/t/\ud83d/libkestrike_c.so""#),
             ("an escape outside JSON's", r#""/t/\x/libkestrike_c.so""#),
         ] {
-            let refused = shipped::named(&message(files)).expect_err(defect);
+            let refused = named(&message(files)).expect_err(defect);
             assert!(refused.ends_with(&message(files)), "{defect}: {refused}");
         }
+        let open = stated.rsplit_once("],").map_or("", |(open, _)| open);
+        let refused = named(open).expect_err("a list of files that does not close");
+        assert!(refused.ends_with(library), "{refused}");
         for other in [
-            named.replace("compiler-artifact", "build-finished"),
-            named.replace("\"name\":\"kestrike_c\"", "\"name\":\"kestrike\""),
-            format!("{named}\n{named}"),
+            stated.replace("compiler-artifact", "build-finished"),
+            stated.replace("\"name\":\"kestrike_c\"", "\"name\":\"kestrike\""),
+            stated.replace(MANIFEST, "/t/crates/other/Cargo.toml"),
+            format!("{stated}\n{stated}"),
         ] {
-            assert!(shipped::named(&other).is_err(), "{other}");
+            assert!(named(&other).is_err(), "{other}");
         }
     }
 
@@ -289,20 +309,64 @@ mod library {
     #[test]
     fn a_library_below_a_target_triple_s_directory_is_found_by_the_build_s_message() {
         let file = "/t/aarch64-unknown-linux-gnu/release/libkestrike_c.so";
-        let named = shipped::named(&message(&format!("\"{file}\"")));
-        assert_eq!(named, Ok(PathBuf::from(file)));
+        let found = named(&message(&format!("\"{file}\"")));
+        assert_eq!(found, Ok(PathBuf::from(file)));
+    }
+
+    /// The library's own name is held ahead of any copy. A build's message
+    /// that names the library's file under another name is refused, and so
+    /// is a shared object that records another name than the library's
+    /// file name, or none, with what it records; one that records that name
+    /// passes. A helper that copies such a file under the library's name
+    /// repairs the name a caller was promised, and leaves each program
+    /// linked against the copy needing whatever the file records.
+    #[test]
+    fn a_library_under_another_name_or_recorded_name_is_refused_ahead_of_any_copy() {
+        let renamed = message("\"/t/release/librenamed.so\"");
+        let refused = named(&renamed).expect_err("a library under another file name");
+        let other = "/t/release/librenamed.so, a file of another name than `libkestrike_c.so`,";
+        assert!(
+            refused.contains(other) && refused.ends_with(&renamed),
+            "{refused}"
+        );
+        let own = shipped::own_dir("load");
+        let source = own.join("planted.c");
+        std::fs::write(&source, "int planted;\n").expect("the planted object's source");
+        let object = |soname: Option<&str>| {
+            let object = own.join("planted.so");
+            let mut link = Command::new("cc");
+            link.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
+            link.args(["-shared", "-fPIC"]);
+            link.args(soname.map(|soname| format!("-Wl,-soname,{soname}")));
+            output(link.arg(&source).arg("-o").arg(&object));
+            object
+        };
+        let recorded = |soname| shipped::recorded(&object(soname));
+        assert_eq!(recorded(Some(shipped::LIBRARY)), Ok(()));
+        for (soname, records) in [
+            (
+                Some("libolder.so"),
+                "records [\"libolder.so\"] as its own name",
+            ),
+            (None, "records [] as its own name"),
+        ] {
+            let refused = recorded(soname).expect_err(records);
+            assert!(refused.contains(records), "{refused}");
+        }
+        std::fs::remove_dir_all(&own).expect("the case's directory is removed");
     }
 
     /// A path that JSON escapes is read as the path it is: a quote, a
-    /// backslash, a solidus and a tabulator under their short escapes, and
-    /// a letter under its `\u` of four digits. A helper that compares the
-    /// path with the message as text finds no such library.
+    /// backslash, a solidus and a tabulator under their short escapes, a
+    /// letter under its `\u` of four digits, and a character outside the
+    /// basic plane under the two `\u` of its surrogate pair. A helper that
+    /// compares the path with the message as text finds no such library.
     #[test]
     fn a_library_s_path_is_decoded_as_json_writes_it() {
-        let written = r#""/t/a \"b\" \\ \/ \t \u00e9/release/libkestrike_c.so""#;
-        let named = shipped::named(&message(written));
-        let file = "/t/a \"b\" \\ / \t \u{e9}/release/libkestrike_c.so";
-        assert_eq!(named, Ok(PathBuf::from(file)));
+        let written = r#""/t/a \"b\" \\ \/ \t \u00e9 \ud83d\ude00/release/libkestrike_c.so""#;
+        let found = named(&message(written));
+        let file = "/t/a \"b\" \\ / \t \u{e9} \u{1f600}/release/libkestrike_c.so";
+        assert_eq!(found, Ok(PathBuf::from(file)));
     }
 
     /// The loader runs the library's CPU check when it maps the library, at program start for

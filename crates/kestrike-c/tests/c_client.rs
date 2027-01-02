@@ -41,6 +41,7 @@
 //! free hugepages of its least pool by name stand still through the case.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
+mod digest;
 #[expect(
     dead_code,
     reason = "the target places each program beside the library and runs it there, so the helper's own run of a program stays unused"
@@ -618,15 +619,15 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// `Complete` and the SHA-256 over the metadata's length, 48, as four
 /// big-endian bytes and then the object's bytes, which are the content
 /// generator's behind the 32 of its key. The bytes are the cache crate's
-/// generator's and the digest is `sha256sum`'s over a file in `own`, so
-/// neither is the C program's.
+/// generator's and the digest is `sha256sum`'s over a file in `own`, which
+/// the tool reads as its standard input, so neither is the C program's and
+/// the digest is of the bytes whatever the file's path holds.
 fn complete(own: &Path, number: u8, generation: u32, body: usize) -> String {
     let mut read = vec![0, 0, 0, 48];
     read.extend(kestrike::soak::content(number, generation, 32 + 48 + body).split_off(32));
     let file = own.join("read");
     fs::write(&file, read).expect("the bytes are written");
-    let digest = shipped::output(Command::new("sha256sum").arg(&file));
-    format!("{number}.{generation}:Complete:{}", &digest[..64])
+    format!("{number}.{generation}:Complete:{}", digest::sha256(&file))
 }
 
 /// The fill set's four gets of seed 7, each complete, as [`complete`]
