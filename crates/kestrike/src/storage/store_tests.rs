@@ -6026,26 +6026,31 @@ fn a_batch_write_that_unwinds_after_a_raise_withdraws_the_client() {
 }
 
 /// A [`Shared`] store whose [`Store::instance`] unwinds at one call: `unwind` counts the calls down to it, and at
-/// zero none unwinds. Every other call hands the store's instance on.
+/// zero none unwinds. Every other call hands the store's instance on, and `calls` counts them all.
 struct UnwindingInstance {
     store: Shared,
     unwind: std::rc::Rc<std::cell::Cell<u32>>,
+    calls: std::rc::Rc<std::cell::Cell<u32>>,
 }
 
+/// The count-down to the call of `instance` that unwinds, and the count of the calls made.
+type Instances = (
+    std::rc::Rc<std::cell::Cell<u32>>,
+    std::rc::Rc<std::cell::Cell<u32>>,
+);
+
 impl UnwindingInstance {
-    /// A client over `store` and `log` whose store's `instance` unwinds at its call `at`, with the count of the
-    /// calls left until then.
-    fn client(
-        store: &Shared,
-        log: &MemLog,
-        at: u32,
-    ) -> (Client<Self, MemLog>, std::rc::Rc<std::cell::Cell<u32>>) {
+    /// A client over `store` and `log` whose store's `instance` unwinds at its call `at`.
+    fn client(store: &Shared, log: &MemLog, at: u32) -> (Client<Self, MemLog>, Instances) {
         let unwind = std::rc::Rc::new(std::cell::Cell::new(at));
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let unwinding = Self {
             store: store.clone(),
             unwind: std::rc::Rc::clone(&unwind),
+            calls: std::rc::Rc::clone(&calls),
         };
-        (Client::open(unwinding, log.clone()).unwrap(), unwind)
+        let client = Client::open(unwinding, log.clone()).unwrap();
+        (client, (unwind, calls))
     }
 }
 
@@ -6063,6 +6068,7 @@ impl Store for UnwindingInstance {
     }
 
     fn instance(&self) -> super::store::Instance {
+        self.calls.set(self.calls.get() + 1);
         let left = self.unwind.get();
         self.unwind.set(left.saturating_sub(1));
         assert!(left != 1, "the store's instance unwinds");
@@ -6074,31 +6080,35 @@ impl Store for UnwindingInstance {
     }
 }
 
+/// The version of the shard's durable floor in `mark`.
+fn shard_floor(mark: &Watermark) -> Option<Version> {
+    mark.shard_mark(shard()).map(|(version, _)| version)
+}
+
 /// `Client`: "Whenever a call returns while the client is not withdrawn, the watermark it checks results against
-/// equals the one its log holds." A single read, the shard half of a paired read, the client's own acknowledged
-/// create and its own acknowledged exact-version write ask the store for its instance ahead of the mark's raise,
-/// so a [`Store::instance`] that unwinds there leaves no mark in memory that the log does not hold (WATERMARK):
-/// once the caller catches the unwind, the next single read of the key raises the key's mark and records it. A
-/// client that raised the mark ahead of the unwind finds it equal at that read, writes no log and returns with its
-/// alarm clear over a log that lacks the mark. The paired read's row unwinds at the second call of `instance`,
-/// behind its volume half's. The write's row unwinds at the third, behind its read's and the one that holds the
-/// write to its read's store, where the store has committed the write.
+/// equals the one its log holds." A single read, a paired read, the client's own create and its own
+/// exact-version write each run once for every call of [`Store::instance`] they make, with the double unwinding
+/// at that call. At the catch, ahead of any further call, the shard's floor in the log is the one in memory and
+/// the alarm is clear (WATERMARK): no floor stands in memory that the log does not hold. The next single read
+/// then answers the version the store holds and leaves it in the log, or `Absent` where the unwound create sent
+/// no request. A client that raised the floor and then asked for the instance holds, at the catch, a floor that
+/// its log lacks, and its next read finds the floor equal and writes no log.
 #[test]
 fn a_store_instance_that_unwinds_leaves_no_mark_the_log_does_not_hold() {
     use super::store::Alarm;
     type Call = fn(&mut Client<UnwindingInstance, MemLog>, Key) -> Result<Version, StoreError>;
-    let rows: [(&str, bool, u32, Call); 4] = [
-        ("a read", true, 1, |client, key| {
+    let rows: [(&str, bool, Call); 4] = [
+        ("a read", true, |client, key| {
             client.read::<ShardRecord>(key).map(|read| read.version())
         }),
-        ("the shard half of a paired read", true, 2, |client, _| {
+        ("a paired read", true, |client, _| {
             let (_, paired) = client.read_view(record().active, shard(), 0);
             paired.map(|read| read.version())
         }),
-        ("an own create", false, 1, |client, key| {
+        ("an own create", false, |client, key| {
             client.create(key, record()).map(|read| read.version())
         }),
-        ("an own exact-version write", true, 3, |client, key| {
+        ("an own exact-version write", true, |client, key| {
             let read = client.read::<ShardRecord>(key)?;
             let next = ShardRecord {
                 spare: None,
@@ -6108,7 +6118,7 @@ fn a_store_instance_that_unwinds_leaves_no_mark_the_log_does_not_hold() {
         }),
     ];
     let key = Key::Shard(shard());
-    let seen = rows.map(|(row, stored, at, call)| {
+    let world = |stored: bool, at: u32| {
         let store = Shared::new();
         if stored {
             let mut seed = client(&store);
@@ -6117,63 +6127,59 @@ fn a_store_instance_that_unwinds_leaves_no_mark_the_log_does_not_hold() {
             seed.create(Key::Volume(volume.volume), volume).unwrap();
         }
         let log = MemLog::default();
-        let (mut own, unwind) = UnwindingInstance::client(&store, &log, at);
-        let unwound =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut own, key)));
-        assert!(
-            unwound.is_err() && unwind.get() == 0,
-            "{row}: the store's instance unwound at its call {at}"
-        );
-        let commits = store.0.borrow().commit_count(&key);
-        let next = own.read::<ShardRecord>(key).map(|read| read.version());
-        let logged = log.held().shard_mark(shard()).map(|(version, _)| version);
-        let held = log.held() == *own.watermark();
-        (row, commits, next, logged, held, own.alarm())
-    });
-    let (first, second) = (Version::FIRST, Version::FIRST.next().unwrap());
-    let clear = Alarm::Clear;
-    assert_eq!(
-        seen,
-        [
-            ("a read", 1, Ok(first), Some(first), true, clear),
-            (
-                "the shard half of a paired read",
-                1,
-                Ok(first),
-                Some(first),
-                true,
-                clear
-            ),
-            ("an own create", 1, Ok(first), Some(first), true, clear),
-            (
-                "an own exact-version write",
-                2,
-                Ok(second),
-                Some(second),
-                true,
-                clear
-            ),
-        ],
-        "behind the caught unwind of each call: the commits of the key in the store, the next single read of the \
-         key, the key's mark in the log, whether the log holds the client's watermark, and the client's alarm"
-    );
+        let (own, instances) = UnwindingInstance::client(&store, &log, at);
+        (store, log, own, instances)
+    };
+    for (row, stored, call) in rows {
+        let (_, _, mut own, (_, calls)) = world(stored, 0);
+        call(&mut own, key).unwrap();
+        let made = calls.get();
+        assert!(made > 0, "{row}: the call asks the store for its instance");
+        for at in 1..=made {
+            let (store, log, mut own, (unwind, _)) = world(stored, at);
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut own, key)));
+            assert!(
+                unwound.is_err() && unwind.get() == 0,
+                "{row}: the store's instance unwound at its call {at}"
+            );
+            let caught = (
+                shard_floor(&log.held()) == shard_floor(own.watermark()),
+                own.alarm(),
+            );
+            let kept = Version::new(store.0.borrow().commit_count(&key) as u64);
+            let next = own.read::<ShardRecord>(key).map(|read| read.version());
+            let behind = (next, shard_floor(&log.held()), own.alarm());
+            assert_eq!(
+                (caught, behind),
+                (
+                    (true, Alarm::Clear),
+                    (kept.ok_or(StoreError::Absent), kept, Alarm::Clear)
+                ),
+                "{row}, the store's instance unwinding at its call {at} of {made}: at the catch, whether the \
+                 shard's floor in the log is the one in memory, and the alarm; then the next single read, the \
+                 floor in the log and the alarm, against the version the store holds"
+            );
+        }
+    }
 }
 
-/// Inside a batch the store's instance is asked for a later element behind an earlier element's raise, and the
-/// batch's guard answers an unwind there (WATERMARK): a batch read whose second read's `instance` unwinds, and a
-/// batch write whose second adoption's does, leave the first element's mark in memory alone, so once the caller
-/// catches the unwind the client is withdrawn under the log alarm, the log holds what it held, and the next read
-/// returns no value.
+/// Inside a batch the store's instance is asked for a later group behind an earlier group's raises, and the
+/// batch's guard answers an unwind there (WATERMARK). A batch read and a batch write of seventeen pages, two
+/// store calls each, run once for every call of [`Store::instance`] they make, with the double unwinding at that
+/// call. At each catch, ahead of any further call, the client is withdrawn under the log alarm, and the next
+/// read returns no value. At one call at least the unwind finds marks in memory that the log lacks: the guard
+/// runs behind a raise.
 #[test]
 fn a_store_instance_that_unwinds_inside_a_batch_withdraws_the_client() {
     use super::store::Alarm;
     type Batch = fn(&mut Client<UnwindingInstance, MemLog>, &[Key]) -> usize;
-    let rows: [(&str, u32, Batch); 2] = [
-        ("a batch read", 2, |client, keys| {
+    let rows: [(&str, Batch); 2] = [
+        ("a batch read", |client, keys| {
             client.read_all::<CoveragePage>(keys).len()
         }),
-        ("a batch write", 6, |client, keys| {
-            let reads: Vec<_> = client.read_all::<CoveragePage>(keys);
+        ("a batch write", |client, keys| {
+            let reads = client.read_all::<CoveragePage>(keys);
             let reads: Vec<_> = reads.into_iter().map(Result::unwrap).collect();
             let writes = reads.iter().map(|read| {
                 let next = CoveragePage {
@@ -6185,31 +6191,137 @@ fn a_store_instance_that_unwinds_inside_a_batch_withdraws_the_client() {
             client.replace_all(writes).len()
         }),
     ];
-    let seen = rows.map(|(row, at, batch)| {
+    let world = |at: u32| {
         let store = Shared::new();
-        let keys = paged(&store, 2);
+        let keys = paged(&store, 17);
         let log = MemLog::default();
-        let (mut own, unwind) = UnwindingInstance::client(&store, &log, at);
-        let unwound =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| batch(&mut own, &keys)));
+        let (own, instances) = UnwindingInstance::client(&store, &log, at);
+        (keys, log, own, instances)
+    };
+    for (row, batch) in rows {
+        let (keys, _, mut own, (_, calls)) = world(0);
+        assert_eq!(batch(&mut own, &keys), 17, "{row}: one result a page");
+        let made = calls.get();
+        let mut behind_a_raise = 0;
+        for at in 1..=made {
+            let (keys, log, mut own, (unwind, _)) = world(at);
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| batch(&mut own, &keys)));
+            assert!(
+                unwound.is_err() && unwind.get() == 0,
+                "{row}: the store's instance unwound at its call {at}"
+            );
+            let (alarm, held) = (own.alarm(), log.held() == *own.watermark());
+            let next = own.read::<CoveragePage>(keys[0]).map(drop);
+            assert_eq!(
+                (alarm, next),
+                (Alarm::Log, Err(StoreError::Withdrawn)),
+                "{row}, the store's instance unwinding at its call {at} of {made}: the alarm at the catch, \
+                 and the next read of the first key"
+            );
+            behind_a_raise += u32::from(!held);
+        }
         assert!(
-            unwound.is_err() && unwind.get() == 0,
-            "{row}: the store's instance unwound at its call {at}"
+            behind_a_raise > 0,
+            "{row}: no unwind of {made} found a mark in memory that the log lacks"
         );
-        let alarm = own.alarm();
-        let held = log.held() == *own.watermark();
-        let next = own.read::<CoveragePage>(keys[0]).map(drop);
-        (row, alarm, held, next)
-    });
-    let withdrawn = Err(StoreError::Withdrawn);
+    }
+}
+
+/// The store's answer is compared with the mark whichever call of [`Store::instance`] unwinds (WATERMARK). The
+/// client asks for the instance ahead of its request, so the unwind sends no request and loses no answer: the
+/// older version that the store answers with next is turned down by the read that receives it, and the
+/// regression alarm is latched. A client that asked between the answer and the compare would lose that answer
+/// with its alarm clear and read the current version next.
+#[test]
+fn an_older_answer_is_turned_down_where_the_store_s_instance_unwinds() {
+    use super::store::Alarm;
+    let key = Key::Shard(shard());
+    let store = seeded();
+    attempt(&mut client(&store), OWNER).unwrap();
+    let log = MemLog::default();
+    let (mut own, (unwind, _)) = UnwindingInstance::client(&store, &log, 0);
+    let held = own.read::<ShardRecord>(key).map(|read| read.version());
+    assert_eq!(
+        (held, shard_floor(&log.held())),
+        (Ok(Version::new(2).unwrap()), Version::new(2)),
+        "premise: the client holds the record's second version, and its log the floor"
+    );
+    let asked = store.0.borrow().requests(&key);
+    store.schedule(Arm::StaleCurrentRead);
+    unwind.set(1);
+    let mut read = || {
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            own.read::<ShardRecord>(key).map(|read| read.version())
+        }));
+        let sent = store.0.borrow().requests(&key) - asked;
+        (read.ok(), own.alarm(), sent)
+    };
+    let seen = [read(), read()];
+    let regressed = Err(StoreError::Regression(Regression::Value(key)));
     assert_eq!(
         seen,
         [
-            ("a batch read", Alarm::Log, false, withdrawn),
-            ("a batch write", Alarm::Log, false, withdrawn),
+            (None, Alarm::Clear, 0),
+            (Some(regressed), Alarm::Regression, 1),
         ],
-        "behind the caught unwind of each batch: the client's alarm, whether the log holds the client's \
-         watermark, and the next read of the first key"
+        "two reads behind a stale arm, the store's instance unwinding at its next call: each read's result, or \
+         none where it unwound, the alarm behind it and the requests of the key sent so far"
+    );
+}
+
+/// Behind the store's acknowledgment of an exact-version write the client calls the store at no place, so no
+/// unwind leaves the shard's floor below the version the store acknowledged (WATERMARK): the write raises the
+/// floor and records it, and the older version that the store answers with next is turned down, whichever call
+/// of [`Store::instance`] unwinds meanwhile. A client that asked for the instance behind the acknowledgment and
+/// unwound there would keep the earlier floor and take the stale answer for the current record.
+#[test]
+fn a_stale_answer_behind_an_acknowledged_write_is_turned_down_where_the_store_s_instance_unwinds() {
+    use super::store::Alarm;
+    let key = Key::Shard(shard());
+    let store = seeded();
+    let log = MemLog::default();
+    let (mut own, (unwind, _)) = UnwindingInstance::client(&store, &log, 0);
+    let read = own.read::<ShardRecord>(key).unwrap();
+    let next = ShardRecord {
+        spare: None,
+        ..*read.value()
+    };
+    unwind.set(2);
+    let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        own.replace(&read, next).map(|read| read.version())
+    }));
+    assert_eq!(
+        store.0.borrow().commit_count(&key),
+        2,
+        "premise: the store committed the write"
+    );
+    let behind_the_write = (
+        written.ok(),
+        own.alarm(),
+        shard_floor(own.watermark()),
+        shard_floor(&log.held()),
+    );
+    store.schedule(Arm::StaleCurrentRead);
+    let mut read = || {
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            own.read::<ShardRecord>(key).map(|read| read.version())
+        }));
+        (read.ok(), own.alarm())
+    };
+    let reads = [read(), read()];
+    let second = Version::new(2);
+    let regressed = Err(StoreError::Regression(Regression::Value(key)));
+    assert_eq!(
+        (behind_the_write, reads),
+        (
+            (second.map(Ok), Alarm::Clear, second, second),
+            [(None, Alarm::Clear), (Some(regressed), Alarm::Regression)]
+        ),
+        "a write with the store's instance unwinding at its second call from the write on: the write's result, \
+         the alarm, and the shard's floor in memory and in the log; then two reads behind a stale arm: each \
+         read's result, or none where it unwound, and the alarm. No read answers a version below the one the \
+         store acknowledged"
     );
 }
 
