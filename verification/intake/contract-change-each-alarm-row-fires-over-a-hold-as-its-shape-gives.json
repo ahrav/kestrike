@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-each-alarm-row-fires-over-a-hold-as-its-shape-gives",
+  "kind": "contract-change",
+  "changed": "The invariant of each-alarm-row-fires-over-a-hold-as-its-shape-gives gains one clause on a row that fires once a tenure or once an ended exit: over the fourth series cut behind the later tenure's clear record such a row fires once, so its second firing comes from the later tenure's hold. The census judges that cut beside the four series, and the invariant named the whole fourth series alone. No count that the case gives changes, no row of the shipped catalog changes, and every other clause stands as it was. The record also gains two controls for two refusals that its invariant states: a row whose window in microseconds is no whole number of the fixtures' steps, and a row whose operator the case composes no series for.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "each-alarm-row-fires-over-a-hold-as-its-shape-gives",
+    "reason": "Two firings over the whole fourth series do not say which record of the later tenure raises the second one. A row that fires on the later tenure's clear record and not on the hold behind it gives the same count there, and gives two over the cut."
+  }
+}
