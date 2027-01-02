@@ -283,9 +283,10 @@ other failures, even when standard error is closed or full.
 
 ### The top a tool reads
 
-Nine tools ask Git from the caller's working directory: `tracker-references`, `no-python`,
-`scan-research-artifacts`, `scan-weakened-tests`, `scan-document-figures`, `activation-records`,
-`mutants-diff`, `red-green` and `plant-runner`, in its run and in `judge`. Each reads the repository
+Ten tools ask Git from the caller's working directory: `tracker-references`, `no-python`,
+`scan-research-artifacts`, `scan-weakened-tests`, `scan-document-figures`, `abi-generation`,
+`activation-records`, `mutants-diff`, `red-green` and `plant-runner`, in its run and in `judge`. Each
+reads the repository
 Git finds from that directory. `<top>`, the checkout's top that the launcher names, bounds that search: from a working
 directory at or below `<top>`, every Git child of the tool that reads the source repository starts
 with the directory above `<top>` first in `GIT_CEILING_DIRECTORIES`, ahead of the caller's entries,
@@ -314,7 +315,7 @@ that names another tree.
 
 These starts read as before: a start from a directory outside `<top>`, which names another checkout
 by its directory and takes no bound; a start in a repository of its own below `<top>`; a linked
-worktree, whose `.git` entry is a file; a `<top>` named through a symbolic link; and, for the five
+worktree, whose `.git` entry is a file; a `<top>` named through a symbolic link; and, for the seven
 tools that read commits and the index alone, a `GIT_DIR`, a `GIT_WORK_TREE` or a `core.worktree`.
 
 Limits. A `<top>` below a directory whose path holds a colon takes no bound, since the variable
@@ -2323,6 +2324,59 @@ read, and lists each one that passed by a mark. With `--at` it judges one commit
 the figures that HEAD no longer holds. [Figures of a run](writing.md#figures-of-a-run) gives
 the rule and the marks, and the tool's help states what it misses. Exit 0 passes, 1 refuses, 2 has no
 verdict and 120 is a failed write.
+
+## The tool abi-generation
+
+```sh
+bash scripts/tool.sh abi-generation [--base BASE]
+```
+
+The tool holds the C interface's version number to its pins between two commits: `HEAD` and its
+merge base with BASE, which is `origin/main` where no operand names another commit. It compares two
+files from Git's object store: the committed rows of `crates/kestrike-c/tests/abi/layout.aarch64`,
+byte for byte, and `crates/kestrike-c/include/kestrike.h` as a compiler takes its text. Where one
+differs, `KESTRIKE_ABI_VERSION` of the header is greater at `HEAD`, or the tool exits 1 and names
+each file that differs with the two numbers. A number that is lower at `HEAD` exits 1 whatever else
+holds. A number that moves up with no pin changed passes, and the report says so.
+[Changing the interface](c-interface.md#changing-the-interface) states the rule.
+
+The header is read in a normal form (`read` of
+`crates/kestrike-tools/src/tools/abi_generation/header.rs`): a backslash at a line's end joins the
+next line, a comment is one blank, a run of blanks is one blank, a directive ends at its line's end
+and every other line end is a blank; a string or a character constant keeps its bytes. The line
+that defines the number is no part of the comparison. Two headers of one normal form are one header
+to a compiler. The reverse does not hold: a blank that joins or leaves between two tokens is a
+difference, and the tool is red for it without the number. The number does not move for a change of
+spacing alone; the cure is to put the spacing back.
+
+A file the tool cannot read is no pass. It exits 1 and names the file and the commit for a header
+that one of the two commits lacks, for a header whose comment or literal is not closed, for a header
+in which no line or more than one defines the number or the one line gives it another value than one
+decimal number, and for rows that one commit holds and the other lacks.
+
+The tool compares no table of the crate's `abi` target. That target holds the name and the number
+of each row of its table of values, each call's types and its list of exported names to the header
+at every commit, so none of them moves while the header stands. A row's Rust reading and the list
+`LITERAL` can move with the header unchanged; they name which item of the library the target reads,
+and a C caller reads nothing of them.
+
+Exit 0 passes and 1 does not, each with the report on standard output. Exit 2 is a refused command
+line, a failed Git or an operand that names no single commit. Exit 3 is two commits that share no
+history: the tool gives no verdict, and a caller takes that as no pass. Exit 120 is a failed write.
+
+The tool runs in two places. An author runs it with no operand ahead of a push that changes the
+header or the committed rows. The landing gate takes it as an entry for each merge of a landing,
+against that merge's first parent, as `bash scripts/tool.sh abi-generation --base HEAD^1`: the merge
+base of a merge with its first parent is that parent, so the tool compares what lands with the
+`main` it lands on. The table under
+[A landing gate outside the workflow](ci.md#a-landing-gate-outside-the-workflow) names that entry
+and says whether the gate runs it. The pre-push hook has no row for the tool. The cases stand in
+`crates/kestrike-tools/tests/abi_generation.rs` and, for the normal form, in
+`crates/kestrike-tools/src/tools/abi_generation/header_tests.rs`:
+
+```sh
+cargo test -p kestrike-tools --lib --test tools -- abi_generation
+```
 
 ## The research-artifact scan
 

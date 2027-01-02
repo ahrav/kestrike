@@ -1895,6 +1895,11 @@ entry it does not run yet, `Not run by the gate today` or
 own list of commands, which stands outside the tree: a row states what the
 gate runs and adds no command to it.
 
+The table's last row, behind the hook's, is a check that no job and no row
+of the hook runs: the C interface's version number against its pins, which
+the tool `abi-generation` judges between a merge and its first parent, as
+[the tools guide](tools.md#the-tool-abi-generation) states.
+
 Before the gate starts, the driver assigns a worker and reserves the
 batch in the shared queue under [Landing](../DECISIONS.md#landing).
 The reservation names the worker, base commit, final tree and gate
@@ -1948,6 +1953,7 @@ the push and run the full gate on that same tip after publication.
 | none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
 | none: the pre-push hook alone | the chaos contract: the ledger, the project, the receipts and the checked claim | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md` |
 | none: the pre-push hook alone | the chaos receipts: each run receipt against the receipt that its judge writes again from the stored evidence | the hook's run, on Linux alone, on a pushed tip that changes the chaos tree, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-receipt-replay` |
+| none: no job and no row of the pre-push hook | the C interface's version number against its pins: where the header or the committed rows differ between a merge and its first parent, the merge's `KESTRIKE_ABI_VERSION` is the greater | for each merge of a landing, against that merge's first parent: `bash scripts/tool.sh abi-generation --base HEAD^1`. Not run by the gate today: as an entry it takes that command at each merge of the batch, beside the three of the paragraph above this table. An author runs `bash scripts/tool.sh abi-generation`, with no operand, ahead of a push that changes `crates/kestrike-c/include/kestrike.h` or `crates/kestrike-c/tests/abi/layout.aarch64` |
 
 The selection entry at a landing reads three files: the suite's judged text
 and two listings. The gate takes the entry next,
