@@ -1,26 +1,24 @@
-use std::fs::File;
 use std::sync::mpsc;
 
-use kestrike::bind::supervise::frames::{Relayed, finish_each, relay_each};
+use kestrike::bind::supervise::frames::{Ends, Relayed, finish_each, relay_each};
 use kestrike::native::Handoff;
 
 use super::lines::said;
 
 pub(crate) fn relayed<T>(
     owners: &[Relayed<'_>],
-    status: Option<&File>,
+    status: Option<&Ends>,
     err: &Handoff,
     run: impl FnOnce() -> T,
 ) -> T {
-    let Some(mut pipe) = status else {
+    let Some(ends) = status else {
         return run();
     };
     let ran = std::thread::scope(|scope| {
         let (publishing, published) = mpsc::channel();
         let relay = std::thread::Builder::new().name("owner-statuses".to_owned());
         let started = relay.spawn_scoped(scope, move || {
-            let mut pipe = pipe;
-            relay_each(owners, &mut pipe, published);
+            relay_each(owners, ends, published);
         });
         if let Err(error) = started {
             said(
@@ -32,7 +30,7 @@ pub(crate) fn relayed<T>(
         drop(publishing);
         ran
     });
-    for (owner, error) in finish_each(owners, &mut pipe) {
+    for (owner, error) in finish_each(owners, ends) {
         let range = owners[owner].named.volume;
         said(
             err,

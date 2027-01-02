@@ -254,6 +254,7 @@ LAB_CASES=(
   run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
   run::tests::the_status_descriptor_s_words_read_behind_the_one_form_alone
   run::tests::a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2
+  run::tests::a_run_takes_its_inbox_descriptor_from_its_environment_and_half_a_pair_is_refused_by_name
   run::tests::a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::the_environment_of_the_running_host_names_no_builder
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock

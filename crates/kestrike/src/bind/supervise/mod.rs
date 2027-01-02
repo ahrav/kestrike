@@ -9,9 +9,10 @@
 //!   the one thread beside the loop, which the shell reserves at the supervision's start and to which a
 //!   start offers the read of its child's image for its `start` line.
 //! - `child` is one child: its launch, the hook ahead of its exec, the read of the image it runs, the lines
-//!   of its standard output and the frames of its status pipe.
-//! - [`frames`] is the status pipe between a child and its supervisor: one status of the link codec a frame,
-//!   the two sides of the pipe and the relay of an owner's status cell.
+//!   of its standard output, the frames of its status pipe and what the shell owes its inbox pipe.
+//! - [`frames`] is the two pipes between a child and its supervisor, one message of the link codec a frame:
+//!   the status pipe with the relay of an owner's status cell, and the inbox pipe, by which a message the
+//!   supervisor's agent gave back reaches the child's link, with the two sides of each.
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the

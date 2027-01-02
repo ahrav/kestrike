@@ -80,8 +80,8 @@ use super::lines::{
 };
 use super::relayed::relayed;
 use super::start::{
-    Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
-    left, mapped, on, over, permits_format, settled,
+    Built, NO_INBOX, Seated, Start, Words, cleaned, closed, finished, first_records, guarded,
+    held_under, left, mapped, on, over, permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -368,6 +368,16 @@ pub(super) const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
 const UNREAD: DmaObserved = posture(None, Some(false));
 
 fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
+    ran_under(line, boot, observed, None)
+}
+
+/// [`ran_on`] in a process whose environment holds `inbox` under the name of the inbox descriptor.
+fn ran_under(
+    line: &[&str],
+    boot: Option<&str>,
+    observed: DmaObserved,
+    inbox: Option<&std::ffi::OsStr>,
+) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     let run = || {
         let before = CpuSet::current().expect("the thread's affinity mask");
@@ -395,7 +405,7 @@ fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
             rings: &|| Ok(()),
             gate: &|_| Ok(()),
         };
-        let status = start.run(&words(line));
+        let status = start.run_under(&words(line), inbox);
         let behind = CpuSet::current().expect("the thread's affinity mask");
         let direct = unpaged(direct);
         Ran {
@@ -519,8 +529,12 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
     let (mut read, theirs) = frames::pipe().expect("a status pipe");
     let (status, lines) = relayed(&theirs.as_raw_fd().to_string());
     assert_eq!(status, 2, "{lines}");
-    let unloaded = "kestrike-owner: run: the configuration is refused: ";
-    assert!(lines.starts_with(unloaded), "{lines}");
+    // A status pipe with no inbox pipe is the start of a supervisor that hands on no message: the run says
+    // so and goes on.
+    let unloaded = format!(
+        "kestrike-owner: run: {NO_INBOX}\nkestrike-owner: run: the configuration is refused: "
+    );
+    assert!(lines.starts_with(&unloaded), "{lines}");
     drop(theirs);
     // A process another case forked holds a copy of the write end until its exec.
     let bound = Instant::now() + Duration::from_secs(30);
@@ -536,6 +550,76 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
             }
         }
     }
+}
+
+/// The rows of a run's inbox descriptor, which its supervisor names in the run's environment. A run that is
+/// named a status pipe and no inbox pipe was started by a supervisor of a build that made none: it says so
+/// once, in words, and goes on to its configuration, as a run under today's supervisor does with no such
+/// line and a run that a person started, with neither descriptor, does as well. An inbox descriptor with no
+/// status descriptor, a word that is no number and a number that names the write end of a pipe each end the
+/// run with status 2 and one line that names the inbox descriptor, ahead of the configuration's load. A run
+/// that refused a status pipe alone would end an older supervisor's child with the status that ends its
+/// supervision, and one that read the word with no status pipe would start a relay with nothing to write
+/// to.
+#[test]
+fn a_run_takes_its_inbox_descriptor_from_its_environment_and_half_a_pair_is_refused_by_name() {
+    use std::ffi::OsStr;
+    let config = Path::new("/nonexistent/owner.conf");
+    let one = line(config, "1", "none");
+    let ran = |status: Option<&str>, inbox: Option<&str>| {
+        let words: Vec<&str> = (one.iter().copied())
+            .chain(
+                status
+                    .into_iter()
+                    .flat_map(|number| ["--status-fd", number]),
+            )
+            .collect();
+        let ran = ran_under(&words, Some(BOOT), UNCONTAINED, inbox.map(OsStr::new));
+        assert_eq!(
+            ran.out, "",
+            "a run that opens nothing writes no open's line"
+        );
+        (ran.status, ran.err)
+    };
+    let unloaded = "kestrike-owner: run: the configuration is refused: ";
+    let unnamed = format!("kestrike-owner: run: {NO_INBOX}\n");
+    let (statuses, status) = frames::pipe().expect("a status pipe");
+    let (inbox, messages) = frames::pipe().expect("an inbox pipe");
+    let numbers = [status.as_raw_fd(), inbox.as_raw_fd()].map(|number| number.to_string());
+
+    let (ended, lines) = ran(None, None);
+    assert!(
+        ended == 2 && lines.starts_with(unloaded),
+        "a person's start: {lines}"
+    );
+    let (ended, lines) = ran(Some(&numbers[0]), Some(&numbers[1]));
+    assert!(
+        ended == 2 && lines.starts_with(unloaded),
+        "both ends: {lines}"
+    );
+    let (ended, lines) = ran(Some(&numbers[0]), None);
+    assert_eq!(ended, 2, "{lines}");
+    let behind = lines
+        .strip_prefix(&unnamed)
+        .expect("the line of a status pipe alone");
+    assert!(
+        behind.starts_with(unloaded) && !behind.contains(NO_INBOX),
+        "{lines}"
+    );
+
+    let named = format!(
+        "kestrike-owner: run: the inbox descriptor of {} is refused: ",
+        frames::INBOX_NAME
+    );
+    let alone = format!("{named}the command line names no status descriptor beside it\n");
+    assert_eq!(ran(None, Some(&numbers[1])), (2, alone));
+    let unread = format!("{named}\"seven\" is no descriptor's number\n");
+    assert_eq!(ran(Some(&numbers[0]), Some("seven")), (2, unread));
+    let no_read_end =
+        format!("{named}the inbox descriptor is no read end of a pipe that does not wait\n");
+    let writes = messages.as_raw_fd().to_string();
+    assert_eq!(ran(Some(&numbers[0]), Some(&writes)), (2, no_read_end));
+    drop((statuses, status, inbox, messages));
 }
 
 /// The lab host of one case with a key file for both of its configuration's clients: its files' directory,
@@ -4509,7 +4593,7 @@ fn a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iom
 #[test]
 fn a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last_status_the_pipe_did_not_take()
  {
-    use kestrike::bind::supervise::frames::{Next, Relayed, next, pipe};
+    use kestrike::bind::supervise::frames::{Ends, Next, Relayed, next, pipe};
     use kestrike::failover::records::VolumeId;
     use kestrike::failover::report::Phase;
     use kestrike::host::gone::Named;
@@ -4526,7 +4610,7 @@ fn a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last
         let run = (1, Incarnation::new(5).expect("an incarnation"));
         Status::idle(named.shard, named.volume, run, Phase::Starting)
     };
-    let ran = |status_pipe: Option<&std::fs::File>| {
+    let ran = |status_pipe: Option<&Ends>| {
         let cells = [StatusCell::default(), StatusCell::default()];
         let owners: Vec<Relayed<'_>> = (cells.iter().zip(named))
             .map(|(cell, named)| Relayed { cell, named })
@@ -4544,7 +4628,10 @@ fn a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last
         err.text()
     };
     let (mut reader, writer) = pipe().expect("a status pipe");
-    let writer = std::fs::File::from(writer);
+    let writer = Ends {
+        statuses: std::fs::File::from(writer),
+        inlet: None,
+    };
     assert_eq!(ran(Some(&writer)), "");
     let frames = [next(&mut reader), next(&mut reader)];
     let wanted = named.map(|named| Next::Frame(Ok(Box::new(status(named)))));

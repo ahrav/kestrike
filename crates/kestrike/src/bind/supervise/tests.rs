@@ -57,6 +57,7 @@ use crate::exact_child;
 use crate::failover::assignment::AuthenticatedAssignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample, verified};
 use crate::failover::attachments::InstanceId;
+use crate::failover::detect::host::Revalidated;
 use crate::failover::poll::Holder;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::alarm_tests::{Deltas, Fired, Input, catalog, evaluate, row};
@@ -72,7 +73,9 @@ use crate::host::Exit;
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::duties::STATUS_US;
 use crate::host::incarnation::tests::early_end::{fresh_refusal_final, short_rise_final};
-use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, VERSION, encode_status};
+use crate::host::link::{
+    Inbound, Incarnation, STATUS_LEN, Status, StatusCell, VERSION, encode_status,
+};
 use crate::host::recover::setup_fault_status;
 use crate::host::supervise::{Policy, Terms};
 use crate::host::time_namespace::Source;
@@ -130,7 +133,12 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
 /// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
 /// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
-/// the case stops opens with `t`, so the stop finds the trap.
+/// the case stops opens with `t`, so the stop finds the trap. `v` writes the word the child's environment
+/// holds for its inbox pipe's read end, and whether a pipe stands under that number, to the file
+/// `inbox-end`. `e=<act>` replaces the stub by this test executable on the case the stage names
+/// ([`Stage::owned`]), which then takes its two ends as an owner's process does and acts as `<act>` says
+/// ([`owned_child`]); `u=<act>` does so with the word of the inbox pipe taken out of the environment, as a
+/// supervisor of a build that made no inbox pipe starts its child.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
 held=
@@ -147,6 +155,10 @@ idle() { while :; do sleep 0.01; done; }
 serve() { trap "$1" TERM; began; idle; }
 frame() { bash -c 'cat "$1" >&"$2"' frame "$dir/frame-$n-$1" "$fd"; }
 await() { while [ ! -e "$dir/$1" ]; do sleep 0.01; done; }
+own() {
+  read -r exe < "$dir/exe"; read -r id < "$dir/case"
+  INBOX_CHILD_DIR=$dir INBOX_CHILD_RUN=$n INBOX_CHILD_STATUS=$fd INBOX_CHILD_ACT=$1 exec "$exe" --exact "$id" --nocapture
+}
 case $act in
   serve) echo "open volume=vol-0a incarnation=$n opened-cold tenure=1.1"; serve 'exit 0' ;;
   linger) serve 'sleep 1; exit 0' ;;
@@ -170,6 +182,12 @@ case $act in
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
         s) kill -KILL $$ ;;
+        v)
+          end=${KESTRIKE_OWNER_INBOX_FD-unset} kind=other
+          [ -p "/proc/$$/fd/$end" ] && kind=pipe
+          echo "$end $kind" >> "$dir/inbox-end" ;;
+        e=*) own "${step#e=}" ;;
+        u=*) unset KESTRIKE_OWNER_INBOX_FD; own "${step#u=}" ;;
       esac
     done ;;
 esac
@@ -3401,18 +3419,21 @@ fn access(process: &str, number: RawFd) -> libc::c_int {
     flags & libc::O_ACCMODE
 }
 
-/// A child takes the write end of its status pipe and no other descriptor of its supervisor
-/// (STATUS-END-TO-THE-CHILD). The case reads the descriptor table of a stub child that serves: it holds the
-/// three standard streams, the number the child's command line names, and beside them only what this
+/// A child takes the write end of its status pipe, the read end of its inbox pipe and no other descriptor
+/// of its supervisor (STATUS-END-TO-THE-CHILD, INBOX-END-TO-THE-CHILD). The case reads the descriptor table
+/// of a stub child that serves: it holds the three standard streams, the number the child's command line
+/// names, the number the child's environment names for its inbox pipe, and beside them only what this
 /// process held open across an exec ahead of the supervision. The case waits for the table to read so,
-/// since the stub holds one descriptor more while it stands inside a redirection of its own. That number
-/// is a pipe's write end in the child, and this process holds one descriptor on the same pipe, its read
-/// end. A launch that made the pipe without close-on-exec would show the read end in the child's table, and
-/// one that kept its own copy of the write end would hold two descriptors on the pipe.
+/// since the stub holds one descriptor more while it stands inside a redirection of its own. The first
+/// number is a pipe's write end in the child, and this process holds one descriptor on the same pipe, its
+/// read end; the second is another pipe's read end, and this process holds one descriptor on that pipe, its
+/// write end. A launch that made a pipe without close-on-exec would show its other end in the child's
+/// table, and one that kept its own copy of an end it gave the child would hold two descriptors on that
+/// pipe.
 #[test]
-fn a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its_supervisor() {
+fn a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor() {
     exact_child::run(
-        "bind::supervise::tests::a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its_supervisor",
+        "bind::supervise::tests::a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor",
         CHILD_DEADLINE,
         || {
             let stage = Stage::new("supervise-descriptors");
@@ -3431,22 +3452,36 @@ fn a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its
                 let named = start.rsplit(' ').next().expect("a last word");
                 let status: RawFd = named.parse().expect("the status descriptor's number");
                 let child = began.pid.to_string();
+                // The word of the child's environment that names its inbox pipe's read end.
+                let environment =
+                    fs::read(format!("/proc/{child}/environ")).expect("its environment");
+                let word = format!("{}=", super::frames::INBOX_NAME);
+                let inbox: RawFd = (environment.split(|byte| *byte == 0))
+                    .find_map(|entry| entry.strip_prefix(word.as_bytes()))
+                    .and_then(|number| std::str::from_utf8(number).ok()?.parse().ok())
+                    .expect("the inbox descriptor's number");
+                assert_ne!(inbox, status);
                 let mut expected = inherited.clone();
-                expected.extend([0, 1, 2, status]);
+                expected.extend([0, 1, 2, status, inbox]);
                 // A child inside a redirection of its own holds one descriptor more for that moment.
                 until("the child's descriptor table", || {
                     (table(&child) == expected).then_some(())
                 });
-                let pipe = linked(&child, status).expect("the status descriptor's file");
-                assert!(pipe.starts_with("pipe:["), "{pipe}");
-                assert_eq!(access(&child, status), libc::O_WRONLY);
-                let own: Vec<RawFd> = (table("self").into_iter())
-                    .filter(|number| linked("self", *number).as_deref() == Some(&pipe))
-                    .collect();
-                let [read] = own[..] else {
-                    panic!("one descriptor of this process on the status pipe: {own:?}");
-                };
-                assert_eq!(access("self", read), libc::O_RDONLY);
+                for (number, theirs, ours) in [
+                    (status, libc::O_WRONLY, libc::O_RDONLY),
+                    (inbox, libc::O_RDONLY, libc::O_WRONLY),
+                ] {
+                    let pipe = linked(&child, number).expect("the descriptor's file");
+                    assert!(pipe.starts_with("pipe:["), "{pipe}");
+                    assert_eq!(access(&child, number), theirs);
+                    let own: Vec<RawFd> = (table("self").into_iter())
+                        .filter(|number| linked("self", *number).as_deref() == Some(&pipe))
+                        .collect();
+                    let [other] = own[..] else {
+                        panic!("one descriptor of this process on the pipe of {number}: {own:?}");
+                    };
+                    assert_eq!(access("self", other), ours);
+                }
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
@@ -7483,4 +7518,423 @@ fn the_process_s_backoff_starts_over_behind_each_child_of_which_a_range_served()
             }
         },
     );
+}
+
+/// How long a child of [`owned_child`] that stands by waits for a nomination before it says that its inbox
+/// is empty.
+const INBOX_WAIT: Duration = Duration::from_millis(1500);
+
+impl Stage {
+    /// Names this test executable and the case `id` to the stub's steps `e` and `u`, which start the
+    /// executable on that case as the supervisor's child ([`owned_child`]).
+    fn owned(&self, id: &str) {
+        let exe = std::env::current_exe().expect("this executable's path");
+        fs::write(self.dir.join("exe"), exe.as_os_str().as_encoded_bytes()).unwrap();
+        fs::write(self.dir.join("case"), id).unwrap();
+        fs::write(self.dir.join("volume"), self.volume().as_str()).unwrap();
+    }
+
+    /// The texts of the record's `line` lines: what the children printed, in the record's order.
+    fn printed(&self) -> Vec<String> {
+        let text = |line: String| line.split_once(" text=").map(|(_, text)| text.to_owned());
+        let lines = self.record().into_iter();
+        lines
+            .filter(|line| line.starts_with("line "))
+            .filter_map(text)
+            .collect()
+    }
+}
+
+/// A nomination of shard 1 that is valid below `until_us` of the boot clock.
+fn nominated(until_us: u64) -> Revalidated {
+    Revalidated {
+        shard: Shard::new(1).unwrap(),
+        target: crate::failover::retire::Target {
+            generation: ShardGeneration::new(3).unwrap(),
+            owner: Host::new(2).unwrap(),
+            attempts: 1,
+        },
+        until_us,
+    }
+}
+
+/// The line a child of [`owned_child`] prints for the nomination `witness` that its inbox held, taken by
+/// `road`.
+fn held_line(witness: &Revalidated, road: &str) -> String {
+    let target = witness.target;
+    format!(
+        "inbox nomination shard={} generation={} owner={} attempts={} until_us={} road={road}",
+        witness.shard.get(),
+        target.generation.get(),
+        target.owner.get(),
+        target.attempts,
+        witness.until_us
+    )
+}
+
+/// The supervisor's child of a case, in this test executable: where the stub started the process by its
+/// step `e` or `u`, the process takes the two ends its starter left it as an owner's process does
+/// (`frames::Ends::taken`, from the status descriptor's number and the word of its environment), prints
+/// whether it has an inlet, publishes one status of its run through a link and the relay of `frames`, and
+/// then acts as its act says until a signal ends it. Under `standby` the status stands by, and the process
+/// prints what its inbox held: the nomination its first take gave, with the road the take said, or that
+/// the inbox stayed empty for [`INBOX_WAIT`]. Under `serving` the status serves a tenure. Returns `false`
+/// in a process that no stub started so, which is the case's own.
+fn owned_child() -> bool {
+    use super::frames::{Ends, INBOX_NAME, finish, relay};
+    use crate::host::link::Link;
+    let word = |name: &str| std::env::var(name).ok();
+    let Some(dir) = word("INBOX_CHILD_DIR") else {
+        return false;
+    };
+    let word = |name: &str| word(name).unwrap_or_else(|| panic!("the stub's word {name}"));
+    let incarnation = Incarnation::new(word("INBOX_CHILD_RUN").parse().unwrap()).unwrap();
+    let status: RawFd = word("INBOX_CHILD_STATUS").parse().unwrap();
+    let act = word("INBOX_CHILD_ACT");
+    let volume = fs::read_to_string(Path::new(&dir).join("volume")).unwrap();
+    let volume = VolumeId::new(&volume).unwrap();
+    let inbox = std::env::var_os(INBOX_NAME);
+    let ends = match Ends::taken(Some(status), inbox.as_deref()) {
+        Ok(Some(ends)) => ends,
+        refused => panic!("the child's ends: {refused:?}"),
+    };
+    println!("ends inlet={}", ends.inlet.is_some());
+    let run = (std::process::id(), incarnation);
+    let standing = Status::idle(Shard::new(1).unwrap(), volume, run, Phase::Standby);
+    let serving = Status {
+        phase: Phase::Serving,
+        tenure: Some((
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        )),
+        ..standing
+    };
+    let link = Link::default();
+    let (publishing, published) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| relay(&link, &ends, published));
+        let first = if act == "serving" { serving } else { standing };
+        until("the first status", || {
+            link.status.publish(first).then_some(())
+        });
+        if act == "standby" {
+            let bound = Instant::now() + INBOX_WAIT;
+            let taken = loop {
+                match link.inbox.nomination() {
+                    Some(taken) => break Some(taken),
+                    None if Instant::now() >= bound => break None,
+                    None => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            match taken.zip(link.inbox.arrived()) {
+                Some((taken, arrived)) => {
+                    println!("{}", held_line(&taken, &arrived.road.to_string()))
+                }
+                None => println!("inbox empty"),
+            }
+        }
+        // The stop's signal ends the process here, under its default action, inside the bound of a case's
+        // fresh process.
+        let ends_at = Instant::now() + CHILD_DEADLINE;
+        while Instant::now() < ends_at {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(publishing);
+    });
+    finish(&link.status, &ends, None);
+    true
+}
+
+/// The judge of the two real programs: the shell, in the calling process, and as its child this test
+/// executable on the case `id`, which takes its ends as an owner's process does ([`owned_child`]). The
+/// child publishes a status that stands by. The case's agent gives back one nomination for the volume of
+/// that status, as an agent with a sync addresses one to the process that stands by; the shell writes it to
+/// the child's inbox pipe, the child's relay puts it into its link's inbox, and the child prints what its
+/// inbox held: that nomination, whole, taken by the road of the supervisor's pipe. The judge names what
+/// the child printed where it printed otherwise.
+fn reached_the_child(id: &str, tag: &str) -> Result<(), String> {
+    let stage = Stage::keyed(tag);
+    stage.owned(id);
+    let witness = nominated(boot_us() + 600_000_000);
+    super::agent::GIVES.set(vec![Inbound::Nominate(witness)]);
+    let (ended, said) = supervised(&stage, &["b,e=standby"], |stage| {
+        stage.recorded("line ", " text=ends inlet=true");
+        let held = |line: &String| line.starts_with("line ") && line.contains(" text=inbox ");
+        until("what the child's inbox held", || {
+            stage.record().iter().any(held).then_some(())
+        });
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(said, "");
+    assert!(
+        super::agent::GIVES.take().is_empty(),
+        "the agent gave the nomination"
+    );
+    let printed = stage.printed();
+    let own: Vec<&String> = (printed.iter())
+        .filter(|line| line.starts_with("ends ") || line.starts_with("inbox "))
+        .collect();
+    let held = held_line(&witness, "supervisor-pipe");
+    match own == ["ends inlet=true", held.as_str()] {
+        true => Ok(()),
+        false => Err(format!(
+            "the child's inbox held the nomination the agent gave back: it printed {own:?}"
+        )),
+    }
+}
+
+/// The two real programs ([`reached_the_child`]): a nomination the agent gave back reaches the inbox of the
+/// child that runs, by the supervisor's pipe. A shell that read no message of a turn would leave the child's
+/// inbox empty, and so would a child whose relay read no inbox pipe.
+#[test]
+fn a_nomination_the_agent_gave_back_reaches_the_inbox_of_the_running_child_by_the_supervisor_s_pipe()
+ {
+    const ID: &str = "bind::supervise::tests::a_nomination_the_agent_gave_back_reaches_the_inbox_of_the_running_child_by_the_supervisor_s_pipe";
+    if owned_child() {
+        return;
+    }
+    exact_child::run(ID, CHILD_DEADLINE, || {
+        assert_eq!(reached_the_child(ID, "supervise-inbox"), Ok(()));
+    });
+}
+
+/// Control: a shell that reads no message of a turn of its agent, as a shell with no inbox pipe does,
+/// leaves the child's inbox empty, and the judge of the two programs names what the child printed.
+#[test]
+fn control_a_shell_that_reads_no_message_of_a_turn_leaves_the_running_child_s_inbox_empty() {
+    const ID: &str = "bind::supervise::tests::control_a_shell_that_reads_no_message_of_a_turn_leaves_the_running_child_s_inbox_empty";
+    if owned_child() {
+        return;
+    }
+    exact_child::run(ID, CHILD_DEADLINE, || {
+        PLANT.set(Some(Plant::ReadsNoMessage));
+        let judged = reached_the_child(ID, "supervise-inbox-unread-turn");
+        PLANT.set(None);
+        let refusal = "the child's inbox held the nomination the agent gave back: it printed \
+                       [\"ends inlet=true\", \"inbox empty\"]";
+        assert_eq!(judged, Err(refusal.to_owned()));
+    });
+}
+
+/// The control of a message and the run it was made for: a child that ended between the message and its
+/// delivery takes it with it. The first child publishes a status that stands by and ends at once; the
+/// case's agent gives its one nomination back for that child, in a turn with it or in the turn that reaps
+/// it. The second child is this test executable, stands by as well, and prints that its inbox stayed
+/// empty: what was written to the first child's pipe is gone with that pipe, and what the shell still owed
+/// was dropped with the child. A shell that kept what it owed for the next child, or one pipe for a
+/// volume's children, would hand the successor its predecessor's nomination.
+#[test]
+fn a_child_that_ended_takes_its_nomination_with_it_and_its_successor_s_inbox_stays_empty() {
+    const ID: &str = "bind::supervise::tests::a_child_that_ended_takes_its_nomination_with_it_and_its_successor_s_inbox_stays_empty";
+    if owned_child() {
+        return;
+    }
+    exact_child::run(ID, CHILD_DEADLINE, || {
+        let stage = Stage::keyed("supervise-inbox-ended");
+        stage.owned(ID);
+        let witness = nominated(boot_us() + 600_000_000);
+        super::agent::GIVES.set(vec![Inbound::Nominate(witness)]);
+        let laid = |incarnation: Incarnation, _: Option<Ended>| {
+            let run = (1, incarnation);
+            let standing =
+                Status::idle(Shard::new(1).unwrap(), stage.volume(), run, Phase::Standby);
+            vec![("standby", standing)]
+        };
+        let acts = ["f=standby,x=0", "b,e=standby"];
+        let cell = StatusCell::default();
+        let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+            stage.recorded("line ", " text=inbox empty");
+        });
+        assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+        assert_eq!(said, "");
+        assert!(
+            super::agent::GIVES.take().is_empty(),
+            "the agent gave the nomination, for the first child"
+        );
+        let printed = stage.printed();
+        let own: Vec<&String> = (printed.iter())
+            .filter(|line| line.starts_with("ends ") || line.starts_with("inbox "))
+            .collect();
+        assert_eq!(own, ["ends inlet=true", "inbox empty"]);
+    });
+}
+
+/// An older form of the start with a new child: a supervisor of a build that made no inbox pipe names the
+/// status descriptor and no inbox descriptor. The child, this test executable, takes the status pipe alone,
+/// has no inlet, relays its status, and serves: the shell records its `Serving` status. A child that
+/// refused a start with half a pair would record no status.
+#[test]
+fn a_child_that_is_named_a_status_pipe_and_no_inbox_pipe_relays_its_statuses_and_serves() {
+    const ID: &str = "bind::supervise::tests::a_child_that_is_named_a_status_pipe_and_no_inbox_pipe_relays_its_statuses_and_serves";
+    if owned_child() {
+        return;
+    }
+    exact_child::run(ID, CHILD_DEADLINE, || {
+        let stage = Stage::keyed("supervise-inbox-unnamed");
+        stage.owned(ID);
+        let (ended, said) = supervised(&stage, &["b,u=serving"], |stage| {
+            stage.recorded("status ", " phase=Serving");
+        });
+        assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+        assert_eq!(said, "");
+        let printed = stage.printed();
+        let own: Vec<&String> = (printed.iter())
+            .filter(|line| line.starts_with("ends "))
+            .collect();
+        assert_eq!(own, ["ends inlet=false"]);
+    });
+}
+
+/// A child that knows nothing of the second pipe: the stub, which reads no word of its environment for it
+/// and never reads the descriptor. Its environment names a number above the standard streams under which a
+/// pipe stands, and no word of its command line does. It stands by, so the case's agent gives its one
+/// nomination back and the shell writes it to a pipe that nobody reads; the child then publishes a serving
+/// status and serves to the stop, and the shell says nothing. A shell that named the number on the command
+/// line would give such a child a word it turns down, and one that ended a child for an unread pipe would
+/// record no serving status.
+#[test]
+fn a_child_that_reads_no_inbox_pipe_is_named_one_in_its_environment_alone_and_serves() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_that_reads_no_inbox_pipe_is_named_one_in_its_environment_alone_and_serves",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-inbox-unread");
+            let witness = nominated(boot_us() + 600_000_000);
+            super::agent::GIVES.set(vec![Inbound::Nominate(witness)]);
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                let run = (1, incarnation);
+                let standing =
+                    Status::idle(Shard::new(1).unwrap(), stage.volume(), run, Phase::Standby);
+                let serving = Status {
+                    phase: Phase::Serving,
+                    tenure: Some((
+                        ShardGeneration::new(1).unwrap(),
+                        ActivatedEpoch::new(2).unwrap(),
+                    )),
+                    ..standing
+                };
+                vec![("standby", standing), ("serving", serving)]
+            };
+            let cell = StatusCell::default();
+            let acts = ["v,t,f=standby,w=given,f=serving,b,i"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                stage.recorded("status ", " phase=Standby");
+                // The turn that took the status gave the nomination; a further status follows it.
+                std::thread::sleep(Duration::from_millis(200));
+                stage.make("given");
+                stage.recorded("status ", " phase=Serving");
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            assert!(
+                super::agent::GIVES.take().is_empty(),
+                "the agent gave the nomination"
+            );
+            let named = stage.text("inbox-end");
+            let (number, kind) = named
+                .trim_end()
+                .split_once(' ')
+                .expect("the number and its kind");
+            assert!(
+                number.parse::<RawFd>().is_ok_and(|number| number > 2),
+                "{named}"
+            );
+            assert_eq!(kind, "pipe", "{named}");
+            // The command line's last word is the status descriptor's number, and it is another number.
+            let starts = stage
+                .record()
+                .into_iter()
+                .filter(|line| line.starts_with("start "));
+            let last: Vec<String> = starts
+                .filter_map(|line| line.rsplit(' ').next().map(str::to_owned))
+                .collect();
+            assert!(
+                !last.is_empty() && last.iter().all(|status| status != number),
+                "no word of the command line names the inbox pipe's number {number}: {last:?}"
+            );
+        },
+    );
+}
+
+/// OWED-TO-THE-RUNNING-CHILD, over a pipe the case fills: a message the pipe has no room for stays owed
+/// and is written once the pipe has room, in the order it was given. A newer nomination takes the place of
+/// the owed one, so the older one is never written behind it, and a later peer read time the place of the
+/// owed one. A nomination whose `until_us` the offer's reading has reached is dropped and not written, and
+/// the message behind it is. Beyond as many owed messages as an inbox holds a message is refused. A write
+/// the pipe refuses for another reason than want of room is the offer's error, and nothing is written
+/// behind it. An outbox that dropped what the pipe refused would write nothing behind the fill, and one
+/// that queued every nomination would write the older one ahead of the newer.
+#[test]
+fn what_the_inbox_pipe_has_no_room_for_stays_owed_in_its_order_and_a_newer_nomination_replaces_the_owed_one()
+ {
+    use std::io::Read as _;
+
+    use super::child::Outbox;
+    use super::frames::{inbound, send};
+    use crate::host::link::{INBOX, Request};
+    let (mut read, write) = super::frames::pipe().unwrap();
+    let mut filler = fs::File::from(write.try_clone().unwrap());
+    let mut outbox = Outbox::over(write);
+    let mut taken = || {
+        let mut frame = [0; STATUS_LEN];
+        match read.read(&mut frame) {
+            Ok(count) => Some(inbound(&frame[..count]).expect("an inbound message")),
+            Err(empty) if empty.kind() == io::ErrorKind::WouldBlock => None,
+            Err(error) => panic!("the read: {error}"),
+        }
+    };
+    let request = |nth: u8| Inbound::Request(Request::new(&[nth]).unwrap());
+    let peer = |read_at: u64| Inbound::Peer {
+        read_at: Some(read_at),
+    };
+    let now_us = boot_us();
+    let far = now_us + 600_000_000;
+    let (older, newer) = (
+        Inbound::Nominate(nominated(far)),
+        Inbound::Nominate(nominated(far + 1)),
+    );
+    let mut stood = 0;
+    while send(&request(0), &mut filler).is_ok() {
+        stood += 1;
+    }
+    assert!(
+        stood > 0,
+        "premise: the pipe took frames and then refused one"
+    );
+    // The pipe is full: each message stays owed, the newer nomination and the later peer in the places of
+    // the owed ones.
+    for message in [older, peer(1), newer, peer(2)] {
+        assert!(outbox.owe(message));
+        outbox.offer(now_us).expect("a full pipe is no error");
+    }
+    for _ in 0..stood {
+        assert_eq!(taken(), Some(request(0)));
+    }
+    assert_eq!(taken(), None, "nothing was written to the full pipe");
+    outbox.offer(now_us).expect("the pipe has room");
+    assert_eq!(
+        [taken(), taken(), taken()],
+        [Some(newer), Some(peer(2)), None]
+    );
+    // A nomination that ran out is dropped at its offer, and the message behind it is written.
+    let ran_out = Inbound::Nominate(nominated(now_us));
+    assert!(outbox.owe(ran_out) && outbox.owe(request(1)));
+    outbox.offer(now_us).expect("the pipe has room");
+    assert_eq!([taken(), taken()], [Some(request(1)), None]);
+    // As many messages are owed as an inbox holds, and no more.
+    while send(&request(0), &mut filler).is_ok() {}
+    let owed: Vec<bool> = (0..=INBOX as u8)
+        .map(|nth| outbox.owe(request(nth + 2)))
+        .collect();
+    assert_eq!(owed.iter().filter(|owed| **owed).count(), INBOX);
+    assert_eq!(owed.last(), Some(&false));
+    // A pipe whose reader has gone refuses the write, and the outbox writes no more.
+    drop(taken);
+    drop(read);
+    let refused = outbox.offer(now_us).expect_err("a pipe with no reader");
+    assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe);
+    assert!(outbox.owe(request(1)), "a closed outbox takes and drops");
+    outbox
+        .offer(now_us)
+        .expect("a closed outbox offers nothing");
 }

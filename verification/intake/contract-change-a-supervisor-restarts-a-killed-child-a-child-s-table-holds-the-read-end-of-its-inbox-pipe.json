@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-supervisor-restarts-a-killed-child-a-child-s-table-holds-the-read-end-of-its-inbox-pipe",
+  "kind": "contract-change",
+  "changed": "The invariant of a-supervisor-restarts-a-killed-child restates one sentence and keeps every other. It read: a child's descriptor table holds its three standard streams and the status pipe's write end, beside what the case's process held open across an exec ahead of the supervision, and the case's process holds one descriptor on that pipe, its read end. It now reads: a child's descriptor table holds its three standard streams, the status pipe's write end and the read end of its inbox pipe, whose number its environment names, beside what the case's process held open across an exec ahead of the supervision, and the case's process holds one descriptor on each of the two pipes, the status pipe's read end and the inbox pipe's write end. The case of that sentence is named for the two ends.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-supervisor-restarts-a-killed-child",
+    "reason": "The shell now makes an inbox pipe for each child beside its status pipe and leaves the pipe's read end open across the exec, so a child's table holds one descriptor more than the sentence stated, and the shell holds the other end. The sentence stays as strict as it was for each pipe: the case reads the child's whole table, the kind and the direction of each of the two descriptors and the one descriptor the shell holds on each pipe. A launch that made either pipe without close-on-exec shows that pipe's other end in the child's table, and one that kept its own copy of an end it gave the child holds two descriptors on that pipe. The record a-nomination-reaches-the-running-child-by-the-supervisor-s-pipe states what travels on the inbox pipe."
+  }
+}

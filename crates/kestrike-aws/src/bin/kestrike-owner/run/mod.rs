@@ -3,13 +3,20 @@
 //! status that names the end.
 //!
 //! `run --config FILE --incarnation N --ended LABEL --takeover STATE`, with `--status-fd D` behind them where a
-//! supervisor starts the run, in this order:
+//! supervisor starts the run, and with the number of a second descriptor in the variable
+//! `KESTRIKE_OWNER_INBOX_FD` of the run's environment where that supervisor made an inbox pipe, in this order:
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
 //!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text. `D` is
 //!    the number under which a supervisor left the write end of its status pipe open for the run: the run
 //!    takes a descriptor of its own on that end, and a `D` that names no such end ends the run with status 2
-//!    and one line that says so, ahead of the configuration.
+//!    and one line that says so, ahead of the configuration. The variable names the number under which the
+//!    supervisor left the read end of the run's inbox pipe open: the run takes a descriptor of its own on
+//!    that end as well. A run that is named a status pipe and no inbox pipe was started by a supervisor of a
+//!    build that made none: it says so in one line, relays its statuses and reads no inbox pipe. An inbox
+//!    descriptor with no status descriptor, a word there that is no number and a number that names no read
+//!    end of a pipe that does not wait each end the run with status 2 and one line that names the inbox
+//!    descriptor, ahead of the configuration.
 //! 2. The configuration at `FILE` is loaded and its places are admitted, as for `init` and `reset`
 //!    (`lab_provision`): its state directory is private to its user, and neither the configuration nor the key
 //!    file stands under a name that a record write, the owner lock's sweep or the mark of the boot takes. Then
@@ -90,10 +97,15 @@
 //!   take; then the tenure's statuses and a park's; and last each status the cell still holds at the
 //!   incarnation's end and the final status the incarnation returned unpublished (`tenure`). A run with no
 //!   status descriptor publishes to a cell that nothing takes from, and its tenure publishes no status.
+//! - A run that was given an inbox descriptor reads its inbox pipe on the relay's thread, which puts each
+//!   message its supervisor wrote there into the incarnation function's link, and counts each frame it
+//!   refuses in the next status frame (`kestrike::bind::supervise::frames`). The owner's thread reads nothing
+//!   of the pipe. A run of several ranges holds no inbox: its relay counts each message as refused.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
-//! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
-//! link's inbox takes no message), the standby's wait, and a retirement intake that keeps a
+//! What this build leaves out: a link to a host agent of its own (the statuses go to a supervisor's pipe
+//! alone, and the link's inbox takes what that supervisor wrote to the run's inbox pipe and no other
+//! message), the standby's wait, and a retirement intake that keeps a
 //! request: the run's intake refuses a restart's request to retire, and the run drops it with the incarnation's
 //! end. No peer of a restart is bound, since the lookup of a standby's instance answers none. The two record
 //! files of the state directory are the supervisor's (the module `supervise`), which takes each open's line from

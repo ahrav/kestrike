@@ -171,6 +171,11 @@ impl Volumes {
         self.each.iter().map(|relayed| relayed.volume)
     }
 
+    /// Whether the supervision's one child serves several ranges, each of which has its own cell.
+    pub(super) fn several(&self) -> bool {
+        self.several
+    }
+
     pub(super) fn start_sent(&self) {
         self.each
             .iter()

@@ -24,9 +24,12 @@
 //!   Its detector bounds are valid constants ([`WATCH`]) that no peer exercises, since an agent with no sync
 //!   tracks no host. So a report of this agent reads its detector 0 of 0, its producer gauge unavailable and
 //!   its health bit healthy, and none of the three judges the host. Of a turn's outputs the shell reads the
-//!   sealed report, the seal's refusal and the time of the agent's next work (DUE-TURN) alone: it delivers
-//!   no heartbeat, probe, message or repair demand,
-//!   and the agent writes no ownership, durability or fencing state.
+//!   sealed report, the seal's refusal, the time of the agent's next work (DUE-TURN) and the messages for
+//!   the local processes, which it delivers to the running child of their volume
+//!   (MESSAGES-TO-THE-RUNNING-CHILD of `shell`): it delivers no heartbeat, probe or repair demand, and
+//!   the agent writes no ownership, durability or fencing state. An agent that hears no other host keeps
+//!   no nomination and no peer read time, so its turns give back no message of its own: the shell's
+//!   delivery carries what an agent with a sync gives.
 //! - TWO-TAKES: [`Sealer::turn`] takes the cell twice and stops at the first take that gives nothing, so
 //!   both slots of the cell can reach the agent in one turn (`StatusCell::take` says when they do), a status
 //!   of an incarnation ahead of the final status that follows it. The shell is the cell's one taker, and a
@@ -148,10 +151,12 @@ use crate::failover::assignment::AuthenticatedAssignment;
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::WatchBounds;
 use crate::failover::records::{Host, VolumeId};
+#[cfg(test)]
+use crate::failover::report::Phase;
 use crate::failover::report::{BuildIdentity, SealError, Writer, shown_instance};
 use crate::host::agent::{Agent, Inputs, Keys, SELF_SUSPECT, Unbuilt};
 use crate::host::duties::STATUS_US;
-use crate::host::link::{Incarnation, Status, StatusCell};
+use crate::host::link::{Inbound, Incarnation, Status, StatusCell};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::Shard;
 use crate::soak::store::HOST;
@@ -271,12 +276,20 @@ pub(super) struct Sealer {
     /// The supervised volume with the running child's incarnation, from the shell's first refusal of a frame
     /// of that child for its link version until a turn of the agent took it.
     unread: Vec<(VolumeId, Incarnation)>,
+    /// The messages the agent's turns gave back for its local processes, each with its volume, until the
+    /// shell takes them ([`Sealer::given`]).
+    given: Vec<(VolumeId, Inbound)>,
 }
 
 #[cfg(test)]
 thread_local! {
     /// The restart grace a case gives the agents built on the calling thread, in the place of the product's.
     pub(super) static GRACE_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The messages a case has the agents of the calling thread give back: each is given once, for the
+    /// volume of the first status in phase `Standby` that a turn of such an agent takes, as an agent with a
+    /// sync addresses a nomination to the process whose status shows it standing by.
+    pub(super) static GIVES: std::cell::RefCell<Vec<Inbound>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Sealer {
@@ -319,6 +332,7 @@ impl Sealer {
                 due_us: None,
                 failed: false,
                 unread: Vec::new(),
+                given: Vec::new(),
             }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
             Err(Unbuilt::Watch(_)) => Err(Refused::Watch),
@@ -332,12 +346,19 @@ impl Sealer {
         self.unread.push((volume, incarnation));
     }
 
+    /// Takes the messages the agent's turns gave back since the last call, each with the volume of the
+    /// local process the agent addressed it to, in the order it gave them (LOCAL-ALONE).
+    pub(super) fn given(&mut self) -> Vec<(VolumeId, Inbound)> {
+        std::mem::take(&mut self.given)
+    }
+
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
     /// (TWO-TAKES) and, where they gave a status, a notice of [`Sealer::unread`] stands or the agent has work
     /// due (DUE-TURN), the question to `record` whether it was emptied, with the agent's drop of the
     /// volume's statuses where it was (ERASED-ON-RESET), the agent's turn over what the takes gave, the
     /// notice and the cell's count (COUNT-ONCE, ATTEMPTS-SINCE-BOOT), and the install of a report the turn
-    /// sealed as the report file of the record's state directory (LATEST-INSTALLED).
+    /// sealed as the report file of the record's state directory (LATEST-INSTALLED). The messages the
+    /// agent's turn gave back for its local processes stand for [`Sealer::given`], each with its volume.
     ///
     /// # Errors
     ///
@@ -387,6 +408,12 @@ impl Sealer {
         };
         let turned = self.agent.turn(now_us, inputs);
         self.due_us = turned.deadline;
+        self.given.extend(turned.messages);
+        #[cfg(test)]
+        if let Some(standing) = (taken.iter()).find(|status| status.phase == Phase::Standby) {
+            let planted = GIVES.take().into_iter();
+            (self.given).extend(planted.map(|message| (standing.volume, message)));
+        }
         let sealed = match (turned.seal_refused, turned.report) {
             (Some(refused), _) => Err(Unsealed::Seal(refused)),
             (None, Some(report)) => install(record.state(), &report).map_err(Unsealed::Install),

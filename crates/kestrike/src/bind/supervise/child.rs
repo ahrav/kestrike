@@ -27,11 +27,26 @@
 //! - STATUS-END-TO-THE-CHILD: a launch makes the child's status pipe, gives the caller the number of its
 //!   write end for the child's command line, and has the hook leave that one number open across the exec.
 //!   Both ends are made close-on-exec, as each descriptor the shell opens is, so a child takes the write
-//!   end and no other descriptor of its supervisor: its table holds its three standard streams and that
-//!   end. The shell's
+//!   end and no other descriptor of its supervisor but the read end of its inbox pipe (INBOX-END-TO-THE-CHILD):
+//!   its table holds its three standard streams and those two ends. The shell's
 //!   own copy of the write end closes behind the spawn, made or failed, so the read end reads closed once
 //!   the child and every process it gave the end to have ended.
+//! - INBOX-END-TO-THE-CHILD: a launch makes the child's inbox pipe by the same call and has the hook leave
+//!   its read end open across the exec as well. That end's number reaches the child by the variable
+//!   [`INBOX_NAME`](frames::INBOX_NAME) of its environment and by no word of its command line, so a child
+//!   of a build that reads no such variable starts as it did and passes the descriptor by. The shell's own
+//!   copy of the read end closes behind the
+//!   spawn, made or failed, and the write end stays with the [`Child`], close-on-exec, so no other child
+//!   takes it and the pipe is that incarnation's alone: it closes where the shell drops the child, and a
+//!   message written to it reaches no successor (READ-END-BY-NUMBER of `frames`).
+//! - OWED-TO-THE-RUNNING-CHILD: a message the shell's agent gave back for the child is written to the inbox
+//!   pipe as one frame, and a write the pipe refused for want of room leaves the message owed, to be offered
+//!   again at each later turn in the order it was given ([`Outbox::offer`]). A nomination replaces an owed
+//!   nomination and a peer read time an owed one, so an older nomination never follows a newer one; a
+//!   nomination whose `until_us` the shell's clock has reached is dropped and not written; and what is owed
+//!   is dropped with the child. At most [`INBOX`] messages are owed.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, PipeReader, Read};
@@ -48,7 +63,7 @@ use super::super::host::Host;
 use super::super::tool::nonblocking;
 use super::frames::{self, Next};
 use crate::failover::report::Ended;
-use crate::host::link::{Incarnation, LinkError, Status};
+use crate::host::link::{INBOX, Inbound, Incarnation, LinkError, Status};
 use crate::host::supervise::{SPACED_NAME, SPACED_WORDS};
 
 /// The status a forked child that reads another parent than its starter ends with, ahead of its exec.
@@ -94,6 +109,8 @@ pub(super) struct Child {
     pub(super) out: Option<PipeReader>,
     /// The read end of the child's status pipe, until it reads closed.
     statuses: Option<PipeReader>,
+    /// The shell's end of the child's inbox pipe with what it owes the child (INBOX-END-TO-THE-CHILD).
+    pub(super) outbox: Outbox,
     /// The words of the child's command line, behind the program's name.
     pub(super) words: Vec<OsString>,
     /// The newest status the shell took from the child, where the volume's cell refused it when it came: a
@@ -118,9 +135,10 @@ pub(super) enum Launch {
 }
 
 /// Starts `program` as the child of `incarnation`, whose start carried `carried`, with the words that
-/// `words` gives for the number of the status pipe's write end (DESCRIPTOR-OR-NO-CHILD, ORPHAN-ENDS,
-/// OUTPUT-NEVER-BLOCKS-THE-SHELL, STATUS-END-TO-THE-CHILD). The child's standard input is the null device
-/// and its standard error the caller's own.
+/// `words` gives for the number of the status pipe's write end and with the number of the inbox pipe's read
+/// end in its environment (DESCRIPTOR-OR-NO-CHILD, ORPHAN-ENDS, OUTPUT-NEVER-BLOCKS-THE-SHELL,
+/// STATUS-END-TO-THE-CHILD, INBOX-END-TO-THE-CHILD). The child's standard input is the null device and its
+/// standard error the caller's own.
 pub(super) fn launch(
     program: &Path,
     words: &dyn Fn(RawFd) -> Vec<OsString>,
@@ -129,9 +147,9 @@ pub(super) fn launch(
 ) -> Launch {
     let piped = io::pipe().and_then(|(out, theirs)| {
         nonblocking(out.as_raw_fd())?;
-        Ok((out, theirs, frames::pipe()?))
+        Ok((out, theirs, frames::pipe()?, frames::pipe()?))
     });
-    let (out, theirs, (statuses, status)) = match piped {
+    let (out, theirs, (statuses, status), (inbox, messages)) = match piped {
         Ok(piped) => piped,
         Err(error) => return Launch::None(error),
     };
@@ -140,11 +158,12 @@ pub(super) fn launch(
         Ok(proc) => proc,
         Err(error) => return Launch::None(error),
     };
-    let number = status.as_raw_fd();
-    let words = words(number);
+    let ends = [status.as_raw_fd(), inbox.as_raw_fd()];
+    let words = words(ends[0]);
     let mut command = Command::new(program);
     command.args(&words).stdin(Stdio::null()).stdout(theirs);
     command.env(SPACED_NAME, SPACED_WORDS[usize::from(!spaced)]);
+    command.env(frames::INBOX_NAME, ends[1].to_string());
     let starter = std::process::id();
     let term = crate::net::serving::only(libc::SIGTERM);
     // A control plants a launch whose hook leaves the request out.
@@ -155,14 +174,16 @@ pub(super) fn launch(
     // SAFETY: the hook runs in the forked child ahead of its exec and makes six calls, `signal`,
     // `sigprocmask`, `prctl`, `getppid`, `_exit` and `fcntl`, each of which is async-signal-safe and touches
     // no memory of the parent's image beyond a read of `term`, a signal set the closure owns, and of `asks`
-    // and `number`, a flag and a descriptor's number it owns. It allocates nothing and takes no lock.
+    // and `ends`, a flag and two descriptors' numbers it owns. It allocates nothing and takes no lock.
     unsafe {
-        command
-            .pre_exec(move || orphan_ends(starter, &term, asks).and_then(|()| kept_open(number)));
+        command.pre_exec(move || {
+            orphan_ends(starter, &term, asks)?;
+            ends.into_iter().try_for_each(kept_open)
+        });
     }
     let spawned = command.spawn();
     let at = Instant::now();
-    drop(status);
+    drop((status, inbox));
     let pid = match spawned {
         Ok(child) => child.id(),
         Err(error) => return Launch::None(error),
@@ -176,6 +197,7 @@ pub(super) fn launch(
             descriptor,
             out: Some(out),
             statuses: Some(statuses),
+            outbox: Outbox::over(messages),
             words,
             unpublished: None,
             versioned: false,
@@ -186,7 +208,7 @@ pub(super) fn launch(
 }
 
 /// Leaves the descriptor `number` open across the exec of the forked child that calls it
-/// (STATUS-END-TO-THE-CHILD).
+/// (STATUS-END-TO-THE-CHILD, INBOX-END-TO-THE-CHILD).
 ///
 /// # Errors
 ///
@@ -341,6 +363,78 @@ impl Child {
                 None
             }
         }
+    }
+}
+
+/// The shell's end of a child's inbox pipe with the messages it owes that child
+/// (INBOX-END-TO-THE-CHILD, OWED-TO-THE-RUNNING-CHILD).
+#[derive(Debug)]
+pub(super) struct Outbox {
+    /// The write end of the child's inbox pipe, until a write to it fails for another reason than want of
+    /// room.
+    pipe: Option<File>,
+    /// The messages the pipe refused for want of room, in the order the agent gave them.
+    owed: VecDeque<Inbound>,
+}
+
+impl Outbox {
+    /// The outbox over `pipe`, the write end of a child's inbox pipe, with nothing owed.
+    pub(super) fn over(pipe: OwnedFd) -> Self {
+        Self {
+            pipe: Some(File::from(pipe)),
+            owed: VecDeque::with_capacity(INBOX),
+        }
+    }
+
+    /// Takes `message`, which the shell's agent gave back for this child, as owed to it
+    /// (OWED-TO-THE-RUNNING-CHILD): a nomination in the place of an owed nomination and a peer read time in
+    /// the place of an owed one, each at the order's end. Returns whether the message is owed: `false` for a
+    /// message beyond the [`INBOX`] owed ones, which is dropped.
+    pub(super) fn owe(&mut self, message: Inbound) -> bool {
+        match message {
+            Inbound::Nominate(_) => {
+                (self.owed).retain(|owed| !matches!(owed, Inbound::Nominate(_)))
+            }
+            Inbound::Peer { .. } => {
+                (self.owed).retain(|owed| !matches!(owed, Inbound::Peer { .. }))
+            }
+            Inbound::Request(_) => {}
+        }
+        let room = self.owed.len() < INBOX;
+        if room {
+            self.owed.push_back(message);
+        }
+        room
+    }
+
+    /// Offers the child's inbox pipe each owed message in its order, at `now_us` of the shell's boot clock,
+    /// and stops at the first the pipe has no room for, which stays owed with those behind it
+    /// (OWED-TO-THE-RUNNING-CHILD). A nomination that ran out is dropped and not written.
+    ///
+    /// # Errors
+    ///
+    /// The error of a write the pipe refused for another reason than want of room, a message the link's
+    /// encoder refused among them: the pipe is closed, and nothing more is owed or written to this child.
+    pub(super) fn offer(&mut self, now_us: u64) -> io::Result<()> {
+        while let Some(message) = self.owed.front() {
+            let Some(pipe) = self.pipe.as_mut() else {
+                self.owed.clear();
+                return Ok(());
+            };
+            let sent = match message {
+                Inbound::Nominate(witness) if now_us >= witness.until_us => Ok(()),
+                message => frames::send(message, pipe),
+            };
+            match sent {
+                Ok(()) => drop(self.owed.pop_front()),
+                Err(full) if full.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => {
+                    (self.pipe, self.owed) = (None, VecDeque::new());
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

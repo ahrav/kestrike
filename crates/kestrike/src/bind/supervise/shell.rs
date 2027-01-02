@@ -3,7 +3,8 @@
 //! out each output the core answers with: it starts the next incarnation as its child, forwards a stop to
 //! the running child and exits. It writes the two record files of its state directory as it goes, and gives
 //! the host agent it built behind its one read a turn in each of its own, which leaves the latest sealed
-//! report in the state directory's report file.
+//! report in the state directory's report file and whose messages the shell writes to the running child's
+//! inbox pipe.
 //!
 //! Invariants owned by this module:
 //!
@@ -115,6 +116,20 @@
 //!   stream, said where a seal or an install first fails and again only behind an install that succeeded
 //!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell, and its due
 //!   tick reads the clock once.
+//! - MESSAGES-TO-THE-RUNNING-CHILD: each message a turn of the agent gave back for a volume of the
+//!   supervision is the running child's: the shell takes it as owed to that child in the turn that gave it
+//!   and offers the child's inbox pipe what is owed, at that turn and at each later turn with that child
+//!   (OWED-TO-THE-RUNNING-CHILD of `child`). A message that a turn gave with no child running, in the
+//!   loop's rest and ahead of a start, or in the turn that reaps the child, is dropped: the agent addressed
+//!   it to the process whose status it held, and the successor is another process with a pipe of its own.
+//!   What is owed to a child is dropped with it, and its pipe closes there with what it holds. A process
+//!   of several ranges runs no standby's wait, so the shell writes no nomination to such a child's pipe. A
+//!   nomination for a range, a message
+//!   for a volume the supervision does not supervise, a message beyond the owed ones and a write the pipe
+//!   refused for another reason than want of room are each said in one line on the error stream; behind
+//!   such a write the child's pipe is closed and nothing more is written to that child. The delivery is the
+//!   shell's scheduling, as the agent's turn is: it gives the core no event and changes no start, backoff
+//!   or stop.
 //! - IMAGE-OFF-LOOP: the digest that a child's `start` line states is read on a thread of its own, the one
 //!   worker of the shell's set of helper threads (`kept_threads::Workers`, a set of one), and no open, no
 //!   read of a file's type and no read of the image runs on the thread of the loop. The shell reserves
@@ -175,7 +190,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::incarnation::OPEN;
-use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
+use crate::host::link::{Inbound, Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Faulted, Output, PUBLISH_TRIES, Policy, State, Terms,
     Unpublished,
@@ -263,7 +278,8 @@ pub struct Program<'p> {
     /// The words of the command line, behind the program's name, of the child the shell starts as an
     /// incarnation, with the exit label of the volume's last end, whether the start's takeover state reads
     /// unsettled, and the number of the descriptor the child writes its statuses to, the write end of its
-    /// status pipe.
+    /// status pipe. The read end of the child's inbox pipe is named by no word: its number stands in the
+    /// child's environment (INBOX-END-TO-THE-CHILD of `child`).
     pub words: &'p dyn Fn(Incarnation, Option<Ended>, bool, RawFd) -> Vec<OsString>,
     /// What an exit code of a child names, where that child's start carried the given label.
     pub exited: &'p dyn Fn(i32, Option<Ended>) -> Exited,
@@ -368,6 +384,8 @@ pub(super) enum Plant {
     /// Leaves out the agent's turn of a due tick, ahead of the start that tick asks for.
     StartsUntaken,
     DropsASecondRange,
+    /// Reads no message of a turn of its agent, as a shell with no inbox pipe does.
+    ReadsNoMessage,
 }
 
 #[cfg(test)]
@@ -398,10 +416,12 @@ thread_local! {
 /// that the shell could not read them. It hands an error stream that does not block
 /// ([`Supervision::err`]). It hands the volume's cell with no status in either slot and no count of
 /// refused statuses, and leaves it to the shell
-/// ([`Supervision::cell`]). And it ignores or blocks `SIGXFSZ` ahead of the call, as
+/// ([`Supervision::cell`]). And it ignores or blocks `SIGXFSZ` and `SIGPIPE` ahead of the call, as
 /// `native::ignore_write_signals` does for a process: the shell appends to its record, replaces the open
 /// file and installs the report on the calling thread, and under the signal's default action a write at
-/// the process's file size limit ends the process where the shell would say the write's error. A caller
+/// the process's file size limit ends the process where the shell would say the write's error; and it
+/// writes to its child's inbox pipe there, where a write to a pipe whose child has closed its end would
+/// end the process in the same way. A caller
 /// that blocks the signal and does not ignore it keeps the block for the calling thread's life, or takes
 /// the pending signal ahead of its unblock: a write at the limit under a blocked signal leaves the signal
 /// pending on that thread, and at the unblock its default action ends the process in place of the caller's
@@ -595,16 +615,54 @@ impl Shell<'_> {
     /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
     /// agent's question to the record whether a reset emptied it (ERASED-ON-RESET of `agent`), the agent's
     /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
-    /// left undone is said and changes nothing else.
-    fn turn(&mut self) {
+    /// left undone is said and changes nothing else. The messages the turn gave back are `child`'s, the
+    /// running child, which is then offered what it is owed; with no child they are dropped
+    /// (MESSAGES-TO-THE-RUNNING-CHILD).
+    fn turn(&mut self, child: Option<&mut Child>) {
         if self.sealer.is_none() {
             return;
         }
         let now_us = self.now_us();
         let (cells, record) = (self.volumes.cells(), &mut self.record);
         let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(&cells, record, now_us));
+        let given = (self.sealer.as_mut()).map_or_else(Vec::new, Sealer::given);
+        // A control plants a shell that reads no message of a turn.
+        #[cfg(test)]
+        let given = match PLANT.get() {
+            Some(Plant::ReadsNoMessage) => Vec::new(),
+            _ => given,
+        };
         if let Some(Err(unsealed)) = turned {
             self.say(unsealed);
+        }
+        let Some(child) = child else {
+            return;
+        };
+        let several = self.volumes.several();
+        for (volume, message) in given {
+            if !self.volumes.names().any(|supervised| supervised == volume) {
+                self.say(format_args!(
+                    "a message for volume {} is dropped: the supervision does not supervise it",
+                    volume.as_str()
+                ));
+            } else if several && matches!(message, Inbound::Nominate(_)) {
+                self.say(format_args!(
+                    "a nomination for range {} is dropped: a process of several ranges runs no standby's wait",
+                    volume.as_str()
+                ));
+            } else if !child.outbox.owe(message) {
+                self.say(format_args!(
+                    "a message for incarnation {} is dropped: its inbox pipe takes none and as many are owed \
+                     as an inbox holds",
+                    child.incarnation.get()
+                ));
+            }
+        }
+        if let Err(error) = child.outbox.offer(now_us) {
+            self.say(format_args!(
+                "the inbox pipe of incarnation {} refused a message and is closed: {error}",
+                child.incarnation.get()
+            ));
         }
     }
 
@@ -744,7 +802,7 @@ impl Shell<'_> {
             #[cfg(not(test))]
             let untaken = false;
             if !untaken {
-                self.turn();
+                self.turn(None);
             }
             let agent = self.sealer.is_some();
             let now_us = if agent { self.now_us() } else { now_us };
@@ -757,7 +815,7 @@ impl Shell<'_> {
             Duration::from_micros(at_us.saturating_sub(now_us)).min(TURN)
         });
         descriptor::poll::<0>([], left).map_err(Failed::Poll)?;
-        self.turn();
+        self.turn(None);
         Ok(None)
     }
 
@@ -783,7 +841,7 @@ impl Shell<'_> {
         self.heard(&mut child, READS);
         let framed = self.framed(&mut child, if ended { DRAIN } else { READS });
         if let Some(output) = framed {
-            self.turn();
+            self.turn(Some(&mut child));
             self.child = Some(child);
             return Ok(Some(output));
         }
@@ -798,12 +856,14 @@ impl Shell<'_> {
                 // An interrupted wait that does not block read nothing: the turn pauses and waits again.
                 Err(interrupted) if interrupted.kind() == io::ErrorKind::Interrupted => None,
                 // Any other error ends the supervision, behind the agent's turn over this turn's frames.
-                waited => waited.inspect_err(|_| self.turn()).map_err(Failed::Wait)?,
+                waited => waited
+                    .inspect_err(|_| self.turn(None))
+                    .map_err(Failed::Wait)?,
             },
             false => None,
         };
         let Some(status) = status else {
-            self.turn();
+            self.turn(Some(&mut child));
             if ended {
                 descriptor::poll::<0>([], PAUSE).map_err(Failed::Poll)?;
             }
@@ -816,7 +876,8 @@ impl Shell<'_> {
         // The end's time is the reading right behind the wait: what the agent's turn installs and what the
         // drain writes is no part of the child's run, and the core counts its backoff from this time.
         let ended_us = self.now_us();
-        self.turn();
+        // The child has ended: what this turn's agent gives back for it is dropped with it.
+        self.turn(None);
         if self.heard(&mut child, DRAIN) {
             let at_us = self.now_us();
             let bound = DRAIN * LINE_BYTES;

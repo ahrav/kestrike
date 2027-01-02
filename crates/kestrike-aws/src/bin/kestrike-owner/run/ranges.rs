@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
@@ -6,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use kestrike::bind::supervise::POLICY;
-use kestrike::bind::supervise::frames::Relayed;
+use kestrike::bind::supervise::frames::{Ends, Relayed};
 use kestrike::bind::{Host, Metadata, NodePages};
 use kestrike::failover::assignment::AuthenticatedAssignment;
 use kestrike::failover::records::VolumeId;
@@ -53,7 +52,7 @@ pub(crate) struct Composed<'c> {
     pub(crate) permitted: &'c [u32],
     pub(crate) standing: u32,
     pub(crate) stop: &'c AtomicBool,
-    pub(crate) status: Option<&'c File>,
+    pub(crate) status: Option<&'c Ends>,
     pub(crate) words: &'c Words,
     pub(crate) lines: &'c Lines,
 }

@@ -4,7 +4,8 @@
 //! Invariants this file keeps:
 //!
 //! - REFUSE-BEFORE-ACCESS: the command line, the status descriptor it names where a supervisor started the
-//!   run (`frames::sink`), the configuration, the key file, the host that built the program (`BuiltHere::ask`) and
+//!   run and the inbox descriptor that supervisor named in the run's environment (`frames::Ends::taken`),
+//!   the configuration, the key file, the host that built the program (`BuiltHere::ask`) and
 //!   every value with a
 //!   constructor of its own (`Plan::of`) are judged, in that order, ahead of the owner lock and of the first
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
@@ -77,9 +78,8 @@
 //!   own (`lines::written`).
 
 use std::cell::{Cell, OnceCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Display};
-use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -87,7 +87,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use kestrike::bind::supervise::frames;
+use kestrike::bind::supervise::frames::{self, Ends};
 use kestrike::bind::{
     self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, Mappings,
     Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded, node_of,
@@ -210,6 +210,10 @@ impl Words {
 
 /// The question whether this binary was built on the host that runs it.
 pub(crate) type Built = dyn Fn(&Host) -> Result<BuiltHere, BuiltElsewhere>;
+
+/// What a run says, once, where its supervisor named a status pipe and no inbox pipe.
+pub(crate) const NO_INBOX: &str = "this run was started by a supervisor that hands on no nominations: it named \
+                                   a status descriptor and no inbox descriptor, and the run reads no inbox pipe";
 
 pub(crate) type Entered<'a> =
     dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
@@ -601,8 +605,8 @@ struct Planned<'p> {
     cpus: (CpuSet, u32),
     /// The stop guard, which stands until the run's last line is drained.
     stop: &'p LabStop,
-    /// The write end of the supervisor's status pipe, where the command line named one.
-    status: Option<&'p File>,
+    /// The run's ends of its supervisor's pipes, where the command line named a status pipe.
+    status: Option<&'p Ends>,
     ahead: &'p MarkAhead,
 }
 
@@ -644,7 +648,7 @@ impl Start<'_> {
     /// `of_ranges` reports the process cost on standard error before calling [`readied`].
     fn of_ranges(
         &mut self,
-        (words, keys, status): (&Words, &PrincipalKeys, Option<&File>),
+        (words, keys, status): (&Words, &PrincipalKeys, Option<&Ends>),
         config: &Config,
         (here, (others, standing)): (BuiltHere, (CpuSet, u32)),
     ) -> u8 {
@@ -824,21 +828,30 @@ impl Start<'_> {
         })
     }
 
-    /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED).
-    pub(crate) fn run(mut self, words: &[OsString]) -> u8 {
+    /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED), with the inbox
+    /// descriptor the process's environment names under `frames::INBOX_NAME`, where it names one.
+    pub(crate) fn run(self, words: &[OsString]) -> u8 {
+        let inbox = std::env::var_os(frames::INBOX_NAME);
+        self.run_under(words, inbox.as_deref())
+    }
+
+    /// [`run`](Self::run) for a process whose environment holds `inbox` under `frames::INBOX_NAME`.
+    pub(crate) fn run_under(mut self, words: &[OsString], inbox: Option<&OsStr>) -> u8 {
         let Some((words, status)) = Words::relayed(words) else {
             let _ = writeln!(self.err, "kestrike-owner: {}", usage());
             return End::Refused.status();
         };
-        // The status descriptor is the supervisor's word, as the command line is: a number that names no
-        // write end of a status pipe refuses the run.
-        let status = match status.map(frames::sink).transpose() {
+        // The two descriptors are the supervisor's words, as the command line is: a number that names no
+        // write end of a status pipe, one that names no read end of an inbox pipe and an inbox pipe with no
+        // status pipe each refuse the run.
+        let status = match Ends::taken(status, inbox) {
             Ok(status) => status,
-            Err(refused) => {
-                let line = format!("the status descriptor is refused: {refused}");
-                return self.ended(End::Refused, line);
-            }
+            Err(refused) => return self.ended(End::Refused, refused),
         };
+        // A status pipe with no inbox pipe is the start of a supervisor whose build hands on no message.
+        if status.as_ref().is_some_and(|ends| ends.inlet.is_none()) {
+            let _ = writeln!(self.err, "kestrike-owner: run: {NO_INBOX}");
+        }
         let config = match lab_provision(&words.config, self.host) {
             Ok((_, config)) => config,
             Err(refused) => {

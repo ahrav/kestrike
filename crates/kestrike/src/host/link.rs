@@ -57,6 +57,12 @@
 //!   compare-and-swap determine whether the takeover commits. A peer read time is an availability input. A status
 //!   and a request carry observations and bytes. The owner's records and its device change only through the
 //!   sequences and the serving table.
+//! - ROAD-SAID: the inbox keeps, beside the one nomination it queues, the [`Road`] that nomination came by, and
+//!   [`Inbox::nomination`] leaves the nomination it gives with that road for [`Inbox::arrived`], which the
+//!   incarnation's driver takes and says. [`Road::SupervisorPipe`] is marked by one door, `Inbox::piped`, which
+//!   this crate alone can call and which the reader of the supervisor's pipe calls (`bind::supervise::frames`);
+//!   [`Inbox::deliver`], the door of every other road, marks [`Road::Other`]. The road is a word of a line: no
+//!   check of the wait or of a takeover reads it.
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
@@ -317,7 +323,9 @@ pub struct Status {
     /// carries work pending beside counts that stand still.
     pub pending: u64,
     /// `other_version_frames` counts frames the owner dropped because their version field names another wire
-    /// version.
+    /// version. A frame that a supervised process's relay writes states the count with the frames of the
+    /// process's inbox pipe that the relay refused added to it (REFUSALS-COUNTED of
+    /// `bind::supervise::frames`).
     pub other_version_frames: u64,
     pub entry: Option<VolumeEntry>,
     pub sampled_us: Option<u64>,
@@ -971,6 +979,37 @@ pub struct Inbox {
     /// True while `queue` holds a message. Each side writes it while it holds `queue`.
     waiting: AtomicBool,
     queue: Mutex<VecDeque<Inbound>>,
+    /// Whether the nomination `queue` holds came by the supervisor's pipe (ROAD-SAID). Each side writes and
+    /// reads it while it holds `queue`, so the relaxed orderings carry no order of their own.
+    piped: std::sync::atomic::AtomicBool,
+    /// The nomination the last [`Inbox::nomination`] gave, with its road, until [`Inbox::arrived`] takes it.
+    /// The owner's thread alone holds it.
+    taken: Mutex<Option<Arrival>>,
+}
+
+/// The road a nomination took into an inbox (ROAD-SAID).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Road {
+    /// The pipe from the supervisor of the owner's process, whose agent gave the nomination back.
+    SupervisorPipe,
+    /// Every other road.
+    Other,
+}
+
+impl std::fmt::Display for Road {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SupervisorPipe => "supervisor-pipe",
+            Self::Other => "other",
+        })
+    }
+}
+
+/// A nomination that a wait took from its inbox, with the road it came by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    pub witness: Revalidated,
+    pub road: Road,
 }
 
 impl Default for Inbox {
@@ -978,6 +1017,8 @@ impl Default for Inbox {
         Self {
             waiting: AtomicBool::new(false),
             queue: Mutex::new(VecDeque::with_capacity(INBOX)),
+            piped: std::sync::atomic::AtomicBool::new(false),
+            taken: Mutex::new(None),
         }
     }
 }
@@ -985,11 +1026,30 @@ impl Default for Inbox {
 impl Inbox {
     /// `deliver` queues `message` and returns `true`, or returns `false` when [`INBOX`] messages wait or the owner
     /// thread holds the inbox. A nomination replaces a queued one that expires no later, and returns `true` without
-    /// queueing when the queued one expires later, so the inbox holds the witness with the latest expiry.
+    /// queueing when the queued one expires later, so the inbox holds the witness with the latest expiry. A
+    /// nomination it queues is marked [`Road::Other`] (ROAD-SAID).
     pub fn deliver(&self, message: Inbound) -> bool {
+        self.queued(message, Road::Other)
+    }
+
+    /// [`Inbox::deliver`] for the reader of the supervisor's pipe: a nomination it queues is marked
+    /// [`Road::SupervisorPipe`] (ROAD-SAID).
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the reader of the supervisor's pipe alone calls it"
+        )
+    )]
+    pub(crate) fn piped(&self, message: Inbound) -> bool {
+        self.queued(message, Road::SupervisorPipe)
+    }
+
+    fn queued(&self, message: Inbound, road: Road) -> bool {
         let Some(mut queue) = try_hold(&self.queue) else {
             return false;
         };
+        let nominates = matches!(message, Inbound::Nominate(_));
         if let Inbound::Nominate(witness) = message {
             let later = |queued: &Inbound| matches!(queued, Inbound::Nominate(kept) if kept.until_us > witness.until_us);
             if queue.iter().any(later) {
@@ -1001,6 +1061,10 @@ impl Inbox {
             return false;
         }
         queue.push_back(message);
+        if nominates {
+            let piped = road == Road::SupervisorPipe;
+            self.piped.store(piped, Ordering::Relaxed);
+        }
         self.waiting.store(true, Ordering::Relaxed);
         true
     }
@@ -1028,15 +1092,31 @@ impl Inbox {
     }
 
     /// `nomination` returns the latest queued nomination and discards the other queued messages; a waiting standby
-    /// takes its nominations through it and has no use for a `Peer` or a `Request`.
+    /// takes its nominations through it and has no use for a `Peer` or a `Request`. The nomination it returns
+    /// stands with its road for [`Inbox::arrived`] (ROAD-SAID), in the place of one no call took.
     pub fn nomination(&self) -> Option<Revalidated> {
         let mut latest = None;
         self.drain(|message| {
             if let Inbound::Nominate(witness) = message {
-                latest = Some(witness);
+                // The drain holds the queue here, so the road read is the one this nomination was queued by.
+                let road = match self.piped.load(Ordering::Relaxed) {
+                    true => Road::SupervisorPipe,
+                    false => Road::Other,
+                };
+                latest = Some(Arrival { witness, road });
             }
         });
-        latest
+        let arrival = latest?;
+        if let Some(mut taken) = try_hold(&self.taken) {
+            *taken = Some(arrival);
+        }
+        Some(arrival.witness)
+    }
+
+    /// Takes the nomination the last [`Inbox::nomination`] gave, with the road it came by, once (ROAD-SAID).
+    /// The owner's thread calls both, so neither call finds the other inside.
+    pub fn arrived(&self) -> Option<Arrival> {
+        try_hold(&self.taken)?.take()
     }
 }
 

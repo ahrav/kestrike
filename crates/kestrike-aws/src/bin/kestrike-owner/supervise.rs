@@ -18,7 +18,10 @@
 //!   `run --config FILE --incarnation N --ended LABEL --takeover STATE --status-fd D`, with the label of
 //!   the last end this supervision read, `none` for its first child, by the one table of the labels' words,
 //!   and the number under which the shell leaves the write end of that child's status pipe open, and reads
-//!   each end against the table of the statuses of `run` (`run::exited`). The volume's status cell is this
+//!   each end against the table of the statuses of `run` (`run::exited`). The shell leaves the read end of
+//!   the child's inbox pipe open as well and names its number in the variable `KESTRIKE_OWNER_INBOX_FD` of
+//!   the child's environment, by no word of the command line, and writes to that pipe each message its
+//!   host agent gave back for the child that runs. The volume's status cell is this
 //!   process's own: the shell publishes each status of the running child to it and hands a final status
 //!   over to it, and the shell's own host agent takes from it where the shell built one. Behind its lock
 //!   and ahead of its first child the shell builds that agent from the state directory's host key and

@@ -81,7 +81,9 @@
 //!   to the supervisor ahead of the role read. The relay places itself on the recovery CPUs ahead of its
 //!   first take: a thread the owner's thread starts inherits the owner's one CPU, where a relay would wake
 //!   beside the owner's poll. A relay whose start or placement fails relays nothing, and the body says so
-//!   once, ahead of the incarnation. The incarnation
+//!   once, ahead of the incarnation. The relay's thread also reads the run's inbox pipe, where its
+//!   supervisor named one, and puts each message into the link's inbox (`INBOX-IN-ORDER` of that module):
+//!   the owner's thread reads nothing of the pipe. The incarnation
 //!   holds a sender for as long as it runs, and the relay ends when that sender drops, at the
 //!   incarnation's return and where it unwinds. Each status the cell still holds and the final status the
 //!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
@@ -111,7 +113,6 @@
 
 use std::cell::Cell;
 use std::convert::Infallible;
-use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -119,7 +120,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use kestrike::bind::supervise::frames;
+use kestrike::bind::supervise::frames::{self, Ends};
 use kestrike::bind::supervise::page::{Exchange, OWNER_LOOK, Request};
 use kestrike::bind::{FreshRecords, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
@@ -213,8 +214,8 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) stop: &'p AtomicBool,
     pub(crate) out: &'p Handoff,
     pub(crate) err: &'p Handoff,
-    /// The write end of the supervisor's status pipe, where the run was given one (STATUSES-RELAYED).
-    pub(crate) status: Option<&'p File>,
+    /// The run's ends of its supervisor's pipes, where the run was given a status pipe (STATUSES-RELAYED).
+    pub(crate) status: Option<&'p Ends>,
     pub(crate) unproven: &'p Unproven,
 }
 
@@ -881,15 +882,15 @@ where
     let (publishing, published) = mpsc::channel::<Infallible>();
     let waiting = AtomicBool::new(false);
     let ending = std::thread::scope(|threads| {
-        if let Some(mut pipe) = status {
-            let cell = &link.status;
+        if let Some(ends) = status {
+            let link = &link;
             let (placed, placement) = mpsc::sync_channel(1);
             let started = std::thread::Builder::new().spawn_scoped(threads, move || {
                 let applied = cpus.apply_current();
                 let relays = applied.is_ok();
                 let _ = placed.send(applied);
                 if relays {
-                    frames::relay(cell, &mut pipe, published);
+                    frames::relay(link, ends, published);
                 }
             });
             // The handoff is this thread's own, so this thread says what the relay's start or its placement
@@ -1034,8 +1035,8 @@ where
     // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
     let last_frames = |unpublished: Option<&Status>| {
-        if let Some(mut pipe) = status {
-            frames::finish(&link.status, &mut pipe, unpublished);
+        if let Some(ends) = status {
+            frames::finish(&link.status, ends, unpublished);
         }
     };
     let Ending {
