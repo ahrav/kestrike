@@ -419,7 +419,10 @@ pub(super) struct Ended {
 /// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops,
 /// of the record or of standard output where that is a file, returns an error in place of
 /// ending the run by the signal: a record not written is exit 1 and lines not written whole
-/// are exit 3. The handler stays installed for the process behind the return, a usage fault
+/// are exit 3. Exit 1 is also a record whose writing is unknown, as where its name goes
+/// between the look at the name and the read of the file's link count, and a record that is
+/// linked and whose second sync, behind the link, failed. The handler stays installed for the
+/// process behind the return, a usage fault
 /// among the returns, and where it cannot be installed SIGXFSZ stays blocked in the calling
 /// thread where the block succeeds; with the block refused as well, the one line on standard
 /// error is written under the action the signal had at the tool's start: a caller that keeps a
@@ -588,7 +591,10 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
 /// # Errors
 ///
 /// The reason of an input refused or unread, a workload file above the span's or the rate's
-/// ceiling among them, or of a record not written.
+/// ceiling among them, or of a record's publication as [`created`] gives it: a record not
+/// written, one whose writing is unknown, as where its name goes between the look at the name
+/// and the read of the file's link count, and one that is linked and whose second sync,
+/// behind the link, failed.
 fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
@@ -799,6 +805,13 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
     }
 }
 
+/// Publishes `text` as the record at `path` by [`created`], with the file's own sync, the
+/// command's [`linked`] and the file's own read of its status.
+///
+/// # Errors
+///
+/// Those of [`created`], each exit 1 of the command: a record not written, one whose writing
+/// is unknown, and one that is linked and whose second sync, behind the link, failed.
 pub(crate) fn published(path: &Path, text: &str) -> Result<(), String> {
     let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
     created(path, write, File::sync_all, linked, File::metadata)

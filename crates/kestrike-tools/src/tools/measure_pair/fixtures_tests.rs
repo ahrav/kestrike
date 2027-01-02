@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::command::{Ended, observed};
 use crate::hit_gate;
@@ -209,8 +209,17 @@ impl Desk {
     pub(crate) fn put(&self, name: &str, text: &str) -> PathBuf {
         let path = self.path(name);
         crate::fixtures::fits(text.len()).expect("the soft RLIMIT_FSIZE admits the fixture file");
-        fs::write(&path, text).expect("the fixture file is written");
+        Self::set(&path, text.as_bytes());
         path
+    }
+
+    /// Writes the fixture file at `path` and gives it the mode 0600: its owner reads it, and
+    /// writes it once more where a case writes a fixture of one name again, whatever mask the
+    /// test process was started under.
+    fn set(path: &Path, bytes: &[u8]) {
+        fs::write(path, bytes).expect("the fixture file is written");
+        let owner = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(path, owner).expect("the fixture file takes its mode");
     }
 
     /// The tool's ending on `samples` as its samples file, with `more` as the words behind the
@@ -254,7 +263,7 @@ impl Desk {
     fn words(&self, samples: &[u8], more: &[&str]) -> Vec<OsString> {
         let path = self.path("samples.jsonl");
         crate::fixtures::fits(samples.len()).expect("the soft RLIMIT_FSIZE admits the samples");
-        fs::write(&path, samples).expect("the fixture file is written");
+        Self::set(&path, samples);
         let samples = path;
         let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
         args.extend([

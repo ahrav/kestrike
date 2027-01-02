@@ -229,9 +229,10 @@ fn stamped(fill: bool, stamps: [u64; 4], outcome: Outcome) -> Request {
 /// was first tried at 1,110, 10 behind its miss's end at 1,100, and started at 1,150; the
 /// two other fills were first tried 20 and 10 behind their misses' ends.
 ///
-/// The hit at 4,100 is of a key outside the population, which a fill has made a hit, and the
-/// miss at 5,000 is of a key of the population, as is the fill that answers it: a row's
-/// outcome alone says whether it is a hit.
+/// The hit at 4,100 is of a key outside the population. A tape names each such key once, for a
+/// miss with its fill, so no tape plans that hit, and the case names no cause for it. The miss
+/// at 5,000 is of a key of the population, as is the fill that answers it. The reading asks
+/// for no tape: a row's outcome alone says whether it is a hit.
 ///
 /// The case rejects a reading in which no fill holds, one in which a refused fill holds,
 /// one in which a failed fill does not, one in which a failed GET holds, one that takes

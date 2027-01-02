@@ -10,7 +10,10 @@
 //! written whole, 1 for an input refused or unread and for a record that is not created, 2 for a usage fault,
 //! a target other than 64-bit Linux on x86-64 or aarch64 or a SIGXFSZ that cannot be caught, 3 where the
 //! plan, the lines or the record are not written whole: standard output is not
-//! duplicated, or a write to it or to the record, or the record's sync, returns an error. Standard error is
+//! duplicated, or a write to it or to the record, or the record's sync, returns an error, or the text for
+//! standard output is not written at all, since the two standard streams are not compared or an offset of
+//! one regular file under both is not read or not moved. The comparison stands ahead of the plan's output
+//! as it stands ahead of the lines'. Standard error is
 //! best effort: a sentence that it does not take is passed over and changes no status. A run that exits 1
 //! or 2 leaves standard output empty and creates no record.
 //! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
@@ -455,7 +458,9 @@ is not created, a path that holds an
 entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
 target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, and where SIGXFSZ cannot be
 caught, with one sentence on standard error and ahead of every read. Exit 3 where the duplication of
-standard output, a write of the plan, of the lines or of the record, or the record's sync returns an error:
+standard output, a write of the plan, of the lines or of the record, or the record's sync returns an error,
+and where the plan or the lines are not written at all, since the two standard streams are not compared or
+an offset of one regular file under both streams is not read or not moved:
 the record is written ahead of the lines, so FILE can then stand, whole or in part, and a second run takes
 another path.";
 
@@ -882,7 +887,10 @@ fn stored(path: &Path, mut file: File, text: &str) -> Result<(), (u8, String)> {
 
 /// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops returns an
 /// error in the place of ending the run by the signal: a sentence that standard error does not take is
-/// passed over, and a record or lines not written whole are exit 3. The handler stays installed for the
+/// passed over, and a record or lines not written whole are exit 3. Exit 3 is also a plan or lines that
+/// are not written at all, where the two standard streams are not compared or an offset of one regular
+/// file under both is not read or not moved: the comparison stands ahead of the plan's output as ahead of
+/// the lines'. The handler stays installed for the
 /// process behind the return, a usage fault among the returns. Descriptors 1 and 2 keep naming the same
 /// open files from the call to its return, since the command compares its two standard streams once: a
 /// caller that gives a stream another file meanwhile starts the tool in a child.

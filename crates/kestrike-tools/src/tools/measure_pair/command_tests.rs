@@ -2017,8 +2017,10 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
     created(&path, whole, File::sync_all, linked).expect("the path is free again");
     let other = |file: &mut dyn Write| file.write_all(b"another");
     let stands = created(&path, other, File::sync_all, linked).expect_err("an entry stands");
-    let refused = "the record is not written: File exists (os error 17)";
-    assert!(stands.ends_with(refused), "{stands}");
+    // The system's words for an entry that stands, as the C library of the build spells them.
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let refused = format!("the record is not written: {exists}");
+    assert!(stands.ends_with(&refused), "{stands}");
     assert_eq!(
         fs::read_to_string(&path).expect("the record stands"),
         "{}\n"
@@ -2056,8 +2058,9 @@ fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
         fs::write(&free, "another")
     };
     let raced = created(&free, ended, File::sync_all, linked).expect_err("the link is refused");
-    let refused = "the record is not written: File exists (os error 17)";
-    assert!(raced.ends_with(refused), "{raced}");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let refused = format!("the record is not written: {exists}");
+    assert!(raced.ends_with(&refused), "{raced}");
     assert_eq!(other(&free), "another");
 }
 
@@ -2179,12 +2182,13 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     let probe = fs::symlink_metadata(&control).map(drop);
     mode(0o700).expect("the directory takes its mode again");
     assert_eq!(closed_to.ok(), Some(0), "the link closed the directory");
+    let denied = io::Error::from_raw_os_error(libc::EACCES);
     let expected = match probe.map_err(|error| error.raw_os_error()) {
         Ok(()) => Ok(()),
         Err(Some(libc::EACCES)) => Err(format!(
             "{unread:?}: whether the record is written is unknown: its link returned an error \
              (the reply is lost), and its name is not held to the file that was written \
-             (Permission denied (os error 13))"
+             ({denied})"
         )),
         Err(other) => panic!("the probe failed for another cause than the mode: {other:?}"),
     };
@@ -2442,8 +2446,8 @@ fn a_record_is_published_in_a_directory_that_gives_no_read_permission() {
 
 /// The record's directory is read from its path once: where the directory is moved aside
 /// inside the write and another is set at its name, the record stands in the directory that
-/// was opened, and the other holds nothing. Each directory is given the mode 0700, whatever
-/// mask the test process was started under.
+/// was opened, and the other holds nothing. Each directory is given the mode 0700, and the
+/// record the mode 0600 ahead of its read, whatever mask the test process was started under.
 ///
 /// The case rejects a link that reads the record's whole path again behind the write.
 #[test]
@@ -2461,7 +2465,11 @@ fn a_record_stands_in_the_directory_that_was_opened_for_it() {
         made(&run)
     };
     created(&run.join("record.json"), moved, File::sync_all, linked).expect("the record is linked");
-    let record = fs::read_to_string(aside.join("record.json"));
+    // The record's mode is 0644 less what the process's mask takes, and the case reads the
+    // record under a mode of its own.
+    let record = aside.join("record.json");
+    fs::set_permissions(&record, Permissions::from_mode(0o600)).expect("the record takes a mode");
+    let record = fs::read_to_string(record);
     assert_eq!(
         record.expect("the record stands where it was opened"),
         "{}\n"
@@ -2548,12 +2556,11 @@ fn given_up(number: libc::c_int) {
     assert_eq!(closed, 0, "{}", io::Error::last_os_error());
 }
 
-/// A new empty file `name` of `desk` that its owner reads and writes whatever mask the test
-/// process was started under, for a case that opens one file for writing more than once.
+/// A new empty file `name` of `desk`, for a case that opens one file for writing more than
+/// once: the desk gives each fixture a mode under which its owner reads and writes it,
+/// whatever mask the test process was started under.
 fn log(desk: &Desk, name: &str) -> PathBuf {
-    let log = desk.put(name, "");
-    fs::set_permissions(&log, Permissions::from_mode(0o600)).expect("the log takes its mode");
-    log
+    desk.put(name, "")
 }
 
 /// Sets the file of the descriptor `number` under the standard stream `stream` in the calling
@@ -2565,15 +2572,32 @@ fn set_under(stream: libc::c_int, number: libc::c_int) {
     assert_eq!(set, stream, "{}", io::Error::last_os_error());
 }
 
+/// An error of a stream's call as the cases compare it: the system's number where the error
+/// holds one, and its text.
+type Refusal = (Option<i32>, String);
+
+/// The number and the text of `error`.
+fn refusal(error: io::Error) -> Refusal {
+    (error.raw_os_error(), error.to_string())
+}
+
+/// The refusal of the system's error `number`, as a call that the system refused returns it.
+fn refused_with(number: i32) -> Refusal {
+    refusal(io::Error::from_raw_os_error(number))
+}
+
 /// What a write on standard error and a text for standard output each gave, as the error's
-/// text where one failed, behind the comparison of the calling thread's two streams, and
-/// whether the two were compared.
-fn noted_and_lined() -> (bool, Result<(), String>, Result<(), String>) {
+/// number and text where one failed, behind the comparison of the calling thread's two
+/// streams, and whether the two were compared.
+fn noted_and_lined() -> (bool, Result<(), Refusal>, Result<(), Refusal>) {
     let mut err = Behind::new(io::stderr());
     let noted = err.write_all(b"a note\n");
     let lined = err.output()("a line\n");
-    let said = |error: io::Error| error.to_string();
-    (err.compared(), noted.map_err(said), lined.map_err(said))
+    (
+        err.compared(),
+        noted.map_err(refusal),
+        lined.map_err(refusal),
+    )
 }
 
 /// A standard output that is closed is an error of the streams' comparison: the two streams
@@ -2616,12 +2640,15 @@ fn a_closed_standard_output_is_an_error_of_the_streams_comparison() {
 #[test]
 fn each_standard_stream_closed_at_the_comparison_is_met_by_its_number() {
     let closed = io::Error::from_raw_os_error(libc::EBADF);
+    // The comparison's error is the command's own sentence over the system's text, and holds
+    // no number.
     let unread = format!("standard output is not compared with standard error: {closed}");
+    let unread: Refusal = (None, unread);
     let (out, err) = (libc::STDOUT_FILENO, libc::STDERR_FILENO);
     type State = (
         &'static [libc::c_int],
         bool,
-        Result<(), String>,
+        Result<(), Refusal>,
         &'static str,
     );
     let states: [State; 4] = [
@@ -2727,21 +2754,18 @@ fn a_standard_output_closed_behind_the_comparison_refuses_the_text() {
             set_under(stream, opened.expect("the file opens").as_raw_fd());
         }
         let mut err = Behind::new(io::stderr());
-        let noted = err
-            .write_all(b"a note\n")
-            .map_err(|error| error.to_string());
-        let first = err.output()("a line\n").map_err(|error| error.to_string());
+        let noted = err.write_all(b"a note\n").map_err(refusal);
+        let first = err.output()("a line\n").map_err(refusal);
         let held = fs::read_to_string(&both).ok();
         given_up(libc::STDOUT_FILENO);
-        let second = err.output()("a second line\n").map_err(|error| error.to_string());
-        let late = err.write_all(b"a second note\n");
-        let late = late.map_err(|error| error.to_string());
+        let second = err.output()("a second line\n").map_err(refusal);
+        let late = err.write_all(b"a second note\n").map_err(refusal);
         (err.compared(), noted, first, held, [second, late])
     });
     let (compared, noted, first, held, refused) = apart.join().expect("the thread ends");
     assert_eq!((compared, noted, first), (true, Ok(()), Ok(())));
     assert_eq!(held.as_deref(), Some("a note\na line\n"));
-    let closed = io::Error::from_raw_os_error(libc::EBADF).to_string();
+    let closed = refused_with(libc::EBADF);
     assert_eq!(refused, [Err(closed.clone()), Err(closed)]);
     let kept = fs::read_to_string(&log).expect("the file reads");
     assert_eq!(kept, "a note\na line\n", "no byte of the refused texts");
@@ -2818,7 +2842,7 @@ fn an_offset_that_is_not_read_refuses_the_write_on_either_stream() {
             noted_and_lined()
         });
         let found = apart.join().expect("the thread ends");
-        let refused = Err(io::Error::from_raw_os_error(libc::EBADF).to_string());
+        let refused = Err(refused_with(libc::EBADF));
         assert_eq!(found, (true, refused.clone(), refused), "{unread}");
         let kept = fs::read_to_string(&log).expect("the file reads");
         assert_eq!(kept, "", "no byte where the offset of {unread} is not read");
@@ -2850,7 +2874,7 @@ fn a_text_s_write_that_fails_behind_offsets_that_read_returns_its_own_error() {
         noted_and_lined()
     });
     let found = apart.join().expect("the thread ends");
-    let refused = Err(io::Error::from_raw_os_error(libc::EBADF).to_string());
+    let refused = Err(refused_with(libc::EBADF));
     assert_eq!(found, (true, Ok(()), refused));
     let kept = fs::read_to_string(&log).expect("the file reads");
     assert_eq!(kept, "a note\n", "the note alone");
@@ -3001,11 +3025,12 @@ fn a_note_of_lines_not_written_whole_stands_at_standard_error_s_own_offset_where
 fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     let desk = Desk::new();
     let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
-    let unopened = "the record is not written: No such file or directory (os error 2)";
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    let unopened = format!("the record is not written: {absent}");
     for path in [desk.path("absent/record.json"), PathBuf::new()] {
         let absent = created(&path, whole, File::sync_all, linked);
         let absent = absent.expect_err("the path names no directory that opens");
-        assert!(absent.ends_with(unopened), "{path:?}: {absent}");
+        assert!(absent.ends_with(&unopened), "{path:?}: {absent}");
     }
     let ended = [
         "record.json/",
