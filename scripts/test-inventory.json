@@ -4755,6 +4755,7 @@
             "host::duties::transfer_tests::a_request_accepted_behind_a_due_roll_s_drop_starts_over_the_checkpoint_the_roll_kept",
             "host::duties::roll_tests::a_roll_over_a_standing_publication_waits_for_a_busy_capture_mutex_and_starts_with_no_publish",
             "host::duties::roll_tests::a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_try",
+            "host::duties::roll_tests::control_a_lost_block_of_the_resumed_tenure_s_journal_fails_the_next_tenure_s_check",
             "host::plan::tests::a_slot_whose_every_command_of_64_units_fails_reads_at_most_four_windows_unit_by_unit",
             "host::plan::tests::an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_its_key_count",
             "host::plan::tests::an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass",
