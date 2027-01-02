@@ -1,0 +1,18 @@
+{
+  "id": "unanswered-count-dated-behind-a-shown-send",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/duties_unanswered.rs",
+    "function": "Unanswered::turn"
+  },
+  "defect": "A command that its driver accepted and had not sent, or whose first proven turn behind its first sighting comes late, is counted later than 30 s behind its first sighting, and by no turn while none shows it sent: the first sighting notes the command with no date, a later proven turn knows it sent, a turn later still dates it, and a proven turn 30 s or more above that date counts it. The case host::duties::unanswered_tests::a_command_counts_behind_its_shown_send_and_its_date_and_not_by_its_age_since_its_first_sighting plays the input and asserts what the count says; it gives each turn by hand and runs no driver.",
+  "property": {
+    "text": "a serving status carries the owner's entry with unanswered, the count that the status turns of the tenure's serving duties keep of the commands the device held with no answer: each status the duties build takes a sighting, which notes by its token each command of the command table that the driver accepted and that has no answer, with a reading of the turn clock taken behind the turn's poll, and a later sighting counts such a command once, where its own turn's tick proved the device's completion queue empty and that turn's sample, taken ahead of its poll, stands 30 s or more, the bound of a bootstrap's metadata command, above that reading, so a counted command went 30 s or longer with no answer at its device: a command of another token in the same slot starts an age of its own, a turn without that proof counts nothing, a turn that ended behind a recovery of the transport, whose poll ran no tick, counts nothing though the tick before it proved the queue empty, and neither does the turn behind it, whose pick delivers the answer, and a command submitted in a turn whose sample stands 30 s ahead of the submit is not counted at the statuses behind it",
+    "place": "obligation",
+    "pointer": "host-report-schema-3-bounds-labels-and-readers"
+  },
+  "fix": {
+    "state": "not-delivered"
+  }
+}
