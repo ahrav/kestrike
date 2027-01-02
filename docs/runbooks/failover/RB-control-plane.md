@@ -1046,10 +1046,11 @@
   do, or because a unit reads an `ActiveState` outside those six, start nothing, enable nothing and escalate to
   `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. This read is
   no lock, and a clear peer is no fence against a later start of it: step R1's reads cover no cron job, no script, no
-  person who runs `systemctl start` and no unit installed behind them. Two people who each take themselves for the
-  named one can still start twice, and nothing that is built turns the second one down until the program itself holds
-  a claim on its zone. A restart that the service manager makes by itself, and its start of an enabled unit at a boot,
-  take no such read, and this step issues neither. Two
+  person who runs `systemctl start` and no unit installed behind them, and an enabled unit also starts at a boot, with
+  no read ahead of it, which this rule does not stop. Two people who each take themselves for the named one can still
+  start twice, and nothing that is built turns the second one down until the program itself holds a claim on its zone.
+  A
+  restart that the service manager makes by itself takes no such read, and this step issues none. Two
   reconcilers that run in one zone show today in what they seal and in no alarm: each seals one status a tick
   under the `writer` of its configuration and the boot nonce of its start, so under two writer numbers they
   show as two writer hosts that each seal the zone's part at every tick, and under one writer number as two
