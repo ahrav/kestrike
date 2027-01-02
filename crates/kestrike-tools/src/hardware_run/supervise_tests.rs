@@ -3097,6 +3097,31 @@ fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read
     );
 }
 
+/// Of a line with no line feed the search keeps the first bytes, twice the string's length, in
+/// room of their own. The file holds one line of 64 KiB and no line feed. Behind the turn that
+/// reads it the search keeps ten bytes, and the room it keeps them in does not follow the
+/// line's length. A search that cuts the turn's whole buffer down to those bytes keeps the
+/// buffer's room, 64 KiB here and the budget of a transcript at most, for as long as the line
+/// has no line feed.
+#[test]
+fn a_line_with_no_line_feed_leaves_the_search_its_first_bytes_in_room_of_their_own() {
+    let place = Place::new("run-ready-file-unended");
+    let file = place.scratch.0.join("unended");
+    fs::write(&file, vec![b'x'; 1 << 16]).expect("the line is written");
+    let held = File::open(&file).expect("the file opens");
+    let mut sought = super::Sought::of(super::Stream::Lines(held));
+    assert!(
+        !sought.holds(&Text::from("READY")),
+        "a line with no line feed is noted"
+    );
+    assert_eq!(sought.tail.len(), 10, "the kept bytes");
+    assert!(
+        sought.tail.capacity() < 1 << 10,
+        "the kept bytes' room follows the line's length: {}",
+        sought.tail.capacity()
+    );
+}
+
 #[test]
 fn one_file_for_both_streams_relays_its_observation_once() {
     let place = Place::new("run-one-stream");

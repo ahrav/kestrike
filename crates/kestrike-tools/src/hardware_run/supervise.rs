@@ -974,14 +974,14 @@ impl Sought {
     /// In a readiness file the string counts only where it opens a whole line: the turn finds
     /// it where a line that a line feed ends begins with the string's bytes, compared as the
     /// file holds them, with no decoding. A line with no line feed behind it is no line yet.
-    /// The turn keeps that line's first bytes, twice the string's length as of a stream, and
-    /// the turn that reads its line feed judges the line by them, so the search's memory does
-    /// not follow a line's length either. A string that holds a line feed ahead of its last
-    /// byte opens no line. The file is read through [`past_in`], by the descriptor that the
-    /// search holds, so the place is a place in that file whatever stands at its path. The
-    /// place and the budget hold as in a stream: a file that is cut and written again is not
-    /// read from its first byte, so a case appends its lines, and a file past the budget gives
-    /// nothing.
+    /// The turn keeps that line's first bytes, twice the string's length as of a stream, as a
+    /// copy of that length, and the turn that reads its line feed judges the line by them, so
+    /// the search's memory does not follow a line's length either. A string that holds a line
+    /// feed ahead of its last byte opens no line. The file is read through [`past_in`], by the
+    /// descriptor that the search holds, so the place is a place in that file whatever stands
+    /// at its path. The place and the budget hold as in a stream: a file that is cut and
+    /// written again is not read from its first byte, so a case appends its lines, and a file
+    /// past the budget gives nothing.
     fn holds(&mut self, ready: &Text) -> bool {
         let budget = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
         if self.offset >= budget {
@@ -1007,9 +1007,9 @@ impl Sought {
         let kept = ready.as_bytes().len().saturating_mul(2);
         if let Stream::Lines(_) = self.stream {
             let whole = window.iter().rposition(|&byte| byte == b'\n');
-            self.tail = window.split_off(whole.map_or(0, |last| last + 1));
-            self.tail.truncate(kept);
-            let mut lines = window.split_inclusive(|&byte| byte == b'\n');
+            let (lines, unended) = window.split_at(whole.map_or(0, |last| last + 1));
+            self.tail = unended[..unended.len().min(kept)].to_vec();
+            let mut lines = lines.split_inclusive(|&byte| byte == b'\n');
             return lines.any(|line| line.starts_with(ready.as_bytes()));
         }
         let text = Text::from(newlines(String::from_utf8_lossy(&window).into_owned()));
