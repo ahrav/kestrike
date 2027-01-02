@@ -100,7 +100,8 @@ fn crossed(change: Change, side: Side) -> Crossed {
         duties.margin_only = false;
         let storage = stage.storage;
         let (store, media) = (stage.store.clone(), stage.media.clone());
-        let (mut stood, mut old, mut new) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut opened, mut stood) = (Vec::new(), Vec::new());
+        let (mut old, mut new) = (Vec::new(), Vec::new());
         let (mut acked, mut rows, mut end) = (Vec::new(), Vec::new(), 0);
         let (mut pass, mut filling): (Option<PassOf>, Filling<'_>) = (None, None);
         let (due, kept) = (Cell::new(false), RefCell::new(None::<CutVolume>));
@@ -121,10 +122,14 @@ fn crossed(change: Change, side: Side) -> Crossed {
                 if duties.open != Open::Opened {
                     return exit;
                 }
-                // The last reading falls in the turn that began the pass, ahead of each change of this history.
+                // The first reading falls in the turn that opened the tenure, ahead of each FILL's reservation. The last
+                // one falls in the turn that began the pass, ahead of each change of this history.
                 if pass.is_none() {
                     stood = member_rows(storage);
                     stood.sort_by_key(CaptureEntry::slot);
+                    if opened.is_empty() {
+                        opened.clone_from(&stood);
+                    }
                 }
                 let capture = duties.capture.as_mut().expect("the duties capture");
                 let session = owner.tenure().get();
@@ -151,7 +156,7 @@ fn crossed(change: Change, side: Side) -> Crossed {
                         REFILLS.get(new.len()).map(|n| (*n, 0))
                     }
                     Change::Replaced => {
-                        let of = [stood.last(), stood.first()].get(new.len()).copied();
+                        let of = [opened.last(), opened.first()].get(new.len()).copied();
                         of.flatten().map(|row| (object_of(row), 1))
                     }
                     _ => None,
@@ -178,12 +183,20 @@ fn crossed(change: Change, side: Side) -> Crossed {
                     };
                     if let Some(filled) = filled {
                         assert_eq!(filled, Ok(()), "{name}: object {n}");
+                        assert_eq!(
+                            row_of(n, &stood),
+                            row_of(n, &opened),
+                            "{name}: object {n} has the row at the pass's start that it had at the tenure's opening"
+                        );
                         if let Some(row) = row_of(n, &stood) {
                             let (_, cursor) = walk.expect("a replacement inside the walk");
                             left_at(storage, cursor, row, &mut old);
                         }
                         acked.push(Mutation::Fill(n, bytes));
-                        new.extend(row_of(n, &member_rows(storage)));
+                        let row = row_of(n, &member_rows(storage));
+                        new.push(row.unwrap_or_else(|| {
+                            panic!("{name}: the FILL of {n} answers Ok, and no row of it stands")
+                        }));
                         println!("{name}: object {n} publishes with the walk at {walk:?}");
                         assert_eq!(
                             running, pass,
@@ -432,8 +445,10 @@ fn control_a_load_that_keeps_the_checkpoint_s_row_of_a_replaced_key_serves_its_o
 }
 
 /// The load guard refuses two entries over one extent, and compares slots ahead of extents: one of the refills took the
-/// slot of the first evicted member as well. A load that drops the refills in their place opens, and the identity check
-/// of a read then gives no refill's bytes under the key of an evicted member.
+/// slot of the first evicted member as well. A load that drops the refills in their place opens. The case reads which
+/// rows stand ahead of the first GET, and that the keys of the evicted members and of the refills miss. On a volume
+/// read `record::header::check_header` compares the record's identity with the one that the read names. The case does
+/// not tell a miss by that comparison from one by a lookup that finds nothing.
 #[test]
 fn control_a_load_that_keeps_an_evicted_member_beside_a_refill_is_refused_and_one_that_drops_the_refills_misses_them()
  {
@@ -472,7 +487,9 @@ fn control_a_load_that_keeps_an_evicted_member_beside_a_refill_is_refused_and_on
     }
 }
 
-/// The unit of each evicted member holds that member's record again, where the start installs the refill.
+/// The unit of each evicted member holds that member's record again, where the start installs the refill. The case reads
+/// which rows stand ahead of the first GET, and that the keys of both refills miss. It does not tell a miss by the
+/// comparison of `record::header::check_header` from one by a lookup that finds nothing.
 #[test]
 fn control_a_refill_s_read_that_meets_the_evicted_member_s_identity_gives_neither_object() {
     let cut = staged_cut(Change::Refilled);
@@ -488,7 +505,7 @@ fn control_a_refill_s_read_that_meets_the_evicted_member_s_identity_gives_neithe
     assert_eq!(
         (loaded.warm, rows_match(&loaded.rows, &cut.rows)),
         (true, Ok(())),
-        "control: the start is warm and installs the members at the cut, so a miss comes from the read"
+        "control: the start is warm and installs the members at the cut ahead of the first GET"
     );
     let marks = broken(&cut, &loaded);
     assert!(breaks(&marks, "REFILL: "), "control: {marks:?}");
@@ -499,7 +516,7 @@ fn control_a_refill_s_read_that_meets_the_evicted_member_s_identity_gives_neithe
         assert_eq!(
             *got,
             Got::Missing,
-            "control: the read of object {n} checks the identity"
+            "control: the key of refill {n}, whose unit holds the evicted member's record, misses"
         );
     }
 }
