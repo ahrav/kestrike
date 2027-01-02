@@ -163,6 +163,9 @@ pub(super) struct Held {
     _open: Option<(File, Node)>,
 }
 
+/// What opens the entry at a path behind a check of its number and its type, as [`node_kept`] does.
+type Kept<'k> = &'k dyn Fn(&Path, &dyn Fn(Node) -> bool) -> Option<(File, Node)>;
+
 /// The node `namespace` in the host's device directory, held open where it is the probed volume's. [`node_of`]'s three comparisons are made of the pin that `open` takes, ahead of its open for data, and once more of the open node. The number can pass to another volume between the two, and to none behind the second.
 ///
 /// # Errors
@@ -171,7 +174,7 @@ pub(super) struct Held {
 pub(super) fn node_held(
     host: &Host,
     (serial, namespace): (&str, &str),
-    open: &dyn Fn(&Path, &dyn Fn(Node) -> bool) -> Option<(File, Node)>,
+    open: Kept<'_>,
 ) -> Result<Held, String> {
     let compared = |node: Option<Node>| node_of(host, (serial, namespace), &|_| node);
     let admits = |node| compared(Some(node)).is_ok();
