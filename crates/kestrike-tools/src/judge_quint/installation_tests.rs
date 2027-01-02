@@ -49,8 +49,16 @@ fn members(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
+/// The digests of the rows below, each written as its first two digits.
+const DIGESTS: [&str; 6] = ["aa", "ab", "bb", "cc", "dd", "ee"];
+
+/// `parsed` writes each of [`DIGESTS`] out to its 64 digits, and [`worded`] takes them back.
 fn parsed(text: &str) -> Object {
-    match json::parse(text) {
+    let whole = |text: String, two: &&str| {
+        text.replace(&format!("\"{two}\""), &format!("\"{}\"", two.repeat(32)))
+    };
+    let text = DIGESTS.iter().fold(text.to_owned(), whole);
+    match json::parse(&text) {
         Ok(Value::Object(object)) => object,
         other => panic!("{text} is no JSON object: {other:?}"),
     }
@@ -73,7 +81,8 @@ fn worded(error: &Error) -> String {
         Error::Os(_) => "os",
         other => panic!("another class: {other:?}"),
     };
-    format!("{class}: {error}")
+    let short = |text: String, two: &&str| text.replace(&two.repeat(32), two);
+    DIGESTS.iter().fold(format!("{class}: {error}"), short)
 }
 
 /// `checked` holds the record of the JSON text `record` to the registry `declared` and the listing
@@ -125,9 +134,33 @@ fn a_record_that_matches_the_registry_passes() {
             "{to}"
         );
     }
-    let numbers = replaced(DECLARED, r#""install": "cc""#, r#""install": 7"#);
-    let record = replaced(RECORD, r#""sha256": "cc""#, r#""sha256": 7.0"#);
-    assert_eq!(checked(&numbers, &record), Ok(()));
+}
+
+/// A declaration and a record that hold the same value which is no digest name no tree. Each of the first four
+/// declarations holds a `null` where the record lacks its digest.
+#[test]
+fn an_install_digest_that_is_no_digest_is_refused_by_its_name_on_either_side() {
+    let digits = "not 64 lowercase hexadecimal digits";
+    for (tool, own) in [
+        ("java", "aa"),
+        ("node", "bb"),
+        ("apalache", "cc"),
+        ("quint", "dd"),
+    ] {
+        let install = format!(r#""install": "{own}""#);
+        let declared = replaced(DECLARED, &install, r#""install": null"#);
+        let record = RECORD.replace(r#", "files": 3"#, "");
+        let record = replaced(&record, &format!(r#"{{"sha256": "{own}"}}"#), "{}");
+        let reason = format!("refused: the declared install digest of {tool} is None, {digits}");
+        assert_eq!(checked(&declared, &record), Err(reason));
+        for (held, shown) in [("7", "7"), (r#""abcd""#, "'abcd'"), ("null", "None")] {
+            let held = format!(r#""sha256": {held}"#);
+            let record = replaced(RECORD, &format!(r#""sha256": "{own}""#), &held);
+            let reason =
+                format!("refused: the recorded install digest of {tool} is {shown}, {digits}");
+            assert_eq!(checked(DECLARED, &record), Err(reason));
+        }
+    }
 }
 
 #[test]
@@ -189,9 +222,6 @@ fn each_tool_or_tree_other_than_the_declared_one_is_refused() {
             CHANGED,
         ),
     ]);
-    let numbers = replaced(DECLARED, r#""install": "cc""#, r#""install": 7"#);
-    let reason = "refused: the Apalache install tree differs from the declared sha256 7";
-    assert_eq!(checked(&numbers, RECORD), Err(reason.into()));
 }
 
 /// The digest of the judge's own sources stands in the record beside the listed files.
@@ -283,7 +313,7 @@ fn a_member_read_from_a_value_of_another_type_is_a_type_error() {
 fn the_first_of_the_breaches_ends_the_check() {
     let breaches = [
         (JAVA, r#""version": "v""#, "java reports 'v'"),
-        (r#""sha256": "aa""#, r#""sha256": "x""#, "the JDK install"),
+        (r#""sha256": "aa""#, r#""sha256": "ee""#, "the JDK install"),
         (
             r#""version": "v24""#,
             r#""version": "v""#,
@@ -291,12 +321,12 @@ fn the_first_of_the_breaches_ends_the_check() {
         ),
         (
             r#""sha256": "bb""#,
-            r#""sha256": "x""#,
+            r#""sha256": "ee""#,
             "the Node.js install",
         ),
         (
             r#""sha256": "cc""#,
-            r#""sha256": "x""#,
+            r#""sha256": "ee""#,
             "the Apalache install",
         ),
         (
@@ -364,7 +394,11 @@ fn staged() -> (Scratch, [String; 2]) {
 }
 
 fn staged_trees(scratch: &Path) -> Result<(), String> {
-    let ended = trees(scratch, &scratch.join("node"), &scratch.join("modules"));
+    let ended = trees(
+        scratch,
+        &scratch.join("node"),
+        Some(&scratch.join("modules")),
+    );
     ended.map_err(|error| {
         let top = scratch.to_str().expect("a UTF-8 path");
         worded(&error).replace(top, "{top}")
@@ -477,7 +511,7 @@ fn a_tree_that_cannot_be_digested_is_an_error_that_names_its_entry() {
         let ended = trees(
             &scratch.0,
             &scratch.0.join("node"),
-            &scratch.0.join("modules"),
+            Some(&scratch.0.join("modules")),
         );
         match ended {
             Err(Error::Os(error)) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
@@ -518,7 +552,7 @@ fn trees_digests_the_node_tree_then_the_modules_tree_each_once_behind_both_decla
         let found = trees_by(
             scratch,
             &scratch.join("node/./"),
-            &scratch.join("modules"),
+            Some(&scratch.join("modules")),
             |root| {
                 digested.push(root.to_path_buf());
                 Ok(if root.ends_with("node") { "n" } else { "m" }.to_owned())

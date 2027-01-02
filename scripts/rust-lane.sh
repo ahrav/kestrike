@@ -3200,6 +3200,9 @@ quint_install() {
   # The lockfile resolves Quint as `file:quint.tgz` beside it.
   cp verification/quint/package.json verification/quint/package-lock.json "$staging/npm/" \
     && mv "$staging/quint.tgz" "$staging/npm/quint.tgz" || fail "the lane could not stage the Quint package in $staging/npm"
+  # The archives' sums guard what was fetched. The tree is compared as it was unpacked, ahead of the first start of
+  # a program in it.
+  step nodetree bash scripts/tool.sh judge-quint trees --node "$staging/node"
   step npm deadline 10m "$staging/node/bin/node" "$staging/node/bin/npm" ci --prefix "$staging/npm" \
     --no-audit --no-fund --ignore-scripts
   # The declared digest covers the installed packages alone, without npm's hidden lockfile.
@@ -3328,10 +3331,11 @@ quint() {
   fi
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
-  target_dir
-  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
+  # The tools are chosen ahead of the build directory, whose name needs a processor that /proc/cpuinfo names.
   prefix=$(quint_prefix)
   apalache=$(quint_apalache)
+  target_dir
+  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   step quinttools quint_tools "$prefix" "$apalache"
   if [ -n "$shard" ]; then
     prefix=$(cd "$prefix" && pwd -P && printf x)

@@ -22,7 +22,10 @@ use std::thread;
 use sha2::{Digest, Sha256};
 
 use crate::fixtures::close;
+use crate::genmc::refusal::{Error, tool_failure};
 use crate::genmc::sources::walk;
+use crate::json::Value;
+use crate::measure::sha256::is_hex;
 use crate::ownership::PathError;
 use crate::python;
 use crate::text::Text;
@@ -350,6 +353,23 @@ pub fn install_digest(root: &Path) -> Result<InstallDigest, DigestError> {
         sha256: python::hex(&manifest.finalize()),
         files: files.len(),
     })
+}
+
+/// `digest_member` gives back `value`, which `holder` names: the digest of an install tree or of an archive
+/// that a declaration or a record holds.
+///
+/// # Errors
+///
+/// `digest_member` refuses a value other than a text of 64 lowercase hexadecimal digits as a tool failure.
+/// Two values of that kind, such as a `null` on each side, would compare as equal and name no tree.
+pub(crate) fn digest_member<'v>(holder: &str, value: &'v Value) -> Result<&'v Value, Error> {
+    match value {
+        Value::String(text) if text.to_str().is_some_and(is_hex) => Ok(value),
+        _ => Err(tool_failure(format!(
+            "{holder} is {}, not 64 lowercase hexadecimal digits",
+            python::repr(value)
+        ))),
+    }
 }
 
 #[cfg(test)]

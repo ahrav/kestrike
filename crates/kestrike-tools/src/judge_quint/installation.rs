@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::models::with_judge;
 use super::readers::{joined, read_json};
 use crate::genmc::refusal::{Error, contains, lookup, member, tool_failure};
-use crate::install_digest::{DigestError, install_digest, listed_whole};
+use crate::install_digest::{DigestError, digest_member, install_digest, listed_whole};
 use crate::json::{Object, Value};
 use crate::paths::pure_bytes;
 use crate::python::{equal, repr, same, str_of, truthy};
@@ -41,11 +41,11 @@ pub(crate) fn hosted(registry: &mut Object, machine: &str) {
 }
 
 /// `trees` reads the registry below `top` once through [`read_json`], as [`hosted`] gives it for this host,
-/// and takes its `node.install` and
-/// `quint.install` before digesting `node`; it digests `modules` only once the digest of `node` equals
-/// `node.install`. It digests each root in the form [`pure_bytes`] gives, empty and `.` components
-/// dropped. [`install_digest`] treats links below each root as leaves. `trees` compares declared
-/// values of any JSON type with [`equal`] and formats the declared value with [`str_of`] on a mismatch.
+/// and takes its `node.install` and `quint.install` before digesting `node`; it digests `modules`, where one is
+/// given, only once the digest of `node` equals `node.install`. It digests each root in the form [`pure_bytes`]
+/// gives, empty and `.` components dropped. [`install_digest`] treats links below each root as leaves. `trees`
+/// compares declared values of any JSON type with [`equal`] and formats the declared value with [`str_of`] on a
+/// mismatch.
 ///
 /// # Errors
 ///
@@ -56,7 +56,7 @@ pub(crate) fn hosted(registry: &mut Object, machine: &str) {
 /// tree at `modules`. A failed walk or entry of [`install_digest`] is [`Error::Os`] of that failure's
 /// kind, holding the [`DigestError`] that names the path, and a name or a link target outside UTF-8 is
 /// [`Error::Value`].
-pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
+pub fn trees(top: &Path, node: &Path, modules: Option<&Path>) -> Result<(), Error> {
     trees_by(top, node, modules, |root| {
         install_digest(root).map(|found| found.sha256().to_owned())
     })
@@ -66,7 +66,7 @@ pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
 pub(super) fn trees_by(
     top: &Path,
     node: &Path,
-    modules: &Path,
+    modules: Option<&Path>,
     mut digest: impl FnMut(&Path) -> Result<String, DigestError>,
 ) -> Result<(), Error> {
     let below = Path::new(REGISTRY);
@@ -81,7 +81,8 @@ pub(super) fn trees_by(
                 joined(top, below)
             ))
         })?;
-    for (name, root, declared) in [("node", node, first), ("node_modules", modules, second)] {
+    let modules = modules.map(|modules| ("node_modules", modules, second));
+    for (name, root, declared) in std::iter::once(("node", node, first)).chain(modules) {
         let root = PathBuf::from(OsStr::from_bytes(&pure_bytes(root.as_os_str().as_bytes())));
         let found = digest(&root).map_err(digest_error)?;
         if !equal(&Value::String(Text::from(found.as_str())), declared) {
@@ -141,7 +142,8 @@ fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
 /// quint launches, and the record's `models` against `models`, the caller's listing of the bound
 /// files. Version lookups and the quint tree check use an empty object for a missing `java`, `node` or
 /// `quint`; the JDK, Node.js and Apalache tree checks subscript `record` directly. Tree checks treat an
-/// `install` that [`truthy`] holds false as a missing digest. The java check reads the registry ahead
+/// `install` that [`truthy`] holds false as a missing digest, and refuse a digest that is there, in the record
+/// or the registry, through [`digest_member`]. The java check reads the registry ahead
 /// of the record; the later checks read the record first.
 ///
 /// The java check passes where the declared version, written by [`str_of`] between double quotes,
@@ -176,6 +178,12 @@ pub fn check_identity(
     let empty = Value::Object(Object::new());
     let tool = |key: &str| record.get(key).unwrap_or(&empty);
     let declared = |key: &str, field: &str| member(subscript(registry, key)?, field);
+    let declared_install = |key: &str| {
+        digest_member(
+            &format!("the declared install digest of {key}"),
+            declared(key, "install")?,
+        )
+    };
     let java = str_of(declared("java", "version")?);
     let quoted = Value::String(text!("\"", java, "\""));
     let reported = lookup(tool("java"), "version")?;
@@ -193,8 +201,8 @@ pub fn check_identity(
         )));
     }
     let tree = |key: &str, name: &str| {
-        let found = recorded_install(subscript(record, key)?)?;
-        let declared = declared(key, "install")?;
+        let found = recorded_install(key, subscript(record, key)?)?;
+        let declared = declared_install(key)?;
         if equal(found, declared) {
             return Ok(());
         }
@@ -218,7 +226,11 @@ pub fn check_identity(
     let quint = tool("quint");
     let reported = lookup(quint, "version")?.unwrap_or(NULL);
     let version = declared("quint", "version")?;
-    if !equal(reported, version) || !equal(recorded_install(quint)?, declared("quint", "install")?)
+    if !equal(reported, version)
+        || !equal(
+            recorded_install("quint", quint)?,
+            declared_install("quint")?,
+        )
     {
         return Err(tool_failure(format!(
             "quint {} or its node_modules tree differs from the declared {} install",
@@ -256,9 +268,12 @@ fn listed(found: &Value, listing: &Object) -> bool {
             .all(|(name, value)| index.get(name).is_some_and(|listed| same(value, listed)))
 }
 
-fn recorded_install(tool: &Value) -> Result<&Value, Error> {
+fn recorded_install<'v>(key: &str, tool: &'v Value) -> Result<&'v Value, Error> {
     match lookup(tool, "install")? {
-        Some(install) if truthy(install) => Ok(lookup(install, "sha256")?.unwrap_or(NULL)),
+        Some(install) if truthy(install) => match lookup(install, "sha256")? {
+            Some(sha256) => digest_member(&format!("the recorded install digest of {key}"), sha256),
+            None => Ok(NULL),
+        },
         _ => Ok(NULL),
     }
 }

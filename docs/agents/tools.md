@@ -1087,7 +1087,7 @@ deadline stops the jobs with a signal to the writer's group.
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
 to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves fourteen words. `trees`,
-`installed`, `identity`, `shard`, `artifact`, `host-run` and `sources` are the lane's: `trees --node DIR --modules DIR`,
+`installed`, `identity`, `shard`, `artifact`, `host-run` and `sources` are the lane's: `trees --node DIR [--modules DIR]`,
 `installed --jdk DIR --node DIR --apalache DIR --modules DIR` and
 `identity --java PATH --node PATH --apalache DIR --quint PATH --evidence DIR [--shard N]` print nothing at exit
 0. `installed` lists each directory of the four trees, compares each tree's digest with the registry's `install` of

@@ -219,7 +219,7 @@ pub fn run_declared(
         b"trees" => trees(
             declared.registry,
             Path::new(given("--node")),
-            Path::new(given("--modules")),
+            values.get("--modules").map(Path::new),
         )
         .map(|()| Done::Quiet),
         b"installed" => installed(
@@ -300,7 +300,7 @@ fn choice(word: &OsStr) -> String {
 
 fn needs(word: &[u8]) -> &'static [&'static str] {
     match word {
-        b"trees" => &["--node", "--modules"],
+        b"trees" => &["--node"],
         b"installed" => &["--jdk", "--node", "--apalache", "--modules"],
         b"identity" => &["--java", "--node", "--apalache", "--quint", "--evidence"],
         b"judge" | b"pins" | b"derive" => &["--evidence"],
@@ -348,6 +348,7 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed<(crate::args::Values, Str
     if needs(word.as_bytes())
         .iter()
         .any(|name| values.get(name).is_none_or(OsStr::is_empty))
+        || values.get("--modules").is_some_and(OsStr::is_empty)
     {
         return reader.refuse(format!("{named} needs its arguments; see the usage"));
     }

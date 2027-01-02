@@ -13,6 +13,7 @@ use std::path::Path;
 
 use super::registry::{Model, model_digests, read_evidence, read_json};
 use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, tool_failure};
+use crate::install_digest::digest_member;
 use crate::json::{Object, Value};
 use crate::paths;
 use crate::python;
@@ -90,17 +91,24 @@ fn shown(value: Option<&Value>) -> String {
 /// `identity_rules` checks the identity `record` against the registry and the committed models, in
 /// order: the jar's digest and version, the registry's Java version in double quotes within the
 /// record's, the JDK tree's digest, and the digests of the models [`model_digests`] reads under `top`.
-/// On success, `identity_rules` returns those models.
+/// A digest of the jar or of the JDK tree that the record or the registry holds goes through
+/// [`digest_member`]. On success, `identity_rules` returns those models.
 pub fn identity_rules(record: &Value, registry: &Value, top: &Path) -> Result<Vec<Model>, Error> {
     let recorded = object(record, "the identity record")?;
     let sha = match recorded.get("jar") {
         None => None,
         Some(jar) => get(jar, "sha256", "the record's jar")?,
     };
+    let sha = sha
+        .map(|sha| digest_member("the recorded sha256 of the jar", sha))
+        .transpose()?;
     let jar = index(record, "jar", "the identity record")?;
     let version = get(jar, "version", "the record's jar")?;
     let declared = index(registry, "jar", "the registry")?;
-    let declared_sha = index(declared, "sha256", "the registry's jar")?;
+    let declared_sha = digest_member(
+        "the declared sha256 of the jar",
+        index(declared, "sha256", "the registry's jar")?,
+    )?;
     let declared_version = index(declared, "version", "the registry's jar")?;
     let null = Value::Null;
     if !python::same(sha.unwrap_or(&null), declared_sha)
@@ -136,8 +144,14 @@ pub fn identity_rules(record: &Value, registry: &Value, top: &Path) -> Result<Ve
         Some(install) => get(install, "sha256", "the record's java install")?,
         None => None,
     };
+    let tree = tree
+        .map(|tree| digest_member("the recorded install digest of java", tree))
+        .transpose()?;
     let declared_java = index(registry, "java", "the registry")?;
-    let declared_tree = index(declared_java, "install", "the registry's java")?;
+    let declared_tree = digest_member(
+        "the declared install digest of java",
+        index(declared_java, "install", "the registry's java")?,
+    )?;
     if !python::equal(tree.unwrap_or(&null), declared_tree) {
         return Err(tool_failure(format!(
             "the JDK install tree differs from the declared sha256 {}",

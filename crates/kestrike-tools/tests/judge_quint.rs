@@ -857,6 +857,7 @@ fn the_lane_and_the_workflows_join_start_the_tool_for_each_of_the_judges_words()
         starts,
         [
             "trees",
+            "trees",
             "installed",
             "judge",
             "artifact",

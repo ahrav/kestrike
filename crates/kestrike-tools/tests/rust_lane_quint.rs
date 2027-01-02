@@ -545,8 +545,13 @@ fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
 ///
 /// `quint` panics where the launcher finds no pinned toolchain to build that binary with.
 fn quint(lane: &Lane, root: &Path, words: &[&str]) -> Command {
+    quint_by(lane, root, &top().join(SCRIPT), words)
+}
+
+/// [`quint`] with the lane's script at `script`.
+fn quint_by(lane: &Lane, root: &Path, script: &Path, words: &[&str]) -> Command {
     let host = host().expect("the launcher builds the tools' binary with the pinned toolchain");
-    let mut command = scratch_git(lane, lane.lane(root, &top().join(SCRIPT), words));
+    let mut command = scratch_git(lane, lane.lane(root, script, words));
     command
         .env("HOME", lane.path("home"))
         .env("STUB_CALLS", lane.path("calls"))
@@ -740,10 +745,14 @@ impl Kept {
 
     fn run_under(&self, word: &str, inherited: &[(&str, &str)]) -> (Run, Option<String>) {
         let mut command = quint(&self.lane, &self.root, &[word]);
+        command.envs(inherited.iter().copied());
+        self.run_as(command)
+    }
+
+    fn run_as(&self, mut command: Command) -> (Run, Option<String>) {
         command
             .env("STUB_STARTS", self.lane.path("starts"))
-            .env("STUB_TREES", self.lane.path("trees"))
-            .envs(inherited.iter().copied());
+            .env("STUB_TREES", self.lane.path("trees"));
         let step = self.lane.run(command);
         let starts = self.lane.path("starts");
         (step, (!absent(&starts)).then(|| read(&starts)))
@@ -786,7 +795,8 @@ fn a_cached_quint_install_that_differs_from_its_declaration_is_refused_with_noth
 }
 
 /// The cached trees are as the registry declares them, and its Node.js archives are of a third architecture, so
-/// the host has no pin: the lane takes nothing of the cache and fetches nothing.
+/// the host has no pin: the lane takes nothing of the cache and fetches nothing. The last row's host names no
+/// processor either, for which the lane has no build directory, and the refusal of the pin comes ahead of that.
 #[test]
 fn a_cached_quint_install_is_taken_under_a_pin_of_the_host_s_architecture_alone() {
     let kept = cached(Some("none"), "none");
@@ -796,8 +806,17 @@ fn a_cached_quint_install_is_taken_under_a_pin_of_the_host_s_architecture_alone(
     let foreign = foreign.replace("-linux-arm64.", "-linux-s390x.");
     assert_ne!(foreign, declared);
     fs::write(&path, foreign).expect("the declaration is written");
-    for word in ["quinttools", "quint"] {
-        let (step, starts) = kept.run(word);
+    let silent = kept.lane.path("silent-lane.sh");
+    let named = kept.lane.path("cpuinfo");
+    fs::write(&named, "processor\t: 0\n").expect("the stand-in is written");
+    let script = read(&top().join(SCRIPT));
+    let of_another = script.replace("/proc/cpuinfo", named.to_str().expect("a UTF-8 path"));
+    assert_ne!(of_another, script);
+    fs::write(&silent, of_another).expect("the script is written");
+    let own = top().join(SCRIPT);
+    for (word, script) in [("quinttools", &own), ("quint", &own), ("quint", &silent)] {
+        let command = quint_by(&kept.lane, &kept.root, script, &[word]);
+        let (step, starts) = kept.run_as(command);
         assert_eq!(step.code, Some(1), "{word}: {}", shown(&step));
         assert!(
             shown(&step).contains("no whole Node.js pin for this host"),
@@ -852,6 +871,27 @@ fn a_quint_install_is_compared_behind_its_fetch_and_takes_the_place_of_an_entry_
             );
         }
     }
+}
+
+/// The archive's sum holds and the tree that came out of it differs, so `npm` does not start.
+#[test]
+fn a_node_tree_that_differs_behind_its_unpacking_is_refused_with_nothing_of_it_started() {
+    let kept = cached(None, "node");
+    executable(&kept.lane.bin().join("curl"), FETCHED);
+    executable(&kept.lane.bin().join("tar"), UNPACKED);
+    let (step, starts) = kept.run("quinttools");
+    assert_eq!((step.code, starts), (Some(1), None), "{}", shown(&step));
+    assert_eq!(
+        kept.lane.read("evidence/failure.txt"),
+        "nodetree failed; see nodetree.txt in the evidence\n"
+    );
+    let refused = format!(
+        "judge-quint: the staged node tree digests to {}, declared {}\n",
+        manifest("bin/node", true),
+        manifest("bin/node", false)
+    );
+    assert_eq!(kept.lane.read("evidence/nodetree.txt"), refused);
+    assert!(absent(&kept.entry), "{}", shown(&step));
 }
 
 #[test]

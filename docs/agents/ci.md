@@ -2997,10 +2997,14 @@ when the step's test selection or the nightly pin changes.
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins. Its Node.js is one archive for x86-64 and one for AArch64, and its JDK
   is the x86-64 one, so this lane runs on x86-64 alone, while `long-run`, which
-  starts Quint without the JDK, runs on both. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
+  starts Quint without the JDK, runs on both. A host of a third architecture is refused
+  ahead of any fetch of a pinned tool; the launcher can build the tools' own binary ahead
+  of that refusal. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
-  the install. It first fails where the cache entry's name is not 12 lowercase
+  the install. An install compares the Node.js tree alone as well, behind its unpacking and
+  ahead of `npm ci`, the first start of a program in it.
+  The lane first fails where the cache entry's name is not 12 lowercase
   hexadecimal digits of each of the five declared digests, or where the declared
   Apalache version gives no one directory name. The fetch takes no credential;
   a failure ahead of the end of that install names the tree that differed. A

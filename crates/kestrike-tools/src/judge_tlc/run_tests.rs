@@ -134,36 +134,64 @@ fn the_results_member_is_classified_before_any_result_is_read() {
     );
 }
 
-const SURROGATE: &str =
-    r#"{"java": {"version": "\ud800", "install": "t"}, "jar": {"sha256": "s", "version": "2.19"}}"#;
+const JAR_SHA: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+const TREE_SHA: &str = "7777777777777777777777777777777777777777777777777777777777777777";
+
+fn surrogate() -> String {
+    format!(
+        r#"{{"java": {{"version": "\ud800", "install": "{TREE_SHA}"}}, "jar": {{"sha256": "{JAR_SHA}", "version": "2.19"}}}}"#
+    )
+}
+
+fn identity_of(reported: &str) -> String {
+    format!(
+        r#"{{"jar": {{"sha256": "{JAR_SHA}", "version": "2.19"}}, "java": {{"version": "openjdk \"{reported}\"", "install": {{"sha256": "{TREE_SHA}"}}}}, "models": {{}}}}"#
+    )
+}
+
+fn judged(record: &str, registry: &str) -> Option<String> {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let found = identity_rules(&value(record), &value(registry), &top);
+    found.err().map(|error| error.to_string())
+}
 
 /// The lone surrogate distinguishes a decoded code point from the six literal characters `\ud800`.
 #[test]
 fn the_declared_java_version_is_matched_by_its_code_points() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let record = |reported: &str| {
-        value(&format!(
-            r#"{{"jar": {{"sha256": "s", "version": "2.19"}}, "java": {{"version": "openjdk \"{reported}\"", "install": {{"sha256": "t"}}}}, "models": {{}}}}"#
-        ))
-    };
-    let judged = |reported: &str| {
-        identity_rules(&record(reported), &value(SURROGATE), &top)
-            .map(drop)
-            .map_err(|error| error.to_string())
-    };
+    let registry = surrogate();
     assert_eq!(
-        judged(r"\ud800").err().as_deref(),
+        judged(&identity_of(r"\ud800"), &registry).as_deref(),
         Some("the models changed since the identity was taken")
     );
-    let literal = judged(r"\\ud800").err().unwrap_or_default();
+    let literal = judged(&identity_of(r"\\ud800"), &registry).unwrap_or_default();
     assert!(literal.starts_with("java reports "), "{literal}");
-    let results = |runtime: &str| format!(r#"{{"runtime": "\"{runtime}\"", "jar_sha256": "s"}}"#);
-    let found = headed(SURROGATE, &results(r"\ud800"), &[]).map(|run| run.results.len());
+    let results =
+        |runtime: &str| format!(r#"{{"runtime": "\"{runtime}\"", "jar_sha256": "{JAR_SHA}"}}"#);
+    let found = headed(&registry, &results(r"\ud800"), &[]).map(|run| run.results.len());
     assert_eq!(found, Ok(0));
-    let literal = headed(SURROGATE, &results(r"\\ud800"), &[])
+    let literal = headed(&registry, &results(r"\\ud800"), &[])
         .err()
         .unwrap_or_default();
     assert!(literal.starts_with("the runner ran under "), "{literal}");
+}
+
+/// A `null` in the registry equals what a record lacks, and names neither the jar nor the JDK's tree.
+#[test]
+fn a_digest_that_is_no_digest_is_refused_by_its_name_on_either_side() {
+    let (registry, record) = (surrogate(), identity_of(r"\ud800"));
+    let digits = "not 64 lowercase hexadecimal digits";
+    for (sha, comma, name) in [
+        (JAR_SHA, ", ", "sha256 of the jar"),
+        (TREE_SHA, "", "install digest of java"),
+    ] {
+        let declared = registry.replace(&format!("\"{sha}\""), "null");
+        let without = record.replace(&format!(r#""sha256": "{sha}"{comma}"#), "");
+        assert_ne!(without, record);
+        let reason = format!("the declared {name} is None, {digits}");
+        assert_eq!(judged(&without, &declared), Some(reason));
+        let reason = format!("the recorded {name} is '', {digits}");
+        assert_eq!(judged(&record.replace(sha, ""), &registry), Some(reason));
+    }
 }
 
 #[test]

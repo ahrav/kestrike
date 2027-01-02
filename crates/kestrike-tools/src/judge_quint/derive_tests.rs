@@ -42,9 +42,9 @@ pub(super) const PRODUCER: &str = "/opt/quint/npm/node_modules/.bin/quint";
 const MODEL: &str = "module made { val x = 1 }\n";
 pub(super) const LOG: &str = "typechecked made\n";
 /// The registry of the made checkout. Its two shards hold `made-b`, and `made-a` with `made-t`.
-const EXPECTED: &str = r#"{"java": {"version": "21.0.1", "install": "aa"}, "node": {"version": "v24", "install": "bb"}, "apalache": {"version": "0.62.1", "install": "cc"}, "quint": {"version": "0.33.0", "install": "dd"}, "workers": 8, "tests": ["made-a", "made-b", "made-t"], "blocked": {}, "cases": {"made-a": {"outcome": "ok"}, "made-b": {"outcome": "ok"}, "made-t": {"outcome": "ok Safe", "distinct": 7}}}"#;
-const TOOLS: &str = "java 21.0.1 tree sha256 aa; node v24 tree sha256 bb; apalache 0.62.1 tree sha256 \
-                     cc; quint 0.33.0 tree sha256 dd";
+const EXPECTED: &str = r#"{"java": {"version": "21.0.1", "install": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "node": {"version": "v24", "install": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, "apalache": {"version": "0.62.1", "install": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "quint": {"version": "0.33.0", "install": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}, "workers": 8, "tests": ["made-a", "made-b", "made-t"], "blocked": {}, "cases": {"made-a": {"outcome": "ok"}, "made-b": {"outcome": "ok"}, "made-t": {"outcome": "ok Safe", "distinct": 7}}}"#;
+const TOOLS: &str = "java 21.0.1 tree sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; node v24 tree sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; apalache 0.62.1 tree sha256 \
+                     cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc; quint 0.33.0 tree sha256 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
 pub(super) fn get<'a>(object: &'a Object, key: &str) -> &'a Value {
     object.get(key).unwrap_or_else(|| {
@@ -198,7 +198,7 @@ impl Built {
         self.write(
             &format!("{below}/identity.json"),
             &format!(
-                r#"{{"java": {{"version": "openjdk \"21.0.1\" LTS", "install": {{"sha256": "aa"}}}}, "node": {{"version": "v24", "install": {{"sha256": "bb"}}}}, "apalache": {{"install": {{"sha256": "cc"}}}}, "quint": {{"path": "{quint}", "version": "0.33.0", "apalache": "0.62.1", "install": {{"sha256": "dd"}}}}, "models": {models}{marker}}}"#
+                r#"{{"java": {{"version": "openjdk \"21.0.1\" LTS", "install": {{"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}, "node": {{"version": "v24", "install": {{"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}, "apalache": {{"install": {{"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}}}, "quint": {{"path": "{quint}", "version": "0.33.0", "apalache": "0.62.1", "install": {{"sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}}}}, "models": {models}{marker}}}"#
             ),
         );
         let mut argv = format!(
