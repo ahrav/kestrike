@@ -286,6 +286,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_record_of_another_commit_is_not_promoted,
     ),
     (
+        "an_ordinary_changed_file_stands_in_the_record_and_the_report_as_git_names_it",
+        an_ordinary_changed_file_stands_in_the_record_and_the_report_as_git_names_it,
+    ),
+    (
         "a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head",
         a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head,
     ),
@@ -2459,9 +2463,13 @@ fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
     assert_eq!(stopped["assignment_error"], NOTE, "{stopped:#}");
     let swept = swept_profiles(&case);
     assert!(swept.iter().all(|profiles| profiles == "a"), "{swept:?}");
+    let asked: Vec<(String, Vec<String>)> = probes(&case)
+        .iter()
+        .map(|probe| (arg(probe, "--profile"), args_of(probe, "--set")))
+        .collect();
     assert_eq!(
-        probed(&case),
-        ["a", "a"],
+        asked,
+        [vec!["watchdog=900".to_owned()], Vec::new()].map(|sets| ("a".to_owned(), sets)),
         "one probe asks with the counts and once more without them"
     );
 }
@@ -2971,29 +2979,28 @@ fn a_backlog_report_without_its_error_log_holds_the_root() {
     assert_eq!(recorded, "held");
 }
 
+/// The first confirm of the first row holds for the artifacts' inodes, which its dispatch looks at behind the backlog.
+/// The second one comes to the full backlog and reports that alone, so nobody asked for the inodes again: the hold
+/// stands until the third one's dispatch ends.
 fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
-    for (name, script) in [("held-busy", "4 3 0"), ("held-interrupted", "4 0 0")] {
+    for (name, script, reported, backlog) in [
+        ("held-reported", "4 4 0", "1 0 0", "0 1 0"),
+        ("held-busy", "4 3 0", "0 0 0", "0 0 0"),
+        ("held-interrupted", "4 0 0", "0 0 0", "0 0 0"),
+    ] {
         let case = Case::new(name);
         let build = case.build("one");
         case.assign(&build, &["a"], 1);
         case.script("sweep.suspects", "1");
         case.script("confirm.codes", script);
+        case.script("confirm.reported", reported);
+        case.script("confirm.backlog", backlog);
         case.script("confirm.dispatch", "x interrupted queue_empty");
         let runner = case.start();
         case.wait_for("the held phase", |case| {
             case.health_now()["phase"] == "held"
         });
-        let (code, report) = case.status();
-        assert_eq!(code, Some(2), "{name}: {report:#}");
-        let reasons = report["reasons"].as_array().expect("reasons");
-        assert!(
-            reasons.contains(&caused(&report, "phase held", "reason")),
-            "{report:#}"
-        );
-        assert!(
-            reasons.contains(&caused(&report, "confirmation held", "confirmation_reason")),
-            "{report:#}"
-        );
+        assert_held(&case, name);
         case.wait_for("a second stint", |case| {
             case.events("sweep", "start").len() >= 2
         });
@@ -3023,49 +3030,58 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
     }
 }
 
-/// A confirm whose whole report is the full backlog has passed every step ahead of the backlog's look, so
-/// it ends a hold that an earlier one recorded, and the sweep goes on as it does for any full backlog.
-/// The first confirm here reports the backlog, the second holds for another cause, and each later one
-/// reports the backlog again, as while nobody disposes a finding: none of them exits 0. The third confirm
-/// waits until the record has said for three stint lengths of its clock that the root is held. The runner
-/// writes the first such record behind the end of each earlier sweep. The case rejects a start that the
-/// log holds between the look at the held record and the end of the third confirm. The fourth confirm waits
-/// until a stint has started, so no exit 0 and no end of a later confirm is what the sweep waited for.
-/// Each retry waits a stint length.
+/// A `confirm` whose whole report is the full backlog has passed each step that a `confirm` with no report
+/// stopped at, so it ends a hold of such a one, and the sweep goes on as it does for any full backlog.
+/// The first confirm here reports the backlog, the second holds with no report, and each later one reports the
+/// backlog again, as while nobody disposes a finding: none of them exits 0. The second one ends inside a
+/// sweep, so each start from its end on is one under the hold, and the log holds none up to the end of the third.
+/// The root reads `backlog` ahead of the fourth confirm's start, so the third one's report ended the hold and no
+/// later confirm did.
 fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     let case = Case::new("held-backlog");
     let build = case.build("one");
-    case.assign(&build, &["a"], 1);
+    case.assign(&build, &["a"], 2);
     case.script("sweep.suspects", &"1 ".repeat(40));
     case.script("confirm.codes", &"4 ".repeat(40));
     case.script("confirm.backlog", &format!("1 0 {}", "1 ".repeat(38)));
     let holds_from = |confirm: &str| {
         fs::write(case.dir.join("confirm.hold"), confirm).expect("the first confirm that waits");
     };
-    holds_from("2");
+    holds_from("1");
     let places = |log: &[Value], command: &str, event: &str| -> Vec<usize> {
         let named = |entry: &Value| entry["command"] == command && entry["event"] == event;
         (0..log.len()).filter(|&at| named(&log[at])).collect()
     };
     let runner = case.start();
-    case.wait_for("the record of the hold", |case| {
-        case.health_now()["phase"] == "held"
+    case.wait_for("the second confirm", |case| {
+        case.events("confirm", "start").len() == 2
     });
-    let record = case.health_now();
-    assert_eq!(record["root"], case.runner_state()["current"], "{record:#}");
-    let held = case.log().len();
+    let before = case.events("sweep", "start").len();
+    case.wait_for("a stint beside the second confirm", |case| {
+        case.events("sweep", "start").len() > before
+    });
+    holds_from("2");
+    case.wait_for("the record of the hold", |case| {
+        case.current()["confirmation"]["state"] == "held" && case.health_now()["phase"] == "held"
+    });
+    assert_held(&case, "held-backlog");
     case.wait_for("the third confirm", |case| {
         case.events("confirm", "start").len() == 3
     });
-    let later = record["written"].as_u64().expect("a time") + 3;
-    case.wait_for("a record of the hold three stints later", |case| {
+    let later = case.health_now()["written"].as_u64().expect("a time") + 3;
+    case.wait_for("a record of the hold three seconds later", |case| {
         let record = case.health_now();
         record["phase"] == "held" && record["written"].as_u64() >= Some(later)
     });
     holds_from("3");
-    case.wait_for("the end of the third confirm", |case| {
-        case.events("confirm", "exit").len() == 3
+    case.wait_for("the end of the hold", |case| {
+        case.current()["confirmation"]["state"] == "backlog"
     });
+    assert_eq!(
+        case.events("confirm", "start").len(),
+        3,
+        "the third confirm's report ends the hold, and no start of a later one"
+    );
     let ended = places(&case.log(), "confirm", "exit")[2];
     case.wait_for("a stint behind the third confirm", |case| {
         let starts = places(&case.log(), "sweep", "start");
@@ -3079,17 +3095,43 @@ fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
         places(&log, "confirm", "exit"),
     );
     assert_eq!(codes(&case.events("confirm", "exit"))[..3], [4, 4, 4]);
+    let inside = |event: &str| {
+        let events = places(&log, "sweep", event);
+        events.iter().filter(|&&at| at < ends[1]).count()
+    };
+    assert_eq!(
+        inside("start"),
+        inside("exit") + 1,
+        "the second confirm ends inside a sweep: {log:#?}"
+    );
     assert!(
         !places(&log, "sweep", "start")
             .iter()
-            .any(|start| (held..ended).contains(start)),
+            .any(|start| (ends[1]..ends[2]).contains(start)),
         "a stint starts during the hold: {log:#?}"
     );
     for index in 0..2 {
         let gap = time(&log[starts[index + 1]]) - time(&log[ends[index]]);
         assert!(
-            gap >= 1_000,
+            gap >= 2_000,
             "the retry of confirm {index} came {gap} ms later"
+        );
+    }
+}
+
+/// `status` of a runner whose current root is held exits 2 and names the phase and the confirmation with their
+/// causes.
+fn assert_held(case: &Case, name: &str) {
+    let (code, report) = case.status();
+    assert_eq!(code, Some(2), "{name}: {report:#}");
+    let reasons = report["reasons"].as_array().expect("reasons");
+    for (row, cause) in [
+        ("phase held", "reason"),
+        ("confirmation held", "confirmation_reason"),
+    ] {
+        assert!(
+            reasons.contains(&caused(&report, row, cause)),
+            "{name}: {report:#}"
         );
     }
 }
@@ -4174,6 +4216,35 @@ fn a_record_of_another_commit_is_not_promoted() {
     );
 }
 
+/// The one line of `git status` for a changed file opens with a blank, and both the publisher's record and the
+/// watch's report hold it as Git wrote it.
+fn an_ordinary_changed_file_stands_in_the_record_and_the_report_as_git_names_it() {
+    let case = Case::new("publish-changed");
+    let head = "1".repeat(40);
+    fs::write(case.dir.join("git.head"), &head).expect("the head");
+    fs::write(case.dir.join("git.dirty"), " M crates/a.rs\n").expect("a dirty checkout");
+    let publisher = publish(&case);
+    let refused = |case: &Case| {
+        publisher_records(case)
+            .into_iter()
+            .map(|(_, record)| record)
+            .find(|record| record["outcome"] == "refused")
+    };
+    case.wait_for("the refusal", |case| refused(case).is_some());
+    stop(publisher);
+    let record = refused(&case).expect("the refusal");
+    let dirty = "the checkout is dirty:  M crates/a.rs";
+    assert_eq!(
+        (&record["head"], &record["reason"]),
+        (&json!(head), &json!(dirty)),
+        "{record:#}"
+    );
+    case.put(sim_host::publish::RECORD, record.to_string().as_bytes());
+    let (code, _, output, stderr) = report(&case, &[]);
+    assert_eq!(code, Some(2), "{stderr}{output:#}");
+    assert_eq!(output["flags"][0]["detail"]["reason"], dirty, "{output:#}");
+}
+
 fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
     let case = Case::new("publish-dirty");
     let heads = ["1".repeat(40), "2".repeat(40), "3".repeat(40)];
@@ -4438,12 +4509,18 @@ fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
 
 /// A failed fetch can leave a stale tracking ref. The publisher builds
 /// and stores nothing until a later fetch succeeds. Git's last line is the
-/// one that names the remote, and its URL ends at the host.
+/// one that names the remote, and its URL ends at the host. Where the cause is the first line and an unmarked
+/// line of Git's own work follows it, the reason holds the first.
 fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     failed_fetch(
         "publish-fetch",
         "remote",
         "error: the helper ended; fatal: unable to access 'https://mirror.example/... 403",
+    );
+    failed_fetch(
+        "publish-fetch-first",
+        "first",
+        "unable to access the remote",
     );
 }
 

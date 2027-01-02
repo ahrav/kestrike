@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -13,9 +14,10 @@ use crate::build;
 use crate::capture::{self, Halt, Output};
 use crate::file;
 
-/// `judge` classifies exit 2 with no JSON `reason` as `Unprobed` when a line
-/// of standard error starts with `USAGE`, the opening words of the launcher's
-/// usage text. A warning can stand ahead of it.
+/// `judge` classifies exit 2 with no JSON `reason` as `Unprobed` when standard
+/// error starts with `USAGE`, the opening words of the launcher's usage text.
+/// No launcher prints a line of its own ahead of that text, so a line there is
+/// another refusal.
 const USAGE: &str = "usage: campaign sim";
 
 pub const UNPROBED: &str = "the build's launcher takes no --profile; its profiles went unprobed";
@@ -74,9 +76,8 @@ fn stated(output: &Output) -> Option<String> {
 ///
 /// Every other exit code, with the reason.
 fn judge(output: &Output) -> Result<Verdict, String> {
-    let mut lines = output.stderr.split(|byte| *byte == b'\n');
     let stated = stated(output);
-    let usage = stated.is_none() && lines.any(|line| line.starts_with(USAGE.as_bytes()));
+    let usage = stated.is_none() && output.stderr.starts_with(USAGE.as_bytes());
     let reason = || stated.unwrap_or_else(|| output.reason());
     match output.code {
         0 => Ok(Verdict::Admitted),
@@ -90,24 +91,38 @@ fn judge(output: &Output) -> Result<Verdict, String> {
 }
 
 /// `probe` uses the selected build's binary and archive after
-/// `build::verify_recorded` succeeds. A launcher that predates `--set`
-/// answers the counts with its usage, so it is asked again about the
-/// profiles alone, and its counts are left to the sweep.
+/// `build::verify_recorded` succeeds, and asks [`questions`] inside one
+/// [`build::PROBE_WAIT`].
 ///
 /// # Errors
 ///
 /// `probe` propagates errors from build verification and [`ask`].
 pub fn probe(state: &Path, pair: &Pair, halt: Halt) -> Result<Verdict, String> {
     build::verify_recorded(state, &pair.build)?;
-    match ask(state, pair, &pair.counts, halt)? {
-        Verdict::Unprobed if !pair.counts.is_empty() => ask(state, pair, &BTreeMap::new(), halt),
+    questions(&pair.counts, build::PROBE_WAIT, |counts, wait| {
+        ask(state, pair, counts, (wait, halt))
+    })
+}
+
+/// A launcher that predates `--set` answers the counts with its usage, so it is
+/// asked again about the profiles alone, and its counts are left to the sweep.
+/// The second question has what the first one left of `wait`.
+fn questions(
+    counts: &BTreeMap<String, u64>,
+    wait: Duration,
+    mut ask: impl FnMut(&BTreeMap<String, u64>, Duration) -> Result<Verdict, String>,
+) -> Result<Verdict, String> {
+    let began = Instant::now();
+    match ask(counts, wait)? {
+        Verdict::Unprobed if !counts.is_empty() => {
+            ask(&BTreeMap::new(), wait.saturating_sub(began.elapsed()))
+        }
         verdict => Ok(verdict),
     }
 }
 
 /// `ask` creates a private `state/probe` directory for its run and attempts
-/// to remove it after `capture::run` returns. The child's wait is
-/// [`build::PROBE_WAIT`].
+/// to remove it after `capture::run` returns, which waits at most `wait`.
 ///
 /// # Errors
 ///
@@ -117,7 +132,7 @@ fn ask(
     state: &Path,
     pair: &Pair,
     counts: &BTreeMap<String, u64>,
-    halt: Halt,
+    (wait, halt): (Duration, Halt),
 ) -> Result<Verdict, String> {
     let artifacts = state.join("probe");
     let shown = |error: std::io::Error| format!("{}: {error}", artifacts.display());
@@ -136,7 +151,7 @@ fn ask(
     let output = capture::run(
         "campaign sim capabilities",
         &mut command,
-        build::PROBE_WAIT,
+        wait,
         16 << 20,
         halt,
     );
@@ -146,7 +161,10 @@ fn ask(
 
 #[cfg(test)]
 mod tests {
-    use super::{Pair, Verdict, judge};
+    use super::{Pair, Verdict, judge, questions};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
     use crate::assignment::Document;
     use crate::capture::Output;
 
@@ -181,14 +199,18 @@ mod tests {
     }
 
     #[test]
-    fn exit_2_with_the_usage_on_standard_error_is_unprobed() {
+    fn exit_2_with_the_usage_first_on_standard_error_and_no_reason_is_unprobed() {
         let usage =
             "usage: campaign sim archive --output DIR [--cargo PATH]\n       campaign sim run\n";
         assert_eq!(judge(&output(2, "", usage)), Ok(Verdict::Unprobed));
         assert_eq!(
-            judge(&output(2, "", &format!("campaign sim: a warning\n{usage}"))),
-            Ok(Verdict::Unprobed),
-            "a warning stands ahead of the usage"
+            judge(&output(
+                2,
+                "",
+                &format!("campaign sim: bad archive\n{usage}")
+            )),
+            Ok(Verdict::Refused("       campaign sim run".to_owned())),
+            "a usage behind another line is a refusal"
         );
         assert_eq!(
             judge(&output(
@@ -202,7 +224,7 @@ mod tests {
             "a refusal that names the usage inside a line"
         );
         assert_eq!(
-            judge(&output(2, &line(), &format!("campaign sim: x\n{usage}"))),
+            judge(&output(2, &line(), usage)),
             Ok(Verdict::Refused(REFUSAL.to_owned())),
             "a stated refusal stands beside the usage"
         );
@@ -222,6 +244,35 @@ mod tests {
                     "campaign sim capabilities exited {code}: {REFUSAL}"
                 ))
             );
+        }
+    }
+
+    #[test]
+    fn a_second_question_asks_without_the_counts_inside_what_the_first_one_left_of_the_wait() {
+        let counts = BTreeMap::from([("watchdog".to_owned(), 900)]);
+        let none = BTreeMap::new();
+        let (whole, spent) = (Duration::from_secs(600), Duration::from_millis(30));
+        let asked = |counts: &BTreeMap<String, u64>, answers: &[Verdict]| {
+            let mut seen = Vec::new();
+            let verdict = questions(counts, whole, |counts, wait| {
+                seen.push((counts.clone(), wait));
+                std::thread::sleep(spent);
+                Ok(answers[seen.len() - 1].clone())
+            });
+            (verdict, seen)
+        };
+        let (verdict, seen) = asked(&counts, &[Verdict::Unprobed, Verdict::Admitted]);
+        assert_eq!(verdict, Ok(Verdict::Admitted));
+        assert_eq!(seen[0], (counts.clone(), whole));
+        assert_eq!((seen.len(), &seen[1].0), (2, &none));
+        assert!(seen[1].1 <= whole - spent, "{seen:?}");
+        for (counts, answer) in [
+            (&none, Verdict::Unprobed),
+            (&counts, Verdict::Admitted),
+            (&counts, Verdict::Refused(REFUSAL.to_owned())),
+        ] {
+            let (verdict, seen) = asked(counts, std::slice::from_ref(&answer));
+            assert_eq!((verdict, seen.len()), (Ok(answer), 1), "one question");
         }
     }
 

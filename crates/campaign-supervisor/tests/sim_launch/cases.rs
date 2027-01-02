@@ -2166,51 +2166,58 @@ pub(crate) fn capabilities_refuse_the_counts_a_sweep_cannot_freeze() {
     ] {
         run(name, listing, profile, sets).class(0, "counts");
     }
-    for (name, listing, profile, set, reason) in [
+    for (name, listing, profile, sets, reason) in [
         (
             "count-unlisted",
             &alike,
             "replacing",
-            "turn=64",
+            &["turns=64", "turn=64"][..],
             "unlisted count turn",
         ),
         (
             "count-zero",
             &alike,
             "replacing",
-            "turns=0",
+            &["turns=0"],
             "turns lies outside 1..=18446744073709551615",
         ),
         (
             "count-history",
             &alike,
             "replacing",
-            "actors=12",
+            &["turns=64", "actors=12"],
             "history h6-get: actors lies outside 13..=18446744073709551615",
         ),
         (
             "count-control",
             &wide,
             "replacing",
-            "actors=13",
+            &["turns=64", "actors=13"],
             "actors lies outside 14..=18446744073709551615",
         ),
         (
             "count-root",
             &alike,
             "replacing",
-            "root=1",
+            &["turns=64", "root=1"],
             "--set root=1 is refused: a run's root is its seed, which admission derives",
         ),
         (
             "count-no-control",
             &alike,
             "upload",
-            "actors=13",
+            &["turns=64", "actors=13"],
             "the archive's worker lists no control asserting of the profile upload",
         ),
+        (
+            "count-twice",
+            &alike,
+            "replacing",
+            &["turns=64", "actors=0", "actors=13"],
+            "--set actors=13 is refused: an earlier --set gives actors",
+        ),
     ] {
-        let refused = run(name, listing, profile, &["turns=64", set]);
+        let refused = run(name, listing, profile, sets);
         refused.class(2, "rejected");
         assert_eq!(refused.reason(), reason, "{name}");
     }

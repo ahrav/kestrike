@@ -996,6 +996,13 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
             )
         );
         assert_eq!(command, listing_of(&program, state));
+        let raw = listing_command(&program, state);
+        assert!(
+            row["error"]
+                .as_str()
+                .is_some_and(|error| error.ends_with(&format!(" with {raw}"))),
+            "{row:#}"
+        );
         assert!(row["listing"].is_null(), "a listing kept past the total");
     }
     assert_eq!(
@@ -1016,6 +1023,7 @@ fn shell_words(words: &str) -> Vec<String> {
         .args(["-c", &format!("set -- {words}; printf '%s\\0' \"$@\"")])
         .output()
         .expect("a shell");
+    assert!(shell.status.success(), "{shell:?}");
     let words = String::from_utf8(shell.stdout).expect("text");
     words.split_terminator('\0').map(str::to_owned).collect()
 }
@@ -1061,6 +1069,18 @@ fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
     );
     let plain = "/data/sim-host/builds/0a/campaign";
     assert_eq!(word(Path::new(plain)), plain);
+    let state = Path::new("/data/sim-host/roots/a.b.c/confirm/state");
+    assert_eq!(
+        listing_command(Path::new(plain), state),
+        "/data/sim-host/builds/0a/campaign findings --state /data/sim-host/roots/a.b.c/confirm/state"
+    );
+    assert_eq!(
+        listing_command(
+            Path::new("/data/two words/campaign"),
+            Path::new("/data/it's/state")
+        ),
+        r"'/data/two words/campaign' findings --state '/data/it'\''s/state'"
+    );
     let quoted = "/data/it's here/*\nand there";
     assert_eq!(shell_words(&word(Path::new(quoted))), [quoted]);
     std::fs::create_dir(fixture.state.join("data=one")).expect("a directory");

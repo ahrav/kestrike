@@ -80,7 +80,9 @@ an envelope without `confirmed` and `commit`; `report` prints `unknown`
 for both and raises no flag for it. The snapshot's digest covers
 `confirmed` and `commit`, so a runner that stores them for the first time
 uploads each of its roots' three objects once more, at the next pass over a
-root whose digest changed. A
+root whose digest changed. A pass can skip a root, as while its build is
+replaced, so count an upgrade as uploaded for a root only once its changed
+snapshot is stored. A
 root that no `confirm` has read stores
 `{"findings":[],"release_blockers":[]}` as its findings. When
 `sweep-status` or `findings` fails, or a root's count, list or binary
@@ -899,7 +901,8 @@ command ends. A new pair waits for a running probe to end. The probe of a
 document without `counts` judges the profiles alone. The sweep's other
 refusals then still end the
 sweep itself: another manifest version or other recorder constraints, a
-cluster line without its generator or minima, a control that the archive
+cluster line without its generator or minima, a default count outside its
+listed range, a control that the archive
 does not list or
 that declares no failure, or, under a listing below
 version 4, a history that expects no pass: such a listing declares no
@@ -1376,8 +1379,8 @@ runner's `INTERRUPTED`.
 | --- | --- | --- |
 | 0, with a dispatch other than `interrupted` | `idle` | a dispatch other than `queue_empty` is retried after one stint length |
 | 0, with dispatch `interrupted` or no readable report | unchanged | the next `confirm` waits one stint length |
-| 4, its standard output reporting only the `backlog` hold | `backlog` | the sweep continues; the next `confirm` waits one stint length and a new suspect line |
-| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, ends as the first or the third row states |
+| 4, its standard output reporting only the `backlog` hold, where no hold that a dispatch reported stands | `backlog` | the sweep continues; the next `confirm` waits one stint length and a new suspect line |
+| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, ends the hold, as stated below |
 | any other code, a signal, or a `confirm` that does not start | `failed` | the sweep continues; the next `confirm` waits one stint length |
 
 A root whose build fails its check against `builds/<build>/record.json`
@@ -1385,20 +1388,27 @@ gets no `confirm`: the runner records `failed` with that reason and tries
 again after one stint length. Each root waits on its own outcome, so a
 held old root delays no other root. A held root stays `held` through
 later `failed` exits, which say nothing of the hold, until a `confirm`
-ends as the first or the third row states; one that ends as the second
-leaves it held. The dispatch asks for room
-in the backlog behind its probe, its reconciliation and its first look at
-the limits, so a report of the `backlog` hold alone has passed those: the
-root is then `backlog`, and the sweep
-continues as for any full backlog. That report says nothing of what the
-dispatch asks behind the backlog: the room under `artifact_bytes` and
-`artifact_inodes`, the limits once more, and the start of the attempt. A
-hold for one of these leaves the record though its cause can still stand,
-and only a later dispatch that reaches the failing check reports it again.
-A disposition alone starts no `confirm` of the current root. A `confirm`
+ends as the first row states; one that ends as the second leaves it held. A
+report of the `backlog` hold alone ends one kind of hold, that of a `confirm`
+that exited 4 with an empty standard output. `confirm` prints its report
+behind its dispatch, also where the dispatch is held, so the cause of such a
+hold lies ahead of the dispatch, and each later report has passed it. The
+reason of the hold opens with `confirm ended with no report: `. The root is
+then `backlog`, and the sweep continues as for any full backlog.
+
+A hold that a dispatch reported stays through a report of the full backlog.
+The dispatch asks for room in the backlog ahead of the room under
+`artifact_bytes` and `artifact_inodes`, its second look at the limits and the
+start of the attempt, so that report does not say that the hold's cause was
+asked again. A hold that an earlier runner recorded bears no opening words and
+stays as well. Such a root starts no stint while its backlog is full: dispose
+findings or raise `backlog`, and the next `confirm` asks for the cause again.
+A disposition alone starts no `confirm` of a current root that reads `backlog`. A `confirm`
 the runner signalled
 to stop changes no confirmation: its exit and its root are still recorded,
-and what it wrote before stands. One that exited before the signal keeps its
+and what it wrote before stands. It can have moved the cursor, so read
+`confirm/confirmed` before you take it that no work was done. One that exited
+before the signal keeps its
 outcome. A root with a non-`idle` outcome or queued jobs also waits one
 stint length after the runner restarts before its next `confirm`. The
 current root held on `backlog` keeps its queued jobs until a new suspect
@@ -1828,7 +1838,10 @@ same archive, campaign, profile, run and counts. The state directory is a
 fresh one because a job that stands in a directory with its result is not
 run again: `admit` answers with that job. Read in `status` that an attempt
 ran and how it ended, and not the findings alone: a run that passed leaves
-none, and one that was killed at its limit can leave none. A suspect line is
+none, and one that was killed at its limit can leave none. Call the run a
+reproduction only where the limits that the sweep ran under are known and the
+recorded end is the line's, and otherwise an approximate run or one that did
+not reproduce it. A suspect line is
 what a sweep saw and no finding yet; a run that fails here with a finding
 records it. `admit` refuses a control
 profile's run and a history whose expected result is not a pass, as step 2
@@ -2402,7 +2415,9 @@ profile, a zero byte and the key, followed for a key that takes the build by
 a zero byte, the build's id and `: `, so that the hashed bytes of such a
 key end in `: ` and those of every other key end otherwise; this derivation is part of the stored
 contract, and a change to it announces again each identity that is still
-listed and whose id it changes. The id of a key that ends in `: ` took the
+listed and whose id it changes. An identity that no report lists any more, or
+whose id stays, gets no new record: for a full account of such a change,
+enumerate the known ids apart from its new events. The id of a key that ends in `: ` took the
 build first, and that of the key `other` later; a
 watch of an earlier binary derived the id of such a key from the profile
 and the key alone. The records it stored stay in the

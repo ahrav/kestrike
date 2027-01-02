@@ -693,15 +693,18 @@ fn each_sweep_range_refuses_alone_and_names_its_option_and_value() {
     }
 }
 
-/// `--set root=N` is refused where the settings are read, so `sweep`,
-/// `admit`, `calibrate` and `configure` each refuse it with one line that
-/// names `root`, and none makes its state or its root.
+/// `--set root=N` and a key that an earlier `--set` gives are refused where the
+/// settings are read, so `sweep`, `admit`, `calibrate` and `configure` each
+/// refuse them with one line that names the key, and none makes its state or its
+/// root.
 #[test]
-fn a_root_setting_is_refused_in_the_same_words_by_each_command_that_takes_settings() {
+fn a_root_setting_and_a_key_given_twice_are_refused_in_the_same_words_by_each_command_that_takes_settings()
+ {
     let case = Case::new();
     let absent = case.root.join("absent");
     let path = absent.to_str().unwrap();
-    let reason = "--set root=1 is refused: a run's root is its seed, which admission derives";
+    let root = "--set root=1 is refused: a run's root is its seed, which admission derives";
+    let twice = "--set actors=13 is refused: an earlier --set gives actors";
     for (command, line) in [
         (
             "sweep",
@@ -742,15 +745,19 @@ fn a_root_setting_is_refused_in_the_same_words_by_each_command_that_takes_settin
         ),
         ("configure", vec!["--state", path]),
     ] {
-        let mut words: Vec<OsString> = line.into_iter().map(OsString::from).collect();
-        words.extend(["--set".into(), "root=1".into()]);
-        let ran = execute(command, &words);
-        assert!(
-            matches!(&ran, Err(Error::Rejected(found)) if found == reason),
-            "{command}: {:?}",
-            ran.as_ref().err()
-        );
-        assert!(!absent.exists(), "{command}");
+        for (settings, reason) in [(&["root=1"][..], root), (&["actors=0", "actors=13"], twice)] {
+            let mut words: Vec<OsString> = line.iter().map(OsString::from).collect();
+            for setting in settings {
+                words.extend(["--set".into(), setting.into()]);
+            }
+            let ran = execute(command, &words);
+            assert!(
+                matches!(&ran, Err(Error::Rejected(found)) if found == reason),
+                "{command}: {:?}",
+                ran.as_ref().err()
+            );
+            assert!(!absent.exists(), "{command}");
+        }
     }
 }
 

@@ -206,6 +206,12 @@ fn word(path: &Path) -> String {
     }
 }
 
+/// The command by which `program` lists the findings of the confirm state `state`,
+/// as a shell reads it.
+fn listing_command(program: &Path, state: &Path) -> String {
+    format!("{} findings --state {}", word(program), word(state))
+}
+
 /// `listed` returns a per-root listing report and a completeness flag.
 /// `listed` retains a row for every root that [`Moved::roots`] returns,
 /// including a root whose confirmed count or listing fails: that row
@@ -224,9 +230,8 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
             let past = |held: u64, phrase: &str| {
                 format!(
                     "the listings of this call hold {held} bytes {phrase}, past their total of \
-                     {bound}: list this root by itself with {} findings --state {}",
-                    word(&program),
-                    word(&state)
+                     {bound}: list this root by itself with {}",
+                    listing_command(&program, &state)
                 )
             };
             let listing = unstopped()

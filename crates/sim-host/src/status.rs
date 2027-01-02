@@ -523,11 +523,23 @@ mod tests {
     /// The warning on a stint's share is exact at its floor. Two counts of 1,024 CPUs over about ninety
     /// days stand here, each inside the bounds of a stint: the first is nine tenths of its capacity,
     /// and the second adds two microseconds of the clock, 2,048 of capacity, and 1,843 of CPU time, a
-    /// fifth of one short of nine tenths. Both counts and nine tenths round to one `f64`.
+    /// fifth of one short of nine tenths. Both counts and nine tenths round to one `f64`. The third is nine
+    /// tenths again, and its quotient in `f64` falls below them: its CPU time rounds down there and its
+    /// capacity stands. The fourth is one microsecond of CPU time short of the third.
     #[test]
     fn a_measured_share_just_below_nine_tenths_still_warns() {
         let (cpu, capacity) = (7_200_000_000_000_000_u64, 8_000_000_000_000_000_u64);
-        for (cpu, capacity, code) in [(cpu, capacity, 0), (cpu + 1_843, capacity + 2_048, 1)] {
+        let equal = (10_800_000_000_000_009_u64, 12_000_000_000_000_010_u64);
+        assert!(
+            (equal.0 as f64) / (equal.1 as f64) < 0.9,
+            "the division warns"
+        );
+        for (cpu, capacity, code) in [
+            (cpu, capacity, 0),
+            (cpu + 1_843, capacity + 2_048, 1),
+            (equal.0, equal.1, 0),
+            (equal.0 - 1, equal.1, 1),
+        ] {
             assert_eq!(10 * cpu < 9 * capacity, code == 1, "{cpu} of {capacity}");
             let mut health = healthy();
             health.stint_cpu_usec = Some(cpu);

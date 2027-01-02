@@ -16,6 +16,10 @@ pub const NAMES: [&str; 4] = ["campaign", "aws", "git", "cargo"];
 
 pub const BACKLOG: &str = "backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog";
 
+/// What a dispatch says when the artifacts' inodes are used up, a look that it takes behind the backlog's.
+const ARTIFACTS: &str =
+    "artifact_inodes exhausted and collect reclaims nothing; raise it with configure";
+
 static TERMINATED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn terminated(_: libc::c_int) {
@@ -508,8 +512,11 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
     wait(Instant::now() + Duration::from_millis(pause));
     // The file holds the index of the first confirm that waits for its end, or nothing for each one.
     let hold = case.join("confirm.hold");
-    let goes =
-        || fs::read_to_string(&hold).map_or(true, |from| index < from.trim().parse().unwrap_or(0));
+    let goes = || match fs::read_to_string(&hold) {
+        Ok(from) => index < from.trim().parse().unwrap_or(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => panic!("{}: {error}", hold.display()),
+    };
     wait_until(
         Instant::now() + Duration::from_secs(120),
         Duration::from_millis(10),
@@ -557,6 +564,13 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
                 .expect("the root is under the state directory");
             fs::remove_file(state.join("logs/confirm.err")).expect("the error log is removed");
         }
+    } else if code == 4 && scripted(case, "confirm.reported", index, 0) == 1 {
+        println!(
+            "{}",
+            json!({"dispatch": "held", "refusals": [ARTIFACTS], "rejections": [],
+                   "findings": findings(case)})
+        );
+        eprintln!("campaign confirm: {ARTIFACTS}");
     } else {
         eprintln!("campaign confirm: a scripted hold with code {code}; raise backlog");
     }
@@ -952,6 +966,11 @@ fn git(case: &Path, args: &[String]) -> u64 {
                     eprintln!("Auto packing the repository for optimum performance.");
                     eprintln!("error: task 'gc' failed");
                     return 1;
+                }
+                if failure == "first" {
+                    eprintln!("fatal: unable to access the remote");
+                    eprintln!("Auto packing the repository for optimum performance.");
+                    return 128;
                 }
                 eprintln!("error: the helper ended");
                 eprintln!(

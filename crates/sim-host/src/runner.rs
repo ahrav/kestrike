@@ -165,6 +165,13 @@ pub const INTERRUPTED: &str = "interrupted";
 /// The dispatch value of a confirm that left no admitted job.
 pub const QUEUE_EMPTY: &str = "queue_empty";
 
+/// The opening words of a hold whose `confirm` ended with no report. A `confirm`
+/// prints its report behind its dispatch, also where the dispatch is held, so the
+/// cause lies in a step that each later report of the root's build has passed. A
+/// hold without these words was reported by the dispatch, or its output could not
+/// be read: a later report does not say that its cause was asked again.
+const UNREPORTED: &str = "confirm ended with no report: ";
+
 /// Whether `refusal` has the prefix and suffix of `campaign confirm`'s
 /// backlog hold. It reads the text's shape only.
 pub fn is_backlog_hold(refusal: &str) -> bool {
@@ -188,6 +195,42 @@ fn backlog_only(report: Option<&Report>, stderr: Option<&str>) -> bool {
         && rejections.is_empty()
         && !stderr.contains(OMITTED_REFUSALS)
         && refusals.iter().all(|refusal| is_backlog_hold(refusal))
+}
+
+/// The confirmation that `outcome` leaves behind `before`. A hold stays until an
+/// outcome shows that its cause is gone: a settled dispatch does for each hold,
+/// and a report of the full backlog alone for one of an unreported step, since it
+/// has passed that step. That report does not show it for a hold that a dispatch
+/// reported, which can lie behind the look at the backlog: the room for artifacts,
+/// the limits once more, the start of the attempt. A failure says nothing of a hold
+/// and keeps its kind, and an unreported hold leaves a reported one's cause open.
+fn following(before: &Confirmation, outcome: Confirmation) -> Confirmation {
+    let Confirmation::Held(held) = before else {
+        return outcome;
+    };
+    let unreported = held.starts_with(UNREPORTED);
+    match outcome {
+        Confirmation::Idle => Confirmation::Idle,
+        Confirmation::Backlog(reason) if unreported => Confirmation::Backlog(reason),
+        Confirmation::Held(reason) if unreported => Confirmation::Held(reason),
+        Confirmation::Failed(reason) if unreported => {
+            Confirmation::Held(format!("{UNREPORTED}{reason}"))
+        }
+        Confirmation::Backlog(reason)
+        | Confirmation::Held(reason)
+        | Confirmation::Failed(reason) => {
+            let reason = reason.strip_prefix(UNREPORTED).unwrap_or(&reason);
+            Confirmation::Held(reason.to_owned())
+        }
+    }
+}
+
+/// Whether the file at `path` can be read and holds no output.
+fn silent(path: &Path) -> bool {
+    file::read(path, REPORT_MAX)
+        .ok()
+        .flatten()
+        .is_some_and(|bytes| bytes.trim_ascii().is_empty())
 }
 
 /// `first` and `second` joined by `"; "`, or the one that is set.
@@ -1807,6 +1850,9 @@ impl Runner {
             4 if backlog_only(report.as_ref(), confirming.child.stderr().as_deref()) => {
                 Some(Confirmation::Backlog(reason))
             }
+            4 if silent(confirming.child.stdout_path()) => {
+                Some(Confirmation::Held(format!("{UNREPORTED}{reason}")))
+            }
             4 => Some(Confirmation::Held(reason)),
             _ => Some(Confirmation::Failed(reason)),
         };
@@ -1824,14 +1870,7 @@ impl Runner {
         if let Some(root) = self.state.roots.get_mut(campaign) {
             let settled = outcome.is_some();
             if let Some(outcome) = outcome {
-                // A failure says nothing of a hold, so it keeps one. A report of the full backlog
-                // alone has passed each step ahead of the backlog's look, and ends it.
-                root.confirmation = match (&root.confirmation, outcome) {
-                    (Confirmation::Held(_), Confirmation::Failed(reason)) => {
-                        Confirmation::Held(reason)
-                    }
-                    (_, outcome) => outcome,
-                };
+                root.confirmation = following(&root.confirmation, outcome);
             }
             if drained {
                 root.pending = false;
@@ -2047,8 +2086,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Probing, Report, Runner, Usage, backlog_only, record_period, report, retry_wait,
-        stop_deadlines, used,
+        Probing, Report, Runner, UNREPORTED, Usage, backlog_only, following, record_period, report,
+        retry_wait, stop_deadlines, used,
     };
     use crate::assignment::{Assignment, Document};
     use crate::build::{self, Commit};
@@ -2562,6 +2601,34 @@ mod tests {
             retry_wait(Some(&retry(10)), "b", 5, 1_000),
             (1_000, Some(rebooted))
         );
+    }
+
+    /// A settled dispatch ends each hold. The full backlog ends the hold of a confirm with no report, also behind a
+    /// failure, and no hold that a dispatch reported, also where a hold with no report came behind it or where a
+    /// runner that knew no kinds wrote it.
+    #[test]
+    fn a_report_of_the_full_backlog_ends_a_hold_with_no_report_alone() {
+        use crate::state::Confirmation::{Backlog, Failed, Held, Idle};
+        let bare = |reason: &str| reason.to_owned();
+        let marked = |reason: &str| format!("{UNREPORTED}{reason}");
+        let rows = [
+            (Held(marked("h")), Backlog(bare("b")), Backlog(bare("b"))),
+            (Held(marked("h")), Failed(bare("f")), Held(marked("f"))),
+            (Held(marked("h")), Held(marked("i")), Held(marked("i"))),
+            (Held(marked("h")), Held(bare("r")), Held(bare("r"))),
+            (Held(marked("h")), Idle, Idle),
+            (Held(bare("r")), Backlog(bare("b")), Held(bare("b"))),
+            (Held(bare("r")), Failed(bare("f")), Held(bare("f"))),
+            (Held(bare("r")), Held(marked("h")), Held(bare("h"))),
+            (Held(bare("r")), Idle, Idle),
+            (Backlog(bare("b")), Held(marked("h")), Held(marked("h"))),
+            (Failed(bare("f")), Backlog(bare("b")), Backlog(bare("b"))),
+            (Idle, Held(bare("r")), Held(bare("r"))),
+        ];
+        for (before, outcome, after) in rows {
+            let case = format!("{before:?}, then {outcome:?}");
+            assert_eq!(following(&before, outcome), after, "{case}");
+        }
     }
 
     #[test]
