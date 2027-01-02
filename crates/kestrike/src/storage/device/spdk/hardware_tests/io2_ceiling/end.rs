@@ -30,6 +30,8 @@ pub(super) struct Stated<'s> {
     pub(super) serial: &'s str,
     pub(super) rate: u64,
     pub(super) load_start: Option<String>,
+    /// The depth of the two raw rates, as [`raw_depth`](super::admission::raw_depth) states it.
+    pub(super) raw_depth: &'s Value,
 }
 
 /// What becomes of the mark behind the two tool runs: `Ok(None)` where it left, `Ok(Some(_))` with what `RECORD` states of one that stays or could not be written again, and `Err` where its removal at a proven end did not complete, so the entry may or may not stand.
@@ -211,6 +213,7 @@ impl Raw<'_> {
             "receipt_sha256": raw.map(Collected::receipt_sha256),
             "lines": raw.map(Collected::lines),
             "rates": rates,
+            "depth": stated.raw_depth,
         });
         record["measures"] = measures.len().into();
         record["cut"] = json!(cut.as_deref().map(clipped));

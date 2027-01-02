@@ -59,6 +59,28 @@ fn misses_admitted(bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+/// What `RECORD` states of the requests that fio keeps in flight for the two raw rates under the workload `bytes`: `measure-judge` gives both jobs `rates.concurrency`, and 1 to the writes where `rates.raw_flush` is true, which then stands as what cut them. Null for bytes that lack one of the two, which the cell's input check refuses.
+pub(super) fn raw_depth(bytes: &[u8]) -> serde_json::Value {
+    use json::Value as Read;
+    let stated = || {
+        let Read::Object(top) = json::parse(bytes).ok()? else {
+            return None;
+        };
+        let Read::Object(rates) = member(&top, "rates")? else {
+            return None;
+        };
+        let (Read::Integer(depth), Read::Bool(flushed)) =
+            (member(rates, "concurrency")?, member(rates, "raw_flush")?)
+        else {
+            return None;
+        };
+        let writes = if *flushed { 1 } else { *depth };
+        let cut_by = flushed.then_some("rates.raw_flush");
+        Some(serde_json::json!({"reads": depth, "writes": writes, "writes_cut_by": cut_by}))
+    };
+    stated().unwrap_or_default()
+}
+
 /// The seconds of the raw run's five timed sections, three of `steady_s` and two of `saturation_s`, in a width that no two durations of 64 bits pass.
 fn timed_s((steady_s, saturation_s): (u64, u64)) -> u128 {
     u128::from(steady_s) * 3 + u128::from(saturation_s) * 2
@@ -93,6 +115,8 @@ pub(super) struct Admission {
     /// The microseconds of the raw run's timed sections.
     pub(super) timed_us: u64,
     pub(super) sums: Sums,
+    /// What [`raw_depth`] states of the workload.
+    pub(super) raw_depth: serde_json::Value,
     /// The sealed copy of the workload file's bytes as read behind the input check. They equal the read ahead of that check and parse to the workload it admitted.
     pub(super) workload: Pinned,
     pub(super) executable_sha256: String,
@@ -200,6 +224,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         limit_us: plan.limit_us,
         timed_us: u64::try_from(timed_s(spans).saturating_mul(1_000_000)).unwrap_or(u64::MAX),
         sums,
+        raw_depth: raw_depth(&bytes),
         workload: sealed,
         executable_sha256,
         tools,

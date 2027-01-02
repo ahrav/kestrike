@@ -44,7 +44,7 @@ const CALLS: [(&str, &str); 13] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 34] = [
+const CURED: [(&str, &str); 37] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -197,6 +197,19 @@ const CURED: [(&str, &str); 34] = [
         "let named = (admission.node.serial.as_str(), admission.namespace.as_str());",
     ),
     ("rdev: admission.rdev,", "rdev: admission.node.rdev,"),
+    // `RECORD` states the depth of the raw rates beside them.
+    (
+        "sums, workload: sealed,",
+        "sums, raw_depth: raw_depth(&bytes), workload: sealed,",
+    ),
+    (
+        "load_start: load(),",
+        "load_start: load(), raw_depth: &admission.raw_depth,",
+    ),
+    (
+        r#""rates": rates,"#,
+        r#""rates": rates, "depth": stated.raw_depth,"#,
+    ),
     // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
     (
         r#"shown_attribute(sys, &sys.join("block").join(namespace).join("dev"))"#,
@@ -275,7 +288,7 @@ const PROBED: [(&str, &str); 6] = [
 ];
 
 /// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
-const ADDED: [&str; 33] = [
+const ADDED: [&str; 34] = [
     "KERNEL_OWNED",
     "kernel_owned",
     "level",
@@ -309,6 +322,7 @@ const ADDED: [&str; 33] = [
     "pinned_opened",
     "node_kept",
     "node_held",
+    "raw_depth",
 ];
 
 /// The operator's texts that are written anew and compared with no text of the kind: the note names no case and no ids and states what the cures ask of the operator, and the three others say what lifts a mark by who wrote it and when its write failed.

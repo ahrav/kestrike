@@ -117,6 +117,7 @@ pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option
         serial: &admission.node.serial,
         rate: admission.rate,
         load_start: load(),
+        raw_depth: &admission.raw_depth,
     };
     let named = (admission.node.serial.as_str(), admission.namespace.as_str());
     let raw = Raw {

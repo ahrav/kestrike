@@ -17,6 +17,7 @@ use super::super::cell::record::Ended;
 use super::super::cell::tools::{MEASURES, MEASURES_BYTES, children_awaited, sha256_of, tool};
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::Dir;
+use super::admission::raw_depth;
 use super::conversion::{Table, table_admitted, under_targets};
 use super::driver::{characterized, reported};
 use super::left::adopting;
@@ -204,6 +205,18 @@ fn a_node_that_fails_its_look_behind_the_writing_ends_the_run_with_no_line() {
         assert_eq!((ran.proven, ran.kept), (true, None), "{cut}");
         assert_eq!(record["cut"], cut);
     }
+}
+
+/// `RECORD` states the requests that fio kept in flight for the two raw rates beside them: the workload's `rates.concurrency` for both, or 1 for the writes where `rates.raw_flush` is true, which it then names as what cut them. A rate at a depth of 1 is far below what the volume can do, and no other member of the record shows it.
+#[test]
+fn a_record_states_the_depth_of_its_raw_rates() {
+    let record = record(&StandIn::WHOLE.ran(TABLE));
+    let stated = json!({"reads": 2, "writes": 2, "writes_cut_by": null});
+    assert_eq!(record["raw"]["depth"], stated);
+    let depth = |rates: &str| raw_depth(format!(r#"{{"rates": {rates}}}"#).as_bytes());
+    let flushed = depth(r#"{"concurrency": 8, "miss_share": 0.25, "raw_flush": true}"#);
+    let stated = json!({"reads": 8, "writes": 1, "writes_cut_by": "rates.raw_flush"});
+    assert_eq!(flushed, stated);
 }
 
 /// A raw figure that the judge did not print, a rate in another form than three whole numbers and a time in another form than one figure of three decimals each refuse every line of the table. A time of two decimals, one with no digit ahead of its point and one with a sign are in another form.

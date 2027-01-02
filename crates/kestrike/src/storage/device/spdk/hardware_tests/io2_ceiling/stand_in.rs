@@ -9,6 +9,7 @@ use super::super::cell::measure::clock_us;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Pinned, Tools, children_awaited, sha256_of};
 use super::super::io2::tenure_tests::{Dir, names};
+use super::admission::raw_depth;
 use super::admission_tests::variables;
 use super::conversion::{Table, table_admitted};
 use super::driver::lines_written;
@@ -187,6 +188,7 @@ esac
             serial: "vol0123456789abcde",
             rate: 1200,
             load_start: None,
+            raw_depth: &raw_depth(&workload),
         };
         let ran = raw.run(&stated, &mut clock_us, &|| None);
         let (ended, proven) = ran.map_err(|refused| (refused, names(&inputs.state)))?;
