@@ -4,7 +4,7 @@ use std::path::Path;
 use super::batches::firsts;
 use super::{USAGE, answer};
 use crate::tools::json_field::document::Stop;
-use crate::tools::json_field::replay_support::{Row, replay, with_row};
+use crate::tools::json_field::replay_support::{Row, left, replay, with_row};
 
 /// The count that `verification/reach/measure.sh` freezes `cluster-extent` under and hands to
 /// `batches`: the `same_time` limit at which the profile's text states that each of its roots
@@ -46,15 +46,39 @@ fn each_recorded_step_ends_as_the_program_did_and_leaves_its_files() {
             lines(&row.text("stdin").unwrap_or_default())
         });
         let record = row.dir.join("scratch/run.json");
-        if let Ok(left) = std::fs::read_to_string(&record) {
+        if let Some(text) = left(&record) {
             let counts = "\"counts\": {";
             let held = format!("{counts}\"cluster-extent\": \"{EXTENT}\", ");
-            assert_eq!(left.matches(&held).count(), 1, "{}: {left}", row.name);
-            std::fs::write(&record, left.replacen(&held, counts, 1))
+            assert_eq!(text.matches(&held).count(), 1, "{}: {text}", row.name);
+            std::fs::write(&record, text.replacen(&held, counts, 1))
                 .expect("the record is written");
         }
         ended
     });
+}
+
+/// The replay sees a record that a refused start left whatever its bytes are: a text, which the
+/// comparison refuses, and bytes that are no text. With no record the same row passes.
+#[test]
+fn a_record_left_behind_a_refusal_fails_the_replay_whatever_its_bytes() {
+    const REFUSED: &str = r#"{"rows": [{"name": "a refused start", "dirs": ["scratch"],
+        "stdout": "", "stderr": "no run\n", "code": 2, "written": {"scratch/run.json": null}}]}"#;
+    for (record, seen) in [
+        (None, false),
+        (Some(&b"{}\n"[..]), true),
+        (Some(b"\xff\n"), true),
+    ] {
+        let replayed = std::panic::catch_unwind(|| {
+            replay(REFUSED, |row| {
+                if let Some(bytes) = record {
+                    let place = row.dir.join("scratch/run.json");
+                    std::fs::write(place, bytes).expect("the record is left");
+                }
+                Err(Stop::exit(2, "no run"))
+            });
+        });
+        assert_eq!(replayed.is_err(), seen, "{record:?}");
+    }
 }
 
 /// The record names the count of `cluster-extent` as the operand states it, so a change of the

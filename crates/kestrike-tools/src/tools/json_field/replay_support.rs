@@ -169,6 +169,20 @@ pub(crate) fn with_row<T>(recorded: &str, name: &str, run: impl FnOnce(&Row<'_>)
     })
 }
 
+/// The text of the file that a run left at `path`, or none where nothing stands there.
+///
+/// # Panics
+///
+/// `left` panics where the read fails otherwise, as it does over a file that is no UTF-8 text, so
+/// a file it cannot read passes for no absent one.
+pub(crate) fn left(path: &Path) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
 /// `replay` runs `form` on each row of `recorded` in a new directory that holds the row's files
 /// and directories, and fails where the form's exit code, its standard output, a line the
 /// program itself wrote to standard error or a file the program left differs from the row's. A
@@ -213,7 +227,7 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
         if let Some(Value::Object(written)) = row.get("written") {
             for (path, content) in written.iter() {
                 let path = path.to_str().expect("a recorded path");
-                let left = fs::read_to_string(scratch.0.join(path)).ok();
+                let left = left(&scratch.0.join(path));
                 let expected = match content {
                     Value::Null => None,
                     Value::String(text) => {
