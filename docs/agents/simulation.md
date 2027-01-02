@@ -1604,8 +1604,8 @@ The rows list construction sites of the non-test build only, so an
 the simulated device or store.
 The record is evidence about that run of the simulated environment only. An `unreached` row is a record of reach, not a
 finding. A drop of a `reached` row fails no sweep; the required-event table
-stays the sweep's gate. The 50 roots of each profile, the seven days,
-the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
+stays the sweep's gate. The seven days are the age of an `unmeasured` row at
+which the maintainer measures again. The 50 roots of each profile, the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
 positive integer) and of 1800 seconds for each start of the tool
 `reach-measure` (`TOOL_SECONDS`) are working values until the lead of a ticket

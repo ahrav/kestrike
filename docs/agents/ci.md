@@ -1731,6 +1731,10 @@ fails its full gate. The driver does it and waits for nobody.
    forward, revert nothing. Keep the hold and repair the fault in a reviewed
    change, and leave a frozen path to
    [its own route](../DECISIONS.md#guidance).
+   If any proposed revert would remove a stored chaos run or one of its
+   receipts, revert nothing. Keep the hold and repair the fault without
+   removing the evidence. Reverting a merge does not grant
+   [permission to retire a run](chaos.md#when-the-receipts-of-record-are-made-again).
 6. Run the quick check and the command that failed on the reverted tip.
    Two of its checks ask for a record of what the revert takes back. Put
    each into the revert's own commit:
