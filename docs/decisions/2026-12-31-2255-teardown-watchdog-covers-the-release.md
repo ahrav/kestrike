@@ -84,17 +84,6 @@ range.
   read of the deadline, so where the clock has crossed and the worker has
   not yet published the expiry, nothing is asked. That held for the
   caller's detach before this change and holds for the stops now as well.
-- A watchdog whose thread cannot start leaves the release its road as it
-  was and gives it no deadline: nothing of that release expires, and the
-  teardown's watchdog makes no request for it; the recovery's watch that a
-  hand-back arms can still ask. The release makes its stops with no watch and,
-  where no earlier stage refused, is held with the arm's refusal as its
-  cause and the stages that ran: at the registration's undo, or, where the
-  start made no registration, at the environment's finish. A stage that
-  refuses first, as a refused receive pool or a stop of the functions that
-  gives no proof, holds the release there with its own cause, on both
-  roads. The arm is tried once in a release, and the undo does not try
-  again.
 - The port's own asking stays as it is. A port whose stop fails in the
   release asks the supervisor on the calling thread, and the watchdog asks
   on its own thread only at or behind its deadline, which runs from the
@@ -175,8 +164,6 @@ runbooks state above the unit's stop time, so the value stays as given.
 
 - No run on a device stands behind it. The cases run over the scripted
   stages, a scripted clock and a file-backed function.
-- A deadline that passes asks for containment and ends no call: a stop that
-  stands in its driver stands there on.
 - The watchdog's reach ends at the checkpoint of the environment's finish.
   What follows it stands under no watchdog: the drain of the environment's
   log inside the finish, the view's drop, the caller's hook ahead of the
@@ -193,8 +180,6 @@ runbooks state above the unit's stop time, so the value stays as given.
   the release, under no watchdog: the stop by which the hosted client's
   body settles a quarantined chain, and the stop of an owner's tenure that
   takes its port.
-- The stops of a release whose watchdog's thread cannot start stand under
-  no watchdog, as they did.
 - The release of a start of several owners (`bringup/several.rs`) and the
   stop of each owner's port (`bringup/owner_ports.rs`) are not changed: a
   refused start of several owners stops its functions ahead of its
@@ -271,8 +256,6 @@ they promised more than the code makes:
   reads; the read of the deadline that admits their native calls stands
   inside their own dispatch, and the finish refuses a registration that is
   still counted ahead of that read.
-- A release whose watchdog cannot start gets no request of the teardown's
-  watchdog; the recovery's watch that a hand-back arms can still ask.
 - A supervisor whose process exits before the second entry is asked once.
 - The caller's hook and the start's unpin stand outside the watch behind a
   finish that succeeded as well, and the arena's unmapping is attempted

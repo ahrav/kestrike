@@ -809,16 +809,7 @@
 //! none, and `check:release` only where no reason ahead of it is the
 //! answer. A start that proved its port's stop, and one that did not
 //! enter its environment's native initialization, ask nothing of the
-//! function. Neither does a start refused at its registration, or whose
-//! environment a refused page hold left live and not ready, whose release
-//! did not admit the stop, nor one refused at its port's attach, whose
-//! release begins at the caller's stop and did not admit that: where the
-//! teardown's deadline had passed by the return of the release's ask for
-//! its watchdog, no stop is called, the function stands as the probe
-//! left it, the release's watchdog asks the client to contain, and the
-//! client parks as a client asked to contain does, with no `end` record.
-//! Where the release of a start that proved its port's stop or did not
-//! enter that initialization held, it ends at 1 and
+//! function. Where the release of such a start held, it ends at 1 and
 //! `held` names the stage; else its word's own criterion, the record's
 //! publication and the lift of its mark of the boot decide its status.
 //!
