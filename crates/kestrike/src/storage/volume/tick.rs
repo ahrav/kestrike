@@ -1045,7 +1045,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.report.reads_failed += u64::from(!arrived);
             let fault = match (&terminal, noted.failed.crc) {
                 (Terminal::Read { done, .. }, Some(crc)) => {
-                    (self.crc.checksum(done.bytes()) == crc).then_some(ReadFault::Check)
+                    // The second read asks for the whole command, and the first sum covers the bytes the failed command took from the device.
+                    let front = device_len(&record.command, record.expected.len_units) as usize;
+                    let repeated = self.crc.checksum(&done.bytes()[..front]) == crc;
+                    repeated.then_some(ReadFault::Check)
                 }
                 (Terminal::Failed { status, .. }, None) if own => {
                     Some(match status.unrecovered_read() {
@@ -1627,10 +1630,7 @@ fn verify<'a>(
     let noted = (matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
         && !(matches!(verdict, Verdict::Header(_)) && config.other_format(bytes)))
     .then(|| {
-        let read = match command.tail.apart() {
-            true => &bytes[..command.len as usize],
-            false => bytes,
-        };
+        let read = &bytes[..device_len(command, expected.len_units) as usize];
         Failed::of(command, Some(crc.checksum(read)))
     });
     let (upto, failed) = match verdict {
@@ -1771,6 +1771,14 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
     }
 }
 
+/// The bytes `command` takes from the device, in an extent of `units` units. A command that copied its record's kept last bytes leaves the last unit out.
+fn device_len(command: &Command, units: u32) -> u32 {
+    match command.tail {
+        Tail::Kept => units.saturating_sub(1) * IO_UNIT as u32,
+        Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,
+    }
+}
+
 fn counted(
     touches: &mut Touches,
     descriptor: &PoolDescriptor,
@@ -1778,10 +1786,7 @@ fn counted(
     record: &ReadRecord<'_>,
     command: &Command,
 ) -> bool {
-    let len = match command.tail {
-        Tail::Kept => record.expected.len_units.saturating_sub(1) * IO_UNIT as u32,
-        Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,
-    };
+    let len = device_len(command, record.expected.len_units);
     let Some(range) = descriptor.device_range(command.start_unit, command.offset, len) else {
         return false;
     };
