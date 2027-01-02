@@ -23,11 +23,11 @@
 //! row's fleet judge, for each id of [`FLEET_JUDGES`]:
 //! [`judge_fleet_scenarios`](super::judge_fleet_scenarios),
 //! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. The judge of the `fleet-scenarios` row takes
-//! each test of the row with its own lines, and the two cycle judges the row's lines. Every rule
-//! reads the lines but one: the judge of the `fleet-scenarios` row holds a digest row to its
-//! form on the run's own text of the row, with the blanks the run holds ahead of it and behind it,
-//! where that text, once it is stripped, begins as a row of the test that printed it begins, and a
-//! text of the other test's beginning is not held to the form there; [`judge_rows`] hands that text
+//! each test of the row with its own lines, and the two cycle judges the row's lines. Of the rules
+//! that read a case's lines, one reads more: the judge of the `fleet-scenarios` row takes the run's
+//! own text of a digest row, with the blanks the run holds ahead of it and behind it, and the
+//! documentation of `digest_reasons` in its module states when and how it compares that text;
+//! [`judge_rows`] hands that text
 //! to that judge beside the lines and to no other rule. It searches a
 //! line with [`Pattern`], and
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
@@ -36,8 +36,10 @@
 //! The row `fleet-replay` credits the lines its patterns name and repeats no comparison that its
 //! case makes itself: its member lines are the digests that the lane's own process
 //! prints for its pinned runs, and its witness is the one sentence of the case that compared the
-//! digests of two fresh processes with them. The lane prints no digest of a fresh process, so the row
-//! credits the local run's digests and that sentence, and no fresh process's digest.
+//! digests of two fresh processes with them. Where the second case passes, the lane prints its one
+//! sentence and no pinned line of a fresh process, so the row credits the local run's digests and
+//! that sentence, and the second case compares each fresh process's lines with the pinned lines that
+//! it computes itself.
 //!
 //! [`test_outputs`], [`judge_rows`] and the two cycle judges return [`Error::Fault`] for a line that
 //! holds a lone surrogate. [`judge_rows`], [`libtest_lane`] and [`judge_fleet_cycle_set`] return it for
@@ -868,9 +870,9 @@ fn outputs_of(text: &Text, preceding: bool) -> Result<Outputs<'_>, Error> {
 /// [`test_outputs`] gives them, with `preceding` set for a lane whose target runs a custom harness
 /// and cleared for a lane whose target runs libtest. The `bound`, the witnesses, the `member` pattern
 /// and the patterns of `printed` search those lines. The judge of the `fleet-scenarios` row
-/// reads them too, and holds each digest row to its form on the run's untrimmed text of the row
-/// where that text, once it is stripped, begins as a row of the test that printed it begins; a text
-/// of the other test's beginning is not held to the form there.
+/// reads them too, and takes beside them the run's untrimmed text of the digest rows; the
+/// documentation of `digest_reasons` in that judge's module states when and how it compares that
+/// text.
 ///
 /// # Errors
 ///

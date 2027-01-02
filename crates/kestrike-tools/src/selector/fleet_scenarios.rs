@@ -24,11 +24,9 @@
 //! worker writes it in and compares it by: from its first code point to its last, with no blank
 //! at either end, its label and its root in decimal digits with no leading zero, and each process's
 //! rows in the order of the row's members, the drawn cycles last. The judge decides what a line is by
-//! the line it is given, and holds a digest row to its form on that line; where the lane's run gives
-//! the row's own text beside its line ([`judge_run`]) and that text, once it is stripped, begins as a
-//! row of the test that printed it begins, it holds the form on that text, so a row that the run
-//! holds with a blank at either end is outside the form, and a text of the other test's beginning is
-//! not held to the form there. The digests line credits nothing without those rows.
+//! the line it is given, but for the digest rule on a digest row whose own text the lane's run gives
+//! beside its line ([`judge_run`]): [`digest_reasons`] states how it tells that row and when it
+//! compares it. The digests line credits nothing without those rows.
 //!
 //! The row names two tests, and the judge reads each line from the one that prints it: the digest rows
 //! with no label from the case that reports the digests of the lane's own process ([`DIGEST_CASE`]),
@@ -113,9 +111,8 @@ const FLEET_DIGEST_ROW: &str = "fleet: scenario-digest ";
 const FLEET_PROCESS_ROW: &str = "fleet: process ";
 
 /// `digest_row` holds for a stripped line that starts as a digest row, with a process's label or
-/// without one. The judge of a lane's run ([`judge_run`]) holds such a line to the row's form on the
-/// run's own text of it where that text, once it is stripped, begins as a row of the test that
-/// printed it begins; a text of the other test's beginning is not held to the form there.
+/// without one. [`digest_reasons`] states when the judge compares such a line and how it reads the
+/// run's own text of it.
 pub(super) fn digest_row(stripped: &str) -> bool {
     stripped.starts_with(FLEET_DIGEST_ROW) || stripped.starts_with(FLEET_PROCESS_ROW)
 }
@@ -247,12 +244,11 @@ pub fn judge_fleet_scenarios(row: &Value, printed: &[Printed<'_>]) -> Result<Vec
     judge_run(row, printed, &[])
 }
 
-/// `judge_run` judges as [`judge_fleet_scenarios`] does, and holds each digest row of `rows` to the
-/// row's form on the run's own text of it where that text, once it is stripped, begins as a row of
-/// the test that printed it begins; a text of the other test's beginning is not held to the form
-/// there. `rows` gives, for each test of `printed` in order, the
+/// `judge_run` judges as [`judge_fleet_scenarios`] does, with the run's own text of the digest rows
+/// beside the lines. `rows` gives, for each test of `printed` in order, the
 /// digest rows among its lines untrimmed, in the order of their places; a test without an entry has
-/// none. [`digest_reasons`] alone reads `rows`, so every other rule decides on the lines of `printed`.
+/// none. Of the rules, the digest rule alone uses `rows` in a judgment, and [`digest_reasons`] states
+/// when and how it compares that text.
 ///
 /// # Panics
 ///
@@ -476,8 +472,9 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
     }
 }
 
-/// `digest_reasons` adds the reasons the digest rows disagree with the row where one digests line
-/// stands among `swept`, the sweep's lines; several digests lines give one reason and none gives none.
+/// `digest_reasons` adds the reasons the digest rows disagree with the row where exactly one digests
+/// line stands among `swept`, the sweep's lines; several digests lines give one reason and none gives
+/// none, and in both the function returns before it parses or compares a digest row.
 /// The rows are the lines that start as a digest row in the output of the test that prints them: the
 /// lane's own process prints a row with no label, which counts among `own`, the digest case's lines,
 /// and each of the two fresh processes prints its rows under its label, which count among `swept`. A

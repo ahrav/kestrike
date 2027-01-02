@@ -989,9 +989,9 @@ patterns of other than one of the row's tests match. The
 the lane's own process for its pinned runs, from
 `fleet::pinned_runs_report_their_digests`, and the one sentence of
 `fleet::two_fresh_processes_report_one_digest_for_every_pinned_run` that two
-fresh processes reported those digests alike. The lane prints no digest of
-a fresh process, so the comparison is that case's own and the judge repeats
-none of it.
+fresh processes reported those digests alike. Where the second case passes,
+the lane prints its one sentence and no pinned line of a fresh process, so
+the comparison is that case's own and the judge repeats none of it.
 
 The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them
