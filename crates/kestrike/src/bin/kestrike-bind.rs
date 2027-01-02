@@ -6061,7 +6061,9 @@ mod tests {
     /// line names another
     /// format is the one whose remedy names that build's release where the release named no
     /// volume, so a remedy chosen on `Version` alone fails it. Over that record the cause keeps
-    /// both formats and the record's first line.
+    /// both formats and the record's first line, and the remedy is held whole: a record whose first
+    /// line states a format gives the refusal's own remedy the check of a build that writes it, and
+    /// the remedy of a named release ends without one.
     #[test]
     fn a_named_release_over_a_record_of_another_format_is_sent_to_no_other_build_s_release() {
         let other = BindError::Mappings(MappingsError::OtherVersion {
@@ -6158,6 +6160,18 @@ mod tests {
                  line, and this build reads formats 4 to 5 and writes format 5: the first line of {record} \
                  states format 3 at a later read with no lock held, and this build writes format 5"
             )
+        );
+        assert_eq!(
+            lines[2..],
+            [
+                "kestrike-bind: remedy: this build could not compare a volume from the record whose \
+              format it refused: leave each record in place, run no release of it with this build \
+              or with another, and escalate with this output to the owner of the host's bindings; \
+              this line clears no release and no bind: make no bind, install nothing, run no reset \
+              and take no other state directory to get past it"
+            ],
+            "the whole remedy over a record whose first line states a format, as the last line: \
+             no check of a build stands behind it"
         );
     }
 
