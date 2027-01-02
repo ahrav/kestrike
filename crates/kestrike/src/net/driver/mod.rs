@@ -592,7 +592,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
 
     /// The turn itself, once, at `now_us`: everything [`turn`](Self::turn) states from the hub's receive to the last hand-off of the passed time, in which a due silence deadline is left unjudged. Returns what the turn leaves the tail of its call.
     ///
-    /// The body stands out of line, in one copy that [`turn`](Self::turn) and [`read_on`](Self::read_on) both call: a second copy would give each function the body calls a second caller, and the compiler then keeps some of them out of the body they stood in, which a call with no due silence would pay for.
+    /// The body stands out of line, in one copy that [`turn`](Self::turn) and [`read_on`](Self::read_on) both call: a second copy would give each function the body calls a second caller, and the compiler then stops putting some of them in line in the body, which every call would pay for.
     #[inline(never)]
     fn once(&mut self, now_us: u64) -> Turned {
         // ONE RECEIVE A TURN: the hub files what the transport returned, and each client's poll takes its own endpoint's datagrams.
