@@ -1344,6 +1344,62 @@ fn a_row_for_a_starting_line_of_a_shell_text_whose_name_ends_rs_enters_once() {
     );
 }
 
+/// A default behind a hyphen alone is a starting line, so a row names it as it names any other.
+/// The first parent holds the line and no row, and its tree fails for the line. The commit that
+/// adds the row alone passes by its own tree and the hosted step. The line stands between
+/// single quotes and starts nothing, and the rule, which reads no quote, asks a row for it all
+/// the same. A rule that takes the line for no start passes the first parent and calls the row
+/// one that no line takes.
+#[test]
+fn a_row_for_a_default_behind_a_hyphen_alone_enters_where_the_first_parent_holds_the_line() {
+    let repo = passing("no-python-range-default");
+    let (path, line) = ("scripts/show", "echo '${NAME-python3}'");
+    added(&repo, path, &format!("{line}\n"));
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {line}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault]))
+    );
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
+/// A row enters for a line that the first parent holds under a first line that names a shell
+/// with a version, in a file whose name ends in `.rs`. The `/*` of the parent's comment opens a
+/// comment of Rust that hides the line from the reading of a Rust source, so the reading by
+/// lines alone finds it, and the parent's tree fails for it. The commit makes the file a Rust
+/// source whose literal holds the same line and lists it: no starting line is new, and the
+/// commit passes. A range check that takes the parent's file for a Rust source alone finds no
+/// such line there and refuses the row.
+#[test]
+fn a_row_enters_for_a_line_the_first_parent_holds_under_a_shell_with_a_version() {
+    let repo = passing("no-python-range-versioned-row");
+    let (path, line) = ("tools/probe.rs", "echo 'exec python3'");
+    added(
+        &repo,
+        path,
+        &format!("#!/usr/bin/ksh93\n# inputs: build/*\n{line}\n"),
+    );
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {line}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault]))
+    );
+    added(
+        &repo,
+        path,
+        &format!("const HELP: &str = \"\n{line}\n\";\n"),
+    );
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
 /// A shell text in a file whose name ends in `.rs` can be a Rust source to the compiler, which
 /// reads no token of its first line, and a start on an attribute's line of it fails the tree,
 /// though the line scan takes such a line for a comment. The file is committed alone on a
