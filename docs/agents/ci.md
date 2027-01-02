@@ -6230,7 +6230,10 @@ row links a record of the job `workspace`, `long-run`, `quint`, `loom` or
 `tlc`, and a property a record of the job `quint`; a link to a record of
 another job is
 refused under `ledger-link`, and so is a link to a `long-run` record where the
-inventory declares no such lane. Two notices are lines of the same form that
+inventory declares no such lane. With a base and a row that reads `credited`
+over that lane, such a tree ends as a crash at exit 2 and names no
+`ledger-link`, since the comparison with the base finds no lane to compare; no
+change lands by it. Two notices are lines of the same form that
 refuse nothing: `ledger-left` names each property with no link and no check
 of the lane form, which the rule leaves to the formal validator, and
 `ledger-word` names an assumption of a row or an `intent.ref` that is a
@@ -6373,14 +6376,22 @@ only in the message that ended the test: in the failed test's own output,
 behind the last line `thread '...' panicked at FILE:LINE:COLUMN:`, up to
 `note: run with` or `stack backtrace:`. A last panic with neither line behind it
 gives no message, since nothing tells its end: the hook prints the note behind
-the first panic of a process alone. The harness of the
-target `sim_worker` of `kestrike` prints no such line for a case that returns an
-error, and that error alone behind the failed case's header, so there the
+the first panic of a process alone. A test whose output says that it returned an
+error, or that it did not panic as it should, gives none either: no panic ended
+it. The harness of the
+target `sim_worker` of `kestrike` prints no such line, and behind the failed
+case's header it prints the error that the case returned, or its panic's place
+and text, and nothing else, so there the
 message stands behind the header, up to the next one or the summary.
 A text that stands elsewhere is no rejection, and the run is exit 2: in a line
 of progress, in a panic that the test caught or that another thread handed on,
-or in the error that a library's test returned. One thing stays with the row: no
-other assertion of its test may print the text. A rejection's
+or in the error that a library's test returned. Three things stay with the row.
+No other assertion of its test may print the text. Its test returns no
+`ExitCode` of its own, which fails behind a caught panic with no line that says
+so. And a case of `sim_worker` returns what failed alone, with no line of a root
+that passed or of a check that held: its cases over cycles and over the fleet
+return the whole report of the run that failed, so they take no row as they
+are. A rejection's
 detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
 the row's expected text as the ledger states it; the line of the failed
 test's output that holds the text stands in the run's report, as `said`, and

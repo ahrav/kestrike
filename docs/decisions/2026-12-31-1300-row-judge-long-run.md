@@ -41,14 +41,18 @@ way. Reason: records of this lane state claims on seeded histories that no
   behind the last panic line of the test's own output, up to the hook's note or
   a backtrace. A last panic with neither behind it gives none: the hook prints
   the note behind the first panic of a process alone, and a test can catch a
-  later one and print more. The harness of this lane's target prints no panic
-  line for a case that returns an error, and nothing but that error behind the
-  failed case's header, so there the message is the error. A line that the test
-  printed on its way counts in neither form: the changed code can print it and
-  then fail at another check, which no run of the unchanged code shows. Declined
-  for that reason: a second run with the old text in place. A mutant run judges
-  no witness line, so a mutant that changes such a line alone counts as
-  survived.
+  later one and print more. Nor does a test give one that says it returned an
+  error or did not panic as it should. Where the output does not show that the
+  last panic ended the test, the judge gives no verdict. The harness of this
+  lane's target prints no panic line there. Behind the failed case's header it
+  prints the error that the case returned, or its panic's place and text, and
+  nothing else, so there the message is that line. A case over several roots
+  returns the failed ones alone and prints the report of all ahead of it. A line
+  that the test printed on its way counts in neither form: the changed code can
+  print it and then fail at another check, which no run of the unchanged code
+  shows. Declined for that reason: a second run with the old text in place. A
+  mutant run judges no witness line, so a mutant that changes such a line alone
+  counts as survived.
 - **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
   the record `grace-other-seed-traces-replay`, whatever its tests are named, and
   of each other record that lists its test,

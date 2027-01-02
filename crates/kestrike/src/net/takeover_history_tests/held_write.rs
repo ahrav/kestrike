@@ -1099,9 +1099,11 @@ fn line(root: u64) -> String {
 /// # Errors
 ///
 /// A refused root list; a call on a thread whose write guard is armed, as a serving tenure's is, or holds a record
-/// that its caller has not taken; or, where a root's run panicked, one line for each root in the order of `roots`:
-/// a passing root's line as `Ok` returns it, and for a root whose run panicked the root, its ending, and the panic's
-/// location and text. The ending is `failed` with the write guard's record where the record taken from the thread
+/// that its caller has not taken; or, where a root's run panicked, one line for each root whose run did, in the order
+/// of `roots`: the root, its ending, and the panic's location and text. The worker prints these lines as the case's
+/// failure, and a reader takes each of them for a failed root, so the line of a root that passed is none of them: the
+/// lines of all roots, as `Ok` returns them, go to the standard output ahead of that.
+/// The ending is `failed` with the write guard's record where the record taken from the thread
 /// behind the panic is not clean; otherwise `unsuccessful` where `premise:`, the prefix of each premise this module
 /// states, stands anywhere in the panic's report, its location and its text, and `failed` for any other panic. A
 /// refusal runs no root and leaves the thread's guard, its flag and its record, as the caller had it. Every root of
@@ -1164,7 +1166,7 @@ fn each_root(roots: &[u64], line: impl Fn(u64) -> String) -> Result<Vec<String>,
              {untaken:?}"
         ));
     }
-    let (mut lines, mut failed) = (Vec::new(), false);
+    let (mut lines, mut failed) = (Vec::new(), Vec::new());
     for &root in roots {
         match crate::sim::unwind::caught(|| line(root)) {
             Ok(line) => lines.push(line),
@@ -1185,16 +1187,17 @@ fn each_root(roots: &[u64], line: impl Fn(u64) -> String) -> Result<Vec<String>,
                 } else {
                     "failed".to_string()
                 };
-                lines.push(format!("held-write: root {root}: {ending}: {panic}"));
-                failed = true;
+                let line = format!("held-write: root {root}: {ending}: {panic}");
+                failed.push(line.clone());
+                lines.push(line);
             }
         }
     }
-    if failed {
-        Err(lines.join("\n"))
-    } else {
-        Ok(lines)
+    if failed.is_empty() {
+        return Ok(lines);
     }
+    println!("{}", lines.join("\n"));
+    Err(failed.join("\n"))
 }
 
 /// A journal block held at the owner's kill, under the first pinned root: read whole where it landed, and the end of
@@ -1389,19 +1392,17 @@ fn a_root_whose_run_panics_is_reported_as_its_failure_and_the_roots_behind_it_st
         |line: &str, head: &str, tail: &str| line.starts_with(head) && line.ends_with(tail);
     let unclean = "failed: the write guard's record is not clean: ";
     assert!(
-        lines.len() == 5
-            && lines[0] == "root 4"
-            && reported(lines[1], "held-write: root 2: failed: ", ": planted")
-            && !lines[1].contains(unclean)
+        lines.len() == 3
+            && reported(lines[0], "held-write: root 2: failed: ", ": planted")
+            && !lines[0].contains(unclean)
             && reported(
-                lines[2],
+                lines[1],
                 &format!("held-write: root 5: {unclean}"),
                 ": premise: planted"
             )
-            && lines[2].contains(write_guard::W1)
-            && lines[3] == "root 1"
+            && lines[1].contains(write_guard::W1)
             && reported(
-                lines[4],
+                lines[2],
                 "held-write: root 3: unsuccessful: ",
                 ": premise: planted"
             ),
@@ -1419,14 +1420,13 @@ fn a_root_whose_run_panics_is_reported_as_its_failure_and_the_roots_behind_it_st
     let failed = failed.expect_err("the last root's panic fails the list");
     let lines: Vec<&str> = failed.lines().collect();
     assert!(
-        lines.len() == 2
-            && lines[0] == "root 1"
+        lines.len() == 1
             && reported(
-                lines[1],
+                lines[0],
                 &format!("held-write: root 5: {unclean}"),
                 ": premise: planted"
             )
-            && lines[1].contains(write_guard::W1),
+            && lines[0].contains(write_guard::W1),
         "{failed}"
     );
     assert_eq!(

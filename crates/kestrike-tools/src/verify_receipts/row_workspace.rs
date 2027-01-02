@@ -181,9 +181,12 @@ const STREAM_LIMIT: u64 = 16 << 20;
 const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
 /// The openings of the two lines that the panic hook prints behind a panic's message.
 const ENDS: [&str; 2] = ["note: run with", "stack backtrace:"];
+/// The openings of the two lines by which the standard harness says that no panic ended a failed
+/// test: one that should panic did not, and one returned an error.
+const NO_PANIC: [&str; 2] = ["note: test did not panic as expected", "Error: "];
 /// The package and the target whose own harness, `crates/kestrike/src/worker.rs`, prints behind a
-/// failed case's header the reason that the case returned and nothing else: what the case printed
-/// stands ahead of the header.
+/// failed case's header the reason that the case returned, or the place and the text of the panic that
+/// ended it, and nothing else: what the case printed stands ahead of the header.
 const REASONED: (&str, &str) = ("kestrike", "sim_worker");
 /// The target by which the reproducer takes a package's library, and the one kind of a Cargo
 /// target by which it finds that library's test executable among a build's artifacts: a
@@ -695,18 +698,23 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 /// which [`unframed`] tells the harness's lines. The message stands behind the last line by which
 /// the panic hook opens a panic, up to one of [`ENDS`]: the panic that ends a
 /// test is the last one in its output, so neither what the test printed on its way nor a panic that it
-/// caught counts. In a target of [`REASONED`] the message stands behind the header. `None` where no
+/// caught counts. In a target of [`REASONED`] the message stands behind the header, where `output` holds
+/// no panic line: the harness of that target prints none there, and the standard one does. `None` where no
 /// such line stands in `output`.
 ///
-/// The message is empty where no end stands behind that line. The hook prints its note behind the
+/// The message is empty where the output does not show that the last panic ended the test: where a
+/// line of [`NO_PANIC`] stands behind it, and where no end does. The hook prints its note behind the
 /// first panic of a process alone, and nothing tells where the message of a later one stops: the
 /// test can have caught it and printed more. A panic that the test hands on from another thread has
-/// its message ahead of the last one, and a test that ends by an error it returned prints no such
-/// line. Neither message is found.
+/// its message ahead of the last one, and is not found.
+///
+/// A test that catches one panic and then returns an exit status of its own, an `ExitCode` say,
+/// prints nothing that tells it from a test that the panic ended.
 fn message(output: &str, selected: Rerun<'_>) -> Option<String> {
     let lines: Vec<&str> = output.split('\n').collect();
     let headed = |line: &&str| heads(line.as_bytes(), selected.test.as_bytes());
-    let reasoned = (selected.package, selected.target) == REASONED;
+    let worker = (selected.package, selected.target) == REASONED;
+    let reasoned = worker && !lines.iter().any(|line| panics(line.as_bytes()));
     let opens = |line: &&str| match reasoned {
         true => headed(line),
         false => panics(line.as_bytes()),
@@ -717,6 +725,8 @@ fn message(output: &str, selected: Rerun<'_>) -> Option<String> {
         false => ENDS.iter().any(|end| line.starts_with(end)),
     };
     let length = lines[from..].iter().position(ends);
+    let unended = |line: &&str| NO_PANIC.iter().any(|other| line.starts_with(other));
+    let length = length.filter(|_| !lines[from..].iter().any(unended));
     let message = from..from + length.unwrap_or(0);
     let kept = |(at, line): (usize, &&str)| match message.contains(&at) || headed(line) {
         true => line.to_string(),
@@ -831,7 +841,12 @@ fn stored(
                     others.join(", ")
                 )));
             }
-            None if message.is_some() => return Ok(None),
+            None if message.is_some() => {
+                if errors.is_none() {
+                    stream(attempt.artifacts, &attempt.run, STREAMS[1])?;
+                }
+                return Ok(None);
+            }
             None => {}
         }
     }

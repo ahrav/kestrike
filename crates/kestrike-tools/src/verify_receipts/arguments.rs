@@ -128,10 +128,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     text; the line of that test's output that holds the text stands in the report as said and on\n\
     standard error, and in no receipt. The text counts only in the message that ended the test:\n\
     behind the last line by which the panic hook opens a panic, up to the hook's note or a\n\
-    backtrace. The harness of the target sim_worker of kestrike prints no such line for a case\n\
-    that returns an error, and that error alone behind the failed case's header, so there the\n\
-    message stands behind the header, up to the next one or the summary. A text that stands\n\
-    elsewhere in the test's output is no rejection, exit 2.\n\
+    backtrace. A last panic with neither behind it gives no message, and nor does a test that\n\
+    says it returned an error or did not panic as it should. The harness of the target\n\
+    sim_worker of kestrike prints no such line, and the case's error or its panic's text alone\n\
+    behind the failed case's header, so there the message stands behind the header, up to the\n\
+    next one or the summary. A text that stands elsewhere in the test's output is no rejection,\n\
+    exit 2.\n\
     Under --mutant a request that row refuses (a target no frozen path covers, an old text that\n\
     does not stand once, a selection the reproducer cannot rerun) is exit 2 ahead of the live\n\
     judgment, also where the lane run is incomplete, and the first two of them ahead of the\n\

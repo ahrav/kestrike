@@ -1155,7 +1155,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 }
                 continue;
             }
-            let outcome = std::panic::catch_unwind(case).unwrap_or_else(|_| Err("panicked".into()));
+            let outcome = crate::sim::unwind::caught(case).unwrap_or_else(Err);
             let verdict = if outcome.is_ok() { "ok" } else { "FAILED" };
             if finish(out, &format!("test {name} ... {verdict}\n"), 0) != 0 {
                 return 101;
@@ -6680,6 +6680,18 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                     "exit {code}, expected {expected}, without {line:?}: {output}"
                 ));
             }
+        }
+        // A case that panics fails by the panic's own place and text, which the row judge reads as
+        // the reason of the failure.
+        let panics: [Case; 1] = [("stub::panics", || panic!("two words"))];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(&[], &panics, &[], &mut out, &mut err);
+        let output = String::from_utf8_lossy(&out);
+        let header = format!("\n---- stub::panics stdout ----\n{}:", file!());
+        let behind = output.split_once(header.as_str());
+        let reason = behind.and_then(|(_, reason)| reason.lines().next());
+        if code != 101 || !reason.is_some_and(|reason| reason.ends_with(": two words")) {
+            return Err(format!("exit {code}, without the panic's text: {output}"));
         }
         Ok(())
     }

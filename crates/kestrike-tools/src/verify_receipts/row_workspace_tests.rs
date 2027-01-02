@@ -802,6 +802,33 @@ fn the_row_s_text_counts_only_in_the_message_that_ended_the_test() {
             None,
         ),
         (
+            "a caught panic ahead of an operation that did not panic",
+            library,
+            output(
+                "",
+                &format!(
+                    "{}note: test did not panic as expected at src/lib.rs:8:4",
+                    hook(own, text) + note
+                ),
+            ),
+            "",
+            None,
+        ),
+        (
+            "a caught panic ahead of a returned error",
+            library,
+            output("", &format!("{}Error: {other:?}", hook(own, text) + note)),
+            "",
+            None,
+        ),
+        (
+            "progress in a worker's target under the standard harness",
+            worker,
+            output("", &format!("{text}{}", hook(own, other) + note)),
+            "",
+            None,
+        ),
+        (
             "another thread's line behind a second panic",
             library,
             output("", &beside),
@@ -1006,8 +1033,7 @@ fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_att
     }
     let most = LINE_BOUNDS.0;
     fs::write(&stderr, "\u{b}".repeat(most + 1)).expect("the standard error is written");
-    let quiet = failure(test, "another text").replacen("panicked at", "stopped at", 1);
-    let refused = judged(&quiet, "moved by 2");
+    let refused = judged(&failure(test, "another text"), "moved by 2");
     let refused = refused.expect_err("a standard error of more lines than the arm reads");
     assert!(
         refused.ends_with(&format!("it holds more than {most} lines")),
@@ -1265,7 +1291,7 @@ fn an_outcome_line_behind_white_space_holds_no_rejection() {
 /// writer, and so is a link in the run directory's place. A stream of more lines than the
 /// reader of an expected failure text is handed is refused, and so is a line with the row's
 /// text that is longer than a detail holds. A standard error past the bound is refused behind
-/// a standard output that holds no panic line, and a link in the artifacts directory's own
+/// a standard output that holds no such line, and a link in the artifacts directory's own
 /// place is refused, where a listing by path would follow it to a run elsewhere. The case
 /// writes a stream past the bound only where the soft limit of a file's size admits one.
 #[test]
@@ -1330,8 +1356,8 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
         reason.contains(&format!("is longer than {longest} bytes")),
         "{reason}"
     );
-    let quiet = failure(test, "another text").replacen("panicked at", "stopped at", 1);
-    fs::write(&stdout, quiet).expect("a short standard output is written");
+    let summary = failure(test, "another text");
+    fs::write(&stdout, summary).expect("a short standard output is written");
     fs::write(&stderr, vec![b'x'; past]).expect("a long standard error is written");
     let reason = refusal("a standard error past the bound behind a short standard output");
     assert!(reason.contains("it holds more than "), "{reason}");
