@@ -11,13 +11,14 @@
 //! the step makes no apply. The property each case holds: the ends the store committed stand in the log on the
 //! turn that adopts the step that left them unlanded, on the first turn whose try lands where the case holds the
 //! mutex across that turn as well, or, behind a step that returned no committed read, on the turn that adopts the
-//! view behind it; and the sample's own writes are made by a step that goes out with no step period between and
-//! where the log shows no need as well, on the first turn that comes to its step with the lane idle: one turn
-//! behind the adoption, that turn itself where the step period has passed, and the turn behind a view that went
-//! out ahead of the step, and a step that loses its own sample is followed by the same rule; and the next PUT's
-//! reservation reads room in the log there. A certified end above the log's durable prefix stays owed until its
-//! block is written, and a poisoned mutex ends the debt. A control holds that an end the store did not commit moves
-//! no end of the log.
+//! view behind it; and the sample's own writes are made by a step one turn behind the adoption, with no step period
+//! between and where the log shows no need as well, and a step that loses its own sample is followed as the first
+//! lost one is; and the next PUT's reservation reads room in the log there. Two cases read what the duties do in a
+//! history for which the record that lists them in `verification/obligations.json` gives another turn: behind a
+//! view that fell due on the turn behind the adoption the step goes out one turn later, and where the step period
+//! has passed it goes out on the adopting turn itself. A certified end above the log's durable prefix stays owed
+//! until its block is written, and a poisoned mutex ends the debt. A control holds that an end the store did not
+//! commit moves no end of the log.
 
 use super::super::cover_tests::{entry, hold, key_on, pages};
 use super::*;
@@ -876,7 +877,8 @@ fn a_step_whose_sample_lost_the_capture_mutex_goes_again_where_the_log_shows_no_
 
 /// A view that falls due on the turn behind the adoption goes out ahead of the step and holds the lane, so the step
 /// behind the lost sample goes out on the next turn, the one that adopts the view and comes to its step with the
-/// lane idle.
+/// lane idle. The record that lists this case in `verification/obligations.json` gives another turn for this
+/// history, the turn behind the adoption, and the case reads what the code does.
 #[test]
 fn a_step_behind_a_lost_sample_waits_for_the_lane_behind_a_view_that_fell_due_on_its_turn() {
     let read = sample_lost(Schedule::ViewDue);
@@ -894,7 +896,8 @@ fn a_step_behind_a_lost_sample_waits_for_the_lane_behind_a_view_that_fell_due_on
 }
 
 /// Where the step period has passed by the adopting turn's sample, the step behind the lost sample goes out on the
-/// adopting turn itself.
+/// adopting turn itself. The record that lists this case in `verification/obligations.json` gives another turn for
+/// this history, the turn behind the adoption, and the case reads what the code does.
 #[test]
 fn a_step_behind_a_lost_sample_goes_out_on_the_adopting_turn_where_the_step_period_has_passed() {
     let read = sample_lost(Schedule::PeriodPassed);
