@@ -5509,13 +5509,14 @@ fn seated(record: &ShardRecord) -> Actuated {
 /// behind what the loop kept of the ticks ahead of it. The directory gives the host that fixture's report key from its
 /// next version on, so the loop's own intake reads the bytes, and behind each tick the latest report that the loop holds
 /// of the host is the one published, and the store holds the shard's record as it was seated. Every other host reports
-/// what its records ask.
+/// what its records ask. `reports` holds at least one.
 pub(crate) fn ticked_behind(
     record: &ShardRecord,
     reports: &[Vec<u8>],
 ) -> Vec<crate::failover::zone_loop::Tick> {
     use crate::failover::report::{Reader, ReportKey};
     use crate::failover::zone_loop::directory::{DerivedKey, Directory};
+    assert!(!reports.is_empty(), "a report");
     let mut cell = seated(record);
     cell.run_until(40, Actuated::designated);
     let mut listing = cell.fixture.listing.clone().unwrap();

@@ -3828,25 +3828,32 @@ impl Cell {
         uncovered
     }
 
-    /// Resolves the INVALIDATE of each object of `uncovered`, which `tenure` held and no coverage page covers
-    /// ([`Cell::settle_held`]), by the removal records on the media. Where the tenure's suffix holds the record of the
-    /// object's removal whole where a warm load reads it ([`removal`]), the load leaves the object out: it leaves the
-    /// retained set, and the history records the INVALIDATE as unanswered with that record. Any other object stays
-    /// retained. The caller runs no device round of the tenure behind this read.
+    /// Resolves the INVALIDATEs of the objects `uncovered`, which `tenure` held and no coverage page covers
+    /// ([`Cell::settle_held`]), by the removal records on the media: of all of them or of none. Where the tenure's suffix
+    /// holds the record of an object's removal whole where a warm load reads it ([`removal`]), the load leaves the object
+    /// out. Where that holds for every one of the objects, each leaves the retained set, and the history records its
+    /// INVALIDATE as unanswered with its record. Where it fails for one, all stay retained. The caller runs no device round
+    /// of the tenure behind this read.
+    ///
+    /// A run may pass only where each INVALIDATE that its tenure held left a fact that a later hit of the object would
+    /// break. [`removal`] can give `None` for a record that a right load applies, such as one behind a valid pad. A set that
+    /// asked for that object and left another out would pass a successor that stopped ahead of the record and served the
+    /// object. So a right load that leaves out a part of the objects, or all of them where this read meets a part of the
+    /// records, reads short too.
     ///
     /// The record names the entry that the first checkpoint captured. So an object that the history publishes more than
-    /// once stays retained whatever the media holds: a later entry whose INSERT is durable is the successor's to serve,
-    /// and the set that asks for no object of its key would pass a successor that dropped it. A right load that finds
-    /// the later INSERT not durable then reads short.
+    /// once stays retained whatever the media holds, and it bars no other: a later entry whose INSERT is durable is the
+    /// successor's to serve, and the set that asks for no object of its key would pass a successor that dropped it. A right
+    /// load that finds the later INSERT not durable then reads short. An object that the history never published, a fresh
+    /// key of the drawn cycles, is in no set and bars none either.
     fn settle_removed(&mut self, tenure: Tenure, uncovered: Vec<u8>) {
-        for n in uncovered {
+        let once = |&n: &u8| {
             let published = |event: &&super::Event| matches!(event, super::Event::Publish { n: of, .. } if *of == n);
-            if self.world.events.iter().filter(published).count() > 1 {
-                continue;
-            }
-            let Some(frozen) = removal(&self.world, tenure, n) else {
-                continue;
-            };
+            self.world.events.iter().filter(published).count() == 1
+        };
+        let removed = |n| removal(&self.world, tenure, n).map(|frozen| (n, frozen));
+        let removed: Option<Vec<_>> = uncovered.into_iter().filter(once).map(removed).collect();
+        for (n, frozen) in removed.into_iter().flatten() {
             if self.invalidated.insert(n) {
                 self.world.events.push(super::Event::Unanswered {
                     n,
@@ -3886,7 +3893,9 @@ impl Cell {
     }
 
     /// `opened` returns one row for each recorded capture whose publisher activated from a recorded cut and whose
-    /// capture precedes the first subsequent `Publish`, `Invalidate`, `Unanswered`, or `Evict` event, if any.
+    /// capture precedes the first subsequent `Publish`, `Invalidate` or `Evict` event, or `Unanswered` one that left an
+    /// exclusion on a coverage page or a removal record, if any. An INVALIDATE that left neither takes no entry out, so the
+    /// capture behind it owes what it would owe without it.
     fn opened(&self) -> Vec<Opened> {
         use super::Event;
         let events = &self.world.events;
@@ -3911,14 +3920,13 @@ impl Cell {
             let Some(&(restored, _)) = self.world.cuts.iter().find(|(_, of)| *of == source) else {
                 continue;
             };
-            let change = |event: &Event| {
-                matches!(
-                    event,
-                    Event::Publish { .. }
-                        | Event::Invalidate { .. }
-                        | Event::Unanswered { .. }
-                        | Event::Evict { .. }
-                )
+            let change = |event: &Event| match event {
+                Event::Publish { .. } | Event::Invalidate { .. } | Event::Evict { .. } => true,
+                Event::Unanswered { left, .. } => {
+                    use super::Left::{Covered, Removed};
+                    matches!(left, Some(Covered | Removed { .. }))
+                }
+                _ => false,
             };
             if events[activated..at].iter().any(change) {
                 continue;
