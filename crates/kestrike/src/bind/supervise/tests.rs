@@ -7206,7 +7206,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
 }
 
 /// The run of a bind command returns the command's status and the first line of its standard output,
-/// whatever the command prints behind that line. The first command prints one line, then two mebibytes
+/// whatever the command prints behind that line, and beside them the bytes read of that output, whole,
+/// its first 65,536 at the most. The first command prints one line, then two mebibytes
 /// with no line feed, more than a pipe takes while nobody reads it (a pipe holds sixteen pages, a
 /// mebibyte where a page is 64 KiB), and exits 75 only where those bytes were written whole: a run that
 /// stopped reading behind the first line would leave the command waiting on its pipe, and the case's
@@ -7226,23 +7227,36 @@ fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_outp
                 super::ran("/bin/sh".as_ref(), &words).expect("the run of the shell")
             };
             let flood = "echo 'bound Mappings { boot: 7 }'; head -c 2097152 /dev/zero && exit 75";
-            let (status, line) = shell(flood);
+            let (status, line, read) = shell(flood);
             assert_eq!(status.code(), Some(75));
             assert_eq!(line, b"bound Mappings { boot: 7 }");
+            let mut flooded = b"bound Mappings { boot: 7 }\n".to_vec();
+            flooded.resize(1 << 16, 0);
+            assert_eq!(read, flooded);
             let here = std::env::current_dir().expect("the working directory");
-            assert_eq!(
-                shell("pwd -P").1,
-                here.canonicalize().unwrap().as_os_str().as_encoded_bytes()
-            );
+            let here = here.canonicalize().unwrap();
+            let (_, line, read) = shell("pwd -P");
+            assert_eq!(line, here.as_os_str().as_encoded_bytes());
+            assert_eq!(read, [line.as_slice(), b"\n"].concat());
             let path = std::env::var_os("PATH").expect("a search path");
-            assert_eq!(shell("printf %s \"$PATH\"").1, path.as_encoded_bytes());
-            assert_eq!(shell("readlink /proc/self/fd/0").1, b"/dev/null");
-            let (status, line) = shell("exit 0");
-            assert_eq!((status.code(), line), (Some(0), Vec::new()));
-            let (status, line) = shell("head -c 70000 /dev/zero | tr '\\0' x; echo; echo behind");
+            let (_, line, read) = shell("printf %s \"$PATH\"");
+            assert_eq!(line, path.as_encoded_bytes());
+            assert_eq!(read, path.as_encoded_bytes());
+            let (_, line, read) = shell("readlink /proc/self/fd/0");
+            assert_eq!(line, b"/dev/null");
+            assert_eq!(read, b"/dev/null\n");
+            let (status, line, read) = shell("exit 0");
+            assert_eq!(
+                (status.code(), line, read),
+                (Some(0), Vec::new(), Vec::new())
+            );
+            let long = "head -c 70000 /dev/zero | tr '\\0' x; echo; echo behind";
+            let (status, line, read) = shell(long);
             assert_eq!((status.code(), line), (Some(0), vec![b'x'; 1 << 16]));
-            let (status, line) = shell("echo first; kill -9 $$");
+            assert_eq!(read, vec![b'x'; 1 << 16]);
+            let (status, line, read) = shell("echo first; kill -9 $$");
             assert_eq!((status.code(), line), (None, b"first".to_vec()));
+            assert_eq!(read, b"first\n");
             let absent = super::ran("/nonexistent/kestrike-bind".as_ref(), &[]);
             let absent = absent.expect_err("a program that does not stand");
             assert_eq!(absent.kind(), io::ErrorKind::NotFound);

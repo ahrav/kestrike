@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child;
 use kestrike::bind::supervise::{
-    Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped,
+    Exited, Failed, KILL_NAME, LABELS, READ_BYTES, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
 use kestrike::bind::{DeviceKind, LOCK_NAME, Mappings, NvmeBinding, OwnerLock};
 use kestrike::failover::records::VolumeId;
@@ -1333,9 +1333,9 @@ fn launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_caus
 /// The stand-ins one run of an exercise word acts on, in place of the bind command, the unit's service
 /// manager, the process table and the supervisor that writes the record while the word waits.
 struct Stand<'s> {
-    /// What the bind command's run returns: the wait status the kernel states for its end and its first
-    /// line, or `None` for a program that does not start.
-    bind: Option<(i32, &'s str)>,
+    /// What the bind command's run returns: the wait status the kernel states for its end and the bytes
+    /// read of its standard output, or `None` for a program that does not start.
+    bind: Option<(i32, &'s [u8])>,
     /// The unit's active state at each look; the last one repeats. [`UNSEEN`] stands for a look that fails.
     states: &'s [&'s str],
     /// The text each wait appends to the supervisor's record; a wait behind the last appends nothing.
@@ -1351,7 +1351,7 @@ struct Stand<'s> {
 /// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`, and a
 /// record whose every child's process runs.
 const BOUND: Stand<'static> = Stand {
-    bind: Some((0, "bound")),
+    bind: Some((0, b"bound")),
     states: &["active"],
     appended: &[],
     gone: &[],
@@ -1390,6 +1390,63 @@ impl io::Write for Taking {
 
 /// The unit of the lab host's configuration `owner.conf`.
 const OWNER_UNIT: &str = "kestrike-owner@owner.service";
+/// The line of a `start` whose bind command ended at status 0 and showed no bind, on the error stream.
+const UNSHOWN: &str = "kestrike-owner: start: a bind was NOT SHOWN: the bind command ended at status 0, and no line of the bytes read of its standard output is `bound` or opens with `bound` and a space; the unit is not asked for, and the volume can be bound all the same\n";
+/// The most bytes that the run of a bind command hands of the command's standard output.
+const READ: usize = READ_BYTES as usize;
+/// The binder's source, whose verdicts the cases of `start` take in the binder's own words.
+const BINDER: &str = include_str!("../../../../kestrike/src/bin/kestrike-bind.rs");
+/// The binder's help text, which it prints whole at status 0.
+const BINDER_HELP: &str = include_str!("../../../../kestrike/help/kestrike-bind.md");
+
+/// The string literals in the body of the binder's function that opens with `header`, as the source
+/// writes them: an escaped letter is read, a line's continuation is joined, and a placeholder of a format
+/// stays as its braces. The body ends at the first line that is `}` alone.
+fn binder_words(header: &str) -> Vec<String> {
+    let body = BINDER.split_once(header).expect("the function").1;
+    let mut rest = body.split_once("\n}\n").expect("the function's end").0;
+    let mut words = Vec::new();
+    while let Some((_, opened)) = rest.split_once('"') {
+        let (mut text, mut letters) = (String::new(), opened.chars());
+        loop {
+            match letters.next().expect("a literal's end") {
+                '"' => break,
+                '\\' => match letters.next().expect("an escaped letter") {
+                    'n' => text.push('\n'),
+                    '\n' => letters = letters.as_str().trim_start().chars(),
+                    escaped => text.push(escaped),
+                },
+                letter => text.push(letter),
+            }
+        }
+        words.push(text);
+        rest = letters.as_str();
+    }
+    words
+}
+
+/// The end of one named row of `start`: its name, the word's status, its two streams, and whether it
+/// asked the service manager to start the unit.
+type Row = (String, Option<u8>, String, String, bool);
+
+/// The end of the row `name`: the exercise word of the command line `line` over `stand`, run to its end.
+fn row(name: &str, units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Row {
+    let stood = stood(units, record, stand, line);
+    let asked = stood
+        .ran
+        .iter()
+        .any(|ran| ran.starts_with("systemctl start "));
+    (name.to_owned(), stood.status, stood.out, stood.err, asked)
+}
+
+/// Holds `ends`, the rows of one kind as they ended, to `wanted` in one comparison, which names each row
+/// that differs ahead of the two lists.
+#[track_caller]
+fn compared(ends: &[Row], wanted: &[Row]) {
+    let differ = ends.iter().zip(wanted).filter(|(end, want)| end != want);
+    let differ: Vec<&str> = differ.map(|(end, _)| end.0.as_str()).collect();
+    assert_eq!(ends, wanted, "the rows that differ: {differ:#?}");
+}
 /// The words the exercise's words read a unit's active state with.
 const SHOW: &str = "systemctl show --property=ActiveState --value kestrike-owner@owner.service";
 /// A bind program's path, which no case starts.
@@ -1430,7 +1487,11 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
         assert!(!command.iter().any(|word| spaced(word)), "{command:?}");
         ran.borrow_mut().push(format!("bind {}", command.join(" ")));
         match stand.bind {
-            Some((status, line)) => Ok((ExitStatus::from_raw(status), line.as_bytes().to_vec())),
+            Some((status, read)) => {
+                // The run hands the first line of the bytes read, without its line feed, beside them.
+                let line = read.split(|byte| *byte == b'\n').next().unwrap_or_default();
+                Ok((ExitStatus::from_raw(status), line.to_vec(), read.to_vec()))
+            }
             None => Err(io::ErrorKind::NotFound.into()),
         }
     };
@@ -1504,7 +1565,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         "  0  the word did what its form states\n",
         "  1  the word ended short behind a configuration it accepted; a kill that ends so sent no signal, and a start whose report of the bind was refused ends so with the unit not asked for, whatever the bind's status was\n",
         "  2  the command line or the configuration is refused, and nothing was run\n",
-        "  3  start: the bind command's status was not 0, and the unit was not asked for\n",
+        "  3  start: a bind was NOT SHOWN, and the unit was not asked for: the bind command's status was not 0, or it was 0 and no line of the bytes read of the command's standard output said that it bound; the volume can be bound all the same\n",
         "  4  stop: the unit reads failed, or did not read inactive in 1240 looks a quarter of a second apart\n",
         "  5  kill: the signal was sent, and the kill file's write was not confirmed or standard output refused the note\n",
     );
@@ -1515,6 +1576,11 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
     let looks = format!(" in {} looks a quarter", exercise::STOP_LOOKS);
     assert_eq!(usage.matches(&looks).count(), 1, "{looks}");
     assert_eq!(u64::from(exercise::STOP_LOOKS) * 250, (2 * 150 + 10) * 1000);
+    assert_eq!(
+        READ_BYTES, 65_536,
+        "the bytes read of a bind command's output"
+    );
+    assert_eq!(usage.matches("65,536 bytes").count(), 2, "{usage}");
     let spaced = files.join("owner 1.conf");
     std::fs::copy(config, &spaced).expect("a second name of the configuration");
     let (backup, bare) = (files.join("owner.bak"), files.join("owner"));
@@ -1629,6 +1695,17 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
 /// the unit and no wait. A third, whose standard output takes the bind's line and refuses the next write,
 /// ends with status 1 behind the bind and the unit's start, with the bind's line alone printed: a word
 /// that dropped the status of its second report would end at 0 with no line of the child that serves.
+/// BIND-AHEAD-OF-THE-UNIT, over that record: a command says that it bound in whichever line of the bytes
+/// read holds the binder's verdict. The binder's two verdicts of a bind are taken from its source, in its
+/// own words: the verdict of a bind of the earlier boot, whose first line is the cleared record and
+/// whose second opens with `bound `, and the verdict of a bind. They, a script that prints the binder's
+/// line as its third, and an
+/// output longer than the bytes read whose `bound ` line stands inside them each print their first line
+/// and ask for the unit, where a word that judged the first line alone would end at 3 behind a bind
+/// that stood. The binder's answer of its version, which ends at status 0 and binds nothing, ends the
+/// word at status 3
+/// with the unit not asked for and no line of the child that serves, where a word that took the status
+/// for a bind would end at 0 on that child.
 #[test]
 fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_newest_child_serves() {
     let (files, state, config) = lab_host("exercise-start", None);
@@ -1639,7 +1716,7 @@ fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_new
     );
     std::fs::write(&record, earlier).expect("the record");
     let stand = Stand {
-        bind: Some((0, "bound Mappings { boot: 7 }")),
+        bind: Some((0, b"bound Mappings { boot: 7 }")),
         gone: &[31],
         appended: &[
             concat!(
@@ -1706,6 +1783,92 @@ fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_new
         (Some(1), "bind status=0 line=bound\n", refused)
     );
     assert_eq!(cut.ran, ran);
+    let script = "binding vol-0a\nthe mappings file stands\nbound Mappings { boot: 7 }\ndone\n";
+    let mut long = "checking\n".repeat(7_000);
+    long.push_str("bound Mappings { boot: 7 }\n");
+    long.push_str(&"checking\n".repeat(1_000));
+    // The binder's two verdicts of a bind, in its own words: the one literal of `rebound`, whose first
+    // line is the verdict of a cleared record, and the one literal of `bound` that holds the mappings.
+    let given = |words: &str| {
+        words
+            .replace("{boot}", "6f2a9a1c-0000-4000-8000-000000000000")
+            .replace("{mappings:?}", "Mappings { boot: 7 }")
+    };
+    let cleared = binder_words("\nfn verdict(").into_iter();
+    let cleared: Vec<String> = cleared
+        .filter(|words| words.starts_with("cleared "))
+        .map(|words| given(&words))
+        .collect();
+    let rebound = binder_words("\nfn rebound(");
+    let listed = binder_words("\nfn bound(").into_iter();
+    let listed: Vec<String> = listed
+        .filter(|words| words.contains("{mappings:?}"))
+        .map(|words| given(&words))
+        .collect();
+    assert_eq!(
+        (cleared.len(), rebound.len(), listed.len()),
+        (1, 1, 1),
+        "{cleared:?} {rebound:?} {listed:?}"
+    );
+    let earlier = given(&rebound[0].replace("{cleared}", &cleared[0]));
+    assert_eq!(earlier.lines().count(), 2, "{earlier}");
+    let version = kestrike::version::text("kestrike-bind", Some("0123456789abcdef"), &[]);
+    // Each row runs to its end over the record whose newest child serves, and the whole list is compared
+    // at once: the row's name, the bytes read, the first line as it is printed, and whether they say
+    // that the command bound.
+    let rows = [
+        (
+            "the binder's verdict of a bind of the earlier boot",
+            earlier.as_bytes(),
+            cleared[0].as_str(),
+            true,
+        ),
+        (
+            "the binder's verdict of a bind",
+            listed[0].as_bytes(),
+            listed[0].as_str(),
+            true,
+        ),
+        (
+            "a script's third line",
+            script.as_bytes(),
+            "binding vol-0a",
+            true,
+        ),
+        (
+            "a line inside the bytes read of a longer output",
+            &long.as_bytes()[..READ],
+            "checking",
+            true,
+        ),
+        (
+            "the binder's version",
+            version.as_bytes(),
+            "kestrike-bind 0123456789abcdef",
+            false,
+        ),
+    ];
+    let (mut ends, mut wanted) = (Vec::new(), Vec::new());
+    for (name, read, first, shown) in rows {
+        let stand = Stand {
+            bind: Some((0, read)),
+            ..BOUND
+        };
+        ends.push(row(name, &files, &record, &stand, &line));
+        let printed = format!("bind status=0 line={first}\n");
+        let served = "start volume=vol-0a incarnation=2 serving_us=1150\n";
+        wanted.push(match shown {
+            true => (
+                name.to_owned(),
+                Some(0),
+                printed + served,
+                String::new(),
+                true,
+            ),
+            false => (name.to_owned(), Some(3), printed, UNSHOWN.to_owned(), false),
+        });
+    }
+    compared(&ends, &wanted);
     removed([files, state]);
 }
 
@@ -1729,6 +1892,20 @@ type Short<'r> = (Stand<'r>, u8, &'r str, &'r str, &'r [&'r str], usize);
 /// reached `Serving` and then has its `end` line, a child that the stand-in reads as one whose process
 /// runs, the word ends the same way: a word that took a child with an end as one that serves would end at
 /// 0 on it.
+/// BIND-AHEAD-OF-THE-UNIT holds a status to no more than it shows. A bind command that ends at status 0
+/// and whose bytes read say no bind ends the word with status 3 behind its line `bind status=0 line=...`
+/// and the line that a bind was NOT SHOWN, and the unit is neither read nor asked for, where a word that
+/// took the status for a bind would ask: an empty output; an output whose `bound ` line stands behind
+/// the bytes read; a
+/// read of the full length whose last bytes are `bound` at a line's start, where the line goes on behind
+/// them and a word that took a last line with no line feed as whole would ask; bytes that are no text
+/// ahead of the word; `bound` ahead of a carriage return, which the report prints as a space and which a
+/// word that judged the printed line would take; and lines that hold the word further in, or in another
+/// case, or as the opening of a longer word. A report that standard output refuses over such bytes ends
+/// the word with status 1, as over any. The binder's other ends at status 0 are taken in the binder's own
+/// words, so that a later wording of one that opens a line with `bound` fails the case: the answer of
+/// its version, the bytes read of its help text, and each string literal of the three functions of its
+/// source that word a release, a cleared record, a directory with no record and the move of kept files.
 #[test]
 fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does() {
     let (files, state, config) = lab_host("exercise-unbound", None);
@@ -1738,7 +1915,15 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
     let bound = format!("bind {BIND} --volume {VOLUME}");
     let asked = format!("systemctl start {OWNER_UNIT}");
     let unbound = "kestrike-owner: start: the bind command's status is not 0, and the unit is not asked for\n";
-    let held = "kestrike-bind: Lock(Kind(WouldBlock))\r";
+    let held = b"kestrike-bind: Lock(Kind(WouldBlock))\r";
+    let mut behind = b"checking\n".repeat(8_000);
+    behind.extend_from_slice(b"bound Mappings { boot: 7 }\n");
+    let mut edge = b"checking\n".to_vec();
+    edge.resize(READ - 6, b'x');
+    edge.extend_from_slice(b"\nboundary conditions\n");
+    let (behind, edge) = (&behind[..READ], &edge[..READ]);
+    assert!(edge.ends_with(b"x\nbound"), "the read's end cuts the line");
+    let further = b"kestrike-bind: not bound\n bound\nunbound x\nbounded\nboundary x\nBound x\n";
     let reads = |state: &str| {
         format!(
             "kestrike-owner: start: unit={OWNER_UNIT} state={state}: the unit does not run, and the \
@@ -1762,7 +1947,7 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
         ),
         (
             Stand {
-                bind: Some((9, "")),
+                bind: Some((9, b"")),
                 ..BOUND
             },
             3,
@@ -1861,6 +2046,89 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
             (ran.to_vec(), waits)
         );
     }
+    // The rows of a bind command that ended at status 0 and showed no bind: the row's name, the bytes
+    // read, and the first line as it is printed. The binder's other ends at status 0 stand among them in
+    // its own words: the answer of its version, the bytes read of its help text, and each literal of the
+    // functions that word a release, a cleared record, a directory with no record and the move of kept
+    // files.
+    let version = kestrike::version::text("kestrike-bind", Some("0123456789abcdef"), &[]);
+    let help = BINDER_HELP.lines().next().expect("a first line");
+    let mut reads: Vec<(String, Vec<u8>, String)> = [
+        ("an empty output", &b""[..], ""),
+        ("a line behind the bytes read", behind, "checking"),
+        ("a line that the read's end cuts", edge, "checking"),
+        (
+            "bytes that are no text",
+            &b"\xff\xfebound x\n"[..],
+            "\u{fffd}\u{fffd}bound x",
+        ),
+        ("a carriage return", &b"bound\r\n"[..], "bound "),
+        (
+            "the word further in",
+            &further[..],
+            "kestrike-bind: not bound",
+        ),
+        (
+            "the binder's version",
+            version.as_bytes(),
+            "kestrike-bind 0123456789abcdef",
+        ),
+        (
+            "the binder's help text",
+            &BINDER_HELP.as_bytes()[..READ],
+            help,
+        ),
+    ]
+    .map(|(name, read, first)| (name.to_owned(), read.to_vec(), first.to_owned()))
+    .to_vec();
+    for function in ["verdict", "released_line", "moved_kept"] {
+        for words in binder_words(&format!("\nfn {function}(")) {
+            let first = words.lines().next().unwrap_or_default().to_owned();
+            let name = format!("the binder's {function}: {words:?}");
+            reads.push((name, words.into_bytes(), first));
+        }
+    }
+    for opening in [
+        "released",
+        "skipped the ",
+        "cleared the record of the earlier boot ",
+        "nothing to release: ",
+        "move-kept: ",
+    ] {
+        let worded = (reads.iter()).filter(|(_, read, _)| read.starts_with(opening.as_bytes()));
+        assert_eq!(worded.count(), 1, "{opening}");
+    }
+    // Each row runs to its end over a unit that reads `inactive`, where a word that asked for the unit
+    // would end at 1 behind its request, and the whole list is compared at once. Its last row is a report
+    // that standard output refuses over such bytes.
+    let (mut ends, mut wanted) = (Vec::new(), Vec::new());
+    for (name, read, first) in &reads {
+        let stand = Stand {
+            bind: Some((0, read.as_slice())),
+            states: &["inactive"],
+            ..BOUND
+        };
+        ends.push(row(name, &files, &record, &stand, &line));
+        let printed = format!("bind status=0 line={first}\n");
+        wanted.push((name.clone(), Some(3), printed, UNSHOWN.to_owned(), false));
+    }
+    let unreported = Stand {
+        bind: Some((0, &further[..])),
+        states: &["inactive"],
+        taken: 0,
+        ..BOUND
+    };
+    let name = "a refused report over bytes that show no bind";
+    ends.push(row(name, &files, &record, &unreported, &line));
+    let refused = "kestrike-owner: start: standard output refused the report: no storage space\n";
+    wanted.push((
+        name.to_owned(),
+        Some(1),
+        String::new(),
+        refused.to_owned(),
+        false,
+    ));
+    compared(&ends, &wanted);
     let stale = concat!(
         "start volume=vol-0a incarnation=9000 at_us=900000 pid=31 started=5 command=owner run\n",
         "status volume=vol-0a incarnation=9000 at_us=900100 phase=Serving\n",

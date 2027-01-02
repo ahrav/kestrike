@@ -63,8 +63,9 @@
 //! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
 //! was started from the same file and the file was not replaced since, which the word does not show.
 //! The tenth to the thirteenth word are the module `exercise`, the commands of the exercise on a lab host pair. `start`
-//! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
-//! status 0, and ends at 0 once the supervisor's record shows its newest child serving, with no end and no
+//! runs the bind command its words give it, asks the supervisor's unit to start behind a bind command that
+//! ended at status 0 and said that it bound, and ends at 0 once the supervisor's record shows its newest
+//! child serving, with no end and no
 //! custody line of it, and that child's process runs; it ends at status 1, behind one line that names the
 //! child, where that child has no end, keeps its custody and its process runs, a process held to the
 //! process ID, the start tick and the command line of its `start` line: over a parked child whose `start`

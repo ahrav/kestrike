@@ -28,7 +28,8 @@
 //!   kill of the process that the record's newest child names, through a descriptor opened for its
 //!   process ID and sent nothing unless the process's start tick and command line are the record's
 //!   ([`kill`]), the note of it ([`killed`]), whether a recorded child runs ([`running`]) and the run of
-//!   a bind command ([`ran`]).
+//!   a bind command ([`ran`]), which returns the command's first line and the bytes read of its standard
+//!   output, each cut at [`READ_BYTES`].
 //! - [`page`] is the page exchange of the state directory: the request and answer files by which the lab
 //!   word `page` asks the owner that serves on its host for one reading of the volume's statistics page.
 //!   The supervisor's shell reads and writes none of them.
@@ -68,7 +69,7 @@ mod volumes;
 mod volumes_tests;
 
 pub use child::file_sha256;
-pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
+pub use exercise::{KILL_NAME, Killed, READ_BYTES, Unkilled, kill, killed, ran, running};
 pub use reader::{
     CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
     recorded, runs,

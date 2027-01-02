@@ -53,7 +53,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, BufRead, Read};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -72,9 +72,9 @@ use crate::storage::BootClock;
 
 /// The name of the kill file in the state directory.
 pub const KILL_NAME: &str = "kill";
-/// The most bytes of a kill file, of a process's command line and of a bind command's first line that this
-/// module reads.
-const READ_BYTES: u64 = 1 << 16;
+/// The most bytes of a kill file, of a process's command line and of a bind command's standard output that
+/// this module reads: a bind command's first line is cut there, and so are the bytes read of its output.
+pub const READ_BYTES: u64 = 1 << 16;
 
 /// The note of one kill (NOTE-NAMES-ITS-CHILD, CLOCK-OF-THE-RECORD).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,8 +332,9 @@ pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
     Killed::read(&note).map(Some).ok_or_else(unread)
 }
 
-/// Runs `program` with `words` to its end and returns its exit status and the first line of its standard
-/// output, without its line feed and cut at [`READ_BYTES`]: the bind command of a unit's start, whose
+/// Runs `program` with `words` to its end and returns its exit status, the first line of its standard
+/// output, without its line feed and cut at [`READ_BYTES`], and the bytes read of that output, its first
+/// [`READ_BYTES`] at the most, whole: the bind command of a unit's start, whose
 /// first line an operator reads beside its status. The caller gives the program by an absolute path, so no
 /// search path is read for it; a bare name would be searched for, and this function judges no path. The
 /// program takes the caller's environment, working directory and standard error, and the null device as
@@ -348,20 +349,20 @@ pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
 ///
 /// The error of the start; and, behind the program's end, the error of the read of its standard output
 /// or of the wait. A read that fails closes the program's standard output and does not end the wait.
-pub fn ran(program: &OsStr, words: &[OsString]) -> io::Result<(ExitStatus, Vec<u8>)> {
+pub fn ran(program: &OsStr, words: &[OsString]) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut command = Command::new(program);
     command
         .args(words)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     let mut child = command.spawn()?;
-    let mut line = Vec::new();
-    let read = child.stdout.take().map_or(Ok(()), |out| {
-        let mut out = io::BufReader::new(out);
-        (&mut out).take(READ_BYTES).read_until(b'\n', &mut line)?;
+    let mut read = Vec::new();
+    let taken = child.stdout.take().map_or(Ok(()), |mut out| {
+        (&mut out).take(READ_BYTES).read_to_end(&mut read)?;
         io::copy(&mut out, &mut io::sink()).map(drop)
     });
     let status = child.wait()?;
-    line.pop_if(|last| *last == b'\n');
-    read.map(|()| (status, line))
+    let line = read.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let line = line.to_vec();
+    taken.map(|()| (status, line, read))
 }

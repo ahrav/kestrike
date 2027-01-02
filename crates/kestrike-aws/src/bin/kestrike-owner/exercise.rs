@@ -10,8 +10,10 @@
 //!
 //! - `start --config FILE -- BIND-PROGRAM [WORD...]`: it runs the bind command once, prints
 //!   `bind status=N line=...` with the command's status and the first line of at most 65,536 bytes of its
-//!   standard output, with bytes that are no text replaced and a carriage return printed as a space, asks
-//!   the unit to start where that status is 0, and ends at 0 once the supervisor's record shows a child
+//!   standard output (`READ_BYTES` of the kernel crate), with bytes that are no text replaced and a
+//!   carriage return printed as a space, asks
+//!   the unit to start where the bind command ended at status 0 and said that it bound
+//!   (BIND-AHEAD-OF-THE-UNIT), and ends at 0 once the supervisor's record shows a child
 //!   that serves, or at status 1 over a newest child that keeps its custody while its process runs
 //!   (SERVES-MEANS-RUNS).
 //! - `kill --config FILE`: it sends `SIGKILL` to the record's newest child alone, through a descriptor
@@ -47,7 +49,18 @@
 //!   reads `FILE`: `FILE` is `<i>.conf` in the unit's configuration directory, and `<i>` is its stem. The
 //!   unit is the one the file names, and the child is the one of the state directory's record, whichever
 //!   unit's supervisor holds that directory.
-//! - BIND-AHEAD-OF-THE-UNIT: the unit is asked for only behind a bind command that ended at status 0. The
+//! - BIND-AHEAD-OF-THE-UNIT: the unit is asked for only behind a bind command that ended at status 0 and
+//!   said that it bound. A status is no witness of a bind: a command that ends at 0 and binds nothing, as
+//!   the binder's answer of its version and its clearing of an older record do, starts no owner. The
+//!   command said that it bound where one line of the bytes read of its standard output, at most 65,536
+//!   (`READ_BYTES`),
+//!   is `bound` or opens with `bound` and a space, as the binder's verdict of a bind does. The lines are
+//!   compared by their bytes, so a carriage return ends no line and is no space, and the last line, where
+//!   no line feed ends it, is the whole word `bound` only where the output ended inside the bytes read:
+//!   a line that those bytes cut can go on behind them. Behind status 0 and no such line the word ends at
+//!   status 3 behind one line that says that a bind was NOT SHOWN, asks for no unit and reads no record.
+//!   That end says nothing of the device: a bind that stood can print its line behind the bytes read,
+//!   and the volume is bound then, as behind any start that ends short. The
 //!   bind command takes this command's environment, working directory and standard error, as the bind
 //!   runbook runs the bind from its operator's shell, and it is the caller's whole command: the word adds
 //!   no word to it and searches no path for it.
@@ -194,7 +207,9 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded, running};
+use kestrike::bind::supervise::{
+    Killed, READ_BYTES, Run, Waited, kill, killed, ran, recorded, running,
+};
 use kestrike::bind::{Kernel, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
@@ -203,7 +218,9 @@ use crate::supervise::{FAILED, REFUSED, loaded, said};
 
 /// The word did what its form states.
 pub(crate) const DONE: u8 = 0;
-/// `start`: the bind command ended at another status than 0, and the unit was not asked for.
+/// `start`: a bind was NOT SHOWN, and the unit was not asked for: the bind command ended at another status
+/// than 0, or at 0 with no line of the bytes read of its standard output that says that it bound
+/// (BIND-AHEAD-OF-THE-UNIT). The volume can be bound all the same.
 pub(crate) const UNBOUND: u8 = 3;
 /// `stop`: the unit reads `failed`, or did not read `inactive` inside the bound of the word's wait.
 pub(crate) const UNSTOPPED: u8 = 4;
@@ -227,7 +244,9 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
     ),
     (
         UNBOUND,
-        "start: the bind command's status was not 0, and the unit was not asked for",
+        "start: a bind was NOT SHOWN, and the unit was not asked for: the bind command's status was not 0, \
+         or it was 0 and no line of the bytes read of the command's standard output said that it bound; \
+         the volume can be bound all the same",
     ),
     (
         UNSTOPPED,
@@ -252,7 +271,15 @@ start runs BIND-PROGRAM, an absolute path, with its WORDs, once, with this comma
 directory and standard error, as the bind runbook runs the bind from its operator's shell. It prints \
 `bind status=N line=<the program's first output line>`, with `status=signal:N` for a program a signal \
 ended and `status=wait:0x<raw>` for a wait status that is neither an exit nor a signal, and asks for the \
-unit only behind status 0. The line is the first line of at most 65,536 bytes of the program's standard \
+unit only behind a bind command that ended at status 0 and said that it bound: one line of the at most \
+65,536 bytes that it reads of the program's standard output (READ_BYTES of the kernel crate) is `bound` \
+or opens with `bound` and a space, \
+as the binder's verdict of a bind does. The lines are compared by their bytes, and the last line, where \
+no line feed ends it, is the whole word `bound` only where the output ended inside those bytes. Behind \
+status 0 and no such line it ends at status 3 behind the line `a bind was NOT SHOWN: ...`, asks for no \
+unit and reads no record; that says nothing of the device, since a bind that stood can print its line \
+behind those bytes, and the volume is bound then. What stands behind `line=` is the first line of those \
+at most 65,536 bytes of the program's standard \
 output, with bytes that are no text replaced and a carriage return printed as a space. It then prints \
 `start volume=V incarnation=N serving_us=T` once the supervisor's record shows no end of its newest \
 child and no custody line of it, a line whose text opens with `custody `, the last status line that \
@@ -376,6 +403,11 @@ pub(crate) const STOP_LOOKS: u32 = 1240;
 /// The number of `SIGKILL`, as an `end` line of the supervisor's record states the signal that ended a
 /// child.
 const SIGKILL: i32 = 9;
+/// The line of a `start` whose bind command ended at status 0 and showed no bind. It says nothing of the
+/// device: a bind that stood can print its line behind the bytes read.
+const UNSHOWN: &str = "a bind was NOT SHOWN: the bind command ended at status 0, and no line of the bytes \
+                       read of its standard output is `bound` or opens with `bound` and a space; the \
+                       unit is not asked for, and the volume can be bound all the same";
 
 /// A command line of one of the four forms: the word it opens with and, for `start`, the bind command.
 enum Asked<'w> {
@@ -385,10 +417,13 @@ enum Asked<'w> {
     Stop,
 }
 
-/// The run of a bind command: the program and its words in, and its exit status and the first line of its
-/// standard output back. Its error has two causes: a program that did not start, and a program that ran
-/// while the read of its output or the wait for its end failed. Behind the second the bind command ran.
-pub(crate) type Bind<'a> = &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitStatus, Vec<u8>)>;
+/// The run of a bind command: the program and its words in, and its exit status, the first line of its
+/// standard output and the bytes read of that output back, the line and the bytes each cut at
+/// [`READ_BYTES`]. Its error has two causes: a program that did not start, and a
+/// program that ran while the read of its output or the wait for its end failed. Behind the second the
+/// bind command ran.
+pub(crate) type Bind<'a> =
+    &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)>;
 
 /// What a word reads and does beside its files: the unit's configuration directory, the run of
 /// `systemctl` with its words, which returns that program's standard output, the run of the bind command,
@@ -454,6 +489,19 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
 /// The line of a request of `unit`, or of a look at it, that the service manager refused.
 fn unasked(unit: &str, error: &io::Error) -> String {
     format!("the unit {unit}: {error}")
+}
+
+/// Whether `read`, the bytes read of a bind command's standard output, say that the command bound
+/// (BIND-AHEAD-OF-THE-UNIT): one line of them is `bound` or opens with `bound` and a space. The lines are
+/// what the line feeds part, compared by their bytes. The last line, which no line feed ends, is the whole
+/// word only where the read is shorter than [`READ_BYTES`], so the output ended there: in a read of that
+/// length the line can go on behind the bytes read.
+fn bound(read: &[u8]) -> bool {
+    let ended = u64::try_from(read.len()).is_ok_and(|length| length < READ_BYTES);
+    let mut lines = read.split(|byte| *byte == b'\n');
+    let last = lines.next_back().unwrap_or_default();
+    let opens = |line: &[u8]| line.starts_with(b"bound ");
+    lines.any(|line| line == b"bound" || opens(line)) || opens(last) || (last == b"bound" && ended)
 }
 
 /// The line of a newest child of `runs` that keeps its custody and serves nothing (SERVES-MEANS-RUNS): the
@@ -682,7 +730,7 @@ impl Exercise<'_> {
     }
 
     fn start(&mut self, config: &Config, unit: &str, program: &OsStr, words: &[OsString]) -> u8 {
-        let (status, line) = match (self.bind)(program, words) {
+        let (status, line, read) = match (self.bind)(program, words) {
             Ok(ran) => ran,
             Err(error) => {
                 return self.ended("start", FAILED, format_args!("the bind command: {error}"));
@@ -702,6 +750,9 @@ impl Exercise<'_> {
         if status.code() != Some(0) {
             let line = "the bind command's status is not 0, and the unit is not asked for";
             return self.ended("start", UNBOUND, line);
+        }
+        if !bound(&read) {
+            return self.ended("start", UNBOUND, UNSHOWN);
         }
         if let Err(error) = (self.systemctl)(&["start", unit]) {
             return self.ended("start", FAILED, unasked(unit, &error));
