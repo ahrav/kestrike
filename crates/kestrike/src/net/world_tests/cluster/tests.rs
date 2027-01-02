@@ -6369,20 +6369,42 @@ fn the_wrong_owner_plants_mark_stands_where_a_checker_takes_the_planted_decision
 /// no effect on key 0 in this topology, and a terminal that names
 /// endpoint 1 marks nothing. A mark that read any endpoint but the
 /// contract's as the plant's effect would stand under 256, and one that
-/// read the judged owner of a read would stand under no endpoint.
+/// read the judged owner of a read would stand under no endpoint. In the
+/// last row the function the partitions read names 256 for key 0 while
+/// the collections are made, a number no owner has and so no slot, and
+/// every terminal is handed out under 256: no planted owner decided, and
+/// the mark stands nowhere. A mark that compared the terminal's number
+/// with the function's alone would stand in all three.
 #[test]
 fn the_wrong_owner_plants_mark_stands_only_where_the_planted_endpoint_decided() {
     use crate::net::driver::{KeyFunction, Outcome as Ended, key_number};
+    thread_local! {
+        /// Whether the case stands at a collection, where the last row's
+        /// key function names no slot.
+        static COLLECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    /// The contract's slot for every key, and for key 0, while the case
+    /// stands at a collection, 256, which no run's owners reach. A driver
+    /// calls its key function inside a submit alone, so the drivers of
+    /// this function route by the contract.
+    fn no_slot_at_a_collection(key: &[u8; 32], slots: u32) -> u32 {
+        if COLLECTING.get() && key[0] == super::KEY_BASE {
+            256
+        } else {
+            crate::net::driver::key_number(key, slots)
+        }
+    }
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let planted: KeyFunction = super::next_owner_for_key_zero;
     // The drivers' key function, the endpoint every terminal is handed
     // out under, and whether the plant's mark stands.
-    let rows: [(KeyFunction, Option<u32>, bool); 5] = [
+    let rows: [(KeyFunction, Option<u32>, bool); 6] = [
         (planted, Some(1), true),
         (planted, Some(0), false),
         (planted, Some(256), false),
         (planted, None, false),
         (key_number, Some(1), false),
+        (no_slot_at_a_collection, Some(256), false),
     ];
     for (at, (function, named, acted)) in rows.into_iter().enumerate() {
         let mut marks = Vec::new();
@@ -6414,14 +6436,17 @@ fn the_wrong_owner_plants_mark_stands_only_where_the_planted_endpoint_decided() 
                     let witnessed = super::clients::witnessed();
                     witnessed.iter().any(|(outcome, _)| *outcome == ended)
                 };
+                COLLECTING.set(true);
                 cells[home].apply(&collection, now, &mut checker, Plant::WrongOwner);
                 assert!(
                     handed(Ended::Published),
                     "the premise: a publication was collected"
                 );
                 marks.push(std::mem::take(&mut checker.acted));
+                COLLECTING.set(false);
                 let get = cells[home].get(1, 0, (0, 0), false, now);
                 assert_eq!(get, super::APPLIED);
+                COLLECTING.set(true);
                 driven_to(
                     (&mut cells[..], &mut *clients),
                     &mut checker,
@@ -6434,8 +6459,10 @@ fn the_wrong_owner_plants_mark_stands_only_where_the_planted_endpoint_decided() 
                     "the premise: a complete read was collected"
                 );
                 marks.push(std::mem::take(&mut checker.acted));
+                COLLECTING.set(false);
                 let invalidate = cells[home].invalidate(0, now, &mut checker, Plant::None);
                 assert_eq!(invalidate, super::APPLIED);
+                COLLECTING.set(true);
                 driven_to(
                     (&mut cells[..], &mut *clients),
                     &mut checker,
@@ -6448,6 +6475,7 @@ fn the_wrong_owner_plants_mark_stands_only_where_the_planted_endpoint_decided() 
                     "the premise: an acknowledgment was collected"
                 );
                 marks.push(std::mem::take(&mut checker.acted));
+                COLLECTING.set(false);
             },
         );
         assert_eq!(
@@ -6838,7 +6866,12 @@ fn a_probes_miss_that_no_endpoint_decided_credits_nothing() {
 /// `Missing` under endpoint 1, and the routing rule fails where it is
 /// collected. A partition that judged the miss under its own owner, and a
 /// checker that read no owner of a miss, would each take it as owner 0's
-/// answer.
+/// answer. The miss is collected under the armed wrong-owner plant, whose
+/// key function these drivers hold, and the plant's mark stands at it,
+/// with no publication collected before: the routing rule forbids a
+/// probe's miss that the planted owner gave, as it forbids that owner's
+/// complete read. A mark made at complete reads alone would leave this
+/// run's plant with no effect.
 #[test]
 fn a_probe_read_that_the_next_owner_answered_with_a_miss_fails_the_routing_rule() {
     use crate::net::driver::Outcome as Ended;
@@ -6860,10 +6893,11 @@ fn a_probe_read_that_the_next_owner_answered_with_a_miss_fails_the_routing_rule(
             let _witness = super::clients::witnessing();
             let get = cells[0].get(1, 0, (0, 0), true, now);
             assert_eq!(get, super::APPLIED);
-            driven_together(
+            driven_to(
                 (&mut cells[..], &mut *clients),
                 &mut checker,
                 &mut now,
+                (u64::MAX, Plant::WrongOwner),
                 |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
             );
             assert_eq!(
@@ -6875,6 +6909,10 @@ fn a_probe_read_that_the_next_owner_answered_with_a_miss_fails_the_routing_rule(
                 (checker.first.get(), checker.reached.misses),
                 (off_its_route(), 0),
                 "the miss owner 1 gave is judged by its deciding endpoint"
+            );
+            assert!(
+                checker.acted,
+                "the wrong-owner plant's mark stands at the miss that the planted owner gave"
             );
             judged = true;
         },

@@ -2592,10 +2592,13 @@ impl<'s, 'm> Part<'s, 'm> {
 
     /// Whether the wrong-owner plant acted in the decision of `key` whose
     /// terminal names `endpoint`: one predicate for a complete read, a
-    /// publication and an acknowledgment. The plant is the drivers' key
-    /// function. It has an effect on a key where the slot it names among
-    /// the run's owners is another than the slot [`key_number`] names,
-    /// and it acted where that planted endpoint decided. A terminal that
+    /// probe's miss, a publication and an acknowledgment. The plant is the
+    /// drivers' key function. It has an effect on a key where the slot it
+    /// names is one of the run's owners and another than the slot
+    /// [`key_number`] names, and it acted where that planted endpoint
+    /// decided. A key function that names a number no owner has names no
+    /// slot, so a terminal that names the same number shows no decision of
+    /// a planted owner. A terminal that
     /// names no endpoint, the endpoint the contract names or a number no
     /// owner has shows no effect of the plant. The mark reads nothing of the
     /// checker, so a judgment that took such a decision would leave the
@@ -2604,8 +2607,10 @@ impl<'s, 'm> Part<'s, 'm> {
         let owners = self.clients.borrow().owners();
         let key = key_bytes(key);
         let planted = (self.key_function)(&key, owners);
+        let contract = key_number(&key, owners);
         plant == Plant::WrongOwner
-            && planted != key_number(&key, owners)
+            && planted < owners
+            && planted != contract
             && endpoint == Some(planted)
     }
 
@@ -2915,7 +2920,11 @@ impl<'s, 'm> Part<'s, 'm> {
             checker.acted |= decoded(&older).is_some_and(|(_, _, version)| version < get.floor);
             bytes = older;
         }
-        checker.acted |= complete && self.diverted(plant, get.key, terminal.endpoint);
+        // The wrong-owner plant's mark stands at each decision of a read
+        // that the routing rule judges: a complete read, and the miss of a
+        // healthy phase's probe.
+        let missed = get.probe && ended == Ended::Engine(Fetched::Missing);
+        checker.acted |= (complete || missed) && self.diverted(plant, get.key, terminal.endpoint);
         // The plant acted once a GET issued after an acknowledgment of its
         // key completes with a version that acknowledgment named.
         checker.acted |= plant == Plant::Unremoved
