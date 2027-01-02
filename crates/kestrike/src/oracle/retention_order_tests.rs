@@ -137,9 +137,12 @@ fn each_interval_of_a_key_covers_version_0_and_spares_another_version_outside_it
     ] {
         assert_eq!(said(history), due, "{history}");
     }
-    let mut unversioned = rows(&steps("A8 0<A x7 T<0 rA hA")).expect("a script");
-    unversioned.iter_mut().for_each(|row| row.version = None);
-    assert!(definition(&unversioned, K).is_none());
+    for history in ["A8 0<A x7 T<0 rA hA", "A8 0<A x0 T<0 rA hA"] {
+        let mut unversioned = rows(&steps(history)).expect("a script");
+        unversioned.iter_mut().for_each(|row| row.version = None);
+        let said = definition(&unversioned, K);
+        assert_eq!(said, None, "{history}, of no version");
+    }
     assert!(!Cover::Range { lo: 7, hi: 7 }.contains(None));
     assert!(!Cover::Range { lo: 0, hi: 0 }.contains(None));
 }

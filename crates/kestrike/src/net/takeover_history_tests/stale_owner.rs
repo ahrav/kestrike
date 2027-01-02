@@ -72,7 +72,8 @@
 //! retained set before the host loss, and the history records no row for it, so the positive-preservation judgment
 //! stays conclusive. Those runs witness C's side. In their second run, and at each cut but the acknowledged one, the
 //! history records the INVALIDATE as unanswered with one fact of what it left ([`Event::Unanswered`]), read from the
-//! stored page behind D's fence and from the blocks of C's suffix on the media ([`left`]) and never from D's report.
+//! stored page behind D's fence and, where that page does not cover the entry, from the blocks of C's suffix on the
+//! media ([`left`]), and never from D's report.
 //! The judgment leaves the entry out of D's members by an exclusion. Where D serves the object, D's own hit already
 //! shows that the INVALIDATE did not land.
 //!
@@ -381,9 +382,11 @@ fn captured(world: &World, n: u8) -> &CaptureEntry {
 }
 
 /// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
-/// `lost`'s suffix on the media holds one. This reads every block that the shard record names. The scan classifies no
-/// hole. A load drops the exclusions behind a tail hole; it keeps those behind a damage hole and refuses to install.
-/// So a history that hands on a removal asserts that its load met no hole ahead of the removal's block.
+/// `lost`'s suffix on the media holds one. This reads the blocks of the suffix that the shard record names, up to the
+/// first one that holds a whole record of that removal, or to the suffix's end. [`left`] asks it only where the stored
+/// page does not cover the entry. The scan classifies no hole. A load drops the exclusions behind a tail hole; it keeps
+/// those behind a damage hole and refuses to install. So a history that hands on a removal asserts that its load met no
+/// hole ahead of the removal's block.
 ///
 /// # Panics
 ///

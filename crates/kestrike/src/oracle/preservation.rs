@@ -337,6 +337,11 @@ pub(super) struct Observed {
 /// entry is no member of the account, and the retention check asks a tenure that left
 /// it out for no restore of it, whatever versions the invalidation names: an owner
 /// removes an entry below the interval as well.
+///
+/// The record speaks of the one upload that its label names. It says nothing about the
+/// cover of another label of the key, also where the recorder read it from a page that
+/// covers that label too. And a later capture of the entry by the tenure that left it out
+/// is not weighed against the record.
 pub(super) fn removed(
     rows: &[&Row],
     counted: &[&Row],

@@ -396,9 +396,10 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// Host loss keeps every retained entry of the named cut outside the damage
 /// set: a lost entry fails even when every lookup misses. An earlier
 /// tenure's acknowledged invalidation covering the entry, at any ordinal,
-/// its recorded expiry, a slot release or eviction recorded after the
-/// capture and before the activation, or the recovering tenure's own
-/// invalidation before it restores the entry each exclude it; an eviction
+/// its recorded expiry, or a slot release or eviction recorded after the
+/// capture and before the activation each exclude it. An INVALIDATE that the
+/// recovering tenure acknowledged accounts for an entry that it never
+/// restored only where it was sent ahead of that tenure's `Activate` row. An eviction
 /// recorded after the activation, or before a recapture, excludes nothing.
 /// A replacement or invalidation that may still land or take effect last
 /// leaves the entry unrequired, unless a close leaves it refused, its
@@ -2896,21 +2897,29 @@ fn a_binding_that_the_ledger_refuses_to_count_settles_nothing() {
 }
 
 /// An exclusion that the recovery ledger refuses to count certifies no omission, and it
-/// still forbids the entry, as the ledger has it forbid a readmission.
+/// still forbids the entry, as the ledger has it forbid a readmission. Where the interval of
+/// the unanswered invalidation spares the entry's version, no order takes the entry out: it
+/// is lost at its capture under the refused exclusion, and under a counted one the account
+/// holds no member.
 #[test]
 fn an_exclusion_that_the_ledger_refuses_to_count_forbids_the_entry_and_certifies_no_omission() {
     let revived = "a recovery-safe exclusion was revived after restart";
+    let lost = "a retained entry outside every damage set was lost on host loss";
     let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
-    for (boundary, restored, due) in [
-        (BOUNDARY, false, Ok(vec![(0, 0)])),
-        ("submission", false, Err(None)),
-        (BOUNDARY, true, Err(Some(revived))),
-        ("submission", true, Err(Some(revived))),
-    ] {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let recorded = |boundary, spared, restored| {
         let mut s = Script::new();
-        s.publish(K, A, BODY);
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        if spared {
+            publication.set_version(3);
+        }
+        s.close(publication, Some(ACK));
         let op = s.captured(qualified(1, None, 0), (K, A), cut, (0, 1));
-        s.invalidate(K, Outcome::NoInformation(NoInformation::TimedOut));
+        if spared {
+            invalidate_version(&mut s, 7, timed_out);
+        } else {
+            s.invalidate(K, timed_out);
+        }
         let evidence = Qualified {
             boundary,
             ..qualified(2, None, 0)
@@ -2924,8 +2933,24 @@ fn an_exclusion_that_the_ledger_refuses_to_count_forbids_the_entry_and_certifies
         } else {
             s.lookup(K, MISSING, None);
         }
-        assert_eq!(accounts(&s.finish(), op), due, "{boundary}, {restored}");
+        (s.finish(), op)
+    };
+    for (boundary, spared, restored, due) in [
+        (BOUNDARY, false, false, Ok(vec![(0, 0)])),
+        ("submission", false, false, Err(None)),
+        (BOUNDARY, false, true, Err(Some(revived))),
+        ("submission", false, true, Err(Some(revived))),
+        (BOUNDARY, true, false, Ok(vec![(0, 0)])),
+    ] {
+        let (history, op) = recorded(boundary, spared, restored);
+        let of = (boundary, spared, restored);
+        assert_eq!(accounts(&history, op), due, "{of:?}");
     }
+    let (history, op) = recorded("submission", true, false);
+    let Verdict::Violation(violation) = check(&history) else {
+        panic!("a refused exclusion accounts for an entry that no interval holds");
+    };
+    assert_eq!((violation.op, violation.rule.text()), (op, lost));
 }
 
 /// Each fact is read behind the fence of the first tenure activated behind its row. A
