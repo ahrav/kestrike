@@ -1655,10 +1655,10 @@ fn trip_of(cycle: &Cycle, (of, ordinal): (u64, u64), instant: Instant) -> Trip {
     }
 }
 
-/// `tripped_alone` publishes the trip record [`trip_of`] gives in the state directory of `cycle`, and no
-/// record beside it.
-fn tripped_alone(cycle: &Cycle, of: (u64, u64), instant: Instant) -> Trip {
-    let trip = trip_of(cycle, of, instant);
+/// `published` publishes the trip record `trip` in the state directory of `cycle`. A case that lays a
+/// hold's records publishes the trip record last, as an owner does: a fill's second thread reads the other
+/// records once the trip record stands.
+fn published(cycle: &Cycle, trip: Trip) -> Trip {
     state::publish(&cycle.state, TRIP, trip.line().as_bytes()).unwrap();
     trip
 }
@@ -1673,13 +1673,13 @@ fn entered_as(cycle: &Cycle, ordinal: u64) {
 
 /// `tripped` publishes the records a hold of the start `ordinal` of the cycle `of` at `instant` stands
 /// behind, as that start's owner leaves them once its hold stands: the tenure record of its entry, the
-/// writes record with the header of that tenure, which the owner begins ahead of its first driver, and
-/// the trip record ([`tripped_alone`]).
+/// writes record with the header of that tenure, which the owner begins ahead of its first driver, and,
+/// last, the trip record ([`trip_of`]).
 fn tripped(cycle: &Cycle, (of, ordinal): (u64, u64), instant: Instant) -> Trip {
     entered_as(cycle, ordinal);
-    let trip = tripped_alone(cycle, (of, ordinal), instant);
+    let trip = trip_of(cycle, (of, ordinal), instant);
     std::fs::write(cycle.state.join(WRITES), trip.of.line()).unwrap();
-    trip
+    published(cycle, trip)
 }
 
 /// The sync of the state directory that the cases hand a start and a fill: the cell's own.
@@ -2371,15 +2371,19 @@ fn a_line_of_a_hold_stands_only_beside_the_writes_record_and_the_tenure_record_o
     ];
     for (row, entered, written, refused) in rows {
         let lay = |cycle: &Cycle, instant: Instant, other: Instant| {
-            let trip = tripped_alone(cycle, (cycle.base().cycle, 1), instant);
+            let trip = trip_of(cycle, (cycle.base().cycle, 1), instant);
             if entered {
                 entered_as(cycle, 1);
             }
             let own = written.map(|own| if own { instant } else { other });
             if let Some(instant) = own {
-                let header = Header { instant, ..trip.of };
+                let header = Header {
+                    instant,
+                    ..trip.of.clone()
+                };
                 std::fs::write(cycle.state.join(WRITES), header.line()).unwrap();
             }
+            published(cycle, trip);
         };
         let (open, fill) = (Instant::ActivationWrite, Instant::SegmentWrite);
         // The held start.
