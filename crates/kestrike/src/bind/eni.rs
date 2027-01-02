@@ -564,7 +564,13 @@ fn still_counts(mut counts: [u32; 7]) -> [u32; 7] {
 /// two such listings that lost the same record would each have raced a change, and the answer takes at most
 /// `TABLE_LISTINGS` listings, else refuses. With the text the answer gives the census that its listing stood
 /// under, the reading ahead of it, which the reading behind it equals: a capture holds the four counts of it
-/// that traffic leaves still to the reading behind the kept run of its IPv6 program (`net_state_pass`).
+/// that traffic leaves still to the reading behind the kept run of its IPv6 program (`net_state_pass`). The
+/// call takes two readings of the census for each listing and answers with the last listing alone, so beside
+/// the two the answer says whether those four counts ([`still_counts`]) differed between any two readings
+/// that the call took, the readings around a listing that agreed with none behind it and around one that the
+/// census moved across among them: counts that read otherwise around an earlier listing and as around the
+/// answering one again stood still by no reading of that listing. The three counts that traffic moves are
+/// in no compare of that answer. No reading is taken for it.
 ///
 /// # Errors
 ///
@@ -575,7 +581,7 @@ fn settled_table(
     net: &Path,
     table: &str,
     judged: impl Fn() -> io::Result<()>,
-) -> io::Result<(String, [u32; 7])> {
+) -> io::Result<(String, [u32; 7], bool)> {
     // Once the table opens, a missing census is a failure to verify, not a host without IPv6.
     let census = || route_census(net).map_err(|error| io::Error::other(error.to_string()));
     // A line of ten fields is a route's, and counts without its seventh, the route's reference count.
@@ -588,6 +594,9 @@ fn settled_table(
         fields
     }
     let mut still: Option<String> = None;
+    // The call's first reading, and whether a later one differed from it in the counts that traffic leaves
+    // still: two readings of the call differ in them exactly where one differs from the first.
+    let (mut first, mut moved) = (None, false);
     for _ in 0..TABLE_LISTINGS {
         judged()?;
         // The kernel starts the listing at the first `read`, so the open may precede the census.
@@ -602,12 +611,16 @@ fn settled_table(
                 "the table is larger than the bound of a listing",
             ));
         }
-        if census()? != before {
+        let behind = census()?;
+        for reading in [before, behind] {
+            moved |= still_counts(*first.get_or_insert(reading)) != still_counts(reading);
+        }
+        if behind != before {
             continue;
         }
         let agrees = |still: &String| still.lines().map(counted).eq(text.lines().map(counted));
         if still.as_ref().is_some_and(agrees) {
-            return Ok((text, before));
+            return Ok((text, before, moved));
         }
         still = Some(text);
     }
@@ -1807,15 +1820,16 @@ impl Host {
     /// each listing's opens of the table and of the census, so a mount
     /// placed between two listings fails the later one, and a mount placed between
     /// a check and its open is not judged. The answer is the table's text
-    /// with the census its listing stood under, as [`settled_table`] gives
-    /// them.
+    /// with the census its listing stood under and with whether the four
+    /// still counts differed between two readings of the read, as
+    /// [`settled_table`] gives them.
     ///
     /// # Errors
     ///
     /// As [`settled_table`], with `NotFound` for a table the kernel does
     /// not have, and an error of another kind when a mount covers the table
     /// or the census or the mount table cannot be read.
-    fn shown_table(&self, table: &str) -> io::Result<(String, [u32; 7])> {
+    fn shown_table(&self, table: &str) -> io::Result<(String, [u32; 7], bool)> {
         let net = self.task_net();
         let judged = || {
             let text = self.mount_table()?;
@@ -1907,7 +1921,7 @@ impl Host {
         });
         // A host without IPv6 has no IPv6 route table; any other read failure leaves the routes unknown.
         let v6_table = match self.shown_table("ipv6_route") {
-            Ok((table, _)) => Some(table),
+            Ok((table, ..)) => Some(table),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return Err(EniError::Unverifiable("ipv6_route")),
         };
@@ -2503,7 +2517,7 @@ impl Host {
         // above: a line on the device has to be one of the kernel's own entries for it, as each route
         // of the device in the tool's listing has to be.
         if ipv6 {
-            let (table, under) = (self.shown_table("ipv6_route"))
+            let (table, under, moved) = (self.shown_table("ipv6_route"))
                 .map_err(|_| EniError::Unverifiable("ipv6_route"))?;
             let lines = table6(&table).ok_or(EniError::Unverifiable("routes"))?;
             // The file prints no table and no protocol, so a line in an entry's shape beyond the routes
@@ -2523,10 +2537,14 @@ impl Host {
             // deletion moves the census the tool's runs are held to, so the capture returns a state only
             // where the census that the kernel's listing stood under reads, in those four counts, as the
             // census read behind the kept run. No reading is taken behind the listing: the lines stood
-            // under the listing's census, and what moves behind them moves behind the whole read. This
+            // under the listing's census, and what moves behind them moves behind the whole read. The
+            // read of the kernel's listing takes several listings and answers with the last: counts that
+            // read otherwise around an earlier one of them and as behind the kept run around the last
+            // moved inside the span all the same, so the capture refuses as well where the read says that
+            // the four counts differed between any two of its readings. This
             // judgment stands last: a capture that refuses for what its listings hold keeps its word,
             // and nothing is run again for a census that moved.
-            if census6.get() != Some(still_counts(under)) {
+            if moved || census6.get() != Some(still_counts(under)) {
                 return Err(EniError::Unverifiable("ipv6_route"));
             }
         }

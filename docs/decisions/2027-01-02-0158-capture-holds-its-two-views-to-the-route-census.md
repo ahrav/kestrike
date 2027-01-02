@@ -56,6 +56,36 @@ further sibling of a multipath route is taken out by a replacement behind
 it. What moves behind the listing moves behind the capture's whole read,
 and a reading there would hold nothing that the lines rest on.
 
+Against the compare that this entry first ruled, of one reading taken
+behind the kernel's listing, the answer moves in both directions. Turned
+down now and answered with a state then: counts that read otherwise
+around the kernel's listing than behind the kept run and as behind the
+kept run once more in the reading behind the listing. Answered with a
+state now and turned down then: counts that read as behind the kept run
+around the kernel's listing and otherwise in the reading behind it, and a
+census that could not be read behind the listing. No reading is taken
+there now, so none moves and none fails.
+
+**A census that moved inside the read of the kernel's listing refuses as
+well.** That read takes up to six listings, two readings of the census
+around each, and answers with the last listing and the census it stood
+under. An earlier listing of the same read can have stood under other
+counts. Where the main table's `fe80::/64` has left the device by the
+first listing, and the counts read as behind the kept run once more around
+two later listings that agree, the answering census equals the kept run's
+reading and the one line in the entry's shape can be another table's. So
+the read also says whether the four counts differed between any two
+readings that it took, those around a listing that it discarded and
+around one that the census moved across among them, and the capture
+refuses on that answer as it does on a census that differs: with
+`ipv6_route`, at the same place, behind `routes` and `tables`, with
+nothing run again. The three counts that traffic moves are in no compare
+of that answer, and no reading is taken for it. The two other reads of
+that kind keep what they answered: the read of the kernel's IPv6 routes
+in `Host::ena_function_pass`, which looks for a default route on the
+device, and the capture's read of the kernel's address table both take
+the table's text alone.
+
 **What no count shows.** A replacement of a route in place moves none of
 the four counts, so no reading of the census shows it. Changes that leave
 all four counts as they were by the time of the kernel's listing are not
@@ -92,9 +122,13 @@ release of the kernel.
 
 Cases: five cases of `bind::eni_tests` hold the refusal for each of the
 four counts, for counts that read otherwise at the listing and as before
-behind it, and for a reading inside the listing that fails and is not
+behind it, for the later of the kernel's two listings under counts that
+the first did not stand under, for counts that read otherwise around the
+first of three listings and as behind the kept run around the two that
+agree, and for a reading inside the listing that fails and is not
 taken again; the record under still counts with no reading behind the
-listing; the three counts that are left out; and `routes` and `tables`
+listing, where a reading of other counts stands behind it and is left
+untaken; the three counts that are left out; and `routes` and `tables`
 ahead of the counts. One case of `bind::interrupted_listing_tests` holds
 the listing's census to the reading behind the kept run and to no earlier
 reading of the program's census.
