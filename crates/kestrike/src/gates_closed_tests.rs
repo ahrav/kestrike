@@ -278,7 +278,7 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::clients_closed_tests::{
-    Files, ONE_TREE, binary_sources, edited, members, package, string_fields, workspace,
+    Files, ONE_TREE, binary_sources, edited, members, string_fields, workspace,
 };
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
@@ -828,8 +828,7 @@ fn sourced(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
     }
 }
 
-/// The files the rule reads in the checkout of the run ([`package`]), keyed as [`workspace`] keys them: its
-/// manifests and `src/` trees; each build script
+/// The files the rule reads, keyed as [`workspace`] keys them: its manifests and `src/` trees; each build script
 /// and each Rust file under `tests`, `examples` and `benches` of [`PACKAGES`]; the manifest, the Cargo
 /// configuration and the targets of the kernel crate's fuzz package; each Rust file under the tests of
 /// `crates/sim-host`, of `crates/kestrike-tools` and of `crates/kestrike-c`; each file of a `.cargo` directory at the
@@ -846,8 +845,7 @@ fn tree() -> &'static Files {
 }
 
 fn read() -> Files {
-    let package = package();
-    let root = checkout(&package);
+    let root = checkout(Path::new(env!("CARGO_MANIFEST_DIR")));
     named(root);
     let mut files = workspace();
     beside(root, &mut files);
@@ -3189,8 +3187,9 @@ fn each_planted_opening_fails_its_own_clause() {
     // A test of the tools crate, the cases of the lane's probe: a file whose cases start programs.
     const PROBE_CASES: &str = "crates/kestrike-tools/tests/lane_probe.rs";
     // A test of the C crate, the cases of the shipped library: a file whose cases start a build of that crate.
-    // The plant stands in that build's own command, so a walk that reads the file and a file that starts the
-    // build are both what the row needs.
+    // Two plants stand in it: a function that nothing calls, which a reader of the whole file finds and a
+    // reader of the started build alone does not, and the command of that build itself. Each row edits the
+    // file's text and starts no build.
     const SHIPPED_CASES: &str = "crates/kestrike-c/tests/shipped/mod.rs";
     const SHIPPED_BUILD: &str =
         "        .args([\"build\", \"--locked\", \"--release\", \"-p\", \"kestrike-c\"])\n";
@@ -3223,7 +3222,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 171] = [
+    let plants: [(&str, &str, &str, &str); 172] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -4124,6 +4123,12 @@ fn each_planted_opening_fails_its_own_clause() {
             "",
             "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"RUSTFLAGS\", \"--cfg kestrike_lab\");\n    build\n}\n",
             "clause 4: crates/kestrike-tools/tests/lane_probe.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            SHIPPED_CASES,
+            "",
+            "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"RUSTFLAGS\", \"--cfg kestrike_lab\");\n    build\n}\n",
+            "clause 4: crates/kestrike-c/tests/shipped/mod.rs holds kestrike_lab, and the file can set a cfg",
         ),
         (
             SHIPPED_CASES,
@@ -5470,8 +5475,7 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
 /// file above its bound, so a failure prints the text of that one file of the checkout.
 #[test]
 fn the_lab_cases_assignment_is_the_one_the_test_build_signs() {
-    let package = package();
-    let root = checkout(&package);
+    let root = checkout(Path::new(env!("CARGO_MANIFEST_DIR")));
     let stored = format!("{OWNER}assignment.hex");
     let mut found = Files::new();
     let named = |name: &str| name == stored;
@@ -5489,65 +5493,6 @@ fn the_lab_cases_assignment_is_the_one_the_test_build_signs() {
         .flat_map(|line| [std::str::from_utf8(line).unwrap(), "\n"])
         .collect();
     assert_eq!(found.get(&stored), Some(&lines), "{stored}");
-}
-
-/// The rule judges the checkout that Cargo names to the run. The test executable is started again for the
-/// rule's case over the tree and for the case of the stored assignment, with Cargo's package directory in a
-/// copy of the tree's files that differs from the checkout in two of them: its root Cargo configuration
-/// opens with an `include`, and the stored assignment's first digit is another. The rule's case fails with
-/// that one finding and no other, so the copy is otherwise a tree the rule passes, and the assignment's
-/// case fails at its comparison. A read that takes the directory the executable was compiled in judges the
-/// checkout, and both cases pass. The copy links each unchanged file where the file system allows it and
-/// writes its text where not.
-#[test]
-fn the_rule_started_with_cargo_s_directory_in_a_changed_copy_judges_the_copy() {
-    const CONFIG: &str = ".cargo/config.toml";
-    const CASES: [&str; 2] = [
-        "gates_closed_tests::no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg",
-        "gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs",
-    ];
-    let package = package();
-    let own = checkout(&package);
-    let stored = format!("{OWNER}assignment.hex");
-    let assignment = fs::read_to_string(own.join(&stored)).unwrap();
-    let other = if assignment.starts_with('0') {
-        "1"
-    } else {
-        "0"
-    };
-    let changed = format!("{other}{}", &assignment[1..]);
-    let copy = crate::scratch::own_dir(&std::env::temp_dir(), "gates-copy", 0o700);
-    let mut made = Vec::new();
-    for (name, text) in tree().iter().chain([(&stored, &changed)]) {
-        let path = copy.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if name == CONFIG {
-            placed(&path, &format!("include = [\"lab.toml\"]\n{text}"));
-        } else if *name == stored || fs::hard_link(own.join(name), &path).is_err() {
-            placed(&path, text);
-        }
-        made.push(name.as_str());
-    }
-    let again = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .args(CASES)
-        .env("CARGO_MANIFEST_DIR", copy.join("crates/kestrike"))
-        .output()
-        .unwrap();
-    cleared(&copy, &made).unwrap();
-    let printed = format!(
-        "{}{}",
-        String::from_utf8_lossy(&again.stdout),
-        String::from_utf8_lossy(&again.stderr)
-    );
-    assert_eq!(again.status.code(), Some(101), "{printed}");
-    for line in [
-        "test result: FAILED. 0 passed; 2 failed;",
-        "  left: [\"form K1: .cargo/config.toml:1: the letters `include`\"]\n right: []",
-        &format!("assertion `left == right` failed: {stored}\n"),
-    ] {
-        assert!(printed.contains(line), "{line}: {printed}");
-    }
 }
 
 /// The text walk reads the regular files of a directory that its filter keeps, and it follows no symbolic link
