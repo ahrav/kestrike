@@ -1023,7 +1023,50 @@ fn control_a_difference_in_any_one_component_of_the_fields_makes_them_differ() {
     );
 }
 
-/// `classify` maps each refusal of either decoder by the verdict table: every `parse` error beside reference acceptance is `OverStrict` except `FrameError::Field`, which is `Unjudged`; every error beside every reference refusal is agreement; and every reference refusal beside `parse` acceptance is `OverLenient`. The outcomes are built by hand, so the test pins the mapping and not which errors `parse` returns.
+/// `hit` reads the total, the index, the count, the offset and the datagram length of a DATA frame and of an ACK, so a `parse` refusal that names one of them beside a frame the reference accepts is `OverStrict`. A refusal that names a field of the same frame outside that shape stays `Unjudged`.
+#[test]
+fn a_refusal_of_a_field_the_reference_read_in_a_hit_is_over_strict() {
+    let read = [
+        Field::Total,
+        Field::Index,
+        Field::Count,
+        Field::Offset,
+        Field::DatagramLen,
+    ];
+    let unread = [
+        Field::OwnerNonce,
+        Field::ClientNonce,
+        Field::Epoch,
+        Field::Status,
+        Field::Grant,
+        Field::Remaining,
+    ];
+    let mut judged = 0;
+    for (name, raw) in goldens() {
+        let kind = match raw.kind {
+            7 => Kind::Data,
+            8 => Kind::Ack,
+            _ => continue,
+        };
+        let bytes = raw.bytes();
+        let fields = decode(&bytes, false).unwrap();
+        assert!(hit(&fields).is_some(), "{name}");
+        let refused = |field| {
+            let refusal = FrameError::Field { kind, field };
+            classify(Err(refusal), Ok((fields, &bytes[BODY_START..])))
+        };
+        for field in unread {
+            assert_eq!(refused(field), Verdict::Unjudged, "{name}: {field:?}");
+        }
+        for field in read {
+            assert_eq!(refused(field), Verdict::OverStrict, "{name}: {field:?}");
+        }
+        judged += 1;
+    }
+    assert_eq!(judged, 8, "four DATA frames and four ACKs");
+}
+
+/// `classify` maps each refusal of either decoder by the verdict table: every `parse` error beside reference acceptance is `OverStrict` except `FrameError::Field`, which is `Unjudged` for the GET judged here; every error beside every reference refusal is agreement; and every reference refusal beside `parse` acceptance is `OverLenient`. The outcomes are built by hand, so the test pins the mapping and not which errors `parse` returns.
 #[test]
 fn classify_maps_every_refusal_of_either_decoder_to_its_verdict() {
     let bytes = vector("v5-get");
