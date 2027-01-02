@@ -1838,14 +1838,32 @@ impl Started for Cut<'_> {
     }
 }
 
+/// The error a [`Partial`] batch ends with once its kept commands have run.
+const CUT: &str = "the batch stopped at a failed command";
+
 /// A batch fed its kept commands, which fails once they have run.
 struct Failing<'k>(Box<dyn Fed + 'k>);
 
 impl Fed for Failing<'_> {
     fn finish(self: Box<Self>) -> io::Result<String> {
         self.0.finish()?;
-        Err(io::Error::other("the batch stopped at a failed command"))
+        Err(io::Error::other(CUT))
     }
+}
+
+/// Whether `replayed` failed at its `network` step with the error a
+/// [`Partial`] batch ends with ([`CUT`]): the replay returns the cut's
+/// error. What ran behind the cut is not read here; the cases read the
+/// namespace for it, which holds the batch's prefix alone.
+fn returned_the_cut_s_error(replayed: &Result<(), BindError>) -> bool {
+    matches!(
+        replayed,
+        Err(BindError::Step {
+            step: "network",
+            error: Some(cause),
+            ..
+        }) if cause.kind() == io::ErrorKind::Other && cause.to_string() == CUT
+    )
 }
 
 impl Kernel for Partial {
@@ -1951,7 +1969,11 @@ fn a_namespace_converges_after_a_partial_batch_and_a_retry() {
             let before = snapshot("d0", true);
             let net = namespace.capture("d0").unwrap();
             rebind("d0", "eth0");
-            assert!(namespace.replay(Partial::keeping(1), &net, "eth0").is_err());
+            let cut = namespace.replay(Partial::keeping(1), &net, "eth0");
+            assert!(
+                returned_the_cut_s_error(&cut),
+                "the replay returns the cut batch's error as its network step's: {cut:?}"
+            );
             assert_eq!(
                 fs::read_to_string(namespace.sys.join("class/net/eth0/mtu")).unwrap(),
                 "9001\n",
@@ -1965,13 +1987,23 @@ fn a_namespace_converges_after_a_partial_batch_and_a_retry() {
             namespace.replay(SysfsKernel, &net, "ens6").unwrap();
             assert_eq!(before, snapshot("ens6", false));
             rebind("ens6", "ens6");
-            assert!(namespace.replay(Partial::keeping(3), &net, "ens6").is_err());
+            let cut = namespace.replay(Partial::keeping(3), &net, "ens6");
+            assert!(
+                returned_the_cut_s_error(&cut),
+                "the replay returns the cut batch's error as its network step's: {cut:?}"
+            );
+            // One line of the listing reads `<index>: <device>    inet <address>/<length> ...`.
+            let listed = run("ip", &["-4", "-o", "addr", "show", "dev", "ens6"]);
+            let addresses: Vec<&str> = (listed.lines())
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace().skip_while(|word| *word != "inet");
+                    words.nth(1)
+                })
+                .collect();
             assert_eq!(
-                run("ip", &["-4", "-o", "addr", "show", "dev", "ens6"])
-                    .lines()
-                    .count(),
-                1,
-                "the batch's prefix assigned its first address alone"
+                (addresses.as_slice(), listed.lines().count()),
+                (&["10.0.1.5/24"][..], 1),
+                "the batch's prefix assigned its first address, 10.0.1.5/24, and no other: {listed}"
             );
             namespace.replay(SysfsKernel, &net, "ens6").unwrap();
             assert_eq!(before, snapshot("ens6", false));

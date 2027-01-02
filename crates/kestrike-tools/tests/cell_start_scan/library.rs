@@ -62,9 +62,16 @@ const LEFT: &[Row] = &[
         "production code: the bind tool starts each tool of the host in `spawn`, and in \
          `spawn_holding` a tool that keeps the caller's open file. The scan reads no caller of \
          either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
-         the guard, `Torn::start` of that file starts through it in the one-case child of each \
-         case that reads a listing again, and the two cases of `route_step_lock_tests.rs` that \
-         start through the second run in a one-case child. The namespace cases of \
+         the guard, `Torn::start` and `Torn::start_arrays` of that file start through it in the \
+         one-case child of each \
+         case that reads a listing again, `settled_answer` of that file starts a settled listing \
+         run through it and asks to stand in a one-case child, where each case that calls it \
+         runs alone, and the two cases of `route_step_lock_tests.rs` that \
+         start through the second run in a one-case child, as does its case of the low \
+         descriptor numbers, which calls the second itself and calls \
+         `SysfsKernel::run_holding`, which starts through the second, \
+         for a file at each of descriptors 0 to 3 \
+         and starts a program at 3. The namespace cases of \
          `network_tests.rs` reach it where a route is replayed, in the one-case child that \
          `spawn_namespace` starts. The ignored release case of `group_hardware_tests.rs` \
          reaches it where its binding holds an ENI with routes to replay, alone in its process \

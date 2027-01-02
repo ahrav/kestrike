@@ -309,3 +309,98 @@ fn the_longest_span_is_held_against_one_window_and_two() {
             .ends_with("span: between the window and twice the window\n")
     );
 }
+
+/// A span and a window that read alike in whole milliseconds stand on two
+/// sides of the window's bound, and each report prints the numbers its
+/// verdict compared. The command ran 30,899 ms, so a window is 30,899 / 300
+/// = 102.99666… ms, which a `Duration` cuts to 102,996,666 ns. A span of
+/// 102,204,166 ns is below that window; a span of 102,996,666 ns is the
+/// window itself, which is not below it and is below twice it. In whole
+/// milliseconds each span and the window read 102.
+#[test]
+fn a_span_and_a_window_alike_in_whole_milliseconds_print_the_numbers_their_verdict_compared() {
+    let ran = Duration::from_millis(30_899);
+    let of = |longest: u64| Series {
+        readings: 196,
+        elapsed: Duration::from_millis(2004),
+        starts: 46,
+        longest: Duration::from_nanos(longest),
+    };
+    assert_eq!(
+        of(102_204_166).report(ran),
+        "series: 196 readings over 2004 ms, 46 starts\n\
+         longest span with no start: 102.204166 ms\n\
+         window: 102.996666 ms, the 30899 ms the command ran over 300\n\
+         span: below the window\n"
+    );
+    assert_eq!(
+        of(102_996_666).report(ran),
+        "series: 196 readings over 2004 ms, 46 starts\n\
+         longest span with no start: 102.996666 ms\n\
+         window: 102.996666 ms, the 30899 ms the command ran over 300\n\
+         span: between the window and twice the window\n"
+    );
+}
+
+/// The span's line prints a part of a millisecond as digits behind a
+/// point, to the last digit that is not 0, with each 0 ahead of it kept:
+/// 204,166 ns are 0.204166 ms, 10,000 ns are 0.01 ms, 500 ns are 0.0005 ms
+/// and 1 ns is 0.000001 ms. A span of whole milliseconds prints no point.
+#[test]
+fn the_span_s_line_prints_a_part_of_a_millisecond_to_its_last_digit_that_is_not_0() {
+    let line = |longest: u64| {
+        let series = Series {
+            readings: 1811,
+            elapsed: Duration::from_millis(20_005),
+            starts: 1021,
+            longest: Duration::from_nanos(longest),
+        };
+        let report = series.report(Duration::from_millis(44_100));
+        report.lines().nth(1).map(str::to_owned)
+    };
+    for (longest, printed) in [
+        (994_000_000, "longest span with no start: 994 ms"),
+        (102_204_166, "longest span with no start: 102.204166 ms"),
+        (100_010_000, "longest span with no start: 100.01 ms"),
+        (100_000_500, "longest span with no start: 100.0005 ms"),
+        (1, "longest span with no start: 0.000001 ms"),
+    ] {
+        assert_eq!(line(longest).as_deref(), Some(printed), "{longest} ns");
+    }
+}
+
+/// The window's line prints the window and the time the command ran in
+/// the span's form, so the printed window is the printed time over 300,
+/// cut to a whole nanosecond: 44,100 ms over 300 are 147 ms; 30,899 ms
+/// over 300 are 102.99666… ms, cut to 102.996666 ms; and 30,003,000,300 ns,
+/// which are 30,003.0003 ms, over 300 are 100,010,001 ns, which are
+/// 100.010001 ms.
+#[test]
+fn the_window_s_line_prints_the_window_and_the_time_it_divides_to_the_nanosecond() {
+    let line = |ran: u64| {
+        let series = Series {
+            readings: 1811,
+            elapsed: Duration::from_millis(20_005),
+            starts: 1021,
+            longest: Duration::from_millis(994),
+        };
+        let report = series.report(Duration::from_nanos(ran));
+        report.lines().nth(2).map(str::to_owned)
+    };
+    for (ran, printed) in [
+        (
+            44_100_000_000,
+            "window: 147 ms, the 44100 ms the command ran over 300",
+        ),
+        (
+            30_899_000_000,
+            "window: 102.996666 ms, the 30899 ms the command ran over 300",
+        ),
+        (
+            30_003_000_300,
+            "window: 100.010001 ms, the 30003.0003 ms the command ran over 300",
+        ),
+    ] {
+        assert_eq!(line(ran).as_deref(), Some(printed), "{ran} ns");
+    }
+}

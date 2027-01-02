@@ -378,7 +378,9 @@ refuses with `ipv6_route` in the place of `ip` where the counts still
 cannot be read at that check, as under a mount that came to cover them
 during the capture and stays; a host whose counts cannot be read at all is
 refused ahead of those runs, with `ipv6_route` or `addresses`. Of the file's
-seven counts the capture compares four around those runs: the third,
+seven counts the capture compares four around those runs, and holds the
+same four of the counts that its reading of the kernel's own listing of
+the IPv6 routes stood under to them, as stated with that listing below: the third,
 the fifth and the sixth move with traffic while no route is deleted
 and are left out there. The reads of the kernel's own listings of the
 IPv6 routes and addresses, which those two words refuse, compare all
@@ -669,6 +671,35 @@ counts, or a reading is larger than 64 MiB, the bind refuses with
 traffic moves a count across so many of the six readings that no two
 stand still and agree, as neighbor discovery
 moves the third, a bind can so be refused and is run again.
+NOT KEPT by the tool: the capture takes no further
+reading because of that, and nothing runs the bind again. An operator
+who starts a bind behind his check of that refusal gets a new reading
+of the listing. A line of
+the kernel's listing is admitted for a route that the listing of `ip`
+held, so the bind holds the span between the two to the counts as
+well: it takes the ENI only where the four counts that the runs of its
+IPv6 program are held to read, in the readings that the kernel's
+listing stood between, as they read behind the last of those runs. A route
+deleted between the two moves them. Where the kernel's own `fe80::/64`
+of the main table leaves there, the one line of that shape which the
+kernel's listing still holds can be a route of another table that no
+run of `ip` printed, which the bind would take away with the interface
+and which no release makes again. Counts that read otherwise at the
+kernel's listing refuse the
+bind with `ipv6_route`, behind `routes` for a line it does not admit
+and behind `tables`. So do counts that read otherwise around an earlier
+one of the capture's readings of that listing and as behind the last
+run once more around the one that answers: the four counts have to
+read the same at every reading the capture takes of the kernel's
+listing, and counts that are back by the last reading do not pass.
+The capture runs nothing again because of them.
+Where that refusal is the error that the bind returns, the command ends
+at status 1, and a bind that an operator starts behind his check reads
+both listings anew. The counts show no replacement of a route in
+place, which moves none of them, and no changes that leave all four as
+they were at every reading. The third, the
+fifth and the sixth count stay out of this compare, so traffic alone
+refuses no bind here.
 
 A bind that takes an ENI, and a release that restores an ENI,
 first judge the host's names files of `ip`, ahead of their first

@@ -1859,6 +1859,10 @@ pub(super) struct FakeKernel {
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
+    /// The error each of the next runs that are started holding an open
+    /// file ends with, one a run in order, in the place of its commands,
+    /// none of which runs, before such a run runs its commands again.
+    pub(super) holding_ends: RefCell<VecDeque<io::Error>>,
     /// An action run once, before the next write whose path or
     /// `<path>=<value>` ends with the pattern takes effect.
     pub(super) before_write: RefCell<Option<(&'static str, Action)>>,
@@ -2062,6 +2066,7 @@ impl FakeKernel {
             rules6: RefCell::new(fake_routes::host_rules()),
             addressed: RefCell::new(HashMap::new()),
             holding: RefCell::new(Vec::new()),
+            holding_ends: RefCell::new(VecDeque::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
             disk: Disks::new(host),
@@ -2660,7 +2665,8 @@ impl Kernel for FakeKernel {
 
     /// The fake starts no process: it notes the run's input with the inode
     /// of the file the run was handed, and runs the program as
-    /// [`run`](Kernel::run) does.
+    /// [`run`](Kernel::run) does, or ends the run with the error a case
+    /// scripted for it (`holding_ends`) and runs no command of it.
     fn run_holding(
         &self,
         program: &str,
@@ -2670,6 +2676,9 @@ impl Kernel for FakeKernel {
     ) -> io::Result<String> {
         let inode = File::from(held.try_clone_to_owned()?).metadata()?.ino();
         self.holding.borrow_mut().push((input.to_owned(), inode));
+        if let Some(end) = self.holding_ends.borrow_mut().pop_front() {
+            return Err(end);
+        }
         self.run(program, args, input)
     }
 
