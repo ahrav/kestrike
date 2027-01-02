@@ -2487,9 +2487,9 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 ///
 /// A checkpoint published right behind an activation ([`super::Opened`]) owes its Publish to an entry that the load
 /// left out. The rule fails a shard whose history names one with `omitted` at 0: the new checkpoint lacks no entry of
-/// the restored one, it lacks one that the history shows no ground for, as a lost one, or it holds one that the load had
-/// to leave out or never restored. It fails one too where the capture of either checkpoint is not recorded or did not
-/// land ahead of the Publish that names it ([`captured_by`]).
+/// the restored one, or the entries of the two do not bear out the Publish (`Cell::opened`), as where one is lost or
+/// one stands that the load had to leave out. It fails one too where the capture of either checkpoint is not recorded or
+/// did not land ahead of the Publish that names it ([`captured_by`]).
 ///
 /// A history of a shard the report holds no row of reads no activation and no capture. Both are read by the
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;

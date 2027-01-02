@@ -1925,8 +1925,7 @@ pub(crate) struct FaultedDuty {
 
 /// `Opened` pairs the checkpoint restored at activation with a checkpoint captured during the resulting tenure.
 /// `omitted` counts the entries of `restored` that `named` lacks where each has a ground of its own, up to `u32::MAX`.
-/// It is 0 where one has none, and where `named` holds an entry that has one or that its load never restored
-/// ([`Cell::opened`]).
+/// It is 0 where the entries of the two do not bear out the Publish of `named` ([`Cell::opened`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Opened {
     pub(crate) shard: crate::net::ownership::Shard,
@@ -3890,19 +3889,24 @@ impl Cell {
     /// capture precedes the first subsequent `Publish`, `Invalidate`, `Unanswered`, or `Evict` event, if any.
     ///
     /// An entry is an object under its label, with the version it was captured at. The restored checkpoint's entries are
-    /// those under its cut at the activation, and the new one's are its own rows, so a fill joined to either later counts
-    /// in neither. An entry that the new one lacks needs a publication ahead of the activation and one of two grounds:
+    /// its own rows and each fill that the history joins to it, and the new one's are its own rows alone. These hold of
+    /// them, and the run fails where one does not, or where the history cannot tell:
     ///
-    /// - The coverage page that the load read excludes its version ([`Cell::page_excludes`]).
-    /// - Behind its last publication, a removal of its label stands whole in the suffix that the load replayed: one that
-    ///   [`Cell::settle_removed`] read for the restored checkpoint's publisher or a later tenure, or one that the cell was
-    ///   seeded with.
+    /// - An entry that the new one lacks has a publication ahead of the activation and one of two grounds. A row tells of
+    ///   an INVALIDATE of its object, and the coverage page that the load read excludes its version
+    ///   ([`Cell::page_excludes`]). Or, behind its last publication, a removal of its label stands whole in the suffix that
+    ///   the load replayed: one that [`Cell::settle_removed`] read for the restored checkpoint's publisher or a later
+    ///   tenure, or one that the cell was seeded with.
+    /// - An entry of the new one has a publication ahead of the activation, no ground, and no INVALIDATE of its object behind
+    ///   that publication. The new one's entries are those that the load restored.
+    /// - The numbers fit: the entries that both hold, one for each object that an INVALIDATE ended and the load leaves out,
+    ///   and those that a removal record alone accounts for are as many as the restored one's.
+    /// - Where a fill published ahead of the activation stands in neither, and its journal block may have reached the media,
+    ///   the load may have lost it. The numbers then fit with each row of the new one, a fill joined to it later too, and
+    ///   with no removal record counted.
     ///
-    /// The run fails where the history shows neither, and also where it cannot tell: an `Invalidate` row names no label,
-    /// so it is no ground without the page. It fails too where the new one holds an entry that has a ground, which the
-    /// load had to leave out, or one that no `Restore` row of the load names, and where either holds an entry twice. An
-    /// entry beyond the restored one's that the load did restore is no fault here: the history oracle judges what a load
-    /// brings back.
+    /// An entry beyond the restored ones that the load brought back is no fault here: the history oracle judges whether
+    /// the restored checkpoint owed it.
     fn opened(&self) -> Vec<Opened> {
         use super::{Event, Left};
         let events = &self.world.events;
@@ -3939,52 +3943,102 @@ impl Cell {
             if events[activated..at].iter().any(change) {
                 continue;
             }
-            // A checkpoint's own row names its row unit beside the payload's, and may stand behind an activation from
-            // it. A joined fill's names the payload's unit twice.
-            let entries = |of, until| {
-                let rows = events.iter().enumerate();
-                let entry = move |(at, event): (usize, &Event)| match event {
+            // A checkpoint's own row names its row unit beside the payload's. A joined fill's names the payload's unit
+            // twice.
+            let entries = |of, joined: bool| {
+                let entry = move |event: &Event| match event {
                     Event::Captured {
                         n,
                         label,
                         units: (row, payload),
                         cut,
                         version,
-                    } if *cut == of && (row != payload || at < until) => {
-                        Some((*n, *label, *version))
-                    }
+                    } if *cut == of && (joined || row != payload) => Some((*n, *label, *version)),
                     _ => None,
                 };
-                rows.filter_map(entry).collect::<Vec<_>>()
+                events.iter().filter_map(entry).collect::<Vec<_>>()
             };
-            let (held, own) = (entries(source, activated), entries(cut, 0));
+            let (held, own) = (entries(source, true), entries(cut, false));
             let lacking = held.iter().copied().filter(|entry| !own.contains(entry));
             let lacked: Vec<_> = lacking.collect();
-            let twice = |of: &[_]| (1..of.len()).any(|next| of[next..].contains(&of[next - 1]));
-            let loaded = |&(n, label, _): &_| {
-                let restore = |event: &Event| {
-                    matches!(event, Event::Restore { n: of, label: under, tenure, .. }
-                        if (*of, *under, *tenure) == (n, label, publisher))
-                };
-                events[activated..at].iter().any(restore)
+            let ahead = &events[..activated];
+            let stands = |of: &[(u8, _, u64)], n: u8, label| {
+                of.iter().any(|entry| (entry.0, entry.1) == (n, label))
             };
+            let published = |n: u8, label| {
+                let row = |event: &Event| matches!(event, Event::Publish { n: of, label: under, .. } if (*of, *under) == (n, label));
+                ahead.iter().rposition(row)
+            };
+            let ended = |rows: &[Event], n: u8| {
+                let row = |event: &Event| match event {
+                    Event::Invalidate { n: of, .. } => *of == n,
+                    Event::Unanswered { n: of, left, .. } => {
+                        *of == n && *left == Some(Left::Covered)
+                    }
+                    _ => false,
+                };
+                rows.iter().any(row)
+            };
+            let left_out = |n: u8| ended(ahead, n) && self.excludes(publisher, n);
             let grounded = |&(n, label, version): &_| {
-                let ahead = &events[..activated];
                 let names = |of: &u8, under: &_| (*of, *under) == (n, label);
-                let published = |event: &Event| matches!(event, Event::Publish { n, label, .. } if names(n, label));
                 let removed = |event: &Event| {
                     matches!(event, Event::Unanswered { n, label, tenure, left: Some(Left::Removed { .. }) }
                         if names(n, label) && *tenure >= tenure_of(restored.session))
                         || matches!(event, Event::Evict { n, label, durable: true }
                         if names(n, label) && source == super::CUT)
                 };
-                (ahead.iter().rposition(published)).is_some_and(|from| {
-                    self.page_excludes(publisher, n, version) || ahead[from..].iter().any(removed)
+                published(n, label).is_some_and(|from| {
+                    (left_out(n) && self.page_excludes(publisher, n, version))
+                        || ahead[from..].iter().any(removed)
                 })
             };
-            let owed = lacked.iter().all(grounded) && !own.iter().any(grounded);
-            let whole = own.iter().all(loaded) && !twice(&held) && !twice(&own);
-            let omitted = match owed && whole {
+            let live = |entry: &(u8, _, u64)| {
+                let from = published(entry.0, entry.1);
+                !grounded(entry) && from.is_some_and(|from| !ended(&ahead[from..], entry.0))
+            };
+            let loaded: Vec<_> = (events[activated..at].iter())
+                .filter_map(|event| match event {
+                    Event::Restore {
+                        n, label, tenure, ..
+                    } if *tenure == publisher => Some((*n, *label)),
+                    _ => None,
+                })
+                .collect();
+            let in_both = loaded.iter().all(|&(n, label)| stands(&own, n, label));
+            let whole = in_both && loaded.len() == own.len();
+            let sound = lacked.iter().all(grounded) && own.iter().all(live) && whole;
+            // A suffix block that reads zero was never written. A replacement volume's blocks tell nothing of a fill
+            // on the volume it replaced.
+            let replaced = events
+                .iter()
+                .any(|event| matches!(event, Event::VolumeLost));
+            let unwritten = |n: u8, tenure: Option<Tenure>| {
+                let journaled = self.world.journaled.iter();
+                let mut blocks = (journaled.filter(|(of, m, _)| (Some(*of), *m) == (tenure, n)))
+                    .map(|&(.., lsn)| self.world.unit(crate::storage::warm_sim::block_unit(lsn)))
+                    .peekable();
+                !replaced
+                    && blocks.peek().is_some()
+                    && blocks.all(|block| block.iter().all(|&byte| byte == 0))
+            };
+            let missing = |event: &Event| {
+                matches!(event, Event::Publish { n, label, tenure }
+                if !stands(&held, *n, *label) && !stands(&own, *n, *label) && !unwritten(*n, *tenure))
+            };
+            let objects = self.world.objects.iter().map(|object| object.n);
+            let ended = objects
+                .filter(|&n| held.iter().any(|entry| entry.0 == n) && left_out(n))
+                .count();
+            let fit = match ahead.iter().any(missing) {
+                true => ended != 0 && entries(cut, true).len() + ended == held.len(),
+                false => {
+                    let kept = own.iter().filter(|entry| held.contains(entry)).count();
+                    let removed = lacked.iter().filter(|entry| !left_out(entry.0)).count();
+                    kept + ended + removed == held.len()
+                }
+            };
+            let omitted = match sound && fit {
                 true => lacked.len(),
                 false => 0,
             };
