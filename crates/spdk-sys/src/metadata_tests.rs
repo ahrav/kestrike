@@ -210,6 +210,64 @@ fn a_dpdk_library_outside_the_whole_archive_scope_is_refused() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An archive of the plan links from the build script's checked copy, so a
+/// system library of the same name would request the library a second time,
+/// from wherever the link's search finds it. The plan refuses that by the
+/// library's name: for a bundled
+/// archive whose `-l` name stands behind its path, ahead of it or among
+/// libdpdk's libraries, and for an archive of the whole-archive scope whose
+/// name SPDK's system libraries hold. The final system libraries decide: an
+/// `asan` archive plans under a sanitizer, which drops `-lasan`, whether
+/// SPDK's libraries alone name it or libdpdk's do as well, as a sanitized
+/// install's do, and is refused with none. The name alone decides: an archive
+/// that is a link to a file below `vendor` of the library directory plans
+/// beside the `-l` name of that file's namesake in the directory itself,
+/// which is another file.
+#[test]
+fn a_library_that_the_plan_holds_as_an_archive_is_refused_as_a_system_library() {
+    let dir = libdir("twice-named", &[&ARCHIVES[..], &["numa", "asan"]].concat());
+    let behind = std::format!("{SPDK} -lisal");
+    let ahead = std::format!("-lisal {SPDK}");
+    let from_dpdk = std::format!("{DPDK} -lisal");
+    let whole = DPDK.replace("-l:librte_eal.a", "-l:librte_eal.a -l:libnuma.a");
+    let sanitizer = std::format!("{SPDK} /opt/spdk/lib/libasan.a");
+    for (spdk, dpdk, library) in [
+        (behind.as_str(), DPDK, "isal"),
+        (ahead.as_str(), DPDK, "isal"),
+        (SPDK, from_dpdk.as_str(), "isal"),
+        (SPDK, whole.as_str(), "numa"),
+        (sanitizer.as_str(), DPDK, "asan"),
+    ] {
+        assert_eq!(
+            refusal(spdk, dpdk, &dir),
+            std::format!(
+                "{library} is an archive of the link plan, and the metadata also requests it by its bare name"
+            )
+        );
+    }
+    let sanitized = planned(&sanitizer, DPDK, &dir, Some("address")).unwrap();
+    assert_eq!(sanitized.bundled, names(&["isal", "asan"]));
+    assert_eq!(
+        sanitized.system,
+        names(&["rt", "uuid", "m", "numa", "dl"]),
+        "the sanitizer drops `-lasan`"
+    );
+    let installed = std::format!("{DPDK} -lasan");
+    let installed = planned(&sanitizer, &installed, &dir, Some("address")).unwrap();
+    assert_eq!(installed, sanitized);
+    fs::create_dir(dir.join("vendor")).unwrap();
+    fs::write(dir.join("vendor/libisal.a"), "another").unwrap();
+    std::os::unix::fs::symlink("vendor/libisal.a", dir.join("libisal_compat.a")).unwrap();
+    let namesake = behind.replace("libisal.a", "libisal_compat.a");
+    let namesake = planned(&namesake, DPDK, &dir, None).unwrap();
+    assert_eq!(namesake.bundled, names(&["isal_compat"]));
+    assert_eq!(
+        namesake.system,
+        names(&["rt", "uuid", "m", "numa", "asan", "isal", "dl"])
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A link token the plan cannot place is refused by name rather than passed
 /// to the linker or dropped. A library name holds ASCII letters, digits and
 /// underscores alone, in either spelling and for every family, whether or

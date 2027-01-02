@@ -2166,6 +2166,17 @@ fn a_stub_directory_whose_path_holds_a_colon_is_refused() {
     let _ = bash(Path::new("/scratch:colon/stub"));
 }
 
+/// `directory` as the one entry of the search path `variable`. A colon in its path would split that entry,
+/// so `sole_entry` panics on one.
+fn sole_entry(variable: &str, directory: &Path) -> OsString {
+    std::env::join_paths([directory]).unwrap_or_else(|error| {
+        std::panic!(
+            "{} cannot stand in {variable}: {error}",
+            directory.display()
+        )
+    })
+}
+
 /// `launched` returns the environment that the stand-in launcher of `command` prints.
 fn launched(mut command: Command) -> BTreeMap<OsString, OsString> {
     use std::os::unix::ffi::OsStringExt;
@@ -3156,7 +3167,7 @@ fn printed(krate: &Path, words: &[&OsStr], cdpath: Option<&Path>) -> String {
         .env_remove("CDPATH")
         .env_remove("BASH_ENV");
     if let Some(cdpath) = cdpath {
-        command.env("CDPATH", cdpath);
+        command.env("CDPATH", sole_entry("CDPATH", cdpath));
     }
     let output = command.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -3430,7 +3441,8 @@ fn the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environm
         let poisoned = "#error \"CPATH reached the compiler\"\n";
         std::fs::write(decoy.join(header), poisoned).unwrap();
     }
-    let (under, stderr) = run(&[("BASH_ENV", &startup), ("CPATH", &decoy)]);
+    let cpath = sole_entry("CPATH", &decoy);
+    let (under, stderr) = run(&[("BASH_ENV", &startup), ("CPATH", Path::new(&cpath))]);
     assert!(under, "{stderr}");
 }
 
@@ -5371,6 +5383,15 @@ fn the_build_gives_configure_the_flags_its_inputs_record_where_its_shell_holds_t
     );
 }
 
+/// `native/install.sh record` over `prefix`. The script hands the metadata directory under `prefix` to
+/// `pkg-config` as a search path, which a colon in its path would split, so `record_of` panics on one.
+fn record_of(prefix: &Path) -> Command {
+    let _ = sole_entry("PKG_CONFIG_PATH", &prefix.join("lib/pkgconfig"));
+    let mut record = Command::new("bash");
+    record.arg(script()).arg("record").arg(prefix);
+    record
+}
+
 /// `native/install.sh record` checks the controlled build's `build.txt` for exactly one `Source`
 /// line, which names the script's pinned commits, and holds an install to the include-root rule its
 /// readers apply (`select::include_root`, `scripts/rust-lane.sh`): the flags open with `-I<includedir>`
@@ -5381,14 +5402,8 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
     let (pc, share) = (root.join("lib/pkgconfig"), root.join("share/spdk-sys"));
     std::fs::create_dir_all(&pc).unwrap();
     std::fs::create_dir_all(&share).unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/install.sh");
     let record = || {
-        let refused = std::process::Command::new("bash")
-            .arg(&script)
-            .arg("record")
-            .arg(&root)
-            .output()
-            .unwrap();
+        let refused = record_of(&root).output().unwrap();
         assert!(!refused.status.success());
         std::string::String::from_utf8(refused.stderr).unwrap()
     };
@@ -5521,13 +5536,7 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
             )
             .unwrap();
         }
-        let refused = Command::new("bash")
-            .arg(script())
-            .arg("record")
-            .arg(root)
-            .env("PATH", &path)
-            .output()
-            .unwrap();
+        let refused = record_of(root).env("PATH", &path).output().unwrap();
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert_eq!(refused.status.code(), Some(1), "{core:?}: {stderr}");
         assert!(stderr.contains(&line), "{core:?}: {stderr}");
@@ -5560,13 +5569,7 @@ fn record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s
     let outside = "outside the resolved prefix".to_string();
     let above = std::format!("holds more than {BOUND} bytes");
     let refused = |reason: &str, state: &str| {
-        let mut record = Command::new("bash");
-        let record = record
-            .arg(script())
-            .arg("record")
-            .arg(&root)
-            .output()
-            .unwrap();
+        let record = record_of(&root).output().unwrap();
         let stderr = String::from_utf8_lossy(&record.stderr);
         let reasons = [NEXT, outside.as_str(), above.as_str()];
         let given: Vec<&str> = reasons.into_iter().filter(|r| stderr.contains(r)).collect();
@@ -6107,8 +6110,15 @@ fn copied_headers(
 #[cfg(not(spdk_sys_asan))]
 impl Warm {
     fn new(case: &str) -> Self {
-        let tree = Tree::new(case);
+        Self::within(Tree::new(case))
+    }
+
+    /// The fixture whose files stand in `tree`. It panics ahead of each read of a file below `tree`
+    /// where the tree's metadata directory cannot stand in `SPDK_PKG_CONFIG_PATH`.
+    fn within(tree: Tree) -> Self {
         let root = &tree.0;
+        let modules = root.join("pkgconfig");
+        let searched = sole_entry("SPDK_PKG_CONFIG_PATH", &modules);
         for (name, home) in homes() {
             for kept in ["git", "registry"] {
                 assert!(
@@ -6147,7 +6157,6 @@ impl Warm {
         let headers = copy.join(includedir.file_name().unwrap());
         copied_headers(&includedir, &install.prefix, &headers, to)
             .unwrap_or_else(|reason| std::panic!("{}: {reason}", includedir.display()));
-        let modules = root.join("pkgconfig");
         private(&modules);
         copied_metadata(&pc, &modules, from, to).unwrap_or_else(|reason| std::panic!("{reason}"));
         Self {
@@ -6155,7 +6164,7 @@ impl Warm {
             tree,
             lib,
             headers,
-            modules: modules.into_os_string(),
+            modules: searched,
             path: std::env::var_os("PATH").unwrap(),
             rows: None,
             locale: None,
@@ -6610,7 +6619,8 @@ fn the_copy_of_an_install_s_metadata_refuses_a_fifo_within_its_time_limit() {
     let made = Command::new("mkfifo").arg(&fifo).status();
     assert!(made.unwrap().success(), "mkfifo");
     let (sent, received) = std::sync::mpsc::channel();
-    let (pc, copies) = (source.clone().into_os_string(), modules.clone());
+    let pc = sole_entry("SPDK_PKG_CONFIG_PATH", &source);
+    let copies = modules.clone();
     std::thread::spawn(move || sent.send(copied_metadata(&pc, &copies, "/opt/installed", "/copy")));
     let copied = received.recv_timeout(std::time::Duration::from_secs(30));
     let refused = copied.expect("the copy of the metadata returns within 30 seconds");
@@ -6743,6 +6753,27 @@ fn the_copy_of_an_install_refuses_a_loop_an_output_in_its_source_and_an_entry_th
         "{} stands",
         root.display()
     );
+}
+
+/// A search path splits at each colon, so the metadata directory of a tree below a directory whose
+/// name ends in one would read as two entries, the second an absolute path outside the case's tree.
+/// The fixture refuses such a tree by the path of that metadata directory.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_warm_tree_below_a_directory_whose_name_ends_in_a_colon_is_refused() {
+    let tree = Tree::new("warm-colon");
+    let colon = tree.0.join("a:");
+    let below = colon.join("warm");
+    private(&colon);
+    private(&below);
+    let opening = std::format!(
+        "{} cannot stand in SPDK_PKG_CONFIG_PATH",
+        below.join("pkgconfig").display()
+    );
+    let made = std::panic::catch_unwind(|| drop(Warm::within(Tree(below))));
+    let refused = made.expect_err("the fixture took the tree");
+    let said = refused.downcast_ref::<String>().unwrap();
+    assert!(said.starts_with(&opening), "{said}");
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -7137,17 +7168,26 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
     );
 }
 
-/// A library that the install's metadata names by its archive's path and bare as well gives no
-/// digest, and the build passes. Over a copy of the host's install whose record states one patch
-/// set and holds no row, with no measure stated: with a library of the case's own named bare, the
-/// build hands on the record's digest and the library's one link line names its copy. With the
-/// archive's path named beside the bare name, the build passes and hands on no digest, and the
-/// library has two link lines, the plan's by the plan's copy and the bare name's by the
-/// library's own name. A build script that staged the bare name's archive beside the plan's copy
-/// of the same archive hands the digest on.
+/// A library that the install's metadata names by its archive's path and bare as well is refused
+/// by its name where the final plan holds both names. A library of libdpdk's whole-archive scope,
+/// which the plan holds once, and an `asan` that a sanitizer drops never come that far. Over a
+/// copy of the host's install whose record states one patch set and holds no row, with no measure
+/// stated: with a library of the case's own named bare, the build hands on the record's digest and
+/// the library's one link line names its copy, by the link name that ends in the SHA-256 of the
+/// archive's bytes. With the archive's path named beside the
+/// bare name, the script runs and fails at the link plan's refusal, and Cargo gives no record of a
+/// finished run, so no digest and no link line of the library reaches the compiler. A build script
+/// that took that plan would request the library a second time, by its own name and from wherever
+/// the link's search finds it. Behind that refusal, with the bare name twice and the archive's path
+/// nowhere, the build gives what it gave for the bare name alone.
+///
+/// With the archive's path beside the bare name of another library, whose shared object in the
+/// library directory withholds the digest, the build passes with no digest and two link lines: the
+/// plan's, which bundles nothing into the crate and names the plan's copy, and behind it the other
+/// library's by that library's own name.
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
+fn a_library_named_by_its_archive_s_path_and_bare_is_refused_by_its_name() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let warm = Warm::new("path-and-bare");
     let archive = warm.lib.join("libkestrike_both_row.a");
@@ -7155,6 +7195,8 @@ fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let digest = sha256(&archive);
+    let copy = std::format!("static:-bundle=spdk_sys_bare_kestrike_both_row_{digest}");
     // The digest that the script's lines hold, and its link lines of the case's library.
     let built = || {
         let built = warm.cargo(&["build"], None::<&str>, None);
@@ -7163,20 +7205,43 @@ fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
         let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
         let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
         let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
-        let own = |lib: &String| lib.contains("kestrike_both_row");
+        let own = |lib: &String| lib.contains("kestrike_both");
         let own: Vec<String> = script.libs.into_iter().filter(own).collect();
         (digest.map(String::from), own)
     };
+    let syslibs = Path::new(&warm.modules).join("spdk_syslibs.pc");
+    let installed = std::fs::read_to_string(&syslibs).unwrap();
     warm.links("-lkestrike_both_row");
     let (digest, own) = built();
     assert_eq!(digest.as_deref(), Some(APPLIED), "the bare name alone");
+    assert_eq!(own, [copy.as_str()], "the library's link lines");
     assert!(
         matches!(own.as_slice(), [line] if line.starts_with("static:-bundle=")),
         "{own:?}"
     );
+    let bare = std::fs::read_to_string(&syslibs).unwrap();
     warm.links(archive.to_str().unwrap());
+    let refused = warm.cargo(&["build"], None::<&str>, None);
+    assert!(
+        !refused.passed && refused.script.is_none(),
+        "the path and the bare name build:\n{}",
+        refused.stderr
+    );
+    let named =
+        "kestrike_both_row is an archive of the link plan, and the metadata also requests it";
+    assert!(refused.stderr.contains(named), "{}", refused.stderr);
+    std::fs::write(&syslibs, bare).unwrap();
+    warm.links("-lkestrike_both_row");
+    assert_eq!(built(), (digest, own), "the bare name twice");
+    std::fs::write(&syslibs, installed).unwrap();
+    std::fs::write(warm.lib.join("libkestrike_both_other.so"), "").unwrap();
+    warm.links(&std::format!("{} -lkestrike_both_other", archive.display()));
     let (digest, own) = built();
-    assert_eq!(digest.as_deref(), Some(""), "the path and the bare name");
+    assert_eq!(
+        digest.as_deref(),
+        Some(""),
+        "the path and another bare name"
+    );
     let [planned, bare] = own.as_slice() else {
         std::panic!("{own:?}")
     };
@@ -7184,7 +7249,7 @@ fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
         planned.starts_with("static:-bundle=") && planned.ends_with("kestrike_both_row"),
         "{planned}"
     );
-    assert_eq!(bare, "dylib=kestrike_both_row");
+    assert_eq!(bare, "dylib=kestrike_both_other");
 }
 
 /// Makes at `archive` an archive of one object that defines the integer `symbol`, by `ar` under
@@ -8562,7 +8627,7 @@ fn the_header_digest_starts_its_compiler_without_its_caller_s_cpath() {
             .env_remove("BASH_ENV")
             .env_remove("CPATH");
         if let Some(cpath) = cpath {
-            command.env("CPATH", cpath);
+            command.env("CPATH", sole_entry("CPATH", cpath));
         }
         let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -11080,6 +11145,13 @@ fn stand_in_package(prefix: &Path, libdir: &str, includedir: &str) -> PathBuf {
     directory
 }
 
+/// [`build_refusal`] over the metadata of [`stand_in_metadata`] at `prefix`, its directory the one entry
+/// of the metadata path.
+fn stand_in_refusal(prefix: &Path) -> String {
+    let metadata = sole_entry("SPDK_PKG_CONFIG_PATH", &stand_in_metadata(prefix));
+    build_refusal(&metadata, None)
+}
+
 /// A package file may state libdpdk's library directory or its include root as a relative path,
 /// and `pkg-config` prints it as the file holds it, with the matching `-L` word in each module's
 /// search paths and the matching `-I` word as the first flag: the module link check and the
@@ -11096,7 +11168,8 @@ fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_
         ("includedir", "${prefix}/lib", "include", "include"),
     ] {
         let metadata = stand_in_package(&tree.0.join(query), libdir, includedir);
-        let refusal = build_refusal(metadata.as_os_str(), None);
+        let metadata = sole_entry("SPDK_PKG_CONFIG_PATH", &metadata);
+        let refusal = build_refusal(&metadata, None);
         let named = std::format!(
             "pkg-config --variable={query} libdpdk answered the word `{word}`, which opens with \
              no slash where the query has a directory "
@@ -11107,7 +11180,7 @@ fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_
         );
     }
     let prefix = tree.0.join("absolute");
-    let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+    let refusal = stand_in_refusal(&prefix);
     let selected = std::format!(
         ". Flags: -I{}/include -mcpu=stub -Inative` (recorded for ",
         prefix.display()
@@ -11133,7 +11206,7 @@ fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_
 fn a_search_path_variable_of_the_build_s_caller_changes_no_answer_of_the_install_s_metadata() {
     let tree = Tree::new("answer-environment");
     let prefix = tree.0.join("install");
-    let metadata = stand_in_metadata(&prefix);
+    let metadata = sole_entry("SPDK_PKG_CONFIG_PATH", &stand_in_metadata(&prefix));
     let (include, lib) = (prefix.join("include"), prefix.join("lib"));
     let selected = std::format!(
         ". Flags: -I{} -mcpu=stub -Inative` (recorded for ",
@@ -11144,8 +11217,9 @@ fn a_search_path_variable_of_the_build_s_caller_changes_no_answer_of_the_install
         ("C_INCLUDE_PATH", &include),
         ("LIBRARY_PATH", &lib),
     ] {
+        let value = sole_entry(name, value);
         let variables = [(name, value.as_os_str())];
-        let refusal = build_refusal_under(metadata.as_os_str(), None, &variables);
+        let refusal = build_refusal_under(&metadata, None, &variables);
         assert!(
             refusal.contains("no install record names `Target: ") && refusal.contains(&selected),
             "{name}: {refusal}"
@@ -11162,7 +11236,7 @@ fn a_search_path_variable_of_the_build_s_caller_changes_no_answer_of_the_install
 fn an_install_under_a_path_that_is_not_plain_ascii_is_refused_by_its_first_query_and_the_row() {
     let tree = Tree::new("answer-not-ascii");
     let prefix = tree.0.join("caf\u{e9}");
-    let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+    let refusal = stand_in_refusal(&prefix);
     let at = prefix.to_str().unwrap().find('\u{e9}').unwrap();
     let named = std::format!(
         "pkg-config --variable=libdir libdpdk answered the byte 0xc3 at offset {at}, "
@@ -11276,7 +11350,7 @@ fn the_table_of_an_answer_refuses_an_escaped_space_a_nul_byte_an_answer_above_it
     );
     for character in ['[', '&', '%', ';', '{', '!', '*', '?'] {
         let prefix = tree.0.join(std::format!("a{character}b"));
-        let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+        let refusal = stand_in_refusal(&prefix);
         let at = prefix.to_str().unwrap().find(character).unwrap() + 2;
         let named = flags(&std::format!("the byte 0x5c at offset {at}, "));
         assert!(
@@ -11285,7 +11359,7 @@ fn the_table_of_an_answer_refuses_an_escaped_space_a_nul_byte_an_answer_above_it
         );
     }
     let prefix = tree.0.join("a'b");
-    let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+    let refusal = stand_in_refusal(&prefix);
     let unlinked = std::format!(
         "spdk_nvme does not link from libdpdk's libdir {}/lib\n",
         prefix.display()
