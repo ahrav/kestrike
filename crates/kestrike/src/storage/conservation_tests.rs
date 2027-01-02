@@ -75,6 +75,13 @@ fn clean() -> (Holdings, Vec<Binding>) {
     holdings.slots.retired = 1;
     holdings.slots.quarantined = 1;
     holdings.raw.free = 9 * super::IO_UNIT;
+    // Slot 2 fills 9000 bytes, slots 0 and 5 hold 5000 and 700, and slot 1
+    // retired 100; the seven held units' other bytes are waste.
+    holdings.payload = [9000, 5700, 100];
+    holdings.raw.reserved = 9000;
+    holdings.raw.resident = 5700;
+    holdings.raw.retired = 100;
+    holdings.raw.waste = 7 * super::IO_UNIT - 14_800;
     (holdings, vec![bound(0)])
 }
 
@@ -123,7 +130,9 @@ fn unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units() 
         let judgment = judged(|holdings, _| {
             holdings.free_runs = runs.to_vec();
             holdings.kept_units = kept;
-            holdings.raw.free = (9 - kept.min(4) as usize) * super::IO_UNIT;
+            let taken = kept.min(4) as usize * super::IO_UNIT;
+            holdings.raw.free -= taken;
+            holdings.raw.waste += taken;
         });
         let expected = if passes { Ok(()) } else { Err(Fault::FreeRuns) };
         assert_eq!(judgment, expected, "{runs:?} with {kept} kept units");
@@ -134,7 +143,7 @@ fn unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units() 
 /// passing.
 #[test]
 fn each_edited_snapshot_fails_by_its_own_fault() {
-    let cases: [(&str, Edit, Fault); 34] = [
+    let cases: [(&str, Edit, Fault); 40] = [
         (
             "an unreadable snapshot",
             |holdings, _| holdings.unreadable = Some(GATE),
@@ -225,6 +234,35 @@ fn each_edited_snapshot_fails_by_its_own_fault() {
             "a raw free term off by one unit",
             |holdings, _| holdings.raw.free -= super::IO_UNIT,
             Fault::RawFree,
+        ),
+        (
+            "a reserved byte counted as waste",
+            |holdings, _| {
+                holdings.raw.reserved -= 1;
+                holdings.raw.waste += 1;
+            },
+            Fault::RawHeld,
+        ),
+        (
+            "a resident byte counted as waste",
+            |holdings, _| {
+                holdings.raw.resident -= 1;
+                holdings.raw.waste += 1;
+            },
+            Fault::RawHeld,
+        ),
+        (
+            "a retired byte counted as waste",
+            |holdings, _| {
+                holdings.raw.retired -= 1;
+                holdings.raw.waste += 1;
+            },
+            Fault::RawHeld,
+        ),
+        (
+            "a waste term off by one byte",
+            |holdings, _| holdings.raw.waste += 1,
+            Fault::RawHeld,
         ),
         (
             "a duplicate binding",
@@ -354,6 +392,22 @@ fn each_edited_snapshot_fails_by_its_own_fault() {
             Fault::FreeSlots { slot: 3 },
         ),
         (
+            "a raw free term off by one unit beside a waste term off by one byte",
+            |holdings, _| {
+                holdings.raw.free -= super::IO_UNIT;
+                holdings.raw.waste += 1;
+            },
+            Fault::RawFree,
+        ),
+        (
+            "a waste term off by one byte beside a duplicate binding",
+            |holdings, bindings| {
+                holdings.raw.waste += 1;
+                bindings.push(bound(0));
+            },
+            Fault::RawHeld,
+        ),
+        (
             "a raw free term off by one unit beside a duplicate binding",
             |holdings, bindings| {
                 holdings.raw.free -= super::IO_UNIT;
@@ -406,6 +460,38 @@ fn a_freed_word_and_a_leaked_unit_fail_the_free_runs_of_a_live_storage() {
         .service(&mut super::super::publish_tests::budget())
         .unwrap();
     assert_eq!(rule(&storage), Err(Fault::FreeRuns));
+}
+
+/// The resident bytes of a published object moved to the retired term of the
+/// raw ledger, with every slot, extent and free unit as it was, fail the rule
+/// in the same judgment.
+#[test]
+fn payload_bytes_in_the_wrong_ledger_phase_fail_a_live_storage() {
+    let storage = storage(8);
+    let buffers = arena(8);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), 0, &[1; 3000]);
+    assert_eq!(rule(&storage), Ok(()));
+    let read = || {
+        edit_tables(&storage, |tables| {
+            (tables.state.ledger, tables.extents().ledger())
+        })
+    };
+    let (slots, raw) = read();
+    assert_eq!(raw.resident, 3000, "premise: the object's bytes alone");
+    edit_tables(&storage, |tables| tables.retire_payload(3000));
+    let moved = crate::storage::RawPartition {
+        resident: 0,
+        retired: 3000,
+        ..raw
+    };
+    assert_eq!(read(), (slots, moved), "premise: the bytes alone moved");
+    assert_eq!(slots.retired, 0, "premise: no slot is retired");
+    assert_eq!(
+        rule(&storage),
+        Err(Fault::RawHeld),
+        "retired bytes stand in the ledger and no slot is retired"
+    );
 }
 
 /// The reserved bits, and a state encoding past `Quarantined`, in the bound

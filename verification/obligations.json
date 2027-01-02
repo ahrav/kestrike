@@ -9421,7 +9421,7 @@
       "id": "conservation-holds-after-every-turn",
       "property": "P-E-137",
       "transition": "every applied turn and clock move of the mixed world's scripted owner and of every cluster partition, every operation and Relaunch turn of the recovery-cut world while an incarnation lives, every boundary sample of the takeover cycle world, every stopped boundary and teardown, and a two-owner plan's peer at its clock moves and once after the controller returns, at a free pool gate on a live storage past any warm load; a judgment whose snapshot cannot read the tables ends the run unsuccessful, or reads the takeover cycle ledger inconclusive, and never passes",
-      "invariant": "every slot word is well formed and names a state from Free through Quarantined, every payload unit a Filling, Resident or Retired slot or an entry of the allocator's hold set holds lies inside the volume and is held by one slot or by one hold entry, the allocator's free runs are maximal and hold only units that no slot and no hold entry holds, all of those but as many as the pool counts as kept, the slot ledger and the free-slot set equal the slot words, the raw free term equals the free units, and the index binds exactly the live resident slots, each once at its incarnation, except that a live resident carrying ABANDONED needs no binding",
+      "invariant": "every slot word is well formed and names a state from Free through Quarantined, every payload unit a Filling, Resident or Retired slot or an entry of the allocator's hold set holds lies inside the volume and is held by one slot or by one hold entry, the allocator's free runs are maximal and hold only units that no slot and no hold entry holds, all of those but as many as the pool counts as kept, the slot ledger and the free-slot set equal the slot words, the raw free term equals the free units, the raw reserved, resident and retired terms equal the payload bytes of the Filling, the Resident and the Retired slots in that order, the raw waste term equals every other byte of the units outside the free runs, and the index binds exactly the live resident slots, each once at its incarnation, except that a live resident carrying ABANDONED needs no binding",
       "job": "workspace",
       "tests": [
         "storage::conservation::tests::a_clean_snapshot_and_an_abandoned_resident_pass",
@@ -9488,6 +9488,14 @@
           "violation": "Fault::SlotCounts"
         },
         {
+          "test": "storage::conservation::tests::payload_bytes_in_the_wrong_ledger_phase_fail_a_live_storage",
+          "violation": "Fault::RawHeld"
+        },
+        {
+          "test": "storage::conservation::tests::each_edited_snapshot_fails_by_its_own_fault",
+          "violation": "Fault::RawHeld"
+        },
+        {
           "test": "net::observe_tests::each_conservation_text_fails_a_boundary_whose_earlier_checks_pass",
           "violation": "OVERLAP"
         },
@@ -9548,7 +9556,7 @@
           "violation": "the pool gate was held or poisoned"
         }
       ],
-      "reference": "the storage's own tables, copied under one pool-gate hold with each entry of the allocator's hold set as an extent held by no slot, compared with each other and with the index bindings the gate-free binding lens reads in the same controller action, which holds while no controller action runs between the two reads; a fault raises the observer's rule text 'a slot word is malformed', 'a held extent overlaps another or lies outside the volume', 'the free runs differ from the units no slot holds', 'a ledger term differs from the slot words or the free units', 'a resident slot has no binding', 'two bindings name one slot' or 'a binding names a slot holding no resident object at its incarnation'"
+      "reference": "the storage's own tables, copied under one pool-gate hold with each entry of the allocator's hold set as an extent held by no slot, compared with each other and with the index bindings the gate-free binding lens reads in the same controller action, which holds while no controller action runs between the two reads; each held slot's payload bytes are read by Pool::held_charge, as a retirement and a return read them, so a length that this function reads wrong for all of them passes; a fault raises the observer's rule text 'a slot word is malformed', 'a held extent overlaps another or lies outside the volume', 'the free runs differ from the units no slot holds', 'a ledger term differs from the slot words or the free units', 'a resident slot has no binding', 'two bindings name one slot' or 'a binding names a slot holding no resident object at its incarnation'"
     },
     {
       "id": "coverage-acknowledgment-is-not-the-live-invalidation",

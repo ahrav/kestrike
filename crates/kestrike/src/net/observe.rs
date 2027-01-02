@@ -446,9 +446,10 @@ pub(crate) fn boundary(
 /// the lens refuses, fail as unsuccessful with "the storage was no longer
 /// live". A malformed slot word, an overlapping or out-of-volume extent,
 /// free runs other than the unheld units, and a ledger term other than the
-/// slot words or the free units fail `Resources`. A slot bound twice, a
-/// binding to a slot other than a live resident at its incarnation, and an
-/// unbound live resident without `ABANDONED` fail `History`.
+/// slot words, the held payload bytes or the free units give fail
+/// `Resources`. A slot bound twice, a binding to a slot other than a live
+/// resident at its incarnation, and an unbound live resident without
+/// `ABANDONED` fail `History`.
 pub(crate) fn conserved(
     storage: &Storage<TestPlatform>,
     lenses: &mut Lenses,
@@ -521,9 +522,11 @@ pub(crate) fn conservation_failure(fault: Fault) -> Failure {
             Failure::Violation(Obligation::Resources, rule!(OVERLAP))
         }
         Fault::FreeRuns => Failure::Violation(Obligation::Resources, FREE_RUNS),
-        Fault::SlotCounts | Fault::FreeSlots { .. } | Fault::RawFree | Fault::TailHolds { .. } => {
-            Failure::Violation(Obligation::Resources, rule!(LEDGER))
-        }
+        Fault::SlotCounts
+        | Fault::FreeSlots { .. }
+        | Fault::RawFree
+        | Fault::RawHeld
+        | Fault::TailHolds { .. } => Failure::Violation(Obligation::Resources, rule!(LEDGER)),
         Fault::DuplicateBinding { .. } => Failure::Violation(Obligation::History, rule!(DUPLICATE)),
         Fault::NotResident { .. } => Failure::Violation(Obligation::History, rule!(NOT_RESIDENT)),
         Fault::UnboundResident { .. } => Failure::Violation(Obligation::History, rule!(UNBOUND)),

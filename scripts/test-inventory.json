@@ -8542,6 +8542,7 @@
             "storage::conservation::tests::an_object_removed_under_a_held_pool_gate_passes_until_its_flag_is_cleared",
             "storage::conservation::tests::an_undecodable_slot_or_a_finalized_storage_is_unreadable",
             "storage::conservation::tests::each_edited_snapshot_fails_by_its_own_fault",
+            "storage::conservation::tests::payload_bytes_in_the_wrong_ledger_phase_fail_a_live_storage",
             "storage::conservation::tests::sequences_whole_and_partly_held_pass",
             "storage::conservation::tests::the_free_run_reader_matches_the_allocators_free_set_on_a_fragmented_volume",
             "storage::conservation::tests::the_free_slot_copy_covers_level_0_of_a_64_and_a_65_slot_set",

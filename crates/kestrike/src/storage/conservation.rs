@@ -24,7 +24,10 @@
 //!   except for exactly `kept_units`;
 //! - the slot ledger counts each state's words, the free-slot set holds
 //!   exactly the `Free` slots, with every bit past the last slot clear,
-//!   and the raw ledger's free term is the free units' bytes;
+//!   and each term of the raw ledger that moves is what the tables hold:
+//!   free is the free units' bytes, reserved, resident and retired are the
+//!   payload bytes of the `Filling`, `Resident` and `Retired` slots, and
+//!   waste is every other byte of the units outside the free runs;
 //! - each binding names a distinct live resident at the binding's
 //!   incarnation, and every live resident without `ABANDONED` is bound. A
 //!   live resident is a well-formed `Resident` word with a nonzero count
@@ -33,13 +36,14 @@
 //! A pass establishes that these tables and the bindings agree at the
 //! snapshot. These quantities take their own checks: whether an exit
 //! released its claim, whether a length every table agrees on is right,
-//! payload bytes per ledger category, the allocator's summaries and run
-//! index, the free-slot set's summary levels, the sequence arena's free lists, pending index pairs and lease
+//! the allocator's summaries and run index, the free-slot set's summary
+//! levels, the sequence arena's free lists, pending index pairs and lease
 //! credits, the metadata prefix, device and NIC custody, progress of
 //! returns, and a fault made and repaired inside one action. The snapshot
 //! decodes locators with [`Held::decode`] and the arena's `prefix`, the
-//! decoders the return path uses, so a defect the two share passes the
-//! judge.
+//! decoders the return path uses, and reads a slot's payload bytes with
+//! `Pool::held_charge`, as a retirement and a return do, so a defect they
+//! share passes the judge.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -51,8 +55,7 @@ use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::lenses::{Binding, live_resident};
 use super::os::Platform;
-use super::owner::Storage;
-use super::slot::Record;
+use super::owner::{Pool, Storage};
 use super::tables::{SlotIndex, Tables};
 use super::word::{self, SlotState};
 
@@ -102,6 +105,9 @@ pub(crate) enum Fault {
     },
     /// The raw ledger's free term differs from the free units' bytes.
     RawFree,
+    /// The raw ledger's reserved, resident or retired term differs from the payload bytes of the filling, the
+    /// resident or the retired slots, or its waste term from every other byte of the units outside the free runs.
+    RawHeld,
     DuplicateBinding {
         slot: u32,
     },
@@ -135,6 +141,9 @@ pub(crate) struct Holdings {
     pub(super) free_runs: Vec<(u64, u64)>,
     pub(super) slots: SlotPartition,
     pub(super) raw: RawPartition,
+    /// The payload bytes of the `Filling`, the `Resident` and the `Retired`
+    /// slots.
+    pub(super) payload: [usize; 3],
     pub(super) kept_units: u64,
     /// Each counted tail unit's holds less the slots that name it.
     pub(super) tail_holds: BTreeMap<u64, i64>,
@@ -153,6 +162,7 @@ impl Default for Holdings {
             free_runs: Vec::new(),
             slots: SlotPartition::default(),
             raw: RawPartition::default(),
+            payload: [0; 3],
             kept_units: 0,
             tail_holds: BTreeMap::new(),
             bound: Vec::new(),
@@ -240,6 +250,7 @@ impl<P: Platform> Storage<P> {
         out.free_slots.clear();
         out.free_runs.clear();
         out.tail_holds.clear();
+        out.payload = [0; 3];
         let Some(pool) = self.live_pool() else {
             out.unreadable = Some(NOT_LIVE);
             return;
@@ -291,7 +302,7 @@ impl<P: Platform> Storage<P> {
         let bits = level0_words(records.len()) * u64::BITS as usize;
         out.free_slots
             .extend((0..bits).map(|slot| free.contains(slot)));
-        out.unreadable = copy_slots(records, &mut tables, out).err();
+        out.unreadable = copy_slots(pool, &mut tables, out).err();
         let joined = (0..records.len()).filter_map(|slot| pool.tail_places().get(slot));
         for place in joined {
             *out.tail_holds.entry(place.unit()).or_default() -= 1;
@@ -301,23 +312,32 @@ impl<P: Platform> Storage<P> {
 }
 
 /// Copies every slot's word into `out`, and the extents of each held slot,
-/// in slot order, stopping at the first locator or sequence block it cannot
-/// read and returning why. Of a slot whose word is malformed it copies the
-/// word alone.
+/// in slot order, and adds the slot's payload bytes to its state's sum,
+/// stopping at the first locator or sequence block it cannot read and
+/// returning why. Of a slot whose word is malformed it copies the word
+/// alone.
+///
+/// # Panics
+///
+/// If a held record's length names no payload, as [`Pool::held_charge`]
+/// does.
 fn copy_slots(
-    records: &[Record],
+    pool: &Pool,
     tables: &mut Tables<'_>,
     out: &mut Holdings,
 ) -> Result<(), &'static str> {
-    for (slot, record) in records.iter().enumerate() {
+    for (slot, record) in pool.records().iter().enumerate() {
         let held = record.ident.load(Ordering::Acquire);
         out.words.push(held);
         let Some(state) = state_of(held) else {
             continue;
         };
-        if matches!(state, SlotState::Free | SlotState::Quarantined) {
-            continue;
-        }
+        let phase = match state {
+            SlotState::Free | SlotState::Quarantined => continue,
+            SlotState::Filling => 0,
+            SlotState::Resident => 1,
+            SlotState::Retired => 2,
+        };
         match Held::decode(record.locator()).ok_or(LOCATOR)? {
             Held::Direct(locator) => out.extents.push(extent(locator, slot)),
             Held::Sequence { block, count } => {
@@ -331,6 +351,7 @@ fn copy_slots(
                 );
             }
         }
+        out.payload[phase] += pool.held_charge(tables, slot).0;
     }
     Ok(())
 }
@@ -338,9 +359,9 @@ fn copy_slots(
 impl Holdings {
     /// The first fault of this snapshot against `bindings`, in this order:
     /// unreadable, malformed word, past the volume, overlap, free runs, slot
-    /// counts, free-slot set, raw free term, duplicate binding, binding to
-    /// a slot other than a live resident, unbound resident. It sorts its
-    /// own extent copy and writes its scratch.
+    /// counts, free-slot set, raw free term, raw held terms, duplicate
+    /// binding, binding to a slot other than a live resident, unbound
+    /// resident. It sorts its own extent copy and writes its scratch.
     pub(crate) fn judge(&mut self, bindings: &[Binding]) -> Result<(), Fault> {
         if let Some(reason) = self.unreadable {
             return Err(Fault::Unreadable(reason));
@@ -430,6 +451,20 @@ impl Holdings {
         }
         if self.raw.free as u64 != free_units * IO_UNIT as u64 {
             return Err(Fault::RawFree);
+        }
+        let RawPartition {
+            reserved,
+            resident,
+            retired,
+            waste,
+            free: _,
+            metadata: _,
+        } = self.raw;
+        let held = (self.payload_units - free_units) * IO_UNIT as u64;
+        if [reserved, resident, retired] != self.payload
+            || (reserved + resident + retired + waste) as u64 != held
+        {
+            return Err(Fault::RawHeld);
         }
         if let Some(pair) = self.bound.windows(2).find(|pair| pair[0] == pair[1]) {
             return Err(Fault::DuplicateBinding { slot: pair[0] });
