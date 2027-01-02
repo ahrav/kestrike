@@ -932,7 +932,7 @@ fn relaunch(scene: &mut Scene<'_, '_>, puts_alone: bool, wait_us: u64, failed: u
         while scene.now() <= opening_us + OPEN_US {
             scene.round();
         }
-        let state = scene.driver.client().state();
+        let state = scene.counted(|driver| driver.client().state());
         assert_eq!(state, SessionState::Failed, "opening {behind} failed");
         let train: Vec<u64> = (0..=u64::from(timing.bootstrap_attempts))
             .map(|resend| opening_us + resend * timing.bootstrap_retry_us)
@@ -2007,8 +2007,8 @@ fn a_taken_get_behind_an_unsent_one_opens_a_session() {
             scene.round();
         }
         scene.drain();
-        let counts = |scene: &Scene<'_, '_>| {
-            let fetch = scene.driver.counters().fetch;
+        let counts = |scene: &mut Scene<'_, '_>| {
+            let fetch = scene.counted(|driver| driver.counters()).fetch;
             (
                 fetch.outcomes.timed_out,
                 fetch.outcomes.total(),
@@ -2016,12 +2016,16 @@ fn a_taken_get_behind_an_unsent_one_opens_a_session() {
             )
         };
         assert_eq!(
-            (counts(&scene), scene.hellos.len()),
+            (counts(&mut scene), scene.hellos.len()),
             ((1, 2, 0), 1),
             "premise: no frame of the first two gets was taken, and neither opened a session"
         );
         let opened = relaunch(&mut scene, false, 4_000, 0);
-        assert_eq!(counts(&scene), (2, 3, 1), "premise: the third get was sent");
+        assert_eq!(
+            counts(&mut scene),
+            (2, 3, 1),
+            "premise: the third get was sent"
+        );
         assert_eq!(opened, [0], "one opening");
         serve(&mut scene, 2, false);
         scene.drain();

@@ -891,11 +891,13 @@ impl<'m> Scene<'_, 'm> {
                 net.borrow_mut().clear(0);
             }
             next = counting(allocated, || driver.turn(now));
-            // The rows are read into room that the scene made outside the count, so the count holds what the driver's reads allocate and nothing of the scene's own list.
-            let (changed, count) =
-                counting(allocated, || (driver.peers_changed(), driver.peers().len()));
-            let mut read = Vec::with_capacity(count);
-            counting(allocated, || read.extend(driver.peers()));
+            // The room for the rows is made here, outside the count: one place for each endpoint of the scene's one slot. The word is taken and the rows are read once, inside the count, and that one answer is held against the rows kept.
+            let mut read = Vec::with_capacity(ONE_SLOT[0].endpoints.len());
+            let changed = counting(allocated, || {
+                let changed = driver.peers_changed();
+                read.extend(driver.peers());
+                changed
+            });
             rows_held(changed, read, rows);
             let lent = counting(allocated, || driver.client()).sources().iter();
             *in_flight = (*in_flight).max(lent.filter(|slot| slot.device_held()).count());
@@ -2041,7 +2043,7 @@ fn an_invalidated_of_an_ended_invalidate_acknowledges_no_later_one() {
             Some(ended[0].decided_us),
             "the later INVALIDATE leaves in the turn that ends the invalidate before it"
         );
-        let late = scene.driver.counters().late_results;
+        let late = scene.counted(|driver| driver.counters()).late_results;
         assert_eq!(late, 1, "the INVALIDATED of the cancelled invalidate");
         scene.drain();
     });
