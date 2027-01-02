@@ -84,6 +84,7 @@ use super::metadata::Metadata;
 use super::names;
 use super::owners_root::{self, RootRule};
 use super::record_identity::RecordIdentity;
+use super::stop_shown::{self, StopUnshown};
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -493,6 +494,8 @@ pub enum BindError {
     },
     /// A bind failed with the first error, and restoring the devices it moved failed with the second; the record stays for `--release`.
     Unrestored(Box<(BindError, BindError)>),
+    /// The stop of a function that the bind or the release was to take from a driver or to give on to one is not shown ([`StopUnshown`]). Nothing was restored, the function is given to no owner and to no driver, and the record stays.
+    StopUnshown(Box<StopUnshown>),
     /// The kernel refuses to open a recorded device's VFIO group file with
     /// `EBUSY`, as it does while a process holds that file or one of the
     /// group's devices, so its application still runs.
@@ -617,6 +620,7 @@ impl fmt::Display for BindError {
             Self::Unmarked { bdf } => write!(f, "Unmarked {{ bdf: {bdf:?} }}"),
             Self::Exchanged { bdf } => write!(f, "Exchanged {{ bdf: {bdf:?} }}"),
             Self::Unrestored(pair) => write!(f, "Unrestored({pair:?})"),
+            Self::StopUnshown(unshown) => write!(f, "StopUnshown: {unshown}"),
             Self::VfioInUse => f.write_str("VfioInUse"),
             Self::VfioGroup(step) => write!(f, "VfioGroup({step:?})"),
         }
@@ -646,6 +650,10 @@ enum VfioUnbind<'g> {
     Moved(&'g HeldDirectory),
     /// The devices whose VFIO group guard release holds.
     Guarded(&'g [&'g String], &'g HeldDirectory),
+    /// None. STOP-UNSHOWN: the record says that its bind showed no stop of the device, so its release
+    /// finishes only where the device stands on its original driver at the restore's own read of its driver
+    /// link, and refuses every other state with nothing written.
+    Unshown(&'g HeldDirectory),
 }
 
 impl VfioUnbind<'_> {
@@ -654,6 +662,7 @@ impl VfioUnbind<'_> {
             && match self {
                 Self::Moved(_) => true,
                 Self::Guarded(guarded, _) => guarded.iter().any(|held| *held == bdf),
+                Self::Unshown(_) => false,
             }
     }
 }
@@ -1995,7 +2004,8 @@ impl<K: Kernel> Binder<K> {
         Ok((earlier.boot, mappings))
     }
 
-    fn own_record(&self, lock: &OwnerLock) -> Result<(Mappings, String), MappingsError> {
+    /// The record of the directory `lock` holds, with the digest of the bytes read and whether the record says that no stop is shown for its controller (`STOP-UNSHOWN` in `mappings.rs`).
+    fn own_record(&self, lock: &OwnerLock) -> Result<(Mappings, String, bool), MappingsError> {
         let directory = lock.directory();
         let pin = directory.pinned(OsStr::new(MAPPINGS_NAME));
         let pin = pin.map_err(MappingsError::Io)?;
@@ -2009,7 +2019,9 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         lock: &OwnerLock,
     ) -> Result<Mappings, BindError> {
-        let (record, _) = checkpoint::step("readRecord", "", || self.own_record(lock))
+        // STOP-UNSHOWN: the read admits a record that holds the word. The bind goes on only over a record of
+        // an earlier boot, and the word speaks of the boot that wrote it, which has ended.
+        let (record, ..) = checkpoint::step("readRecord", "", || self.own_record(lock))
             .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         match record.check_current(&instance, &boot) {
@@ -2216,7 +2228,7 @@ impl<K: Kernel> Binder<K> {
                 return Err(unkept(error));
             };
             let error = earlier_again(earlier, &error).err().unwrap_or(error);
-            let kept = (self.own_record(lock)).is_ok_and(|(kept, _)| kept.boot == earlier.boot);
+            let kept = (self.own_record(lock)).is_ok_and(|(kept, ..)| kept.boot == earlier.boot);
             return Err(match kept {
                 true => BindError::EarlierKept {
                     error,
@@ -2236,6 +2248,12 @@ impl<K: Kernel> Binder<K> {
             .move_recorded(request, controller, eni, &mut moved, read, asked)
             .and_then(|()| exchanged())
         {
+            // STOP-UNSHOWN: behind a stop that is not shown nothing is restored, since a kernel driver's probe
+            // would start the function anew over memory nobody knows. The function stays where it stands,
+            // the record stays, and the mark of the boot is laid.
+            if matches!(error, BindError::StopUnshown(_)) {
+                return Err(self.marked(lock, error));
+            }
             let error = match (self.restore_moved(&mappings, &moved), &earlier) {
                 (Ok(()), Some(earlier)) => match earlier_again(earlier, &error.refusal()) {
                     Ok(()) => error,
@@ -2412,6 +2430,24 @@ impl<K: Kernel> Binder<K> {
         Ok(())
     }
 
+    /// STOP-UNSHOWN: lays the mark of the boot behind a bind's or a release's stop that is not shown, so that each later bind, release and start of the boot in this state directory refuses by it, and notes in the cause where the mark was not laid. Every other error passes as it is.
+    fn marked(&self, lock: &OwnerLock, error: BindError) -> BindError {
+        let BindError::StopUnshown(mut unshown) = error else {
+            return error;
+        };
+        let boot = self.host.shown_instance_and_boot().map(|(_, boot)| boot);
+        let laid = match lock.admit_boot(boot.as_deref()) {
+            // A mark of this boot stands already.
+            Err(BootMarkRefusal::Current) => Ok(()),
+            admitted => admitted.and_then(|()| {
+                let boot = boot.as_deref().unwrap_or_default();
+                lock.lay_boot_mark(boot).map(drop)
+            }),
+        };
+        unshown.unmarked = laid.err();
+        BindError::StopUnshown(unshown)
+    }
+
     fn lock_device(&self, bdf: &str) -> Result<DeviceLock, BindError> {
         DeviceLock::acquire(&self.host.under_root(Path::new(DEVICE_LOCKS)), bdf)
             .map_err(BindError::Lock)
@@ -2513,8 +2549,11 @@ impl<K: Kernel> Binder<K> {
             let ahead = held.link_metadata(name);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
-            let read =
-                |rule: &dyn Fn(&fs::Metadata) -> bool| Mappings::read_in_where(&held, name, rule);
+            // STOP-UNSHOWN: the consult admits a record that holds the word: it names its devices all the same.
+            let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
+                let pin = held.pinned(name).map_err(MappingsError::Io)?;
+                Mappings::read_recorded_pinned(name, &pin, rule).map(|(record, ..)| record)
+            };
             let mappings = match trusted.ruled(&mappings_path(state_dir), read) {
                 Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -2664,17 +2703,22 @@ impl<K: Kernel> Binder<K> {
         guarded: &[&String],
         left: &[Left],
         pins: &[(&String, HeldDirectory)],
+        unshown: bool,
     ) -> Result<(), BindError> {
-        let unbind = |bdf: &String| {
+        let pinned = |bdf: &String| {
             let pin = pins.iter().find(|(pinned, _)| *pinned == bdf);
-            pin.map(|(_, held)| VfioUnbind::Guarded(guarded, held))
-                .ok_or(BindError::Changed)
+            pin.map(|(_, held)| held).ok_or(BindError::Changed)
         };
+        let unbind = |bdf: &String| pinned(bdf).map(|held| VfioUnbind::Guarded(guarded, held));
         let stands = |bdf: &String| !left.iter().any(|left| &left.bdf == bdf);
         let controller = mappings.nvme.as_ref().filter(|n| stands(&n.bdf));
         let nvme = controller.map_or(Ok(()), |n| {
             let (driver, original) = (&n.original_driver, n.original_override.as_deref());
-            self.restore(&n.bdf, driver, original, unbind(&n.bdf)?)
+            let unbind = match unshown {
+                true => VfioUnbind::Unshown(pinned(&n.bdf)?),
+                false => unbind(&n.bdf)?,
+            };
+            self.restore(&n.bdf, driver, original, unbind)
         });
         let eni = (mappings.eni.as_ref())
             .filter(|e| stands(&e.eni.bdf))
@@ -3057,7 +3101,9 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<(), BindError> {
         let (held, override_file) = match unbind {
             VfioUnbind::Moved(held) => (held, held.anchored().join("driver_override")),
-            VfioUnbind::Guarded(_, held) => (held, self.host.pci(bdf).join("driver_override")),
+            VfioUnbind::Guarded(_, held) | VfioUnbind::Unshown(held) => {
+                (held, self.host.pci(bdf).join("driver_override"))
+            }
         };
         let written = |step, path, value: &str| {
             if !self.names(bdf, held) {
@@ -3081,6 +3127,10 @@ impl<K: Kernel> Binder<K> {
         let Some(found) = self.host.driver_link(bdf) else {
             return refuse();
         };
+        // STOP-UNSHOWN: this read, under the device's lock, is the one the finish of such a record rests on.
+        if matches!(unbind, VfioUnbind::Unshown(_)) && found.as_deref() != Some(original_driver) {
+            return Err(BindError::StopUnshown(stop_shown::by_word(bdf)));
+        }
         if let Some(driver) = found.filter(|driver| driver != original_driver) {
             if !unbind.allows(bdf, &driver) {
                 return refuse();
@@ -3363,9 +3413,7 @@ impl<K: Kernel> Binder<K> {
                 let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
-                    Ok((mappings, digest)) => self
-                        .released(others, expected, named, lock, mappings, digest)
-                        .map(Ok),
+                    Ok(read) => self.released(others, expected, named, lock, read).map(Ok),
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
                     {
@@ -3401,8 +3449,7 @@ impl<K: Kernel> Binder<K> {
         expected: Option<&str>,
         named: Option<Named<'_>>,
         lock: OwnerLock,
-        mappings: Mappings,
-        record_sha256: String,
+        (mappings, record_sha256, unshown): (Mappings, String, bool),
     ) -> Result<(Released, String), BindError> {
         if expected.is_some_and(|expected| expected != record_sha256) {
             return Err(BindError::RecordChanged {
@@ -3522,19 +3569,45 @@ impl<K: Kernel> Binder<K> {
             true => Consult::Clear,
             false => Consult::Release,
         };
-        checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&lock, &consulted, others, caller)
-        })?;
+        // BY-THE-WORD: a record of this boot that holds the word is finished only where its controller stands
+        // on its kernel driver, so where the bind ended ahead of its unbind. Behind the unbind no stop is
+        // shown and none is made here: the kernel's driver ends its wait for the controller in silence where
+        // the process that wrote the unbind is being killed, so no later reading shows what that process
+        // would have read. The restore asks the driver's link again at its own read ([`VfioUnbind::Unshown`]).
+        let unshown = unshown && !earlier;
+        let taken = || {
+            let controller = mappings.nvme.as_ref().filter(|n| stands(&n.bdf));
+            controller
+                .filter(|n| self.host.driver_link(&n.bdf) != Some(Some(n.original_driver.clone())))
+        };
+        let consult = checkpoint::step("releaseConsult", "", || {
+            self.check_unrecorded(&lock, &consulted, others, caller)?;
+            match taken().filter(|_| unshown) {
+                Some(controller) => {
+                    Err(BindError::StopUnshown(stop_shown::by_word(&controller.bdf)))
+                }
+                None => Ok(()),
+            }
+        });
+        consult.map_err(|error| self.marked(&lock, error))?;
         let released = match earlier {
             true => {
                 self.check_clear(&devices, mappings.nvme.as_ref().filter(|_| detached))?;
                 let boot = mappings.boot.clone();
                 Released::Cleared { boot }
             }
-            false => match self.restore_checked(&mappings, &devices, detached, identified, left)? {
-                left if left.is_empty() => Released::Restored,
-                left => Released::Skipped { left },
-            },
+            false => {
+                let restored = self.restore_checked(
+                    &mappings,
+                    &devices,
+                    (detached, identified, unshown),
+                    left,
+                );
+                match restored.map_err(|error| self.marked(&lock, error))? {
+                    left if left.is_empty() => Released::Restored,
+                    left => Released::Skipped { left },
+                }
+            }
         };
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
@@ -3697,8 +3770,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         mappings: &Mappings,
         devices: &[Recorded<'_>],
-        detached: bool,
-        identified: bool,
+        (detached, identified, unshown): (bool, bool, bool),
         mut left: Vec<Left>,
     ) -> Result<Vec<Left>, BindError> {
         let restored = |left: &[Left]| {
@@ -3783,7 +3855,7 @@ impl<K: Kernel> Binder<K> {
                 self.shows_identity(mappings, pin, driver.as_deref())?;
             }
         }
-        self.restore_recorded(mappings, &on_vfio, &left, &pins)?;
+        self.restore_recorded(mappings, &on_vfio, &left, &pins, unshown)?;
         drop(guards);
         Ok(left)
     }

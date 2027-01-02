@@ -12,17 +12,16 @@
 //!   no memory, answers no register read: the line then says why the bits are unread.
 
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 
 use crate::bind::Host;
+use crate::native::first_region::{self, Refused};
 
 /// The controller configuration register's offset in the NVMe register map.
 const CC: usize = 0x14;
 /// The controller status register's offset.
 const CSTS: usize = 0x1c;
-/// The bytes of the region the read maps: the register map through CSTS.
-const MAPPED: usize = CSTS + 4;
+
 /// The command register's offset in the configuration space.
 const COMMAND: usize = 4;
 /// The command register's memory space enable bit.
@@ -122,44 +121,13 @@ fn command(config: &Path) -> Option<u16> {
 /// The reason in words: a file that does not open as a regular file, one shorter than the register map through
 /// CSTS, one that does not map, or words that read all ones, which a function that does not answer gives.
 fn registers(resource: &Path) -> Result<(u32, u32), String> {
-    let file =
-        Host::regular(resource).map_err(|error| format!("resource0 does not open: {error}"))?;
-    // A region that ends ahead of CSTS holds no such word: the bytes of a mapping behind a file's end read as
-    // zeros within its last page, and a page wholly behind it faults the process.
-    let length = file
-        .metadata()
-        .map_err(|error| format!("resource0 shows no length: {error}"))?
-        .len();
-    if length < MAPPED as u64 {
-        return Err(format!(
-            "resource0 holds {length} bytes, fewer than the {MAPPED} of the registers through CSTS"
-        ));
-    }
-    // SAFETY: maps `MAPPED` bytes of the open file, read-only and shared, at an address the kernel picks, so the
-    // call replaces no mapping of this process.
-    let base = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            MAPPED,
-            libc::PROT_READ,
-            libc::MAP_SHARED,
-            file.as_raw_fd(),
-            0,
-        )
-    };
-    if base == libc::MAP_FAILED {
-        let error = std::io::Error::last_os_error();
-        return Err(format!("resource0 does not map: {error}"));
-    }
-    // SAFETY: the mapping holds `MAPPED` readable bytes of the file, whose length was read as no shorter, from a
-    // page-aligned base, and both offsets are four-byte aligned and end inside it. Each volatile read takes its
-    // register once, and reading either changes nothing in the controller.
-    let (cc, csts) = unsafe {
-        let word = |offset: usize| base.cast::<u8>().add(offset).cast::<u32>().read_volatile();
-        (u32::from_le(word(CC)), u32::from_le(word(CSTS)))
-    };
-    // SAFETY: unmaps the mapping made above, which nothing else refers to.
-    unsafe { libc::munmap(base, MAPPED) };
+    // Reading either register changes nothing in the controller.
+    let [cc, csts] = first_region::read(resource, [CC, CSTS]).map_err(|refused| match refused {
+        Refused::Short { holds, needs } => format!(
+            "resource0 holds {holds} bytes, fewer than the {needs} of the registers through CSTS"
+        ),
+        refused => format!("resource0 {refused}"),
+    })?;
     if cc == u32::MAX || csts == u32::MAX {
         return Err(format!(
             "the registers read all ones (cc {cc:#010x} csts {csts:#010x})"

@@ -251,6 +251,10 @@ mod env_latch_tests;
 #[cfg(test)]
 mod env_tests;
 #[cfg(test)]
+pub(crate) mod first_region;
+#[cfg(test)]
+mod first_region_tests;
+#[cfg(test)]
 mod frame_held_tests;
 mod handoff;
 pub mod hosted;

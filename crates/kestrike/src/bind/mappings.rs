@@ -1139,6 +1139,9 @@ const NVME_MARK: &str = "nvme.mark";
 /// Format 5 stores the network interface's instance mark in `eni.mark`.
 const ENI_MARK: &str = "eni.mark";
 
+/// STOP-UNSHOWN: the last line of a record that says that no stop is shown for the volume's controller it names: the bind that wrote the record has not shown that controller off. Every read of this build refuses a record that holds the line, as `Format("nvme.stop")`, and a read of an earlier build refuses it as a key it does not know, so no start reads a record of a bind that showed no stop. Two reads admit it, both through [`Mappings::read_recorded_pinned`] and both the binder's: `OwnerLock::mappings_digested_of`, the binder's read of its own record, by which a release reads the record it is to finish or refuse and a bind over an earlier boot's record reads that record, and `Binder::check_unrecorded`, the consult of another owner's record, which still has to read which devices such a record names. A case holds the crate's sources to those two callers.
+const STOP_UNSHOWN: &str = "nvme.stop=unshown\n";
+
 const NVME: [&str; 11] = [
     "nvme.volume",
     "nvme.bdf",
@@ -1171,6 +1174,12 @@ const ENI: [&str; 17] = [
     "eni.next_hops",
     ENI_MARK,
 ];
+
+/// Every key a record of this build's formats holds, in the lists' order.
+#[cfg(test)]
+pub(super) fn keys() -> Vec<&'static str> {
+    [&HEAD[..], &NVME[..], &ENI[..]].concat()
+}
 
 /// Whether `bdf` is a canonical PCI address, `dddd:bb:dd.f` in lowercase
 /// hexadecimal with the device below 32 and the function below 8, the one
@@ -2559,6 +2568,34 @@ impl Mappings {
         Self::decoded_with(bytes, other_version)
     }
 
+    /// STOP-UNSHOWN: [`read_digested_pinned`](Self::read_digested_pinned) for the binder's own two reads, the release's of its record and the consult of another owner's. It admits a record whose last line says that no stop is shown for its controller, and returns beside the record and the digest of every byte read whether the record holds that line.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `read_digested_pinned`, and `Format("nvme.stop")` for the line in a record that names no controller or at another place than the record's end.
+    pub(crate) fn read_recorded_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Self, String, bool), MappingsError> {
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded_recorded(bytes.map_err(MappingsError::Io)?)
+    }
+
+    fn decoded_recorded(mut bytes: Vec<u8>) -> Result<(Self, String, bool), MappingsError> {
+        let digest = sha256(&bytes);
+        let unshown = bytes.ends_with(STOP_UNSHOWN.as_bytes());
+        if unshown {
+            bytes.truncate(bytes.len() - STOP_UNSHOWN.len());
+        }
+        let (record, _) = Self::decoded_held(bytes)?;
+        match unshown && record.nvme.is_none() {
+            true => Err(MappingsError::Format("nvme.stop")),
+            false => Ok((record, digest, unshown)),
+        }
+    }
+
     fn decoded_with(
         bytes: Vec<u8>,
         version: impl FnOnce(&str) -> MappingsError,
@@ -2588,6 +2625,10 @@ impl Mappings {
         let Some(marked) = text.lines().find_map(stated) else {
             return Err(MappingsError::Version);
         };
+        // STOP-UNSHOWN: nobody showed the stop of the controller such a record names.
+        if text.lines().any(|line| line == STOP_UNSHOWN.trim_end()) {
+            return Err(MappingsError::Format("nvme.stop"));
+        }
         let mut head = [None; HEAD.len()];
         let mut nvme = [None; NVME.len()];
         let mut eni = [None; ENI.len()];

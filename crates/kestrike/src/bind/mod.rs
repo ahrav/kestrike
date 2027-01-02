@@ -553,6 +553,9 @@ mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
+mod stop_shown;
+#[cfg(test)]
+mod stop_shown_tests;
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
 // lab build of the owner binary, whose word `supervise` runs it, whose word `status` reads its record and
 // whose four words of the exercise read that record, end its child and run a bind command.
@@ -689,6 +692,7 @@ pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 #[cfg(test)]
 pub(crate) use replay_control::ahead_of;
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
+pub use stop_shown::StopUnshown;
 pub use tool::children_stay_waitable;
 pub(crate) use tool::{Word, idle, raw};
 pub use wc::{

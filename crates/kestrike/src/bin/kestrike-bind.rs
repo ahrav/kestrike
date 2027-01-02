@@ -33,10 +33,10 @@ use kestrike::bind::{
     EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
     MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
     PathFault, Rebound, RecordIdentity, Released, RootRule, SESSION_SPAN, StateDirFault,
-    StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, admit_state_dir, drive_above, escaped_path, identities, is_cache_volume, is_eni_id,
-    is_serial, is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of,
-    shell_word,
+    StateDirRefusal, StopUnshown, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES,
+    VfioPosture, WcError, WcManifest, admit_state_dir, drive_above, escaped_path, identities,
+    is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path, move_kept,
+    one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
@@ -1417,6 +1417,7 @@ fn bind_slip(
             )
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
+        BindError::StopUnshown(unshown) => unshown_slip(unshown, arguments),
         BindError::Marked(refusal) => marked_slip(refusal, arguments),
         BindError::Root { state_dir, rule } => root_slip(state_dir, *rule),
         BindError::EarlierKept { error: full, .. } | BindError::Lock(full)
@@ -1582,6 +1583,32 @@ fn contended(held: &io::Error) -> bool {
 }
 
 const GIVE: &str = "give that one as --state-dir";
+
+/// The slip of a bind or a release that could not show the stop of a function: the function is given to nobody, and the act is the platform's stop of the host.
+fn unshown_slip(unshown: &StopUnshown, arguments: &Arguments) -> Option<Slip> {
+    let (bdf, record) = (&unshown.bdf, arguments.record());
+    let mark = match &unshown.unmarked {
+        None => "the mark of the boot stands in the state directory, so each later bind, release \
+                 and start of this boot in it refuses"
+            .to_owned(),
+        Some(lay) => format!("the mark of the boot was not laid ({lay})"),
+    };
+    Slip::of(
+        format!(
+            "the stop of the function at {bdf} is not shown: a function that was not off when \
+             the driver or the owner that held it freed its memory can still write into that \
+             memory, which has another user by now; nothing was restored, the function is given \
+             to no owner and to no driver, the record {record} stays, and {mark}"
+        ),
+        format!(
+            "have the platform stop the host and start it again, which alone ends what the \
+             function can write, then release {record} or bind with --earlier-boot; inside this \
+             boot bind nothing and release nothing in this state directory, start no owner over \
+             it, write no driver file of {bdf} by hand and remove neither the record nor the mark; \
+             where the refusal stands again behind the stop, {ESCALATE}"
+        ),
+    )
+}
 
 fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip> {
     let (dir, refusal) = match refusal {
@@ -7988,7 +8015,7 @@ mod tests {
         assert!(lines[1].contains(named), "{lines:#?}");
     }
 
-    const NAMED: [(&str, &str); 58] = [
+    const NAMED: [(&str, &str); 59] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -8071,6 +8098,7 @@ mod tests {
             "`Unidentified(<device>)`",
             "Unidentified(DeviceState { bdf: ",
         ),
+        ("`StopUnshown: <cause>`", "StopUnshown: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -8136,6 +8164,7 @@ mod tests {
             BindError::NotRecorded(_) => Ok(41),
             BindError::Network(_) => Ok(42),
             BindError::Unrestored(_) => Ok(43),
+            BindError::StopUnshown(_) => Ok(58),
             BindError::VfioInUse => Ok(44),
             BindError::VfioGroup(_) => Ok(45),
             BindError::Step { .. } | BindError::EarlierKept { .. } => Ok(46),
@@ -8315,6 +8344,11 @@ mod tests {
                 state: state(),
                 shown: Unshown::Nothing(None),
             },
+            BindError::StopUnshown(Box::new(StopUnshown {
+                bdf: "0000:00:1f.0".into(),
+                refusal: "ready stayed set".into(),
+                unmarked: None,
+            })),
         ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;

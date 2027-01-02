@@ -1111,13 +1111,15 @@ impl OwnerLock {
         Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 
-    /// `mappings_digested_of` returns the record that `pin` holds and the SHA-256 digest of the exact bytes it
-    /// decoded.
+    /// `mappings_digested_of` returns the record that `pin` holds, the SHA-256 digest of the exact bytes it
+    /// decoded and whether the record says that no stop is shown for its controller. It is the binder's
+    /// read of its own record and admits such a record, which every start's read refuses
+    /// ([`Mappings::read_recorded_pinned`]).
     pub(crate) fn mappings_digested_of(
         pin: &File,
         accept: impl FnOnce(&fs::Metadata) -> bool,
-    ) -> Result<(Mappings, String), MappingsError> {
-        Mappings::read_digested_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
+    ) -> Result<(Mappings, String, bool), MappingsError> {
+        Mappings::read_recorded_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 }
 
