@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use kestrike_tools::json::Value;
+use kestrike_tools::json::{self, Text, Value};
 
 use super::fixture::*;
 
@@ -303,8 +303,9 @@ fn a_pass_under_the_plant_survives() {
 
 /// An `unrun` row agrees with every result and its run ends 0, so the result line alone tells a
 /// weakening that the tests caught from one that a test let pass: it names the row under `survived`
-/// where both tests pass under the plant and where one of the two does, and names none where both
-/// fail as the row says. A line without that member reads the same for the three.
+/// where both tests pass under the plant and where either one of the two does, and names none where
+/// both fail as the row says. Apart from the report path, the old summaries were identical when all
+/// planted results were `killed` and when all were `survived` for this `unrun` row.
 #[test]
 fn the_result_line_tells_an_unnoticed_weakening_from_a_caught_one() {
     let fixture = Fixture::new("noticed");
@@ -312,11 +313,13 @@ fn the_result_line_tells_an_unnoticed_weakening_from_a_caught_one() {
     let (tests, fail, at) = (run_tests(), format!("fail:{RUN_FAILURE}"), run_at());
     let caught: &[(&str, &str)] = &[("planted", &fail), ("at", &at)];
     let both = plan(&[(&tests[0], caught), (&tests[1], caught)]);
-    let one = plan(&[(&tests[0], caught)]);
+    let first = plan(&[(&tests[0], caught)]);
+    let second = plan(&[(&tests[1], caught)]);
     for (name, planned, survived) in [
         ("caught", Some(both), "[]"),
         ("unnoticed", None, "[\"fill-run-fence\"]"),
-        ("half", Some(one), "[\"fill-run-fence\"]"),
+        ("first", Some(first), "[\"fill-run-fence\"]"),
+        ("second", Some(second), "[\"fill-run-fence\"]"),
     ] {
         let ran = fixture.run_with(
             &[RUN_FENCE],
@@ -328,9 +331,9 @@ fn the_result_line_tells_an_unnoticed_weakening_from_a_caught_one() {
         );
         assert_eq!(ran.code(), Some(0), "{name}: {}", ran.stderr);
         let report = fixture.resolved(name).join("report.json");
+        let path = json::line(&Value::String(Text::from_os(report.as_os_str())));
         let line = format!(
-            "{{\"report\": \"{}\", \"mismatched\": [], \"no verdict\": [], \"survived\": {survived}}}\n",
-            report.display()
+            "{{\"report\": {path}, \"mismatched\": [], \"no verdict\": [], \"survived\": {survived}}}\n"
         );
         assert_eq!(ran.stdout, line, "{name}");
     }
