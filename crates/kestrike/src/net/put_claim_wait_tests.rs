@@ -1406,8 +1406,8 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
         assert_eq!(
             wait.to_string(),
             format!(
-                "fills: 1 uploads wait for room behind a removed object's slot that is not free yet, the first \
-                 since {since} us"
+                "fills: 1 uploads wait for room, the first since {since} us; the storage reports a retired slot \
+                 that is not free yet"
             )
         );
         take_progress_visits();

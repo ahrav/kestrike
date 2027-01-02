@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 91 |
+| Revision | 93 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -29,8 +29,9 @@ shard, and every shard of the host moves once its heartbeats stop.
 
 An owner whose recovery line reads `fills-held` or `fills-waiting` above zero holds or delays its fills and serves
 its hits. The state ends by itself: `until-first-publish-failed-unit` and `until-first-publish-left-out` with the
-tenure's first Publish, and `until-log-opens` and an upload that waits behind a removal with the store's next
-acknowledged write of the shard record.
+tenure's first Publish, `until-log-opens` with the store's next acknowledged write of the shard record, and an upload
+that waits for room once a removed object's slot comes free or another upload gives its room back, or with a refusal at
+the end of its wait.
 
 An owner that starts to serve under a hold writes one line to the same standard error,
 `fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. The line needs no GET and no recovery line:

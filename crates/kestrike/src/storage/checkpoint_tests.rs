@@ -3988,8 +3988,8 @@ fn suffix(session: u64, start: u64, certified: u64, end: u64) -> crate::failover
 
 /// A publish writes the proof's cut and keeps every suffix ending above it; once the publish settles the set, the
 /// floor it names is the cut, and a publish whose cut reaches a suffix's end drops the suffix. For a fresh stage, a
-/// proof cut below the publishing tenure's first suffix LSN or below the record's cut refuses, and one at exactly
-/// the record's cut publishes.
+/// proof cut below the publishing tenure's first suffix LSN or below the record's cut refuses, and equality with the
+/// larger of the two passes this comparison.
 #[test]
 fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     let (store, mut host, own) = tenure(1, &[]);
@@ -4106,8 +4106,9 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
         suffix((3 << 32) | 2, 0, 5, 5),
         suffix((3 << 32) | 4, 5, 5, 12),
     );
-    let publish_at = |(attempts, session): (u32, u64), cut: u64| {
-        let (chain_store, mut chain_host, chain_own) = tenure(attempts, &[covered, needed]);
+    let chain = [covered, needed];
+    let publish_at = |(attempts, session): (u32, u64), chain: &[_], cut: u64| {
+        let (chain_store, mut chain_host, chain_own) = tenure(attempts, chain);
         let mut chain_possible = suffix_set(attempts);
         let mut proof = walked_at(1);
         proof.cut_at(cut);
@@ -4134,7 +4135,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     };
     // A successor's proof cut below the end of every recorded suffix was sealed before its log opened, over a
     // snapshot that already reflects those records, so it refuses before any request.
-    let (refused, record) = publish_at((3, (3 << 32) | 6), 8);
+    let (refused, record) = publish_at((3, (3 << 32) | 6), &chain, 8);
     assert_eq!(refused, Err(WriteRefused::Chain));
     assert_eq!(
         record.checkpoint,
@@ -4142,13 +4143,16 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
         "the refused publish names nothing new"
     );
     // The publishing tenure's own suffix starts at 5, so a proof cut at 3 was sealed before its log opened.
-    let (refused, record) = publish_at((2, (3 << 32) | 4), 3);
+    let (refused, record) = publish_at((2, (3 << 32) | 4), &chain, 3);
     assert_eq!(refused, Err(WriteRefused::Chain));
     assert_eq!(record.checkpoint, Some(prior()));
-    let (published, record) = publish_at((2, (3 << 32) | 4), 8);
+    let (published, record) = publish_at((2, (3 << 32) | 4), &chain, 8);
     assert_eq!(published, Ok(()));
     assert_eq!((record.cut, record.ancestry.as_slice()), (8, &[needed][..]));
     assert_eq!((suffix_start(&record), suffix_floor(&record)), (12, 8));
+    // The suffix's start counts and not its certified end, so a proof cut at 5 publishes under a certified end of 6.
+    let (published, record) = publish_at((1, SESSION), &[suffix(SESSION, 0, 6, 14)], 5);
+    assert_eq!((published, record.cut), (Ok(()), 5));
     // A proof whose cut is below the record's refuses before any request, with the stage and its reservation kept.
     let mut proof = walked_at(3);
     proof.cut_at(13);
@@ -4180,6 +4184,8 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     let intact = (proof.intact((shard(), SESSION), CaptureEpoch::default())).unwrap();
     let (known, cut) = ((own, Some(named(2, 2))), (&intact, CaptureEpoch::default()));
     publish(&mut host, &mut possible, &current, known, cut, &mut stage).unwrap();
+    let record = stored(&store).1;
+    assert_eq!((record.cut, record.checkpoint), (14, Some(named(3, 3))));
 }
 
 /// A floor is settled only while the set holds the committed checkpoint alone: an unknown Publish of another slot

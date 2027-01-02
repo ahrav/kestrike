@@ -8104,7 +8104,7 @@ fn no_fill_of_the_nvme_plan_over_a_replaced_objects_units_waits_for_its_check() 
     );
     assert_eq!(
         checked, 0,
-        "a removal returns its units once the certified end stands above it, so no fill lies on units a \
+        "a removal returns its units once the certain end stands above it, so no fill lies on units a \
          restart could still name: {stream:?}"
     );
 }
@@ -10501,7 +10501,7 @@ fn keys_replaced_under_a_store_of_twenty_milliseconds_on_a_cache_one_key_under_i
     assert_eq!(exit, Exit::Stopped);
     assert!(
         waited >= 2,
-        "premise: the slots of two replaced objects or more waited for the journal's certified end at once: {waited}"
+        "premise: the slots of two replaced objects or more waited for the certain end at once: {waited}"
     );
     let served = (fetched.iter().zip(1..))
         .filter(|((end, bytes), n)| *end == Fetched::Complete && *bytes == object(*n, TURNS))
@@ -10510,7 +10510,7 @@ fn keys_replaced_under_a_store_of_twenty_milliseconds_on_a_cache_one_key_under_i
         (evicted, fewest, served, fetched.len()),
         (0, KEYS as usize, KEYS as usize, KEYS as usize),
         "the evictions of the tenure, the fewest residents read behind the fill and the keys served at their \
-         last version of the five read: a replaced object's slot returns behind the certified end, so the \
+         last version of the five read: a replaced object's slot returns behind the certain end, so the \
          cache stays one key under its count and no PUT needs a victim; {waited} replaced slots waited at once"
     );
 }
@@ -10558,7 +10558,7 @@ impl Waits {
         }
         assert!(
             out >= waiting,
-            "{waiting} slots whose REMOVE lies at or above the store's certified block {certified} and {out} \
+            "{waiting} slots whose REMOVE lies at or above the certain end {certified} and {out} \
              removed slots out: a slot came back behind the durable block {durable} alone"
         );
         self.behind_flush = self.behind_flush.max(flushed);
@@ -10725,7 +10725,7 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
     assert!(
         (out.iter()).all(|(out, flushed)| (2 * puts..=moving).contains(out) && *flushed >= puts),
         "{out:?}: of {spare} spare slots those out at once, and the most of them whose REMOVE stood in a durable \
-         block at or above the certified end. The storage rests 10 slots and asks for a certified end once 5 \
+         block at or above the certain end. The storage rests 10 slots and asks for a certified end once 5 \
          wait, so the 4 victims of one round of PUTs wait behind their flushed block for the step that the next \
          round's victims ask for: 4 PUTs fill a slot each beside those 4, and their own 4 victims make 12. A slot \
          that came back behind the flush alone fails the reading of its round"
@@ -13433,7 +13433,7 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
          units one journal block returns. A member that the warm load restored is old to the window, so a \
          fill's run is made from the five one-unit residents beside the free units, and those the window finds \
          free already are left to the low-unit mark, which takes them once the run's units have returned at the \
-         certified end, behind the next fill's begin. The run moves up five units a fill. On one set it starts \
+         certain end, behind the next fill's begin. The run moves up five units a fill. On one set it starts \
          under the end of the loaded pool and meets the fills at the cap there, which are new to the window: \
          the next run is made apart, once, and the fills behind it use up the old one. With the load's clock \
          left out of the bound, the half of the loaded pool with the higher steps is new to the window, no span \

@@ -1762,13 +1762,13 @@ impl std::fmt::Display for FillsWait {
         }
         if let Some((waiting, began_us)) = self.waiting {
             let separator = if self.held.is_some() { ";" } else { "" };
-            let behind = match self.awaits_certified {
-                true => " behind a removed object's slot that is not free yet",
+            let retired = match self.awaits_certified {
+                true => "; the storage reports a retired slot that is not free yet",
                 false => "",
             };
             write!(
                 f,
-                "{separator} {waiting} uploads wait for room{behind}, the first since {began_us} us"
+                "{separator} {waiting} uploads wait for room, the first since {began_us} us{retired}"
             )?;
         }
         Ok(())

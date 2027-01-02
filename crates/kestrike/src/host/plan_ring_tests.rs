@@ -557,7 +557,7 @@ fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_it
         32_768 - low,
         "premise: the pool is full above its low-unit mark. For objects of one unit the mark is one unit, one for \
          each of the 23 PUTs, two for each of the 55 REMOVE records of a log block and one more, and the reserve \
-         of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
+         of one part in 16 of the payload for removals that wait for the certain end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
     // A publication that the suffix log refuses while the log is required and not yet open reads `Contended`. A

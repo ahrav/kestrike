@@ -320,7 +320,7 @@ fn a_row_fires_while_an_owner_refuses_fills_for_room_behind_store_writes_that_do
         let inside = &ran.inside;
         assert_eq!(
             inside.fills_acknowledged, 4,
-            "the pool holds five removed units above the certified end: the one of the last FILL ahead of the \
+            "the pool holds five removed units above the certain end: the one of the last FILL ahead of the \
              window and one of each FILL inside it. A pool that takes a unit back behind the flush alone \
              acknowledges FILLs up to the log's bound: {inside:?}"
         );

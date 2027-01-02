@@ -2337,7 +2337,7 @@ fn runs_named_for_two_uploads_stand_as_out_while_a_reader_in_grace_holds_their_s
         (named, later, domain.in_flight),
         (6, vec![0; 5], 6),
         "two runs of four units, each with a unit that is free, are named once and wait on the reader. A run that lands \
-         at the certified end of its block is named again in the next two rounds, 14 residents more: {domain:?}"
+         once the certain end passes its block is named again in the next two rounds, 14 residents more: {domain:?}"
     );
     drop(protected);
     let behind = round(7);
@@ -2481,10 +2481,10 @@ fn runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_s
     assert_eq!(
         (later - made, back.runs_free, back.in_flight),
         (0, 4, 0),
-        "block 6 is certified, and a give-back of a call's least funds returns the slots over several \
+        "the certain end has passed block 6, and a give-back of a call's least funds returns the slots over several \
          calls. A run is on its way while a slot of it stands in the retired order, so no resident \
          leaves behind the four runs, and the four stand free once the slots are back. A reading that \
-         lands a run on the certified end alone finds no run free for those calls and evicts 24 more \
+         lands a run on the certain end alone finds no run free for those calls and evicts 24 more \
          residents: {back:?}"
     );
 }

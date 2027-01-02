@@ -2377,9 +2377,11 @@ its shard.
 
 An owner also writes the shard record. Once its suffix is open, a step is
 due each view period, and sooner once 1,024 blocks stand uncertified, once
-the head comes within 1,024 blocks of the reserved end, or while a PUT
-that found no room waits for a removed object's place
-(`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
+the head comes within 1,024 blocks of the reserved end, or while the storage
+asks for a certification and the log can be certified
+(`Duties::needed` in `crates/kestrike/src/host/duties.rs`). For a PUT that
+waits for room it asks only where a retired slot stands as well, so such a
+PUT makes no step due by itself.
 A step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
