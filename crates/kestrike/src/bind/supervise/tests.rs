@@ -2422,6 +2422,22 @@ fn a_start_whose_read_of_the_open_file_fails_names_the_entry_keeps_the_error_s_k
     );
 }
 
+/// The bytes of the file at `path` with its device and inode, and `None` where the name links nothing: an
+/// absent name reads `NotFound` and no other error.
+fn standing(path: &Path) -> Option<(Vec<u8>, (u64, u64))> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let file = fs::metadata(path).unwrap();
+            Some((bytes, (file.dev(), file.ino())))
+        }
+        Err(absent) => {
+            let named = path.display();
+            assert_eq!(absent.kind(), io::ErrorKind::NotFound, "{named}: {absent}");
+            None
+        }
+    }
+}
+
 /// A supervisor's own record opens, takes its next line and is emptied by a reset in each form it can
 /// stand in (RECORD-TOLD), and so does its open file. The rows are the forms a record opens with: no
 /// byte; a part of a first line, as a first write that was cut leaves it, of two letters and of more,
@@ -2434,14 +2450,16 @@ fn a_start_whose_read_of_the_open_file_fails_names_the_entry_keeps_the_error_s_k
 /// digest; a first byte of zero, as a record reads behind a loss of power; a whole first line of each of
 /// the six kinds, and one of the greatest width; and an open file of one line, one of the longest line
 /// the shell takes, and one that a reset emptied. Over each row the record opens, its next line stands
-/// behind the bytes, closed first where they end in a part;
+/// behind the bytes, closed first where they end in a part; ahead of the reset an open file that stood
+/// holds the bytes it held under the device and inode it had, and a name that held none links nothing;
 /// the reset's look takes both files and the emptying leaves no byte in
 /// either; and the emptied record opens again and takes a line at its start. A rule that asked a whole
 /// first line of a record, a byte, a digest, the three fields ahead of a line feed that a carriage return
 /// stands ahead of, a line feed behind a close's carriage return or one carriage return at most, that
 /// passed no zero byte, that left a kind out, that held a number to fewer digits than the writer prints
 /// or that held an open file to fewer bytes than the shell writes would refuse a row, and the supervisor
-/// of that record would not start.
+/// of that record would not start. A record's open that emptied or replaced an open file that stood
+/// would pass the emptying, which finds no byte in either case, and fail the look ahead of the reset.
 #[test]
 fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stand_in() {
     exact_child::run(
@@ -2539,6 +2557,7 @@ fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stan
                 if let Some(open) = open {
                     fs::write(&files[1], open).unwrap();
                 }
+                let placed = standing(&files[1]);
                 let mut record = record_of(&stage, volume);
                 record.line(run(2), 9, b"the next line").unwrap();
                 let close = match stood.as_bytes().last() {
@@ -2551,9 +2570,16 @@ fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stan
                     format!("{stood}{close}{next}"),
                     "{name}: the next line"
                 );
+                assert_eq!(
+                    standing(&files[1]),
+                    placed,
+                    "{name}: the open file ahead of the reset"
+                );
                 let emptied = reset_files(record.state(), &[]).and_then(emptied_in_place);
                 assert_eq!(emptied, Ok(()), "{name}");
-                let held = files.each_ref().map(|file| fs::read(file).ok());
+                let held = files
+                    .each_ref()
+                    .map(|file| standing(file).map(|(bytes, _)| bytes));
                 let none = open.map(|_| Vec::new());
                 assert_eq!(held, [Some(Vec::new()), none], "{name}: the emptying");
                 drop(record);
