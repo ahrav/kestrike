@@ -164,7 +164,7 @@ fn directory(path: &Path) {
 }
 
 /// `base64` encodes `bytes` in the standard alphabet of RFC 4648 with `=` padding.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut encoded = String::new();
     for group in bytes.chunks(3) {
