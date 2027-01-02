@@ -135,6 +135,18 @@ on no file: the directory of copies is a directory of its own, and the
 lock's file and a snapshot's library are opened as regular files, with no
 link followed.
 
+**The two C programs stand in a bundle of their own.** The `c_client`
+target placed the service and the reload host in its process's snapshot,
+where the next run's sweep took them, or their library, away. It now
+leaves them with that copy of the library, under a second name of the
+one file, in the directory `bundle` of the shared directory, beside the
+directory of copies, which is the one place the sweep looks below. The
+bundle so stands behind the run for an operator, and the next run of that
+target puts its own three files in the place of the three, each by one
+rename. Two runs of the target in one checkout at the same time are not
+held apart there: a program the earlier one starts behind the later one's
+renames is the later one's file, with the later one's library beside it.
+
 **What the lock does not hold off.** A writer that builds into the shared
 directory without the lock, as a Cargo started there by hand. Two
 checkouts build into two directories and take two locks, as before. Where
