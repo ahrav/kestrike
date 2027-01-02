@@ -48,7 +48,7 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
 - `rustup` with the toolchain that `STABLE` of
   `.github/workflows/agent-checks.yml` names. The `cargo` commands below name
   no toolchain, so have it as rustup's default or select it through
-  `RUSTUP_TOOLCHAIN`. `build-record write` selects it by itself. Its launcher
+  `RUSTUP_TOOLCHAIN`. `build-record write` sets that selector by itself. Its launcher
   needs the pin of the workflow file on the disk. For the tool leave the
   variable unset, or set it to the pin of the commit that the record will
   name. Normally the pins match. A clean Git status does not guarantee that: if
@@ -89,7 +89,10 @@ tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`. Put that file back ahead of a release build by
 `build-record write`, which refuses a checkout with a changed tracked file, and
 do not commit the change for a release: a build warns of a record without the
-two lines and takes it. The command of such a release build, for a directory
+two lines and takes it. Have the `cargo` and the `rustc` of `rustup` first on
+`PATH` for a release build: the writer sets the selector of the toolchain,
+`RUSTUP_TOOLCHAIN`, and another `cargo` there need not honor it. The command of
+such a release build, for a directory
 that does not exist yet in one that does, is
 `bash scripts/tool.sh build-record write --directory "$HOME/release-run-01"`,
 which gives each build the commit as its source revision; the three below each

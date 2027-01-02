@@ -30,10 +30,14 @@ Four choices, each with its reason:
    passes where the run's own directory was the cause. The output goes into a
    file and into no line, since a build script can print what a line should
    not carry.
-4. **The checkout is read a third time,** behind Cargo's configuration read and
-   ahead of the directory's making. Reason: that read starts a program in the
-   checkout, and a tracked file that changed there and was put back by a build
-   passed the reads at the start and at the end.
+4. **The checkout is read a third time.** Before this change the writer read it
+   behind Cargo's configuration read and again behind the builds. The pin comes
+   from the commit and goes to the configuration read too, so a read at the
+   start joins the two, and the one behind the configuration read stays ahead of
+   the directory's making. Reason: the configuration read starts a program in
+   the checkout, and in a layout that read the checkout at the start and behind
+   the builds alone, a tracked file that changed there and was put back by a
+   build would pass both.
 
 Choice (3) of the amended entry says that the two reads of the revision are
 made "ahead of the builds and again behind them". They are made ahead of
@@ -43,4 +47,7 @@ failure handling to the builds in choices (1) and (2), which did not specify
 diagnostic retention. The later amendments to (5) and (6) stand.
 Every other word of that entry stands. Of its limits, the record still names
 no toolchain: it names the commit whose pin the tool gave to rustup, and a
-`cargo` that is not rustup's need not honor the variable.
+`cargo` that is not rustup's need not honor the variable. The limit by which
+the writer "waits for Cargo and for each output with no limit of its own"
+speaks of the three builds and the outputs: Cargo's configuration read has a
+time limit, 60 seconds.

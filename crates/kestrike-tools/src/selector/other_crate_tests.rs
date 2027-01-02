@@ -703,7 +703,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "build_record::a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_start",
     "build_record::each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins",
     "build_record::the_pin_is_the_root_s_where_the_work_tree_begins_above_the_checkout",
-    "build_record::the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_blob",
+    "build_record::the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_object",
     "build_record::a_checkout_that_changes_at_the_configuration_read_is_refused_ahead_of_the_builds",
     "build_record::a_checkout_refused_for_tracked_files_that_differ_names_the_first_and_counts_the_others",
     "build_record::a_failed_build_keeps_what_cargo_said_in_its_directory_and_the_line_names_the_file",

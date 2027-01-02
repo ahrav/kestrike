@@ -408,13 +408,15 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
 /// Each start of Cargo, the configuration read and the three builds, is under the toolchain that
 /// the recorded commit's workflow pins, where the caller names none and where the caller names
 /// that one. A writer that left the choice to rustup would build a release with the host's default
-/// toolchain, and the stand-in would note `none`. In the last run the file on the disk holds
-/// another pin than the commit, and both reads of the checkout pass, since the index marks the
-/// file assume-unchanged: a file that changes and is put back between the two reads looks the
+/// toolchain, and the stand-in would note `none`. In the last two runs the file on the disk holds
+/// another pin than the commit, and each read of the checkout passes, since the index marks the
+/// file assume-unchanged: a file that changes and is put back between two reads looks the
 /// same to them. A writer that read the disk would build the commit with a toolchain that the
-/// commit does not pin.
+/// commit does not pin, and one that held the caller's choice to the disk's pin would refuse the
+/// commit's own.
 ///
-/// A caller that names another toolchain is refused at exit 2 ahead of any start of Cargo, and so
+/// A caller that names another toolchain is refused at exit 2 ahead of any start of Cargo, also
+/// where the disk pins the one that he names, and so
 /// is a commit whose workflow pins none or two, one that lacks the file while the disk holds it,
 /// and one that holds a link to a file with a pin in its place: a writer that overrode the
 /// caller's choice in silence, built with no pin or followed the disk would start the stand-in.
@@ -425,6 +427,7 @@ fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
         ("1.99.0", "1.99.0", Some("1.99.0")),
         ("1.97.2", "1.97.2", None),
         ("1.99.0", "1.97.2", None),
+        ("1.99.0", "1.97.2", Some("1.99.0")),
     ] {
         let case = Case::new("toolchain");
         if pin != "1.99.0" {
@@ -452,8 +455,10 @@ fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
                  checkout pins";
     let lacks = "the commit HEAD holds no file .github/workflows/agent-checks.yml";
     let stable = Some(("RUSTUP_TOOLCHAIN", "stable"));
+    let disk = Some(("RUSTUP_TOOLCHAIN", "1.97.2"));
     for (label, set, line) in [
         ("other", stable, other),
+        ("disk", disk, other),
         ("unpinned", None, single),
         ("twice", None, single),
         ("absent", None, lacks),
@@ -461,6 +466,10 @@ fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
     ] {
         let case = Case::new(label);
         match label {
+            "disk" => {
+                case.git(&["update-index", "--assume-unchanged", WORKFLOW_PATH]);
+                case.write(PINS, &WORKFLOW.replace("1.99.0", "1.97.2"));
+            }
             "unpinned" => drop(case.repinned("env:\n")),
             "twice" => drop(case.repinned(&WORKFLOW.repeat(2))),
             "absent" => {
@@ -514,21 +523,41 @@ fn a_failed_build_keeps_what_cargo_said_in_its_directory_and_the_line_names_the_
 }
 
 /// Where what Cargo said is not kept, or not whole, the line says which. With an entry at the
-/// file's name nothing of it is touched. With a limit on a file's length, as on a full disk, the
+/// file's name nothing of it is touched: a directory there stays empty, and a plain file keeps its
+/// bytes and its mode, which a writer that opened a standing file would change. Where the build's
+/// directory has left its path the file is not made, and the line gives that error: a writer that
+/// read each failed making as a standing entry would send the person to one that is not there.
+/// With a limit on a file's length, as on a full disk, the
 /// file holds what was written ahead of the error: a line that called it unwritten would keep the
 /// person from the part that stands.
 #[test]
 fn a_failed_build_whose_output_is_not_kept_whole_says_what_stands_at_the_file_s_name() {
-    let taken = Case::new("taken");
-    let stands = format!("mkdir \"$directory/cargo-kestrike.txt\"\n{FAILS}");
-    taken.write("state/during", &stands);
-    let kept = taken.text("built/cargo-kestrike.txt");
-    let line = format!(
-        "{} not kept: an entry stands at {kept}, of which nothing was touched",
-        ended("kestrike")
-    );
-    assert_eq!(taken.written(), fault(&line));
-    assert_eq!(listed(Path::new(&kept)), [] as [&str; 0]);
+    let directory = "mkdir \"$directory/cargo-kestrike.txt\"";
+    let plain = "printf 'an earlier text' > \"$directory/cargo-kestrike.txt\"\n\
+                 chmod 640 \"$directory/cargo-kestrike.txt\"";
+    let gone = "mv \"$directory\" \"$directory-gone\"";
+    for (label, step) in [("taken", directory), ("plain", plain), ("gone", gone)] {
+        let case = Case::new(label);
+        case.write("state/during", &format!("{step}\n{FAILS}"));
+        let kept = case.text("built/cargo-kestrike.txt");
+        let why = match label {
+            "gone" => format!("{kept} is not made: No such file or directory (os error 2)"),
+            _ => format!("an entry stands at {kept}, of which nothing was touched"),
+        };
+        let line = format!("{} not kept: {why}", ended("kestrike"));
+        assert_eq!(case.written(), fault(&line), "{label}");
+        assert_eq!(case.record(), None, "{label}");
+        match label {
+            "taken" => assert_eq!(listed(Path::new(&kept)), [] as [&str; 0]),
+            "plain" => {
+                let text = fs::read_to_string(&kept).expect("the standing file reads");
+                assert_eq!(text, "an earlier text");
+                let mode = fs::metadata(&kept).expect("the file stands").permissions();
+                assert_eq!(mode.mode() & 0o777, 0o640);
+            }
+            _ => assert!(!case.path("built").exists(), "premise: the directory left"),
+        }
+    }
     let limited = Case::new("part");
     let long = format!("printf '{OWN}' >&2\nprintf '%06000d\\n' 0\nexit 101\n");
     limited.write("state/during", &long);
@@ -647,11 +676,15 @@ fn a_print_that_differs_from_the_others_in_one_row_is_refused_and_no_record_is_w
     assert_eq!(case.record(), None);
 }
 
-/// A checkout whose tracked files are not those of one commit is refused: with no commit and
-/// with a tracked file that differs, ahead of any start of Cargo and with no directory made; and
+/// A checkout whose tracked files are not those of one commit is refused: with no commit,
+/// with a tracked file that differs and with a staged rename, whose line names both paths, ahead of
+/// any start of Cargo and with no directory made; and
 /// with a
 /// tracked file that changes while Cargo runs or a commit that moves while it runs, behind the
-/// builds and with no record written. The stand-in makes the two changes in its first build. A
+/// builds and with no record written. The stand-in makes the two changes in its first build. Where
+/// a tracked file differs from the commit that the checkout moved to, the line is the move's alone:
+/// a writer that looked at the files first would name a difference from a commit that it does not
+/// build. A
 /// writer that read the checkout once, ahead of the build, would write a record for a source
 /// that is not the commit's. A `.git` that is no repository is no checkout without a commit:
 /// Git ends its first read there at status 128, where it ends at status 1 for a branch with no
@@ -675,6 +708,12 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         differing.written(),
         refused(&[&format!("{differs}: source")])
     );
+    let renamed = Case::new("renamed");
+    renamed.git(&["mv", "source", "another-source"]);
+    assert_eq!(
+        renamed.written(),
+        refused(&[&format!("{differs}: source -> another-source")])
+    );
     let unpinned = Case::new("unpinned");
     unpinned.write(PINS, "env:\n");
     let words = ["write", "--directory", &unpinned.text("built")];
@@ -689,7 +728,7 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         emptied.written(),
         fault("git rev-parse --verify --quiet HEAD ended with exit status: 128")
     );
-    for case in [&bare, &differing, &unpinned, &emptied] {
+    for case in [&bare, &differing, &renamed, &unpinned, &emptied] {
         assert_eq!(case.words(), None, "Cargo did not start");
         assert!(!case.path("built").exists(), "no directory is made");
     }
@@ -697,7 +736,7 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     changing.write("state/during", "printf 'another source\\n' > source\n");
     let behind = format!("{differs} behind the build: source");
     assert_eq!(changing.written(), refused(&[&behind]));
-    let moving = |label: &str, workflow: &str| {
+    let moving = |label: &str, workflow: &str, behind: &str| {
         let case = Case::new(label);
         let (laid, added) = match workflow == WORKFLOW {
             true => (String::new(), "source".to_owned()),
@@ -711,7 +750,7 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         let commit = format!(
             "printf 'a later source\\n' > source\n{laid}{git} add {added}\n{git} -c \
              maintenance.auto=false -c user.name=Builder -c \
-             user.email=builder@example.invalid commit -q -m later\n"
+             user.email=builder@example.invalid commit -q -m later\n{behind}"
         );
         case.write("state/during", &commit);
         let said = case.written();
@@ -725,9 +764,12 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         assert_eq!(said, refused(&[&moved]), "{label}");
         case
     };
-    let moved = moving("moving", WORKFLOW);
-    let repinned = moving("moving-pin", &WORKFLOW.replace("1.99.0", "1.97.2"));
-    for case in [&changing, &moved, &repinned] {
+    let moved = moving("moving", WORKFLOW, "");
+    let repinned = moving("moving-pin", &WORKFLOW.replace("1.99.0", "1.97.2"), "");
+    let edited = moving("moving-edit", WORKFLOW, "printf 'an edit\\n' > source\n");
+    let status = edited.git(&["status", "--porcelain"]);
+    assert_eq!(status, " M source\n", "premise: an edit behind the move");
+    for case in [&changing, &moved, &repinned, &edited] {
         assert_eq!(
             case.words().map(|words| words.len()),
             Some(4),
@@ -768,10 +810,12 @@ fn the_pin_is_the_root_s_where_the_work_tree_begins_above_the_checkout() {
 }
 
 /// A checkout that changes while the run reads Cargo's configuration is refused ahead of the
-/// builds: one whose tracked file changes there, which the first build would put back, and one
-/// that moves to another commit with another pin. A writer that read the checkout ahead of the
+/// builds: one whose tracked file changes there, which the first build would put back, one
+/// that moves to another commit with another pin and one that moves to another commit with the same
+/// pin. A writer that read the checkout ahead of the
 /// configuration and behind the builds alone would see one commit with no change at both reads of
-/// the first, and write a record of a build over another source.
+/// the first, and write a record of a build over another source. One that held the pin there, and
+/// not the commit, would start the builds of the last.
 #[test]
 fn a_checkout_that_changes_at_the_configuration_read_is_refused_ahead_of_the_builds() {
     let restoring = Case::new("restoring");
@@ -781,43 +825,63 @@ fn a_checkout_that_changes_at_the_configuration_read_is_refused_ahead_of_the_bui
     let differs =
         format!("refused: a tracked file of the checkout differs from the commit {COMMIT}: source");
     assert_eq!(restoring.written(), refused(&[&differs]));
-    let moving = Case::new("pins");
-    let second = moving.repinned(&WORKFLOW.replace("1.99.0", "1.97.2"));
-    moving.git(&["checkout", "-q", COMMIT]);
-    let moves = format!("git -C \"$state/../top\" checkout -q {second}\n");
-    moving.write("state/reading", &moves);
-    let moved = format!(
-        "refused: the checkout's commit moved from {COMMIT} to {second} ahead of the build"
-    );
-    assert_eq!(moving.written(), refused(&[&moved]));
-    for case in [&restoring, &moving] {
+    let moving = |label: &str, workflow: &str| {
+        let case = Case::new(label);
+        case.write("top/source", "a later source\n");
+        let second = case.repinned(workflow);
+        let held = case.git(&["show", &format!("{second}:{WORKFLOW_PATH}")]);
+        assert_eq!(held, workflow, "premise: the second commit's pin");
+        case.git(&["checkout", "-q", COMMIT]);
+        let moves = format!("git -C \"$state/../top\" checkout -q {second}\n");
+        case.write("state/reading", &moves);
+        let moved = format!(
+            "refused: the checkout's commit moved from {COMMIT} to {second} ahead of the build"
+        );
+        assert_eq!(case.written(), refused(&[&moved]), "{label}");
+        case
+    };
+    let repinned = moving("pins", &WORKFLOW.replace("1.99.0", "1.97.2"));
+    let moved = moving("commits", WORKFLOW);
+    for case in [&restoring, &repinned, &moved] {
         let under = case.noted("toolchains");
         assert_eq!(under, Some(vec!["1.99.0".to_owned()]), "no build started");
         assert!(!case.path("built").exists(), "no directory is made");
     }
 }
 
-/// The pin is the one of the blob that the commit names, also where a replacement ref names
-/// another blob with another pin in its place. A writer that let Git follow such a ref would
+/// The pin is the one of the objects that the commit names, also where a replacement ref names
+/// another blob with another pin in the place of the workflow's, or another tree with such a
+/// workflow in the place of the root's. A writer that let Git follow such a ref, at the read of the
+/// file or at the read of the tree alone, would
 /// build with a toolchain that no commit pins. The repository's own configuration turns such
 /// refs on, over a host's that turns them off.
 #[test]
-fn the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_blob() {
-    let case = Case::new("replaced");
-    case.git(&["config", "core.useReplaceRefs", "true"]);
-    case.write("other", &WORKFLOW.replace("1.99.0", "1.97.2"));
-    let blob = |words: &[&str]| case.git(words).trim_end().to_owned();
-    let other = blob(&["hash-object", "-w", &case.text("other")]);
-    let own = blob(&["rev-parse", "--verify", &format!("HEAD:{WORKFLOW_PATH}")]);
-    case.git(&["replace", &own, &other]);
-    let read = case.git(&["cat-file", "blob", &own]);
-    assert!(
-        read.contains("1.97.2"),
-        "premise: Git follows the ref: {read}"
-    );
-    let (status, _, err) = case.written();
-    assert_eq!((status, err.as_str()), (Some(0), ""));
-    assert_eq!(case.noted("toolchains"), Some(vec!["1.99.0".to_owned(); 4]));
+fn the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_object() {
+    let workflow = format!("HEAD:{WORKFLOW_PATH}");
+    for name in [workflow.as_str(), "HEAD^{tree}"] {
+        let case = Case::new("replaced");
+        case.git(&["config", "core.useReplaceRefs", "true"]);
+        let object = |words: &[&str]| case.git(words).trim_end().to_owned();
+        let own = object(&["rev-parse", "--verify", name]);
+        case.write(PINS, &WORKFLOW.replace("1.99.0", "1.97.2"));
+        case.git(&["add", WORKFLOW_PATH]);
+        let other = match name == workflow {
+            true => object(&["rev-parse", "--verify", &format!(":{WORKFLOW_PATH}")]),
+            false => object(&["write-tree"]),
+        };
+        case.write(PINS, WORKFLOW);
+        case.git(&["add", WORKFLOW_PATH]);
+        case.git(&["replace", &own, &other]);
+        let read = case.git(&["cat-file", "blob", &workflow]);
+        assert!(
+            read.contains("1.97.2"),
+            "premise: Git follows the ref of {name}: {read}"
+        );
+        let (status, _, err) = case.written();
+        assert_eq!((status, err.as_str()), (Some(0), ""), "{name}");
+        let under = case.noted("toolchains");
+        assert_eq!(under, Some(vec!["1.99.0".to_owned(); 4]), "{name}");
+    }
 }
 
 /// A checkout that differs from its commit in two tracked files is refused with the path of the

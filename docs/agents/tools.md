@@ -6976,8 +6976,10 @@ rustup's need not honor the variable. The launcher reads the pin from the disk a
 the tool under it, and ends with a status of its own where the workflow holds none or two. Start the tool
 with no profile
 value and no other variable that shapes a build in the environment, as the tool `end-to-end-inputs` is
-started: it refuses them through the same check, ahead of any build of its own, and it refuses an ignored
-SIGCHLD. The build is a release build of every crate of the three packages under link-time optimization
+started: it refuses them through the same check, ahead of any start of Cargo, and it refuses an ignored
+SIGCHLD. A key of Cargo's configuration that shapes a build, which the tool reads by one start of Cargo,
+stops the run ahead of the first build. The build is a release build of every crate of the three packages
+under link-time optimization
 and takes the time and the memory of one.
 
 The run reads the checkout's commit and whether a tracked file differs from it at its start, behind
