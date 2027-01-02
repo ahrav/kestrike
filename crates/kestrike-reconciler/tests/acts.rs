@@ -1066,6 +1066,14 @@ fn a_start_that_lacks_one_premise_names_it_and_plans_through_the_owner_s_loss() 
             ran.opening("act: lab_acts is set and this start's premises hold")
                 .is_empty()
         );
+        // The first round that would act ends with the line of a round that is not carried out, which names
+        // the missing premise.
+        let held = ran.opening(HELD);
+        assert_eq!(held.len(), 1, "{scenario}: {:#?}", ran.lines);
+        assert!(
+            held[0].starts_with(&format!("{HELD}{premise}; at_us=")),
+            "{scenario}: {held:?}"
+        );
         assert_eq!(ran.record["rounds"], json!(45), "{scenario}");
         assert!(ran.wrote_and_asked_nothing(), "{scenario}: {}", ran.record);
         assert!(ran.steps().is_empty(), "{scenario}: {:#?}", ran.lines);
@@ -1088,6 +1096,13 @@ fn the_program_s_own_start_names_every_premise_its_build_lacks_and_plans() {
     assert_eq!(
         ran.opening(PLANS),
         premises.map(|premise| format!("{PLANS}{premise}"))
+    );
+    // The program's first round ends with the line that names the missing mark, and no later round repeats it.
+    let held = ran.opening(HELD);
+    assert_eq!(held.len(), 1, "{:#?}", ran.lines);
+    assert!(
+        held[0].starts_with(&format!("{HELD}{}; at_us=", premises[0])),
+        "{held:?}"
     );
     let cause = "act: the assignment of this service's own host gave no qualification: ";
     assert_eq!(ran.opening(cause).len(), 1, "{:#?}", ran.lines);
@@ -1412,7 +1427,8 @@ fn a_round_is_held_whole_beside_a_receipt_that_has_not_ended_with_or_without_a_h
         assert!(ran.wrote_and_asked_nothing(), "{scenario}: {}", ran.record);
         assert!(ran.steps().is_empty(), "{scenario}: {:#?}", ran.lines);
         assert!(
-            ran.opening("act: this service sends no detach").is_empty(),
+            ran.opening("act: this service turned down the detach")
+                .is_empty(),
             "{scenario}: {:#?}",
             ran.lines
         );

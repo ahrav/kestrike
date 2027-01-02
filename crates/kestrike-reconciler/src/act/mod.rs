@@ -9,7 +9,9 @@
 //! - ACT-PREMISES: a start that holds the member acts only where four premises hold, which
 //!   [`Premises::missing`] judges in one place: the build writes the loss fence's mark, the service has a source
 //!   of host reports, it has a judgment over the words of the zone's hosts, and the assignment of its own host
-//!   names the zone the configuration names. A start that lacks one prints every missing premise and plans. The
+//!   names the zone the configuration names. A start that lacks one prints every missing premise and plans,
+//!   and its first round ends with the line of a round that is not carried out, which names the first of them:
+//!   the missing mark, in a build that writes none. No build outside the kernel crate's tests writes it. The
 //!   program reads the first from the kernel crate's own reading (`actuate::writes_fence_mark`) and the second
 //!   and third from what it installs, so no member of the file, variable or argument states that one holds.
 //! - ACT-BEHIND-SURVEY: each round hands the survey it made to [`Acts::act`] once, behind `ZoneLoop::tick` and
@@ -24,8 +26,8 @@
 //!   directory that lists no host of that assignment's instance keeps the service from acting, and a round
 //!   whose plan holds a step of a shard that the service's own host owns is not carried out, whole.
 //! - NO-LOSS-FENCE: a round in which a listed shard holds a receipt of a later generation than its record, a
-//!   replacement that has not ended, is not carried out, whole, and the effects of a round send no detach of a
-//!   loss fence (`lab::Effects`).
+//!   replacement that has not ended, is not carried out, whole, and the effects of a round turn down the detach
+//!   that the witness of a displaced instance asks for (`lab::Effects`, which states what neither rule reaches).
 //! - SHARED-REACH: a round whose directory lists a disk, or one of whose listed shards has no record that was
 //!   read and states a shared reach, is not carried out, whole.
 //! - A round that one of these rules holds prints its first cause where it differs from the round before, writes

@@ -1,4 +1,4 @@
-# 2027-01-02. In a lab build the zone reconciler service carries its plan out, behind a setting of its file, four premises of its start and one record of the zone's acting loop, and sends no detach of a loss fence
+# 2027-01-02. In a lab build the zone reconciler service carries its plan out, behind a setting of its file, four premises of its start and one record of the zone's acting loop; while its build writes no loss fence's mark it plans and does not act
 
 A build under the lab cfg `kestrike_lab` compiles an acting start of the
 service (`crates/kestrike-reconciler/src/act/`). For a configuration
@@ -39,7 +39,11 @@ The choices, each with its reason.
    kernel crate's reading and the second and third from what it
    installs. Reason: each is a premise of the fence that the loop
    cannot check for itself, and a value that a file could set would be
-   a way to act without it. On this tree the program lacks the first
+   a way to act without it. No build outside the kernel crate's tests
+   writes the mark, so the service plans and does not act: the start
+   names every premise it lacks, and its first round ends with the line
+   of a round that is not carried out, which names the missing mark. On
+   this tree the program lacks the first
    three in every build, so it plans in every build.
 3. The standby gate comes from the qualification of the service's own
    host's assignment, and `LabQualification` keeps its form. The
@@ -68,18 +72,23 @@ The choices, each with its reason.
    Reason: without it nothing built parts two hosts' acting loops. No
    reading of time takes a zone over, since no clock of this tree
    bounds a stopped loop's last call.
-7. The start sends no detach of a loss fence, the detach of an instance
-   from the volume that a replacement displaces. A round in which a
-   listed shard holds a receipt of a later generation than its record
-   is not carried out, whole, under a hold or not, and the start's own
-   adapter turns such a request down ahead of the provider and answers
-   that the outcome is unknown (`Witness::loss_fence` in
+7. Two rules of an acting start stand beside the first premise, and
+   neither replaces it. A round in which a listed shard holds a receipt
+   of a later generation than its record is not carried out, whole,
+   under a hold or not. And the start's own adapter turns down, ahead
+   of the provider, the detach that the witness of a displaced instance
+   asks for, the request of a replacement's own fence, and answers that
+   the outcome is unknown (`Witness::loss_fence` in
    `crates/kestrike/src/failover/zone_loop/sources.rs`, `Effects` in
-   `crates/kestrike-reconciler/src/act/lab.rs`). Reason: no build
-   outside the tests writes the loss fence's mark, so a loop of this
-   start that detached for such a fence would wait under the fence's
-   alarm with the owner's volume taken from it. The takeover's detach,
-   an ended or relisted entry's and a leftover's go through.
+   `crates/kestrike-reconciler/src/act/lab.rs`). Reason: a loop that
+   detached for such a fence in a build that writes no mark would wait
+   under the fence's alarm with the owner's volume taken from it. What
+   the two rules do not reach: a leftover's detach of an instance that
+   a retired volume still lists behind a replacement whose receipt has
+   ended, and the detach behind an end that a loss fence wrote. Both go
+   on from an earlier writer's loss fence, both go through the adapter
+   as a takeover's detach does, and the first premise alone keeps a
+   round from them.
 
 Forms not taken. A claim word in the zone's census would change a
 format that stands. A key of the record in the store client would

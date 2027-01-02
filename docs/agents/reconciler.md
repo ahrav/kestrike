@@ -7015,7 +7015,10 @@ and plans.
 A start whose file holds `lab_acts` acts only where four premises hold.
 One judgment reads the four and names every missing one, each on a line
 `` act: lab_acts is set and this start plans only: <premise> ``. A start
-that lacks one plans for its whole run.
+that lacks one plans for its whole run, and its first round ends with
+`` tick <n>: act: the round's plan is not carried out: <premise>; at_us=<t> ``,
+which names the first premise it lacks: the missing mark, in a build
+that writes none.
 
 | Premise | Where the program reads it | On this tree |
 | --- | --- | --- |
@@ -7161,24 +7164,31 @@ lists again before it asks again.
 | `Reserve`, `Release`, `RecordAttach`, `Designate`, `End`, `ReleaseAttach` | Carried out: store writes of the loop. |
 | `Attach` | Carried out: one `AttachVolume`. A refusal of the provider is the step's wait `AttachRefused`, which doubles up to the loop's bound, and the road of the other steps goes on. An attach of this start is a standby's enrollment: while the refusal lasts the shard reads `enrolling` with no enrolled standby, past `attach_stuck_us` the row `enrolling-past-stuck-bound` fires as a ticket ([the standby-capacity guide](../runbooks/failover/RB-route-standby-capacity.md)), and ahead of that bound no row fires for the refusal. |
 | `Detach` | Carried out: one graceful `DetachVolume`, for a takeover's deposed owner, for an ended or relisted entry and for a leftover. |
-| `Replace` | For a shard with no receipt, the loop's writes that need no create run as the loop has them, and every create is refused, so no receipt is written. A shard that holds a receipt that has not ended holds the whole round. The detach of a loss fence is never sent. |
+| `Replace` | For a shard with no receipt, the loop's writes that need no create run as the loop has them, and every create is refused, so no receipt is written. A shard that holds a receipt that has not ended holds the whole round. The detach that a displaced instance's witness asks for is turned down. |
 
-This start sends no detach of a loss fence, the detach of an instance
-from the volume that a replacement displaces. Two rules keep it so. A
-round in which a listed shard holds a receipt that has not ended is not
-carried out ([What holds a round](#what-holds-a-round)), so no round
-reaches the step that asks for that detach; a receipt under a correlated
-hold is such a receipt, and its release stays a person's
+While its build writes no loss fence's mark, the service plans and does
+not act: that premise alone keeps every detach behind a loss fence from
+the provider, and no build outside the kernel crate's tests writes the
+mark. Two rules of an acting start stand beside it, and each does less.
+A round in which a listed shard holds a receipt that has not ended is
+not carried out ([What holds a round](#what-holds-a-round)), so no round
+reaches the request that a replacement's own fence makes for the volume
+it displaces; a receipt under a correlated hold is such a receipt, and
+its release stays a person's
 ([RB-correlated-hold](../runbooks/failover/RB-correlated-hold.md)). And
 the start's own adapter, the last place ahead of the provider, turns
-such a request down, sends nothing, answers the loop that the outcome is
+that request down, sends nothing, answers the loop that the outcome is
 unknown, and prints
-`` act: this service sends no detach of a loss fence: the request for volume <v> and instance <i> was turned down and nothing was sent, <k> such requests in this run ``.
-The loop sends a detach from three places:
+`` act: this service turned down the detach that the witness of a displaced instance asked for, of volume <v> and instance <i>, and sent nothing: <k> such requests in this run ``.
+Neither rule reaches two detaches that go on from an earlier writer's
+loss fence, and an acting start would send both: a leftover's, of an
+instance that a retired volume still lists behind a replacement whose
+receipt has ended, and the `Detach` step's behind an end that a loss
+fence wrote. The loop sends a detach from three places:
 `crates/kestrike/src/failover/zone_loop/reclaim.rs` for a leftover and
-for the `Detach` step, which go through, and
-`crates/kestrike/src/failover/zone_loop/replace.rs` for the loss fence,
-which does not.
+for the `Detach` step, which go through the adapter, and
+`crates/kestrike/src/failover/zone_loop/replace.rs` for the displaced
+volume's instances, which the adapter turns down.
 
 This start creates no volume. Its provider refuses every layout, so a
 step that would start a create writes no receipt and ends at the loop's

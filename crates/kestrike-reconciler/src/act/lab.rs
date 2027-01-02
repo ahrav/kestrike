@@ -7,12 +7,16 @@
 //! - TAKEOVER-ROAD: the effects the loop is given ([`Effects`]) attach and detach through the attacher and list
 //!   a volume's attachments through the listing they were built with, so each provider call is the adapter's
 //!   one request and each step's budget, settle time and alarm is the loop's own.
-//! - NO-LOSS-FENCE: the effects send no detach of a loss fence, the detach of an instance from the volume
-//!   that a replacement displaces (`Witness::loss_fence`). Such a request is turned down in the effects, the
-//!   last place ahead of the provider, with a line that names the volume and the instance and a count, and is
-//!   answered `Unknown`. A takeover's detach, an ended or relisted entry's and a leftover's go to the attacher.
-//!   A round in which a listed shard holds a receipt of a later generation than its record, a replacement
-//!   that has not ended, is not carried out, whole, so no round of this start reaches that request.
+//! - NO-LOSS-FENCE: the effects turn down the detach that the witness of a displaced instance asks for, the
+//!   request of a replacement's own fence (`Witness::loss_fence`): in the effects, the last place ahead of the
+//!   provider, with a line that names the volume and the instance and a count, and the answer `Unknown`. A
+//!   round in which a listed shard holds a receipt of a later generation than its record, a replacement that
+//!   has not ended, is not carried out, whole, so no round reaches the step that makes that request. Neither
+//!   rule reaches two detaches that go on from an earlier writer's loss fence: a leftover's, of an instance
+//!   that a retired volume still lists behind a replacement whose receipt has ended, and the detach behind an
+//!   end that a loss fence wrote. Both go to the attacher, as a takeover's detach and an ended or relisted
+//!   entry's do. What keeps every round from them is ACT-PREMISES alone: a start of a build that writes no
+//!   loss fence's mark plans.
 //! - NO-CREATE: the effects' provider refuses every layout (`Provider::admits`), so a step that would start a
 //!   create writes no receipt and ends at the alarm the loop gives a refused layout, on each round, and an
 //!   issued receipt that the table holds goes to the settling read, which this provider leaves unread: an alarm
@@ -66,7 +70,7 @@ use kestrike_aws::CallFaults;
 use kestrike_aws::ec2::{VolumeActions, VolumeSpec, Volumes};
 
 use super::holder::{Hold, Holder, Shared};
-use super::{Acts, Plans, Premises, Round, SETTING, Words};
+use super::{Acts, Premises, Round, SETTING, Words};
 use crate::cli;
 use crate::config::{LabActs, Service};
 use crate::file::{self, Access};
@@ -80,7 +84,8 @@ pub struct Effects<A, L> {
     refused: Cell<u32>,
     creates: u32,
     undelivered: u32,
-    /// The count of detach requests of a loss fence that these effects turned down and did not send.
+    /// The count of detach requests that the witness of a displaced instance asked for, which these effects
+    /// turned down and did not send.
     fences: u32,
     /// The count of attach and detach calls, and the last of them with its reply, both in words.
     calls: u32,
@@ -103,7 +108,8 @@ impl<A, L> Effects<A, L> {
     }
 
     /// One detach request of the loop, for `instance` on `volume`: `send` makes the adapter's call, and
-    /// `loss_fence` says that the request is a loss fence's (`Witness::loss_fence`). A loss fence's request is
+    /// `loss_fence` says that the witness of a displaced instance asks for it (`Witness::loss_fence`). Such a
+    /// request is
     /// turned down ahead of the provider (NO-LOSS-FENCE): `send` is not called, the count and a line say so, and
     /// the answer is `Unknown`, under which the loop lists the volume again before it asks again and sends
     /// nothing on that answer's word.
@@ -116,8 +122,8 @@ impl<A, L> Effects<A, L> {
         if loss_fence {
             self.fences = self.fences.saturating_add(1);
             cli::report(format_args!(
-                "act: this service sends no detach of a loss fence: the request for volume {} and instance {} \
-                 was turned down and nothing was sent, {} such requests in this run",
+                "act: this service turned down the detach that the witness of a displaced instance asked for, \
+                 of volume {} and instance {}, and sent nothing: {} such requests in this run",
                 volume.as_str(),
                 instance.as_str(),
                 self.fences
@@ -827,7 +833,30 @@ where
                 )),
             }
             let sources = (NoReports, instances, volumes);
-            run::served(service, table, sources, clock, wall, pause, Plans)
+            let lacks = Lacks(missing.first().map(ToString::to_string));
+            run::served(service, table, sources, clock, wall, pause, lacks)
+        }
+    }
+}
+
+/// The rounds of a start that holds the setting and lacks a premise: each carries nothing out, and the first
+/// ends with the line of a round that is not carried out, which names the first premise the start lacks: the
+/// missing mark, in a build that writes no loss fence's mark (ACT-PREMISES).
+struct Lacks(Option<String>);
+
+impl Acts for Lacks {
+    fn act<S, T, C>(&mut self, _: &mut ZoneLoop<S, T>, survey: &Survey, mut round: Round<'_, C>)
+    where
+        S: Store,
+        T: WatermarkLog,
+        C: FnMut() -> io::Result<u64>,
+    {
+        if let Some(premise) = self.0.take() {
+            cli::report(format_args!(
+                "tick {}: act: the round's plan is not carried out: {premise}; {}",
+                survey.status().tick,
+                At(round.elapsed_us())
+            ));
         }
     }
 }

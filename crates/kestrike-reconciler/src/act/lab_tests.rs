@@ -1,9 +1,10 @@
 use super::*;
 
-/// NO-LOSS-FENCE: a detach request that states a loss fence's is turned down ahead of the provider. The
+/// NO-LOSS-FENCE: a detach request that the witness of a displaced instance asks for (`Witness::loss_fence`) is
+/// turned down ahead of the provider. The
 /// adapter's call is not made, the count of such requests rises, the last call stays as it stood, and the
 /// answer is `Unknown`. A request that states another kind makes the adapter's one call and brings each reply
-/// back as the adapter gave it. Effects that sent a loss fence's request, and effects that answered it
+/// back as the adapter gave it. Effects that sent the turned-down request, and effects that answered it
 /// `Accepted` or `AlreadyDetached`, which a loop reads as a detach under way or done, fail here. The kernel
 /// crate's cells hold `Witness::loss_fence` to each kind of witness a loop hands out; only that crate's test
 /// build makes a displaced instance's witness, so this case gives the rule the witness's answer.
