@@ -679,6 +679,13 @@ fn restarts(scene: &Scene, held: &Held, local: &Stored, d: Pair, cut: Cut) {
         "{cut:?}"
     );
     assert_eq!(standing(&scene.table()), held.with(d, &[]), "{cut:?}");
+    let fenced = restart_tests::fences(&scene.store);
+    assert!(
+        fenced
+            .iter()
+            .all(|fence| *fence == restarted.session().get()),
+        "{cut:?}"
+    );
     let part = scene.trace.take();
     let preempt = sent(&part, "preempt");
     assert_eq!(preempt.len(), 1, "{cut:?}");
