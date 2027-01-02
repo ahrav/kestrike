@@ -16,15 +16,17 @@ appends, as the member `invocation` (`Observer::invoked` and `appended`
 of `crates/kestrike-tools/src/hardware_host/observer.rs`); a field of
 that key in an append would take the word's place, and no caller of the
 lane or of the fault controller gives one. A role that
-ends before it reaches its first case, a refusal among them, writes no
+ends before its lane is made, a refusal among them, writes no
 word, and
-each `end` event it writes holds none, as before; the fault controller's
+each `end` event of a role that ends before it reaches its first case
+holds none, as before; a write of the word that fails can leave the
+file in part or whole; the fault controller's
 observer is given none.
 
 The word is drawn where the lane is made and not at the open of the run
 directory. A release is a case, so a run that ends before reaching its
 first case has no release for the judge to hold to a word: such a run
-has no word and no release, and a word there would only change what the
+has no release, and a word there would only change what the
 run leaves. Two
 recorded rows hold what it leaves. The case
 `hardware_lane_command::each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launcher`
@@ -42,7 +44,7 @@ The judge's reads of a run's files
 (`crates/kestrike-tools/src/hardware_lane/judge/run_files.rs`) hold a
 case that is a release by its declaration to three checks more. They
 make the three within the case's own checks, once those leave no defect
-of the case. A defect of the three is reported after every other check
+of the case. A defect of the three is reported after every earlier check
 of the receipt's files, the role's end among them, and so only where
 none of those leaves a defect:
 
@@ -59,21 +61,25 @@ none of those leaves a defect:
   equals the log's observation of that name in every member, its
   `ordinal` among them.
 
-The third check holds the two names in the release's own entry to the
-log. It does not hold a chain as a whole: the order judge keeps the
-events of every case of the sections it is given and finds each entry
-of a chain among them by role, name and detail (`judge_order`,
-`events_of` and `found` of
-`crates/kestrike-tools/src/hardware_lane/order.rs`), so an event of
-another name, or of another case's entry, that a chain reads is not
-compared with the log by this check.
+A fourth check, reported last of a whole judgment and only where it
+leaves no other reason, holds every entry of a role
+that records a release: an event of one of the two names that an entry
+offers the order judge, under its `observed`, its `killed` or its
+`ready` and by its `name` or, where that is falsy, its `kind`, must
+equal in every member an observation that the log holds for that
+entry's own case and must hold the directory's word as `invocation`, so
+that a chain which names one of the two is met in such a role only by
+events that the run logged, whichever case offers them (`offered` of
+`run_files.rs`, which reads no `conjunction` and asks nothing of an
+event of another name).
 
 This narrows the entry of 2026-12-25 in [the decisions](../DECISIONS.md)
 that opens "The hardware lane's judge takes a release case's null end
 digest only where": of the limits that entry states, a receipt of one
 run that is given another run's events is now refused for a release,
 and so are two runs that append to one log where the receipt names
-events of both.
+events of both, and an observation of one of the two names in another
+entry of a role that records a release is now held to the log.
 
 Reason: three faults of the reads, each of which needed one file of a
 run that was changed behind the run: the receipt for the first two, and
@@ -112,18 +118,23 @@ What a user of the lane reads differently:
   every platform row, so no receipt of record is credited as a release.
 - Every event that a run appends from its first case on holds one member
   more, and the directory of a run that reached a case holds one file
-  more. A run that ends ahead of its first case leaves the files and the
-  events it left before. No reader of an event holds a closed list of
-  its members.
+  more. A run that ends ahead of the making of its lane leaves the files
+  and the events it left before; one whose write of the word fails can
+  leave that file in part or whole. No reader of an event holds a closed
+  list of its members.
 - A refusal by an earlier check of a receipt's files keeps its
   sentence: among the checks the reads make of one receipt's files a
-  defect of the three is reported last, after the role's end. Only that
+  defect of the three is reported after the role's end. Only that
   order of report is kept. What
   a judgment checks behind the files of its receipts comes behind the
   three: a release whose exit event reads its host's clock ahead of its
   start event and whose directory holds no word of its run, which that
-  later check refused, now reads the refusal of the file.
-- A case that is no release is judged as before.
+  later check refused, now reads the refusal of the file. A defect of
+  the fourth check is a reason only where the judgment leaves no other,
+  so it changes no sentence that stood.
+- A case that is no release is judged as before, but for an event of
+  one of the two names in a role that records a release, which the
+  fourth check holds.
 
 Not chosen: a word in the receipt, which a writer of the receipt sets; a
 word derived from the run directory's identity, which a copy of the
@@ -136,10 +147,12 @@ a case that releases nothing.
 Limits: a writer who changes the log, or the word in the receipt's
 directory, as well as the receipt is not refused, and neither is a
 receipt laid beside all the files of another run and given that run's
-events. The launch judgment and every other caller of the pass that
-reads no file of a run take the entry's word for a release. An event
-planted in another case's entry of the same role can still meet a chain
-that the log's events do not; the reads hold the release's own entry.
+events. Three roads by which an event of one of the two names still
+meets a chain with no file behind it stay open, as on `main`: a role
+that records no release, which the fourth check does not read, also
+where a chain names it beside the release's role; the launch judgment;
+and every other caller of the pass that reads no file of a run, each of
+which takes the entry's word for a release and for a chain.
 The role's `end` event is held to the run by its `last_exit`, an
 ordinal, and not by the word. No hardware case ran: the cases drive the
 lane's own writer over a stand-in test executable.

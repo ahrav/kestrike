@@ -183,7 +183,15 @@
 //! receipt whose two copies were given other ordinals, or whose entry was given a further event
 //! of one of the names under `ready` or `killed`, so that a chain is met in an order the log's
 //! lines do not hold, is refused: no one execution gave the two events both orders. An event
-//! planted in another case's entry of the same role is not held so. A role started twice under
+//! of one of the two names in another case's entry of the same role, which the order judge
+//! reads as well, is refused where it does not equal, in every member, an observation that the
+//! log holds for that entry's own case, or does not hold the word of the run, which the
+//! paragraph after the next states: a chain that names one of the two is then met in such a
+//! role only by events that the run logged, whichever case offers them. What that rule leaves
+//! open, a role that records no release and the callers of the pass that read no file of a
+//! run, stands under Limits in
+//! `docs/decisions/2027-01-01-0059-a-release-is-credited-to-its-own-run.md`. A role started
+//! twice under
 //! one episode leaves both runs' observations in the
 //! log: where one of the two names then stands there twice for the case, neither run's receipt
 //! keeps the credit of its release. Two runs of a role that append to one log at the same time
@@ -229,8 +237,10 @@
 //! the log, or the word in the receipt's directory, as well as the receipt is not refused, and
 //! neither is a receipt laid beside all the files of another run, that run's word among them,
 //! and given that run's events: the caller trusts both directories that far. The reads make
-//! three checks of a release last, behind the role's end: the order of the two lines within one
-//! transcript, the word, and the entry's events of the two names. So a receipt that an
+//! three checks of a release behind the role's end: the order of the two lines within one
+//! transcript, the word, and the entry's events of the two names. They hold the events of the
+//! two names in every entry of the role as well, and report a defect of that last of a whole
+//! judgment, only where it leaves no other reason. So a receipt that an
 //! earlier read refuses is refused by that read's sentence. Of the recorded
 //! `mappings.sha256`, which
 //! no file of the run states apart from the two observations, one change in the receipt alone is
@@ -238,7 +248,10 @@
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
-//! receipt's own values by the pass and are not held to the log. Of these the reads take one, the
+//! receipt's own values by the pass and are not held to the log.
+//! An event of one of the two names in an entry of a role that records a release is held to the
+//! log and to the word of the run, as the paragraph on the order judge states.
+//! Of these the reads take one, the
 //! start event a case records: it must be one of the log's start events of the case where the
 //! log holds any, it then bounds the case's run, as the paragraph
 //! on the role's end states, and among two receipts or more whose own files leave no defect
@@ -401,7 +414,8 @@ pub(super) struct Judgment {
 /// A receipt whose own files left no defect: its role as a reason writes it, each case it records,
 /// and the log it was held to, by its path as a reason writes it and by every event of kind `exit`,
 /// every event of kind `start` and every event of kind `end` it holds under the receipt's episode
-/// and profile, of any role.
+/// and profile, of any role; and the defect of item 10 of [`defect`], where the receipt has one,
+/// which [`Judgment::unlogged`] reports.
 struct Whole {
     role: Text,
     cases: Vec<Recorded>,
@@ -409,6 +423,7 @@ struct Whole {
     exits: Vec<Value>,
     starts: Vec<Value>,
     ends: Vec<Value>,
+    offered: Option<Text>,
 }
 
 /// A case as a receipt records it: its `id` as a reason writes it, the start event it holds under
@@ -450,8 +465,8 @@ struct Events {
 ///
 /// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
 /// receipt's order. Items 1 to 7 of the list below order the defects of one case, item 8 is
-/// judged once for the receipt, where no recorded case has a defect, and item 9 where item 8
-/// leaves none:
+/// judged once for the receipt, where no recorded case has a defect, item 9 where item 8
+/// leaves none, and item 10, which is kept for the whole judgment, where item 9 leaves none:
 ///
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
 ///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
@@ -560,6 +575,20 @@ struct Events {
 ///    entry does not hold so, and the log. Each of these defects opens as the defects of item 7
 ///    do. These checks stand behind items 1 to 8, so a receipt that one of those refuses is
 ///    refused by that item's sentence.
+/// 10. Behind item 9, where a recorded case of the receipt is a release by its declaration:
+///     each event of one of the names of [`RELEASED_RECORDS`] that an entry of the receipt
+///     offers the order judge, whichever case the entry records. The recorded cases are read in
+///     the receipt's order, and of each the items of its `observed` and then, where each is
+///     truthy, its `killed` and its `ready`, each under the name the order judge finds it by.
+///     An event so named must equal, in every member, one of the log's events of kind `observed`
+///     that carry the section's `episode`, `profile` and `role` and the `id` of the entry that
+///     holds it, and must hold the word of the run that item 9 read as its member `invocation`.
+///     The defect names the case whose entry holds the first event that does not stand so, the
+///     event's name and the log. The check reads no `conjunction`, and it asks nothing of an
+///     event of another name or of a receipt that records no release. A release's own entry
+///     passes it by item 9. `defect` does not return this defect: the receipt stands among
+///     those whose own files left none, and [`Judgment::unlogged`] gives the defect as a reason
+///     of its own, which the caller reports where the judgment leaves no other.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -570,7 +599,8 @@ struct Events {
 ///
 /// A receipt with no defect is kept in `judgment`, with the start event and the exit event each of
 /// its cases records and the exit, the start and the `end` events its log holds under its episode
-/// and profile, for [`Judgment::apart`].
+/// and profile, for [`Judgment::apart`], and with its defect of item 10, for
+/// [`Judgment::unlogged`].
 pub(super) fn defect(
     receipt: &Path,
     section: Option<&Object>,
@@ -598,10 +628,15 @@ pub(super) fn defect(
                 (Some(defect), _) => Some(defect),
                 (None, Err(unread)) => Some(unread),
                 (None, Ok(events)) => {
-                    let own = || places.iter().find_map(|place| place.own.clone());
+                    let owns = || places.iter().filter_map(|place| place.own.as_ref());
+                    let own = || owns().find_map(|own| own.as_ref().err().cloned());
                     let found = end_defect(&events, &places).or_else(own);
                     if found.is_none() {
-                        judgment.whole.push(Whole::of(named.clone(), cases, events));
+                        let word = owns().find_map(|own| own.as_ref().ok());
+                        let offered = word.and_then(|word| offered(&events, cases, word));
+                        let mut whole = Whole::of(named.clone(), cases, events);
+                        whole.offered = offered;
+                        judgment.whole.push(whole);
                     }
                     found
                 }
@@ -634,11 +669,30 @@ impl Whole {
             exits: own.chain(events.others).collect(),
             starts: began.chain(events.begun).collect(),
             ends: ended.chain(events.ended).collect(),
+            offered: None,
         }
     }
 }
 
 impl Judgment {
+    /// `unlogged` returns the reasons of item 10 of [`defect`]: one for each receipt of this
+    /// judgment whose own files left no defect and of which an entry offers the order judge an
+    /// event of a release's name that the run did not log, in the order the receipts were read.
+    /// The caller reads them where the judgment leaves no other reason, behind
+    /// [`Judgment::apart`], so each reason that stood without them stands as it did.
+    pub(super) fn unlogged(&self) -> Vec<Text> {
+        let reasons = self.whole.iter().filter_map(|held| {
+            let (role, defect) = (&held.role, held.offered.as_ref()?);
+            Some(text!(
+                "role ",
+                role,
+                " uncredited by its run's files: ",
+                defect
+            ))
+        });
+        reasons.collect()
+    }
+
     /// `apart` returns the reasons the receipts of this judgment whose own files left no defect are
     /// not receipts of one run, and none where they are, but for a whole run handed over as the
     /// limits below state it. One such receipt alone has at most the second of the six reasons
@@ -911,14 +965,15 @@ struct Held<'a> {
 /// first of the log's start events of the case that equals the case's `start`, with that
 /// `start`, and none where the log holds no such event; whether the log holds a start event of
 /// the case at all; the place of the first of its exit events that equals the case's `end`; and,
-/// for a case that is a release and whose own files leave no other defect, the first defect of
-/// item 9 of [`defect`], which is judged behind the role's end.
+/// for a case that is a release and whose own files leave no other defect, what item 9 of
+/// [`defect`] leaves of it, which is judged behind the role's end: its first defect, or the
+/// word of the run that the receipt's directory holds.
 struct Placed<'a> {
     case: &'a Value,
     start: Option<(usize, &'a Value)>,
     begun: bool,
     exit: usize,
-    own: Option<Text>,
+    own: Option<Result<Value, Text>>,
 }
 
 /// The role `section` names among `roles`, the `roles` of the manifest's profile, where they hold
@@ -1195,10 +1250,10 @@ fn case_defect<'a>(
         }
     }
     // Items 1 to 7 leave no defect of the case. What is left to show is that the release is this
-    // run's; the defect is kept in the case's place and reported behind item 8.
+    // run's; the defect, or the run's word, is kept in the case's place and read behind item 8.
     let own = own_run(run, log, &printed, [start, end], &observations, entry);
     if let Some(place) = at.last_mut() {
-        place.own = own.map(|defect| text!(name, " ", said, ": ", defect));
+        place.own = Some(own.map_err(|defect| text!(name, " ", said, ": ", defect)));
     }
     None
 }
@@ -1362,7 +1417,8 @@ fn placed<'e>(
 }
 
 /// The first defect of a release among the three checks of item 9 of [`defect`], without the
-/// case's name and its opening words, and none where the release is of the receipt's own run.
+/// case's name and its opening words, and the word of the run that the receipt's directory
+/// holds where the release is of the receipt's own run.
 /// `run` is the receipt's own directory and `log` the log's path as a reason writes it.
 /// `printed` holds the observations the case's two transcripts state, as [`told`] returns them,
 /// each of the two names once. `start` and `end` are the start event and the exit event the
@@ -1376,7 +1432,7 @@ fn own_run(
     [start, end]: [&Value; 2],
     logged: &[&Value],
     entry: &Object,
-) -> Option<Text> {
+) -> Result<Value, Text> {
     let names = RELEASED_RECORDS.map(|record| Text::from(record).repr());
     // `printed` holds each stream's lines in the stream's order, standard output's first.
     let line = |record: &str| printed.iter().position(|(_, name, _)| name == record);
@@ -1384,7 +1440,7 @@ fn own_run(
         && released < selected
         && printed[released].0 == printed[selected].0
     {
-        return Some(text!(
+        return Err(text!(
             "the case's ",
             printed[released].0,
             " transcript prints the observation ",
@@ -1393,10 +1449,7 @@ fn own_run(
             names[0]
         ));
     }
-    let word = match run_word(run) {
-        Ok(word) => Value::String(Text::from(word)),
-        Err(none) => return Some(none),
-    };
+    let word = Value::String(Text::from(run_word(run)?));
     let carries = |event: &Value| equal(member(event, INVOCATION), &word);
     let mut held = vec![(Text::from("start event"), start)];
     for (name, event) in names.iter().zip(logged) {
@@ -1404,7 +1457,7 @@ fn own_run(
     }
     held.push((Text::from("exit event"), end));
     if let Some((event, _)) = held.iter().find(|(_, event)| !carries(event)) {
-        return Some(text!(
+        return Err(text!(
             "the ",
             event,
             " that the observer's log ",
@@ -1414,11 +1467,7 @@ fn own_run(
         ));
     }
     // The events of the entry that the order judge reads, by the name it finds each under.
-    let observed: &[Value] = match entry.get("observed") {
-        Some(Value::Array(events)) => events,
-        _ => &[],
-    };
-    let others = ["killed", "ready"].map(|key| entry.get(key).filter(|event| truthy(event)));
+    let (observed, others) = chain_events(entry);
     for ((record, name), event) in RELEASED_RECORDS.iter().zip(&names).zip(logged) {
         let named =
             |held: &&Value| matches!(chain_name(held), Value::String(found) if *found == *record);
@@ -1428,7 +1477,7 @@ fn own_run(
             _ => false,
         };
         if !same {
-            return Some(text!(
+            return Err(text!(
                 "the case's entry does not hold one event named ",
                 name,
                 " among its observed, killed and ready events, under observed and equal in every \
@@ -1438,7 +1487,54 @@ fn own_run(
             ));
         }
     }
-    None
+    Ok(word)
+}
+
+/// The first defect of item 10 of [`defect`], and none where no entry of the role offers the
+/// order judge an event of a release's name that the run did not log. `cases` are the recorded
+/// cases of a receipt of which one is a release, `events` holds the log's events of the
+/// receipt's role, and `word` is the word of the run that the receipt's directory holds, as
+/// [`own_run`] read it for that release.
+fn offered(events: &Events, cases: &[Value], word: &Value) -> Option<Text> {
+    cases.iter().find_map(|case| {
+        let id = member(case, "id");
+        let (observed, others) = chain_events(shape::object(case).ok()?);
+        // The log's observations of this entry's case that equal `event` in every member.
+        let logged = |event: &Value| {
+            let mut own = events.observed.iter();
+            own.any(|(_, held)| equal(member(held, "case"), id) && equal(held, event))
+        };
+        let record = |event: &Value| {
+            RELEASED_RECORDS.into_iter().find(
+                |record| matches!(chain_name(event), Value::String(found) if *found == *record),
+            )
+        };
+        let mut held = observed.iter().chain(others.into_iter().flatten());
+        let record = held.find_map(|event| {
+            let own = || logged(event) && equal(member(event, INVOCATION), word);
+            record(event).filter(|_| !own())
+        })?;
+        Some(text!(
+            str_of(id),
+            " holds among its observed, killed and ready events one named ",
+            Text::from(record).repr(),
+            " that the observer's log ",
+            &events.log,
+            " does not hold as an observation of the case, equal in every member and with the \
+             word of the receipt's directory, in a role that records a release"
+        ))
+    })
+}
+
+/// The events of `entry` that the order judge reads for a chain: the items of its `observed`
+/// and, where each is truthy, its `killed` and its `ready`.
+fn chain_events(entry: &Object) -> (&[Value], [Option<&Value>; 2]) {
+    let observed: &[Value] = match entry.get("observed") {
+        Some(Value::Array(events)) => events,
+        _ => &[],
+    };
+    let others = ["killed", "ready"].map(|key| entry.get(key).filter(|event| truthy(event)));
+    (observed, others)
 }
 
 /// The name by which the order judge finds `event` for an entry of a chain: its `name` where

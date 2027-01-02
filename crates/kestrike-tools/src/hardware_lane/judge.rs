@@ -306,7 +306,12 @@ const OPTIONS: [Opt; 5] = [
 /// observation of the two in the log or an exit event the case records that does not hold that
 /// word; and an entry that does not hold each of the two names once among the events the order
 /// judge reads, its `observed`, its `killed` and its `ready`, under `observed` and equal in
-/// every member, the ordinal among them, to the log's event. A release of a lane that
+/// every member, the ordinal among them, to the log's event. Where a receipt
+/// records such a release, an event of one of the two names that an entry of the receipt
+/// holds among those events, whichever case the entry records, is a reason as well where the
+/// log does not hold it as an observation of that entry's case, equal in every member, or
+/// where it does not hold that word; that reason is reported last of all, and only where the
+/// judgment leaves no other. A release of a lane that
 /// wrote no such word earns no credit: the judge refuses it by the file its directory lacks
 /// where the receipt passes the earlier checks, and by one of those checks otherwise.
 /// Behind the reads of every receipt, two
@@ -534,6 +539,11 @@ fn judged<E: fmt::Display, R: fmt::Display>(
             ));
         }
         reasons.extend(judgment.apart());
+        // An event of a release's name that the run did not log is the last reason of a
+        // judgment: it stands only where every other check left none.
+        if reasons.is_empty() {
+            reasons.extend(judgment.unlogged());
+        }
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);
