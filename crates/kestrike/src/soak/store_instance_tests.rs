@@ -5,6 +5,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use super::tests::{Held, remove, state};
 use super::*;
@@ -151,6 +154,29 @@ fn a_file_store_s_instance_is_its_directory_s_device_and_inode() {
     drop((store, lock));
     remove(&state);
     assert_eq!(reported, Instance::directory(named.dev(), named.ino()));
+}
+
+/// A client compares the instance ahead of each call. The one of a shared store is its directory's, and a client
+/// reads it while another client of the directory is inside the store.
+#[test]
+fn a_shared_store_reports_its_directory_s_instance_while_another_client_holds_the_store() {
+    let state = state("instance-held");
+    let lock = Held::acquire(&state).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let named = fs::metadata(state.join(STORE_DIR)).unwrap();
+    let [held, other] = [dir.clone(), dir].map(|dir| {
+        let (store, _) = Shared::over(dir, owner).map_err(Unopened::text).unwrap();
+        store
+    });
+    let (tell, told) = mpsc::channel();
+    let (asked, reported) = held.with(|_| {
+        let asked = thread::spawn(move || tell.send(other.instance()));
+        (asked, told.recv_timeout(Duration::from_secs(5)))
+    });
+    drop(asked.join());
+    drop((held, lock));
+    remove(&state);
+    assert_eq!(reported, Ok(Instance::directory(named.dev(), named.ino())));
 }
 
 /// The instance is the directory's and not the store value's. A read made through one store value is sent

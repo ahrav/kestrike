@@ -263,8 +263,8 @@ pub trait Store {
 
     /// The identity of this store instance. The production class returns the identity of the table instance its
     /// exchange read when it was built: one value for the life of one table instance and a different value for every
-    /// other instance, a restored or repointed table included. The holder of a production store rebuilds the store
-    /// when the table name refers to a different instance. The soak store reports one value for its whole class,
+    /// other instance, a restored or repointed table included. Once the exchange finds the table name on a different
+    /// instance it returns that one's identity, and the client withdraws. The soak store reports one value for its whole class,
     /// which tells a soak store from a production table and tells no two store directories apart;
     /// [`Store::instance`] tells those apart. The client writes the store's namespace into each shard record and
     /// withdraws when a shard record names a different namespace.

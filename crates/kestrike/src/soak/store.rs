@@ -2009,10 +2009,14 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
 }
 
 /// DIRECTORY-LOCK: the clients of one store directory in this process share one [`SharedStore`], the directory's
-/// store value containing the shared watermark log.
+/// store value containing the shared watermark log. The directory's identity stands beside the mutex, since it does
+/// not change while the store value lives.
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 #[derive(Clone)]
-pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<SharedStore>>>);
+pub(super) struct Shared(
+    Option<std::sync::Arc<std::sync::Mutex<SharedStore>>>,
+    Instance,
+);
 
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 struct SharedStore {
@@ -2137,6 +2141,7 @@ impl Shared {
     fn of_shards(dir: HeldDir, owner: u32, shards: &[Shard]) -> Result<(Self, bool), Unopened> {
         let failed = |error: io::Error| Unopened::other(format!("soak store: {error}"));
         let place = Place::of(&dir.0).map_err(failed)?;
+        let instance = Instance::directory(place.dev, place.ino);
         let mut values = SHARED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2144,7 +2149,7 @@ impl Shared {
         let live = values.iter().find(|(at, _)| *at == place);
         if let Some(value) = live.and_then(|(_, value)| value.upgrade()) {
             drop(values);
-            let shared = Self(Some(value));
+            let shared = Self(Some(value), instance);
             let first = shared.with(|held| {
                 let shown = held.store.dir.shown();
                 (held.log.standing()).map_err(|error| unopened(error, &shown))?;
@@ -2157,7 +2162,7 @@ impl Shared {
         let log = SharedLog::new(log);
         let value = std::sync::Arc::new(std::sync::Mutex::new(SharedStore { store, log }));
         values.push((place, std::sync::Arc::downgrade(&value)));
-        Ok((Self(Some(value)), first))
+        Ok((Self(Some(value), instance), first))
     }
 
     fn with<T>(&self, call: impl FnOnce(&mut SharedStore) -> T) -> T {
@@ -2204,7 +2209,7 @@ impl Store for Shared {
     }
 
     fn instance(&self) -> Instance {
-        self.with(|held| held.store.instance())
+        self.1
     }
 
     fn request_us(&self) -> Option<u64> {

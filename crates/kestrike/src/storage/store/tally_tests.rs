@@ -152,11 +152,11 @@ fn a_failed_log_write_reads_log_and_is_tallied() {
 fn a_record_of_another_store_instance_reads_namespace_and_stops_requests() {
     let key = Key::Shard(shard());
     let store = seeded();
+    store.0.borrow_mut().namespace = other_namespace();
     let recorder = Recorder::new(&store);
     let mut reader = Client::open(recorder.clone(), MemLog::default()).unwrap();
-    reader.read::<ShardRecord>(key).unwrap();
+    reader.read::<CoveragePage>(page(0)).unwrap();
     assert_eq!(reader.alarm(), Alarm::Clear);
-    store.0.borrow_mut().namespace = other_namespace();
     assert_eq!(
         reader.read::<ShardRecord>(key).map(drop),
         Err(StoreError::Namespace)
@@ -165,7 +165,7 @@ fn a_record_of_another_store_instance_reads_namespace_and_stops_requests() {
     assert_eq!(
         recorder.take(),
         [
-            super::sim::Request::Read(key),
+            super::sim::Request::Read(page(0)),
             super::sim::Request::Read(key)
         ],
         "the recorder saw the clean read and the read that withdrew the client"
@@ -184,6 +184,23 @@ fn a_record_of_another_store_instance_reads_namespace_and_stops_requests() {
         "a withdrawn client issued a request"
     );
     assert_eq!(reader.alarm(), Alarm::Namespace);
+}
+
+/// A store that reports another instance than at the client's open withdraws the client at its next call, a read of
+/// a record that names no instance, ahead of any request.
+#[test]
+fn a_store_that_turns_into_another_instance_withdraws_its_client_ahead_of_a_request() {
+    let store = seeded();
+    let recorder = Recorder::new(&store);
+    let mut reader = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    reader.read::<CoveragePage>(page(0)).unwrap();
+    recorder.take();
+    store.0.borrow_mut().namespace = other_namespace();
+    let read = reader.read_all::<CoveragePage>(&[page(0), page(1)]);
+    let read: Vec<_> = read.into_iter().map(|page| page.map(drop)).collect();
+    assert_eq!(read, [Err(StoreError::Namespace); 2]);
+    assert_eq!(reader.alarm(), Alarm::Namespace);
+    assert_eq!(recorder.take(), Vec::new());
 }
 
 /// A regression followed by a failed log write keeps `Regression`, the first cause: a batch reads page 0, which

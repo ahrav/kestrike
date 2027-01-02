@@ -23,7 +23,8 @@
 //!   checks a value of theirs it reads or creates against the store instance only through the shard records it
 //!   reads. Every [`Read`] carries the [`Store::instance`] of the store its client read or wrote it at, whatever
 //!   its record kind, and an exact-version write through a client whose store reports another instance withdraws
-//!   that client before any request.
+//!   that client before any request. A store that reports another instance than it did at [`Client::open`] withdraws
+//!   the client at its next call of any kind, before any request.
 //! - MONITORS-OBSERVE: the client counts the outcome of each store request that returns [`StoreError::Unknown`],
 //!   [`StoreError::Unavailable`] or [`StoreError::Refused`], and each result that its failed watermark log write
 //!   turned into [`StoreError::Log`], once, under the record class of the key, in a [`Tally`]. A request counts
@@ -31,7 +32,8 @@
 //!   page counts as refused though the call continues. The client keeps the first cause that withdrew it as an
 //!   [`Alarm`], which reads [`Alarm::Clear`] exactly while the client is admitted. [`Client::outcomes`] and
 //!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. Admission
-//!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
+//!   reads whether the alarm is clear and whether the store still reports the instance of the open (NAMESPACE); the
+//!   tally and the cause the alarm holds are report inputs alone.
 //! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
 //!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`).
 //! - RESEND: [`Client::read_resent`] and [`Client::read_census_resent`] use the caller's `resends` budget. If the
@@ -120,8 +122,9 @@ pub enum StoreError {
     /// An earlier cause withdrew the client, and the client refuses each call before contacting the store.
     /// [`Client::alarm`] names the first withdrawal cause.
     Withdrawn,
-    /// The shard record or replacement receipt names another store instance than the store's, or the read an
-    /// exact-version write conditions on came from another store instance; the client is withdrawn.
+    /// The shard record or replacement receipt names another store instance than the store's, the read an
+    /// exact-version write conditions on came from another store instance, or the store reports another instance than
+    /// at the client's open; the client is withdrawn.
     Namespace,
     /// The log failed to record the raised watermark, and the client is withdrawn. On a write the store may hold
     /// the written value, and the call returns no value or witness.
@@ -257,8 +260,9 @@ pub enum Alarm {
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
-    /// A shard record or replacement receipt named another store instance than the store's, or the read an
-    /// exact-version write conditioned on came from another store instance.
+    /// A shard record or replacement receipt named another store instance than the store's, the read an
+    /// exact-version write conditioned on came from another store instance, or the store reported another instance
+    /// than at the client's open.
     Namespace,
 }
 
@@ -969,6 +973,8 @@ impl Tracked for Receipt {
 /// ```
 pub struct Client<S, L> {
     store: S,
+    /// The [`Store::instance`] of `store` at [`Client::open`].
+    opened: Instance,
     log: L,
     mark: Watermark,
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
@@ -1020,6 +1026,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn open(store: S, mut log: L) -> io::Result<Self> {
         let mark = log.reload()?.without_volume_marks();
         Ok(Self {
+            opened: store.instance(),
             store,
             log,
             mark,
@@ -1238,22 +1245,22 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 let repeat = (1..most).find(|&at| rest[..at].contains(&rest[at]));
                 let (group, later) = rest.split_at(repeat.unwrap_or(most));
                 rest = later;
-                let issued = client.admit().is_ok();
-                let mut items = match issued {
-                    true => client.sent_all(group, resends).into_iter(),
-                    false => Vec::new().into_iter(),
+                let admitted = client.admit();
+                let mut items = match admitted {
+                    Ok(()) => client.sent_all(group, resends).into_iter(),
+                    Err(_) => Vec::new().into_iter(),
                 };
                 for &key in group {
                     let item = items.next().unwrap_or(Err(Unavailable));
                     if ended {
-                        if issued {
+                        if admitted.is_ok() {
                             let _ = client.available(&key, item);
                         }
                         continue;
                     }
-                    let read = match issued {
-                        true => client.taken(key, item, R::decoded),
-                        false => Err(StoreError::Withdrawn),
+                    let read = match admitted {
+                        Ok(()) => client.taken(key, item, R::decoded),
+                        Err(error) => Err(error),
                     };
                     let shown = read.as_ref().map(|(read, _)| read.value());
                     ended = refuses(shown.map_err(|&error| error));
@@ -1785,7 +1792,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// Whether `next` may replace `read` under `rule`, the record's successor rule for every write but a fence's
     /// ([`Client::fence_within`]).
     fn permits<R: Tracked>(
-        &self,
+        &mut self,
         read: &Read<R>,
         next: &R,
         rule: Rule<R>,
@@ -2128,10 +2135,17 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(written)
     }
 
-    fn admit(&self) -> Result<(), StoreError> {
-        (self.alarm == Alarm::Clear)
-            .then_some(())
-            .ok_or(StoreError::Withdrawn)
+    /// Refuses every call of a withdrawn client, and withdraws one whose store reports another instance than at its
+    /// open (NAMESPACE).
+    fn admit(&mut self) -> Result<(), StoreError> {
+        if self.alarm != Alarm::Clear {
+            return Err(StoreError::Withdrawn);
+        }
+        if self.store.instance() != self.opened {
+            self.withdraw(Alarm::Namespace);
+            return Err(StoreError::Namespace);
+        }
+        Ok(())
     }
 
     /// Each [`Store::read_all`] or [`Store::write_all`] call for records of at most `bytes` bytes handles at most

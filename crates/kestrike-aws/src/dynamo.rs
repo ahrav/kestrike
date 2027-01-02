@@ -1,6 +1,7 @@
 //! `Table` is the store exchange over one DynamoDB table, the production
-//! `Exchange` under `Dynamo`. Each `get` and each `write` makes at most one
-//! `Client::send` call, under that call's single deadline.
+//! `Exchange` under `Dynamo`. Each `get` and each `write` sends at most one
+//! item request and, behind its success, at most one description of the
+//! table (ONE-TABLE), both under that call's single deadline.
 //!
 //! - An item holds `pk` (S, the record key `dynamo::text` builds), `ver`
 //!   (N, the record version), `val` (B, the record's encoded bytes) and
@@ -42,14 +43,39 @@
 //!   two `Table` values while their nonces differ. The count runs from 0
 //!   to `u64::MAX - 1`, so no `Table` issues one write ID twice.
 //! - `Table::open` admits a table keyed by `pk` alone whose `DescribeTable`
-//!   reply lists no `Replicas`, reads `TableId` once, and the table reports
-//!   that value as its namespace for its whole life. A version 2017.11.29
+//!   reply lists no `Replicas`, and the table reports the `TableId` of that
+//!   reply as its namespace until ONE-TABLE finds another. A version 2017.11.29
 //!   global table exposes its replicas through `DescribeGlobalTable`, so
 //!   the table's owner keeps the table single-Region. The namespace relies
 //!   on DynamoDB giving every created or restored table its own `TableId`.
-//!   Requests address the table by name. When DynamoDB recreates or
-//!   restores the table under that name, an existing `Table` keeps the old
-//!   namespace, and a `Table` opened afterwards reads the new one.
+//!   A `Table` opened behind a restore under the old name reads the new one,
+//!   and the lost one where the description still lags.
+//! - ONE-TABLE: requests address the table by name, and no reply of a read
+//!   or a write names the table that served it, so a success of a `Table`
+//!   that has built a write counts only once the name is shown to stand for
+//!   the opened table still. A read counts under the same rule as a write,
+//!   since a holder can find a write of unknown outcome in what it reads. Two
+//!   things show the name. A successful reply that ends within `STANDS`
+//!   of the start of the last call known to be served by the opened table.
+//!   And behind a longer silence, at the first write, and behind a
+//!   `ResourceNotFoundException`, one `DescribeTable` sent behind the call's
+//!   reply that names the opened table. The first rests on the uninterrupted
+//!   interval with no successful read or write between the old table's last
+//!   possible success and its replacement's first, which must exceed
+//!   `STANDS`. The second rests on the lag of a description, an eventually
+//!   consistent query: it may still name the old table after its last possible
+//!   success for strictly less than the length of that interval. Every other
+//!   description makes the success a `Fault::Transport`, since a write may
+//!   have committed. One that names another table also gives the `Table` that
+//!   table's ID as its namespace. From then on the `Table` sends nothing and
+//!   refuses each read and each write, whatever a clock or a later description
+//!   says, and the store client withdraws under NAMESPACE at its next call.
+//!   The description runs under the deadline of the one write that it
+//!   certifies, and under the full deadline where it certifies several. A
+//!   `Table` that has built no write asks for a description only while it
+//!   holds an unresolved miss: a `ResourceNotFoundException` with no
+//!   description of the opened table behind it. The description that resolves
+//!   the miss does not stand for the first write, which asks for its own.
 
 use std::fmt;
 use std::io;
@@ -94,18 +120,25 @@ const FIXED_BYTES: usize = 11 + 11 + 16;
 
 const CALL_BYTES: usize = AT_ONCE * ITEM_LIMIT;
 
-/// The code of a write `Table` rejects before sending.
+/// The code of a write `Table` rejects before sending, and of each call once its name was found on another table.
 const REFUSED: &str = "ValidationException";
 
-/// `Table` provides the store exchange for one DynamoDB table. Its
-/// namespace is the `TableId` that `open` read, for the value's whole
-/// life, and its requests address the table by name. A `Table` keeps that
-/// namespace when the name is later bound to a recreated, restored or
-/// repointed table, so its holder drops it and opens a new `Table` before
-/// using the replacement.
+/// How long a call that the opened table served vouches for the table's name (ONE-TABLE). It is longer than the
+/// 2.5 s between two reads of a serving owner's record with the one-second deadline of a call, so such an owner asks
+/// for a description at its first write alone.
+const STANDS: Duration = Duration::from_secs(5);
+
+/// The code of a call on a name under which no table serves.
+const ABSENT: &str = "ResourceNotFoundException";
+
+/// `Table` provides the store exchange for one DynamoDB table, which its
+/// requests address by name. Its namespace is the `TableId` that `open`
+/// read, until the name is found to stand for another table (ONE-TABLE).
 pub struct Table<W, C = SystemClock> {
     client: Client<W, C>,
     name: String,
+    /// The table that `open` read.
+    table: Namespace,
     namespace: Namespace,
     nonce: [u8; 8],
     writes: u64,
@@ -113,6 +146,11 @@ pub struct Table<W, C = SystemClock> {
     opened: Instant,
     asked: Option<Instant>,
     calls: Calls,
+    /// The boot time at the start of the last call known to be served by the opened table, `None` ahead of the first
+    /// write.
+    stood: Option<Duration>,
+    /// A call was answered `ABSENT`, and no description has named the opened table since.
+    missed: bool,
 }
 
 const MINUTE_US: u64 = 60_000_000;
@@ -283,10 +321,6 @@ impl From<Failure> for OpenError {
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {
-    /// `open` does not watch the name afterwards: after the name is bound to
-    /// a recreated, restored or repointed table, the holder opens a new
-    /// `Table`.
-    ///
     /// `open` sends `DescribeTable` at most twice. It sends the second
     /// request when the first call ends before a complete reply, with a 5xx
     /// reply, or with a 4xx reply whose code `classify` maps to
@@ -315,18 +349,18 @@ impl<W: Wire, C: Clock> Table<W, C> {
         draw: impl FnOnce() -> Result<[u8; 16], EntropyError>,
     ) -> Result<Self, OpenError> {
         let request = json!({ "TableName": name });
-        let mut describe = || call(&mut client, "DescribeTable", "Table", &request);
-        let reply = match describe() {
-            Err(failure) if failure.asks_again() => describe(),
+        let mut ask = || {
+            let deadline = client.deadline_from_now();
+            describe(&mut client, &request, deadline)
+        };
+        let reply = match ask() {
+            Err(failure) if failure.asks_again() => ask(),
             ended => ended,
         }?;
         let namespace = reply
             .get("Table")
             .filter(|table| keyed_by_pk(table) && single_region(table))
-            .and_then(|table| table.get("TableId"))
-            .and_then(Value::as_str)
-            .and_then(uuid)
-            .and_then(Namespace::new)
+            .and_then(table_id)
             .ok_or(OpenError::Reply)?;
         let drawn = draw().map_err(OpenError::Entropy)?;
         let mut nonce = [0; 8];
@@ -334,6 +368,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
         Ok(Self {
             client,
             name: name.to_owned(),
+            table: namespace,
             namespace,
             nonce,
             writes: 0,
@@ -341,6 +376,8 @@ impl<W: Wire, C: Clock> Table<W, C> {
             opened: Instant::now(),
             asked: None,
             calls: Calls::NONE,
+            stood: None,
+            missed: false,
         })
     }
 
@@ -359,14 +396,24 @@ impl<W: Wire, C: Clock> Table<W, C> {
 
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        let boot = self.begins()?;
         let body = self.key_body(key);
         let start = Instant::now();
+        let deadline = self.client.deadline_from_now();
         let sent = self.client.send(&get_call(&body));
         self.ended(start);
-        got(&self.faults, sent, key)
+        let mut read = [got(&self.faults, sent, key)];
+        self.stands(boot, deadline, &mut read);
+        let [read] = read;
+        read
     }
 
     fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+        let boot = match self.begins() {
+            Ok(boot) => boot,
+            Err(refused) => return vec![Err(refused); keys.len()],
+        };
+        let deadline = self.client.deadline_from_now();
         let mut read = Vec::with_capacity(keys.len());
         for group in keys.chunks(IDLE_CONNECTIONS) {
             let bodies: Vec<_> = group.iter().map(|key| self.key_body(key)).collect();
@@ -380,6 +427,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
                 None => Err(Fault::Transport),
             }));
         }
+        self.stands(boot, deadline, &mut read);
         read
     }
 
@@ -387,55 +435,72 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// value budget, or that finds every write-ID count used returns
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
+        let boot = self.begins()?;
         let (_, body) = self.put(key, write, OLD_ITEM)?;
         let start = Instant::now();
+        let deadline = self.client.deadline_from_now();
         let sent = self.client.send(&put_call(&body));
         self.ended(start);
-        committed(&self.faults, sent, key)
-    }
-
-    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
-        let mut written = Vec::with_capacity(writes.len());
-        for group in writes.chunks(IDLE_CONNECTIONS) {
-            written.extend(self.write_group(group, None).0);
-        }
+        let mut written = [committed(&self.faults, sent, key)];
+        self.stands(boot, deadline, &mut written);
+        let [written] = written;
         written
     }
 
-    /// `Ask::Short` sets the last write's deadline to `ASK` after `write_asked` starts. `Ask::Rest` measures the
-    /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
-    /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
-    /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started.
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        let boot = match self.begins() {
+            Ok(boot) => boot,
+            Err(refused) => return vec![Err(refused); writes.len()],
+        };
+        let deadline = self.client.deadline_from_now();
+        let mut written = self.write_groups(writes, None);
+        self.stands(boot, deadline, &mut written);
+        written
+    }
+
+    /// `Ask::Short` sets the last write's deadline to `ASK` after `write_asked` starts, or to the service deadline
+    /// where that is earlier. `Ask::Rest` measures the service deadline from the saved silent `Ask::Short` start
+    /// when present; otherwise it uses the same deadline as `Ask::Full`. A short ask is silent when its call timed
+    /// out at `Stage::Exchange`. A committed last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed
+    /// since `write_asked` started, the description behind it included. That description runs under the full
+    /// deadline where a write beside the last one succeeded, and under the last write's own otherwise.
     fn write_asked(
         &mut self,
         writes: &[(String, &Write)],
         ask: Ask,
     ) -> (Vec<Result<Version, Fault>>, Pace) {
+        let boot = match self.begins() {
+            Ok(boot) => boot,
+            Err(refused) => return (vec![Err(refused); writes.len()], Pace::Slow),
+        };
         let start = Instant::now();
         let full = self.client.deadline_from_now();
         let saved = self.asked.take().filter(|_| ask == Ask::Rest);
         let lead = match ask {
-            Ask::Short => start + ASK,
+            Ask::Short => full.min(start + ASK),
             Ask::Rest => saved.map_or(full, |asked| asked + (full - start)),
             Ask::Full => full,
         };
-        let (written, timed_out) = match writes {
+        let (mut written, timed_out) = match writes {
             [(key, write)] => self.write_until(key, write, lead),
             writes => {
                 let split = writes.len().saturating_sub(1) / IDLE_CONNECTIONS * IDLE_CONNECTIONS;
                 let (beside, led) = writes.split_at(split);
-                let mut written = self.write_all(beside);
-                let (group, timed_out) = self.write_group(led, Some(lead));
+                let mut written = self.write_groups(beside, Some(full));
+                let (group, timed_out) = self.write_group(led, Some(full), Some(lead));
                 written.extend(group);
                 (written, timed_out)
             }
         };
-        let committed = written.last().is_some_and(Result::is_ok);
         let throttled = matches!(written.last(), Some(Err(Fault::Error(code)))
             if classify(code) == Outcome::Throttled);
         if throttled {
             self.asked = Some(saved.unwrap_or(start));
         }
+        let beside = written.iter().rev().skip(1).any(Result::is_ok);
+        let deadline = if beside { full } else { lead };
+        self.stands(boot, deadline, &mut written);
+        let committed = written.last().is_some_and(Result::is_ok);
         let pace = match (ask, timed_out) {
             (Ask::Short, true) => {
                 self.asked = Some(start);
@@ -489,6 +554,70 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {
+    /// The boot time at which a call begins, for `stands` behind its replies, or the refusal of every call once the
+    /// name was found on another table (ONE-TABLE).
+    fn begins(&self) -> Result<Option<Duration>, Fault> {
+        if self.namespace != self.table {
+            return Err(Fault::Error(REFUSED.to_owned()));
+        }
+        Ok(self.client.boot())
+    }
+
+    /// Keeps the successes of a call that began at `boot` only where the name is shown to stand for the opened table
+    /// behind them (ONE-TABLE). Only a call so shown moves `stood`, and none ahead of the first write does. A `Table`
+    /// that built no write asks for a description only while it is `missed`.
+    fn stands<T>(
+        &mut self,
+        boot: Option<Duration>,
+        deadline: Instant,
+        results: &mut [Result<T, Fault>],
+    ) {
+        if results.iter().any(absent) {
+            self.stood = None;
+            self.missed = true;
+        }
+        let asks = self.writes > 0 || self.missed;
+        if !asks || !results.iter().any(Result::is_ok) {
+            return;
+        }
+        let within = (self.stood.zip(self.client.boot()))
+            .and_then(|(stood, now)| now.checked_sub(stood))
+            .is_some_and(|silent| silent < STANDS);
+        if within {
+            self.stood = boot;
+            return;
+        }
+        let request = json!({ "TableName": self.name });
+        let start = Instant::now();
+        let described = describe(&mut self.client, &request, deadline);
+        self.ended(start);
+        match described.map(|reply| reply.get("Table").and_then(table_id)) {
+            Ok(Some(named)) if named == self.table => {
+                self.stood = boot.filter(|_| self.writes > 0);
+                self.missed = false;
+                return;
+            }
+            Ok(Some(named)) => self.namespace = named,
+            Ok(None) => {}
+            Err(failure) => drop(self.faults.noted(failure)),
+        }
+        for result in results.iter_mut().filter(|result| result.is_ok()) {
+            *result = Err(Fault::Transport);
+        }
+    }
+
+    fn write_groups(
+        &mut self,
+        writes: &[(String, &Write)],
+        full: Option<Instant>,
+    ) -> Vec<Result<Version, Fault>> {
+        let mut written = Vec::with_capacity(writes.len());
+        for group in writes.chunks(IDLE_CONNECTIONS) {
+            written.extend(self.write_group(group, full, None).0);
+        }
+        written
+    }
+
     fn ended(&mut self, start: Instant) {
         let ended_us = micros(self.opened.elapsed());
         self.calls.note(ended_us, micros(start.elapsed()));
@@ -508,6 +637,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
     fn write_group(
         &mut self,
         writes: &[(String, &Write)],
+        full: Option<Instant>,
         lead: Option<Instant>,
     ) -> (Vec<Result<Version, Fault>>, bool) {
         let puts: Vec<_> = writes
@@ -521,10 +651,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             .collect();
         let lead = lead.filter(|_| puts.last().is_some_and(Result::is_ok));
         let start = Instant::now();
-        let sent = match lead {
-            Some(lead) => self.client.send_led(&calls, lead),
-            None => self.client.send_all(&calls),
-        };
+        let sent = self.client.send_group(&calls, full, lead);
         self.ended(start);
         let timed_out = lead.is_some() && sent.last().is_some_and(timed_out);
         let mut sent = sent.into_iter();
@@ -601,6 +728,11 @@ impl<W: Wire, C: Clock> Table<W, C> {
     }
 }
 
+const DESCRIBE_HEADERS: [(&str, &str); 2] = [
+    ("content-type", CONTENT_TYPE),
+    ("x-amz-target", "DynamoDB_20120810.DescribeTable"),
+];
+
 const PUT_HEADERS: [(&str, &str); 2] = [
     ("content-type", CONTENT_TYPE),
     ("x-amz-target", "DynamoDB_20120810.PutItem"),
@@ -670,32 +802,37 @@ fn charged(
     }
 }
 
+fn absent<T>(result: &Result<T, Fault>) -> bool {
+    matches!(result, Err(Fault::Error(code)) if code.rsplit('#').next() == Some(ABSENT))
+}
+
 /// The largest value whose item under `key` fits DynamoDB's item limit at
 /// every version, or `None` when the key alone leaves no room.
 fn budget(key: &str) -> Option<usize> {
     ITEM_LIMIT.checked_sub(FIXED_BYTES + key.len())
 }
 
-/// `call` makes one `Client::send` call, which sends at most one
-/// `DynamoDB_20120810.<action>` request with `body`. It returns the reply
-/// object of an HTTP 200 that carries no result member of `RESULTS` other
-/// than `member`.
-fn call<W: Wire, C: Clock>(
+/// `describe` makes one `Client::send_until` call, which sends at most one
+/// `DescribeTable` request with `body`. It returns the reply object of an
+/// HTTP 200 that carries no result member of another action.
+fn describe<W: Wire, C: Clock>(
     client: &mut Client<W, C>,
-    action: &'static str,
-    member: &str,
     body: &Value,
+    deadline: Instant,
 ) -> Result<Map<String, Value>, Failure> {
-    let target = format!("DynamoDB_20120810.{action}");
     let bytes = body.to_string().into_bytes();
-    let reply = client
-        .send(&Call {
-            action,
-            headers: &[("content-type", CONTENT_TYPE), ("x-amz-target", &target)],
-            body: &bytes,
-        })
-        .map_err(Failure::Call)?;
-    parsed(&reply, member)
+    let call = Call {
+        action: "DescribeTable",
+        headers: &DESCRIBE_HEADERS,
+        body: &bytes,
+    };
+    let reply = client.send_until(&call, deadline).map_err(Failure::Call)?;
+    parsed(&reply, "Table")
+}
+
+fn table_id(table: &Value) -> Option<Namespace> {
+    let id = table.get("TableId")?.as_str()?;
+    uuid(id).and_then(Namespace::new)
 }
 
 fn parsed(reply: &Reply, member: &str) -> Result<Map<String, Value>, Failure> {

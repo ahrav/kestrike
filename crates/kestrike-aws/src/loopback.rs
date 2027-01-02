@@ -449,6 +449,13 @@ impl Clock for Manual {
         state.0 = now + state.1;
         now
     }
+
+    /// The set time, which a reading leaves as it is.
+    fn boot(&self) -> Option<Duration> {
+        (self.0.lock().unwrap().0)
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+    }
 }
 
 pub(crate) fn origin() -> SystemTime {

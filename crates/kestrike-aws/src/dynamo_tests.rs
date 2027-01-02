@@ -36,6 +36,9 @@ use crate::loopback::{
 };
 use crate::wire::{Https, Lost, LostAt, Reply, Request, Wire};
 
+#[path = "restored_table_tests.rs"]
+mod restored_table;
+
 const NAME: &str = "kestrike-store";
 const NONCE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 const DEADLINE: Duration = Duration::from_secs(1);
@@ -62,10 +65,14 @@ fn store_client<W: Wire>(wire: W, host: &str, deadline: Duration) -> crate::Clie
     crate::Client::new(config, wire, role, clock)
 }
 
+/// A table whose name was shown to stand for it at the clock's set time.
 fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual> {
+    let client = store_client(wire, host, deadline);
     Table {
-        client: store_client(wire, host, deadline),
+        stood: client.boot(),
+        client,
         name: NAME.to_owned(),
+        table: Namespace::new([0x5a; 16]).unwrap(),
         namespace: Namespace::new([0x5a; 16]).unwrap(),
         nonce: NONCE,
         writes: 0,
@@ -73,11 +80,19 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         opened: Instant::now(),
         asked: None,
         calls: super::Calls::NONE,
+        missed: false,
     }
 }
 
+/// A table opened at `NAME` whose name was shown behind the open, so the case's first write sends no description.
+fn shown<W: Wire>(wire: W, deadline: Duration) -> Table<W, Manual> {
+    let mut table = Table::open(store_client(wire, "fake", deadline), NAME).unwrap();
+    table.stood = table.client.boot();
+    table
+}
+
 fn opened(fake: &FakeTable) -> Table<FakeTable, Manual> {
-    Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).unwrap()
+    shown(fake.clone(), DEADLINE)
 }
 
 #[derive(Clone, Default)]
@@ -227,6 +242,7 @@ fn every_request_names_the_opened_table() {
         [
             ("DescribeTable".to_owned(), json!("other-table")),
             ("PutItem".to_owned(), json!("other-table")),
+            ("DescribeTable".to_owned(), json!("other-table")),
             ("GetItem".to_owned(), json!("other-table")),
         ]
     );
@@ -2120,8 +2136,10 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             DEADLINE,
         );
         let table = Table {
+            stood: client.boot(),
             client,
             name: NAME.to_owned(),
+            table: Namespace::new([0x5a; 16]).unwrap(),
             namespace: Namespace::new([0x5a; 16]).unwrap(),
             nonce: NONCE,
             writes: 0,
@@ -2129,6 +2147,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             opened: Instant::now(),
             asked: None,
             calls: super::Calls::NONE,
+            missed: false,
         };
         (table, sends)
     };
@@ -2500,7 +2519,7 @@ fn a_write_of_a_call_receives_no_value_it_replaces_and_a_single_write_the_item()
     }
     let sizes = Arc::new(Mutex::new(Vec::new()));
     let wire = Sized(fake.clone(), Arc::clone(&sizes));
-    let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
+    let mut table = shown(wire, DEADLINE);
     sizes.lock().unwrap().clear();
     let replace = |expect: u64| Write::Exact {
         expect: Version::new(expect).unwrap(),
@@ -2905,7 +2924,7 @@ fn limited(deadline: Duration) -> (FakeTable, Arc<Mutex<Vec<Instant>>>, Table<Li
     fake.seed("shard#7", 4, b"old", [9; 16]);
     let limits = Arc::new(Mutex::new(Vec::new()));
     let wire = Limits(fake.clone(), Arc::clone(&limits));
-    let table = Table::open(store_client(wire, "fake", deadline), NAME).unwrap();
+    let table = shown(wire, deadline);
     limits.lock().unwrap().clear();
     (fake, limits, table)
 }
@@ -3079,6 +3098,8 @@ fn throttling() -> Plant {
 fn each_ask_behind_a_throttled_ask_ends_at_the_first_ask_s_deadline() {
     use kestrike::storage::store::{Ask, Pace};
     let (fake, limits, mut table) = limited(DEADLINE);
+    // The third ask's commit asks for a description, and the loop below holds that call's end too.
+    table.stood = None;
     let write = step();
     let asked = [("shard#7".to_owned(), &write)];
     fake.plant(throttling());
@@ -3310,6 +3331,116 @@ fn a_short_ask_beside_page_writes_gives_250_ms_to_the_last_write_alone() {
             .all(|put| put["ReturnConsumedCapacity"] == "TOTAL"),
         "the writes of a call ask for their capacity, as `write_all` sends them"
     );
+}
+
+/// A wire whose descriptions take `after`. One that has less than `after` left of its deadline is cut off.
+struct SlowDescriptions(FakeTable, Duration);
+
+impl Wire for SlowDescriptions {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        let described = |(name, value): &(String, String)| {
+            name == "x-amz-target" && value.ends_with(".DescribeTable")
+        };
+        if request.headers.iter().any(described) {
+            if deadline.saturating_duration_since(Instant::now()) < self.1 {
+                return Err(Lost {
+                    at: LostAt::Exchange,
+                    step: None,
+                    kind: std::io::ErrorKind::TimedOut,
+                });
+            }
+            thread::sleep(self.1);
+        }
+        self.0.send(request, deadline)
+    }
+}
+
+#[test]
+fn a_short_ask_is_brisk_only_where_its_description_came_back_in_time() {
+    use kestrike::storage::store::{Ask, Pace};
+    for (after, pace) in [(Duration::ZERO, Pace::Brisk), (crate::ASK / 2, Pace::Slow)] {
+        let fake = FakeTable::new();
+        let mut table = shown(SlowDescriptions(fake.clone(), after), DEADLINE);
+        table.stood = None;
+        let create = Write::Create(vec![1]);
+        let asked = [("shard#7".to_owned(), &create)];
+        let committed = vec![Ok(Version::FIRST)];
+        assert_eq!(table.write_asked(&asked, Ask::Short), (committed, pace));
+    }
+}
+
+/// An exact write that `limited`'s table refuses: ahead of its request at `u64::MAX`, by its condition otherwise.
+fn failing(expect: u64) -> Write {
+    Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: b"refused".to_vec(),
+    }
+}
+
+#[test]
+fn a_short_ask_beside_a_refused_write_counts_only_where_its_description_came_back_in_its_250_ms() {
+    use kestrike::storage::store::{Ask, Pace};
+    let fake = FakeTable::new();
+    let late = crate::ASK + Duration::from_millis(50);
+    let mut table = shown(SlowDescriptions(fake.clone(), late), DEADLINE);
+    table.stood = None;
+    let (page, create) = (failing(u64::MAX), Write::Create(vec![1]));
+    let asked = [
+        ("page#7#0".to_owned(), &page),
+        ("shard#7".to_owned(), &create),
+    ];
+    let unsent = Fault::Error("ValidationException".to_owned());
+    assert_eq!(
+        table.write_asked(&asked, Ask::Short),
+        (vec![Err(unsent), Err(Fault::Transport)], Pace::Slow)
+    );
+    assert_eq!(fake.commits().len(), 1);
+}
+
+#[test]
+fn a_description_takes_the_deadline_of_the_one_write_it_shows_and_the_full_one_behind_several() {
+    use kestrike::storage::store::Ask;
+    let (create, write) = (Write::Create(b"page".to_vec()), step());
+    let (unsent, failed, stale) = (failing(u64::MAX), failing(1), failing(9));
+    // The last case's service deadline ends ahead of the 250 ms of a short ask.
+    for (beside, deadline, sent) in [
+        (None, DEADLINE, 2),
+        (Some(&unsent), DEADLINE, 2),
+        (Some(&failed), DEADLINE, 3),
+        (None, Duration::from_millis(200), 2),
+    ] {
+        let (_, limits, mut table) = limited(deadline);
+        table.stood = None;
+        let page = beside.map(|page| ("page#7#0".to_owned(), page));
+        let asked: Vec<_> = (page.into_iter())
+            .chain([("shard#7".to_owned(), &write)])
+            .collect();
+        let (written, _) = table.write_asked(&asked, Ask::Short);
+        assert_eq!(written.last(), Some(&Ok(Version::new(5).unwrap())));
+        let taken = limits.lock().unwrap().clone();
+        assert_eq!(taken.len(), sent, "the writes sent and one description");
+        assert_eq!(taken[sent - 1], taken[sent - 2], "{beside:?} {deadline:?}");
+    }
+    // A page that succeeded has the full deadline, also where the last write beside it failed.
+    let refused = Err(Fault::Error(CONDITION_FAILED.into()));
+    for (last, expected) in [
+        (("page#7#1", &create), Ok(Version::FIRST)),
+        (("shard#7", &stale), refused),
+    ] {
+        let (_, limits, mut table) = limited(DEADLINE);
+        table.stood = None;
+        let pages = [("page#7#0", &create), last].map(|(key, write)| (key.to_owned(), write));
+        let before = Instant::now();
+        let (written, _) = table.write_asked(&pages, Ask::Short);
+        assert_eq!(written, [Ok(Version::FIRST), expected]);
+        let taken = limits.lock().unwrap().clone();
+        assert_eq!(taken.len(), 3, "two writes and one description");
+        assert_eq!(taken[2], taken[0], "the description shares the page's end");
+        assert!(
+            before + DEADLINE <= taken[2],
+            "the page beside it has a second"
+        );
+    }
 }
 
 #[test]
