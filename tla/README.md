@@ -921,9 +921,10 @@ a store names the checkpoint behind a death.
 Between `Crash` and `Recover` the model's `vol.index` is empty; the warm load
 publishes the restored bindings ahead of `begin_replay`, and `reserve` grants no
 lease on a restored slot until readiness reads `Live`. A binding is compared as a
-granted lease, by the request that the volume builds from it to read the record:
-the identity, the extent and the end of the record's last sector. In the record
-`warm-activation-commits-allocation-before-fills`,
+granted lease, by the identity and the extent that the lease and its slot name,
+and beside them by the request that the volume builds from it to read the record:
+the same identity and extent, and the end of the record's last sector. In the
+record `warm-activation-commits-allocation-before-fills`,
 a lookup of the restored key gives `Contended` before `Live`, and a read serves
 its exact bytes at `Live`.
 

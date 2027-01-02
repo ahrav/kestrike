@@ -59,13 +59,14 @@
 //! the model's value, read from the storage, the volume, the medium, the control half of the simulated device or the
 //! store, or kept by the driver as the last two of the list say:
 //!
-//! - the binding of each label, as a granted lease: the identity and the extent in the request that the volume builds
-//!   from it to read the record (`vol.index`);
+//! - the binding of each label, as a granted lease: the identity and the extent that the lease and its slot name, and
+//!   beside them those in the request that the volume builds from the lease to read the record (`vol.index`);
 //! - the open fills that are not ready (`vol.queue`), the applied feed position (`vol.replayed`) and the
 //!   reservations the recovered tenure holds (`vol.reused`);
 //! - the record header on each unit's extent (`per.media`), which the record format's own check takes for a header of an
-//!   object's sole extent, at index and payload offset zero, and no header of the storage's own chunk length that the
-//!   format's scan can claim on an empty unit, a unit that no reservation has named standing for an empty one;
+//!   object's sole extent, at index and payload offset zero, and no whole header of any kind on an empty unit, each byte
+//!   of whose extent is the one that the medium was made with, a unit that no reservation has named standing for an
+//!   empty one;
 //! - the entries of the last written checkpoint, read from its slot on the medium, and ahead of the first one that none
 //!   is named (`per.roots`);
 //! - the write commands of the dead tenure that the device holds (`old.q`), each with such a header and with a range
@@ -146,8 +147,8 @@ use super::page_coverage::{Cover, Fencing, Interval, PageReply, decode_entries};
 use super::publication_tests::DEADLINE;
 use super::publish_tests::{TRIES, budget, key};
 use super::record::{
-    Crc32c, ExpectedHeader, ExtentPosition, RecordIdentity, ValidRecordConfig, claim_header,
-    encode_header, verify_header,
+    Crc32c, ExpectedHeader, ExtentPosition, RecordConfig, RecordIdentity, ValidRecordConfig,
+    claim_header, encode_header, verify_header,
 };
 use super::recovery::capture_tests::finish;
 use super::recovery::delta::identity_of;
@@ -479,6 +480,9 @@ enum Driver {
     SealsBodyOffset,
     /// A `Fill` leaves such a header on its unit, which the model holds empty until the landing.
     SealsAheadOfLanding,
+    /// A `Fill` leaves on its unit a whole header of twice the storage's own chunk length, which the format's scan does
+    /// not claim.
+    SealsOtherChunkLength,
     /// The check of a record's header takes none that another tenure than the reader's wrote.
     ReadsOwnAlone,
     /// A `Land` behind the death leaves the record's header sealed with the version one below its fill's, and the check
@@ -486,6 +490,9 @@ enum Driver {
     OverlooksVersion,
     /// The request that the volume builds from a lease names the version in the place of the session.
     AsksVersionAsSession,
+    /// The leased slot names the version one above its fill's, and the request that the volume builds from the lease is
+    /// right.
+    LeasesNextVersion,
     /// The warm load leaves in each slot a locator built again from its extent's start and unit count alone.
     RebuildsLocators,
 }
@@ -581,16 +588,14 @@ impl World {
     /// The record whose header starts `bytes`, the whole bytes of a record on `unit`'s extent: the one whose fill took
     /// the identity that the format's scan reads there, and for which the record format's own check, under a reader of
     /// session `reader`, takes that header as the one of an object's sole extent, whose index and payload offset are
-    /// zero. `Some(None)` where the scan claims a header of the storage's own chunk length there that is no such
-    /// record's, and `None` where it claims no header of that length. What the scan reads in the header is no part of
-    /// what the check expects.
+    /// zero. What the scan reads in the header is no part of what the check expects.
     fn headed(
         &self,
         format: &ValidRecordConfig,
         reader: u64,
         unit: u8,
         bytes: &[u8],
-    ) -> Option<Option<Record>> {
+    ) -> Option<Record> {
         let crc = Crc32c::detect();
         let ((_, len_units), _) = *self.units.get(&unit)?;
         let seen = claim_header(crc, format, bytes).ok()?.identity;
@@ -613,28 +618,42 @@ impl World {
             seen == *identity && admitted && verify_header(crc, format, bytes, &expected).is_ok()
         };
         let mut filled = self.records.iter();
-        Some(filled.find_map(|(record, (identity, _))| taken(identity).then_some(*record)))
+        filled.find_map(|(record, (identity, _))| taken(identity).then_some(*record))
     }
 
     /// The record [`headed`](Self::headed) at the start of `unit`'s extent on the medium; `None` as well where no
     /// reservation has named the unit.
-    fn header(&self, format: &ValidRecordConfig, reader: u64, unit: u8) -> Option<Option<Record>> {
+    fn header(&self, format: &ValidRecordConfig, reader: u64, unit: u8) -> Option<Record> {
         let medium = self.medium.borrow();
         self.headed(format, reader, unit, &medium[self.bytes(unit)?])
     }
 
+    /// Whether each byte of `unit`'s extent is the zero that [`replay`] makes the medium with, as it is where no
+    /// reservation has named the unit.
+    fn untouched(&self, unit: u8) -> bool {
+        let medium = self.medium.borrow();
+        let bytes = self.bytes(unit).map_or(&[][..], |bytes| &medium[bytes]);
+        bytes.iter().all(|byte| *byte == 0)
+    }
+
     /// Seals the header on `unit`'s extent again, every checksum of it true: where the driver overlooks the version,
-    /// with the version one below the header's, and else at the payload offset where the body begins, behind the four
-    /// bytes of metadata.
+    /// with the version one below the header's; where it seals another chunk length, with twice the storage's own; and
+    /// else at the payload offset where the body begins, behind the four bytes of metadata.
     fn seal_again(&self, format: &ValidRecordConfig, unit: u8) -> Result<(), String> {
         let crc = Crc32c::detect();
         let bytes = self.bytes(unit).ok_or("no such unit")?;
         let record = &mut self.medium.borrow_mut()[bytes];
         let claimed = claim_header(crc, format, record).map_err(|error| format!("{error:?}"))?;
-        let (layout, mut identity) = (claimed.layout, claimed.identity);
+        let (mut layout, mut identity) = (claimed.layout, claimed.identity);
         let mut position = ExtentPosition::FIRST;
         match self.driver {
             Driver::OverlooksVersion => identity.version -= 1,
+            Driver::SealsOtherChunkLength => {
+                let chunk_len = 2 * format.chunk_len();
+                let other = RecordConfig { chunk_len }.validate();
+                let other = other.map_err(|error| format!("{error:?}"))?;
+                layout = other.layout(layout.metadata_len(), layout.body_len());
+            }
             _ => position.offset = 4,
         }
         let sealed = encode_header(crc, &layout, &identity, position, record);
@@ -673,7 +692,7 @@ impl World {
                 range = DeviceRange::new(range.start(), longer).ok()?;
             }
             let u = self.unit_at(range)?;
-            let r = self.headed(format, reader, u, &control.submitted(token)?)??;
+            let r = self.headed(format, reader, u, &control.submitted(token)?)?;
             Some(Queued { r, u })
         };
         waiting.map(|command| written(command.token)).collect()
@@ -959,7 +978,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         for command in &commands {
             self.control.hold(*command);
         }
-        if world.driver == Driver::SealsAheadOfLanding {
+        if let Driver::SealsAheadOfLanding | Driver::SealsOtherChunkLength = world.driver {
             let submitted = self.control.submitted(commands[0]);
             let unit = world.bytes(write.u).ok_or("no such unit")?;
             world.medium.borrow_mut()[unit].copy_from_slice(&submitted.ok_or("no such write")?);
@@ -1087,30 +1106,40 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
     }
 
-    /// The identity and the locator of the request that the volume's own conversion builds from a lease on label `l`'s
-    /// key, where the storage grants one. `restored` states whether the checkpoint that the tenure loaded holds an
-    /// entry of the label.
+    /// The identity and the locator that a lease on label `l`'s key and its slot name, where the storage grants one, and
+    /// behind them those of the request that the volume's own conversion builds from that lease. `restored` states
+    /// whether the checkpoint that the tenure loaded holds an entry of the label.
     fn binding(
         &self,
         driver: Driver,
         l: u8,
         restored: bool,
-    ) -> Result<Option<(RecordIdentity, ExtentLocator)>, String> {
+    ) -> Result<Option<[(RecordIdentity, ExtentLocator); 2]>, String> {
         let reader = self.storage.register();
         let mut reader = reader.map_err(|error| format!("registration {error:?}"))?;
         match lookup(&mut reader, &key(l), TRIES) {
             Ok(lease) => {
-                let mut request = TestVolume::request(self.storage.pool(), lease.id(), lease.key());
-                if driver == Driver::AsksVersionAsSession {
-                    request.session = request.version;
+                let (pool, slot) = (self.storage.pool(), lease.id().slot_index());
+                let mut leased = RecordIdentity {
+                    key: *lease.key(),
+                    allocation: lease.id().record_tag(),
+                    session: pool.generations()[slot].load(Ordering::Relaxed),
+                    version: pool.versions()[slot].load(Ordering::Relaxed),
+                };
+                let mut request = TestVolume::request(pool, lease.id(), lease.key());
+                match driver {
+                    Driver::AsksVersionAsSession => request.session = request.version,
+                    Driver::LeasesNextVersion => leased.version += 1,
+                    _ => {}
                 }
-                let identity = RecordIdentity {
+                let asked = RecordIdentity {
                     key: request.key,
                     allocation: request.allocation,
                     session: request.session,
                     version: request.version,
                 };
-                Ok(Some((identity, request.locator)))
+                let held = pool.records()[slot].locator();
+                Ok(Some([(leased, held), (asked, request.locator)]))
             }
             Err(LookupError::Missing) => Ok(None),
             // A restored slot grants no lease below live.
@@ -1158,11 +1187,16 @@ fn agree(
         let bound = tenure.map_or(Ok(None), |t| t.binding(world.driver, l, restored(l)))?;
         granted |= bound.is_some();
         let named = (g != 0).then_some(Record { l, g });
-        let record = bound.map(|(identity, held)| world.record_on(&identity, extent(held)));
-        if record != named.map(Some) {
+        let records =
+            bound.map(|of| of.map(|(identity, held)| world.record_on(&identity, extent(held))));
+        // A label with a lease that the model does not bind, or with none that it binds, ends here as well.
+        if records.map(|[_, asked]| asked) != named.map(Some) {
             return Err(format!("binding of label {l}"));
         }
-        if bound.is_some_and(|(_, held)| held.record_end() != RECORD_END) {
+        if records.map(|[leased, _]| leased) != named.map(Some) {
+            return Err(format!("lease of label {l}"));
+        }
+        if bound.is_some_and(|[_, (_, held)]| held.record_end() != RECORD_END) {
             return Err(format!("record end of label {l}"));
         }
     }
@@ -1186,8 +1220,11 @@ fn agree(
         return Err("session of the live tenure".into());
     }
     for (unit, held) in (1..).zip(state.per.media) {
-        let named = (held != Record { l: 0, g: 0 }).then_some(held);
-        if world.header(format, reader, unit) != named.map(Some) {
+        let stands = match held {
+            Record { l: 0, g: 0 } => world.untouched(unit),
+            held => world.header(format, reader, unit) == Some(held),
+        };
+        if !stands {
             return Err(format!("header of unit {unit}"));
         }
     }
@@ -1333,15 +1370,17 @@ fn committed_recovery_behaviors_replay() {
 /// invalidation that was not delivered again. Either of these two serves the record that it held ahead of the death: the
 /// behavior agrees whole where its last state binds the label to that record.
 ///
-/// Seven wrong forms are put into what the replay reads or into how it checks a header, each of them one that none of
+/// Nine wrong forms are put into what the replay reads or into how it checks a header, each of them one that none of
 /// its other comparisons shows: a command of the dead tenure that runs one unit past its fill's extent, at the death
 /// that leaves it to the device; a landed header with true checksums that names the body's payload offset, which the
 /// format's scan claims and its check refuses, at its landing; the same header on the fill's unit ahead of the landing,
-/// where the model holds the unit empty, at the fill; a check that takes no header of another tenure than the reader's,
-/// at the recovery, behind which the second tenure reads the first one's record; a header with true checksums and the
-/// version one below its fill's, under a check that overlooks the version, at the landing behind the recovery; a request
-/// that names the version in the place of the session, at the first lease; and a restored locator without its tail,
-/// whose read asks for the whole unit, at the first lease behind the recovery.
+/// where the model holds the unit empty, at the fill; a whole header there of twice the storage's own chunk length, with
+/// true checksums, which the scan does not claim, at the fill as well; a check that takes no header of another tenure
+/// than the reader's, at the recovery, behind which the second tenure reads the first one's record; a header with true
+/// checksums and the version one below its fill's, under a check that overlooks the version, at the landing behind the
+/// recovery; a request that names the version in the place of the session, at the first lease; a leased slot that names
+/// the version one above its fill's beside a right request, at the first lease as well; and a restored locator without
+/// its tail, whose read asks for the whole unit, at the first lease behind the recovery.
 #[test]
 fn a_driver_that_departs_from_the_model_fails_at_its_state() {
     for ((name, json, recipe), driver, error) in [
@@ -1381,6 +1420,11 @@ fn a_driver_that_departs_from_the_model_fails_at_its_state() {
         ),
         (
             RECOVER_REUSE,
+            Driver::SealsOtherChunkLength,
+            "state 1: header of unit 1",
+        ),
+        (
+            RECOVER_REUSE,
             Driver::ReadsOwnAlone,
             "state 6: header of unit 1",
         ),
@@ -1393,6 +1437,11 @@ fn a_driver_that_departs_from_the_model_fails_at_its_state() {
             RECOVER_REUSE,
             Driver::AsksVersionAsSession,
             "state 3: binding of label 1",
+        ),
+        (
+            RECOVER_REUSE,
+            Driver::LeasesNextVersion,
+            "state 3: lease of label 1",
         ),
         (
             RECOVER_REUSE,
