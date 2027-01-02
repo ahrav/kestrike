@@ -5602,21 +5602,29 @@ fn a_publication_the_next_owner_decided_fails_the_routing_rule_at_its_collection
 /// there records the owner the drivers send it to, so a checker that lost
 /// the second comparison would still fail both controls on the first:
 /// this row and the collections of the cases beside it are what refuse
-/// such a checker.
+/// such a checker. A publication whose upload the checker holds no record
+/// of fails by the recorded owner's comparison as well, under the
+/// contract's endpoint: with no record there is no owner to read, and the
+/// comparison certifies none. A guard that read an existing entry alone
+/// would pass that publication on to the floor and the count.
 #[test]
 fn a_publication_is_held_to_its_recorded_owner_and_then_to_its_terminals_endpoint() {
     use super::{Comparison, Judgment};
-    // The owner the upload records, the endpoint its terminal names, and
-    // the comparison that refuses the publication.
+    // The owner the upload records, where the checker holds a record of
+    // it, the endpoint its terminal names, and the comparison that refuses
+    // the publication.
     for (recorded, endpoint, refused) in [
-        (0, 1, Some(Comparison::Endpoint)),
-        (0, 0, None),
-        (1, 0, Some(Comparison::Recorded)),
-        (1, 1, Some(Comparison::Recorded)),
+        (Some(0), 1, Some(Comparison::Endpoint)),
+        (Some(0), 0, None),
+        (Some(1), 0, Some(Comparison::Recorded)),
+        (Some(1), 1, Some(Comparison::Recorded)),
+        (None, 0, Some(Comparison::Recorded)),
     ] {
         let checker = {
             let mut checker = fresh();
-            checker.invoked(0, recorded, 2000);
+            if let Some(recorded) = recorded {
+                checker.invoked(0, recorded, 2000);
+            }
             checker
         };
         let routed = checker.published_on_route(0, 0, Some(endpoint));
@@ -5630,7 +5638,7 @@ fn a_publication_is_held_to_its_recorded_owner_and_then_to_its_terminals_endpoin
                 ),
                 None => (true, None, None),
             },
-            "an upload that records owner {recorded}, published under endpoint {endpoint}"
+            "an upload that records owner {recorded:?}, published under endpoint {endpoint}"
         );
     }
 }

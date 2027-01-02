@@ -1495,12 +1495,16 @@ impl Checker {
     /// names for the key. The owner the upload was sent to, as the checker
     /// recorded it, is held against that owner first, as a complete
     /// read's is, and the endpoint the terminal names second, by
-    /// [`routed`](Self::routed). A failure of either is the routing
+    /// [`routed`](Self::routed). An upload that the checker holds no
+    /// record of names no owner it was sent to, so the first comparison
+    /// has nothing to read and fails, as the second does under a terminal
+    /// that names no endpoint. A failure of either is the routing
     /// rule's violation, recorded here, where the publication is
     /// collected.
     fn published_on_route(&self, key: u8, version: u32, endpoint: Option<u32>) -> bool {
         let sent = self.keys[usize::from(key)].uploads.get(&version);
-        if sent.is_some_and(|upload| upload.owner != self.route(key)) {
+        let recorded = sent.map(|upload| upload.owner);
+        if recorded != Some(self.route(key)) {
             self.unrouted(Comparison::Recorded, Judgment::Publication);
             return false;
         }
