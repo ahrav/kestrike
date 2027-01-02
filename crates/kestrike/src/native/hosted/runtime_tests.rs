@@ -4831,9 +4831,9 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// A coverage page that the handle's own invalidates spent, through the hosted handle. The link's owner serves a shard of two pages of 20,467 bytes, which hold 426 entries each: 19 bytes of a page's fixed part and 48 an entry. Invalidates of 426 keys of page 1, one interval each, fill that page and leave it open, so a put of a further key of the page is published. The invalidate of one key more overflows the page, and its owner writes it saturated. A put of another key of that page, which no invalidate named, then ends `Failed` with status 27, `AttemptExhausted`, by endpoint 0, at version 0 and at version 9; a put of a key of page 0 is published and a get reads its bytes.
+/// A coverage page that the handle's own invalidates spent, through the hosted handle. The link's thread seeds its owner's shard record from the fixture's two thread-local values, the page count and the page size, and sets neither. The case reads those two values on its own thread, which sets neither either, and states them: two pages of 20,467 bytes, which hold 426 entries each, 19 bytes of a page's fixed part and 48 an entry. It does not read the owner's record. Invalidates of 426 keys of page 1, one interval each, fill that page and leave it open, so a put of a further key of the page is published. The invalidate of one key more overflows the page, and its owner writes it saturated. A put of another key of that page, which no invalidate named, then ends `Failed` with status 27, `AttemptExhausted`, by endpoint 0, at version 0 and at version 9, and a get behind each refusal reads `Missing`. Page 0 still answers by its own entries: behind an invalidate of one of its keys a put at the invalidated version ends `Failed` with status 30, `Covered`, and a put at the next version is published and a get reads its bytes.
 ///
-/// The case rejects an owner that answers the put of a spent page's key as a covered version, status 30, and a coverage that writes a page saturated at the entry that fills it, under which the put behind 426 entries fails.
+/// The case rejects an owner that answers the put of a spent page's key as a covered version, status 30; a coverage that writes a page saturated at the entry that fills it, under which the put behind 426 entries fails; an owner that answers status 27 for every page once one page is spent, under which the covered put of page 0 reads 27; and an owner that publishes the put it reports with status 27, under which the get behind the refusal reads the object.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4845,7 +4845,7 @@ fn a_put_to_a_coverage_page_that_invalidates_spent_fails_at_status_27_and_the_ot
     assert_eq!(
         (shard.pages.get(), shard.page_cap.get()),
         (2, 19 + 426 * 48),
-        "the premise: the shard of the link's owner has two pages of 426 entries"
+        "the premise: a thread that sets neither of the fixture's two values reads two pages of 426 entries"
     );
     let gate = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
@@ -4872,10 +4872,23 @@ fn a_put_to_a_coverage_page_that_invalidates_spent_fails_at_status_27_and_the_ot
             (Outcome::Failed, Some(27), Some(0)),
             "version {version}"
         );
+        assert_eq!(
+            fetched(&handle, spent).outcome(),
+            Outcome::Missing,
+            "the put refused at version {version} left no object"
+        );
     }
     let other = key_on(0, shard.pages, 0);
+    invalidated(other);
+    let covered = put(&handle, other, 5, b"old", 0);
     assert_eq!(
-        put(&handle, other, 1, b"kept", 0).outcome(),
+        (covered.outcome(), covered.status(), covered.endpoint()),
+        (Outcome::Failed, Some(30), Some(0)),
+        "page 0 answers by its own entries beside the spent page"
+    );
+    drop(covered);
+    assert_eq!(
+        put(&handle, other, 6, b"kept", 0).outcome(),
         Outcome::Published
     );
     let read = fetched(&handle, other);
