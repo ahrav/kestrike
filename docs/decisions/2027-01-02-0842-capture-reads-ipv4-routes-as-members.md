@@ -77,6 +77,18 @@ wrote: a case holds the writer to the lines a build of iproute2 6.10.0
 printed for the same routes. The typed route and its judgments
 (`RouteWords`) are fed from those words and stay as they are.
 
+**A route under a value that the host's files name binds under the
+number.** A capture of printed words refused a route of the ENI whose
+scope or realm the host's files named, and one whose protocol they gave
+a name that a release's batch could not take. Each refusal was of the
+name: it could not be replayed, ordered by or read back. Under `-N` the
+capture reads the number, records it, and a release replays the same
+route by it; three cases carry one route of each kind through the whole
+round (`bind::round_trip_tests`). Keeping the refusals was set aside: it
+would take a name of a host's file into a decision, which the numeric
+read is there to end. The check of the names files ahead of the first
+`ip` process stays as it is.
+
 **A route with a program still refuses on any device.** The release
 reads printed lines, in which no word behind a program's name can be
 told from the route's own, so a host that holds an IPv4 route with a
