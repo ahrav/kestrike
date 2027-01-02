@@ -25484,8 +25484,9 @@ fn a_start_s_look_asks_the_manager_s_version_first_and_takes_a_unit_given_up_for
     }
 }
 
-/// The stop command exits 1 over a unit that the service manager gave up: it names the unit, sends it no
-/// request and reads no launch of it. Its release runs behind that wait as behind each wait that failed.
+/// The stop command exits 1 over a unit of its state directory that the service manager gave up: it reads the
+/// unit's launch once, as it reads each listed unit's, names the unit and sends it no request. Its release runs
+/// behind that wait as behind each wait that failed.
 #[test]
 fn stop_exits_1_over_a_unit_the_manager_gave_up_names_it_and_sends_it_no_request() {
     let _quiet = super::binding::spawn_quiet();
@@ -25493,6 +25494,7 @@ fn stop_exits_1_over_a_unit_the_manager_gave_up_names_it_and_sends_it_no_request
     let base = base(scratch.path());
     identified(&scratch.anchored());
     let mut manager = Manager::of(vec![vec![(UNIT, GIVEN_UP)]]);
+    manager.state = held_id(&base.state);
     let mut released = Vec::new();
     let release = |serial: &str, _| {
         released.push(serial.to_owned());
@@ -25510,9 +25512,11 @@ fn stop_exits_1_over_a_unit_the_manager_gave_up_names_it_and_sends_it_no_request
     let told = super::said::waiting();
     drop(said);
     assert_eq!((exit, told), (1, vec![format!("cell: {}", given_up(UNIT))]));
-    let state =
-        "show --property=ActiveState --property=SubState --property=ControlGroup --property=Job";
-    assert_eq!(manager.saw("show"), [format!("{state} -- {UNIT}.service")]);
+    let state = format!(
+        "show --property=ActiveState --property=SubState --property=ControlGroup --property=Job -- {UNIT}.service"
+    );
+    let launch = format!("show --property=Environment --value -- {UNIT}.service");
+    assert_eq!(manager.saw("show"), [&state, &launch, &state]);
     assert!(manager.saw("stop").is_empty(), "{:?}", manager.seen);
     assert_eq!(released, ["vol-held"], "the release behind the failed wait");
 }

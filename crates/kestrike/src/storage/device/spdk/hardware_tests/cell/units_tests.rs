@@ -4033,13 +4033,18 @@ pub(crate) const GIVEN_UP: Held = ("failed", "failed", true);
 /// `rounds` holds the units of each census in turn, by name, and the last round stands for every later census;
 /// a unit that a round leaves out is not loaded. The manager takes a stop request and a kill of a loaded unit,
 /// which change nothing it holds, and answers one of a unit that is not loaded with exit 5. A loaded unit shows
-/// an environment that states the directory `STATE`. As a `systemctl` of [`Systemd`] does, a call that comes at
+/// an environment that states the directory `state`, which is `STATE` unless a case sets it, or the directory of
+/// the next inode where `elsewhere` names the unit. As a `systemctl` of [`Systemd`] does, a call that comes at
 /// or past its limit is not started.
 pub(crate) struct Manager {
     pub(crate) now: Rc<Cell<u64>>,
     /// What the manager prints as its version, or why that query fails.
     pub(crate) version: Result<String, String>,
     rounds: Vec<Vec<(&'static str, Held)>>,
+    /// The state directory that a loaded unit's environment states.
+    pub(crate) state: (u64, u64),
+    /// The units whose environment states another state directory than `state`.
+    pub(crate) elsewhere: Vec<&'static str>,
     /// The count of the censuses that began.
     begun: usize,
     /// Whether a call with these words exits 1.
@@ -4056,6 +4061,8 @@ impl Manager {
             now: Rc::new(Cell::new(0)),
             version: Ok("252.23-16.amzn2023\n".to_owned()),
             rounds,
+            state: STATE,
+            elsewhere: Vec::new(),
             begun: 0,
             fails: |_| false,
             seen: Vec::new(),
@@ -4092,7 +4099,11 @@ impl Manager {
             "list-jobs" => String::new(),
             "list-units" => round.iter().map(row).collect(),
             "show" if asks("Version") => return self.version.clone().map(|text| (0, text)),
-            "show" if asks("Environment") => held.map(|_| launched_at(STATE)).unwrap_or_default(),
+            "show" if asks("Environment") => {
+                let other = named.is_some_and(|unit| self.elsewhere.contains(&unit));
+                let state = (self.state.0, self.state.1 + u64::from(other));
+                held.map(|_| launched_at(state)).unwrap_or_default()
+            }
             "show" => {
                 let (active, sub, group) = held.unwrap_or(("inactive", "dead", false));
                 let group = named.filter(|_| group);
@@ -4134,8 +4145,10 @@ impl Units for Manager {
         state: (u64, u64),
         limit_us: u64,
     ) -> Result<(), String> {
-        let (_, shown) = self.systemctl(&show_words(unit), limit_us)?;
-        stated_over(&shown, state)
+        match self.systemctl(&show_words(unit), limit_us)? {
+            (0, shown) => stated_over(&shown, state),
+            (status, _) => Err(format!("systemctl show {unit}: exit status: {status}")),
+        }
     }
 
     fn version(&mut self) -> Result<String, String> {
@@ -4291,11 +4304,14 @@ fn stopped_under(manager: &mut Manager, limit_us: u64) -> Result<bool, String> {
     ended_by(&base, STATE, manager, (&mut clock, limit_us), &mut pause)
 }
 
-/// A stop sends a unit that the service manager gave up no request and reads no launch of it, names it and
-/// fails, at once where it waits for no other unit. It does so for a unit it meets given up, beside a unit it
-/// stops, and for a unit that its own request met running and that the manager then gave up: that unit is
-/// waited for no longer and gets no second request. A unit that leaves the listing is named no longer, and one
-/// that runs again is met as any listed unit.
+/// A stop reads the launch of a unit that the service manager gave up once, as it reads each listed unit's, and
+/// sends the unit no request. A unit of the held state directory is named as given up, and the stop fails
+/// where it waits for no other unit. It does so for a unit it meets given up, beside a unit it stops, and for a
+/// unit that its own request met running and that the manager then gave up: that unit is waited for no longer
+/// and gets no second read and no second request. A given-up unit of another state directory, and one whose
+/// environment does not read, is named with that reason as a unit that stays running is. Ahead of the read no
+/// word names the unit. A unit that leaves the listing is named no longer, and one that runs again is asked
+/// with no second read.
 #[test]
 fn a_stop_sends_a_unit_the_manager_gave_up_no_request_names_it_and_fails() {
     let (own, other) = ("made-run-1-4-1", "made-run-1-4-2");
@@ -4313,24 +4329,56 @@ fn a_stop_sends_a_unit_the_manager_gave_up_no_request_names_it_and_fails() {
     let launch = |unit: &str| format!("show --property=Environment --value -- {unit}.service");
     let request = |unit: &str| format!("stop -- {unit}.service");
     let (far, given) = (u64::MAX, || vec![(own, GIVEN_UP)]);
+    // A census of the given-up unit, the one read of its launch, and the census behind it.
+    let read_once = || {
+        let calls = a_census(&[own]).into_iter().chain([launch(own)]);
+        calls.chain(a_census(&[own])).collect::<Vec<String>>()
+    };
 
     let mut alone = Manager::of(vec![given()]);
     assert_eq!(stopped_under(&mut alone, far), Err(given_up(own)));
-    assert_eq!(alone.seen, a_census(&[own]), "one census and no request");
+    assert_eq!(alone.seen, read_once(), "one read and no request");
 
     let mut late = Manager::of(vec![given()]);
-    let listed = "the cycle's units were listed at or past the limit";
-    let at_the_limit = Err(format!("{listed}; {}", given_up(own)));
-    assert_eq!(stopped_under(&mut late, 3 * Manager::TICK), at_the_limit);
-    assert_eq!(late.seen, a_census(&[own]), "the census ends at the limit");
+    let stayed = Err("a unit of the cycle stayed active past the limit".to_owned());
+    assert_eq!(stopped_under(&mut late, 3 * Manager::TICK), stayed);
+    assert_eq!(late.seen, a_census(&[own]), "no word ahead of the read");
+
+    let mut foreign = Manager::of(vec![given()]);
+    foreign.elsewhere = vec![own];
+    let another = "its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\"";
+    let left = |why: &str| Err(format!("stop left the unit {own} running: {why}"));
+    assert_eq!(stopped_under(&mut foreign, far), left(another));
+    assert_eq!(foreign.seen, read_once(), "another state directory");
+
+    let mut unread = Manager::of(vec![given()]);
+    unread.fails = |words| words.contains(&"--property=Environment".to_owned());
+    let no_read = format!("systemctl show {own}: exit status: 1");
+    assert_eq!(stopped_under(&mut unread, far), left(&no_read));
+    assert_eq!(
+        unread.seen,
+        read_once(),
+        "an environment that does not read"
+    );
 
     let mut beside = Manager::of(vec![vec![(own, GIVEN_UP), (other, RUNS)], given()]);
     assert_eq!(stopped_under(&mut beside, far), Err(given_up(own)));
     let calls: Vec<String> = (a_census(&[own]).into_iter())
-        .chain([launch(other), request(other)])
+        .chain([launch(other), request(other), launch(own)])
         .chain(a_census(&[own]))
         .collect();
-    assert_eq!(beside.seen, calls, "the other unit alone is read and asked");
+    assert_eq!(beside.seen, calls, "the other unit alone is asked");
+
+    let stopping = || vec![(own, GIVEN_UP), (other, RUNS)];
+    let stays = vec![stopping(), vec![(own, GIVEN_UP), (other, STOPS)], given()];
+    let mut counted = Manager::of(stays);
+    assert_eq!(stopped_under(&mut counted, far), Err(given_up(own)));
+    let reads = |manager: &Manager, unit: &str| {
+        let read = launch(unit);
+        manager.seen.iter().filter(|call| **call == read).count()
+    };
+    assert_eq!(reads(&counted, own), 1, "one read over three listings");
+    assert_eq!(counted.saw("stop"), [request(other)]);
 
     let asked = vec![vec![(own, RUNS)], vec![(own, STOPS)], given()];
     let mut asked = Manager::of(asked);
@@ -4344,7 +4392,6 @@ fn a_stop_sends_a_unit_the_manager_gave_up_no_request_names_it_and_fails() {
         "no wait for a unit given up"
     );
 
-    let stopping = || vec![(own, GIVEN_UP), (other, RUNS)];
     let leaves = vec![stopping(), vec![(own, GIVEN_UP), (other, STOPS)], vec![]];
     let mut gone = Manager::of(leaves);
     assert_eq!(stopped_under(&mut gone, far), Ok(true), "a unit that left");
@@ -4358,6 +4405,7 @@ fn a_stop_sends_a_unit_the_manager_gave_up_no_request_names_it_and_fails() {
         "a unit that runs again"
     );
     assert_eq!(again.saw("stop"), [request(other), request(own)]);
+    assert_eq!(reads(&again, own), 1, "no second read ahead of its request");
 
     let mut unshown = Manager::of(vec![given()]);
     unshown.fails = |words| words.contains(&"--property=Job".to_owned());

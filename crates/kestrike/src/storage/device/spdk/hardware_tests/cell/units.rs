@@ -1093,8 +1093,10 @@ pub(crate) fn awaited_by(
 /// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
 /// [`Stopped::Ended`].
 ///
-/// A unit that a listing shows as given up ([`Live::gave_up`]) gets no read of its launch and no request. `ended`
-/// records it for as long as a listing shows it so and waits for it no longer. Units whose request is their own
+/// A unit that a listing shows as given up ([`Live::gave_up`]) has its launch read as each listed unit's is, once
+/// while consecutive listings show it, and gets no request. Where [`Units::launched_over`] accepts the unit,
+/// `ended` records it for as long as a listing shows it so and waits for it no longer. Where it returns `Err`,
+/// `ended` records the unit name and reason as it does for a unit that runs. Units whose request is their own
 /// signal ([`Units::kills`]) take such a unit as any other listed unit.
 ///
 /// `ended` returns `Ok(true)` when a stop request of the call returned [`Stopped::Ended`] and `Ok(false)` when none
@@ -1104,8 +1106,8 @@ pub(crate) fn awaited_by(
 ///
 /// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
 /// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
-/// Each error names each recorded unit that the last listing may still show, with its reason, and each unit that
-/// the last listing showed as given up.
+/// Each error names each recorded unit that the last listing may still show, with its reason, and each unit of
+/// `state` that the last listing showed as given up.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
@@ -1123,7 +1125,10 @@ pub(crate) fn ended_by(
     pause: &mut dyn FnMut(Duration),
 ) -> Result<bool, String> {
     let (mut ended_now, mut asked) = (false, Vec::new());
-    // A recorded unit with the reason its launch was refused for, or with none where a listing shows it given up.
+    // The units whose launch names `state` and that got no request, since a listing showed them as given up.
+    let mut proven: Vec<String> = Vec::new();
+    // A recorded unit with the reason its launch was refused for, or with none where its launch names `state` and
+    // a listing shows it given up.
     let mut left: Vec<(String, Option<String>)> = Vec::new();
     let named = |left: &[(String, Option<String>)]| {
         let kept = left.iter().map(|(unit, why)| match why {
@@ -1145,12 +1150,13 @@ pub(crate) fn ended_by(
             .map_err(|error| beside(error, &left))?;
         let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
         left.retain(|(unit, why)| why.is_some() && shown(unit));
+        asked.retain(shown);
+        proven.retain(shown);
         for live in listed.iter().filter(|live| !kills && live.gave_up()) {
-            if left.iter().all(|(unit, _)| *unit != live.unit) {
+            if asked.contains(&live.unit) || proven.contains(&live.unit) {
                 left.push((live.unit.clone(), None));
             }
         }
-        asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         let Some(now) = clock().filter(|&now| now < limit_us) else {
@@ -1178,10 +1184,18 @@ pub(crate) fn ended_by(
             if asked.contains(&live.unit) {
                 continue;
             }
-            if let Err(why) = units.launched_over(&live.unit, state, limit_us) {
+            if !proven.contains(&live.unit)
+                && let Err(why) = units.launched_over(&live.unit, state, limit_us)
+            {
                 left.push((live.unit, Some(why)));
                 continue;
             }
+            if !kills && live.gave_up() {
+                left.push((live.unit.clone(), None));
+                proven.push(live.unit);
+                continue;
+            }
+            proven.retain(|unit| *unit != live.unit);
             match units.stop(&live.unit, limit_us) {
                 Ok(Stopped::Ended) => {
                     ended_now = true;

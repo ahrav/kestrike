@@ -20,10 +20,16 @@ Three pieces rest on that census.
    listed. The gated commands refuse or wait as beside any listed
    unit, and the crash exercise's `kill` sends such a unit its signal
    as it does any listed unit (`Units::kills`).
-2. `stop` sends a given-up unit no request and reads no launch of it.
-   It names the unit, says that the service manager lists it as ended
-   and still shows its control group, and exits 1. Its other sentences
-   and their order stand, and its release runs behind the wait as
+2. `stop` reads a given-up unit's launch once, as it reads every
+   listed unit's, ahead of any word on the unit, and sends it no
+   request. A unit whose launch names the held state directory is
+   named with one new sentence: the service manager lists it as ended
+   and still shows its control group. A unit whose launch is refused
+   (another state directory, no such entry, more than one, an
+   environment that did not read) is named with that reason, in the
+   sentence of a unit that stays running. Either ends the stop at
+   exit 1. Its other sentences and their order stand, and its release
+   runs behind the wait as
    behind each wait that failed.
 3. `start` asks the service manager's version as its first call to the
    manager, ahead of its first listing and of the lifecycle lock, and
@@ -57,6 +63,13 @@ unchanged, with its sentence "Under the extension an owner that sends
 no ask is ended at its stop timeout as before." This decision changes
 no word of the unit's launch and nothing of what the service manager
 does at a unit's stop timeout.
+
+The entry of 2026-12-15 there that opens "A stop ends only units, and
+releases only bindings, that it can prove belong to its own state
+directory, kind and cycle" stands as written too. `ended` reads each
+listed unit's environment once while consecutive listings show it, a
+given-up unit's among them, and a stop request goes only to a unit
+whose environment names the held directory.
 
 Limits: no case runs a service manager, so no case shows a real
 manager that gives a unit up. The cases script the manager's answers at

@@ -678,8 +678,10 @@ directory takes in that interval, receives the request.
 A unit that the service manager lists as ended, with no job, while it still shows a control group for it is a
 unit whose stop the manager gave up. A command that lists the cycle's units reads that in one systemctl show
 of the unit's state, its control group and its job, and takes the unit for one that may run: start exits 2 and
-names it, and stop sends it no request, names it and exits 1. A show that fails, or that states one of the
-three in no one line, fails the command and never reads as a unit that is gone.
+names it. stop reads such a unit's environment as it reads each listed unit's and sends the unit no request:
+where the entry names the directory stop opened, stop names the unit as ended with its control group still
+shown, and otherwise with its reason as a unit that stays running, and exits 1. A show that fails, or that
+states one of the three in no one line, fails the command and never reads as a unit that is gone.
 stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
 a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed
 write, and the command exits 1.
