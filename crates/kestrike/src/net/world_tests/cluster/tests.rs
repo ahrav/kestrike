@@ -5291,6 +5291,16 @@ fn an_invalidate_the_next_owner_acknowledged_fails_the_routing_rule_at_its_ackno
                 "an invalidate no owner acknowledged fails nothing: {:?}",
                 super::clients::witnessed()
             );
+            // The invalidate sent to the silent owner has ended, ahead of
+            // the links' return: one terminal was handed out, and it is no
+            // acknowledgment. An arm that stopped with the invalidate
+            // still out would show nothing of a lost one, and the owner
+            // could acknowledge that first invalidate behind the heal.
+            let lost = super::clients::witnessed();
+            assert!(
+                matches!(lost[..], [(ended, _)] if ended != Ended::Acknowledged),
+                "the premise: the invalidate sent to the silent owner ended with no acknowledgment, and the clients handed out {lost:?}"
+            );
             // Owner 1 answers again and acknowledges the next one.
             cells[1].set_faults(
                 crate::net::link::Faults::default(),
