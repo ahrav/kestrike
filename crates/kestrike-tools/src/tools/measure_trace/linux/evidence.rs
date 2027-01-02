@@ -89,6 +89,10 @@ impl Identity {
     }
 }
 
+/// `OWNER` stands in the place of Git's advice to name the checkout in the global configuration, which this tool's Git has no home to read from. As root, Git takes the owner that `SUDO_UID` names.
+const OWNER: &str = "this tool gives Git no home, so start it with `sudo` from the login of the \
+                     checkout's owner, or set `SUDO_UID` to that owner";
+
 pub(super) fn head(
     git: &Path,
     checkout: &Path,
@@ -107,6 +111,10 @@ pub(super) fn head(
     if !output.status.success() {
         let reason = &output.stderr[..output.stderr.len().min(REASON)];
         let reason = String::from_utf8_lossy(reason);
+        let mut lines = reason.lines();
+        if let Some(line) = lines.find(|line| line.contains("dubious ownership")) {
+            return Err(format!("git rev-parse: {}: {line}: {OWNER}", output.status).into());
+        }
         return Err(format!("git rev-parse: {}: {}", output.status, reason.trim()).into());
     }
     let output = std::str::from_utf8(&output.stdout)?;

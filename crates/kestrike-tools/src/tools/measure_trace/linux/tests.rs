@@ -537,6 +537,27 @@ fn a_refused_record_leaves_the_trace_judged() {
     }
 }
 
+#[test]
+fn git_s_advice_on_an_owner_gives_way_to_the_one_this_tool_s_git_reads() {
+    let scratch = Scratch::new("measure-trace-owner");
+    let git = scratch.0.join("git");
+    script(
+        &git,
+        "#!/bin/sh\necho \"fatal: detected dubious ownership in repository at '/c'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /c\" >&2\nexit 128\n",
+    );
+    let error = evidence::head(&git, &scratch.0, handed(&scratch.0, "4242")).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("dubious ownership in repository at '/c'"),
+        "{error}"
+    );
+    assert!(
+        error.lines().last().unwrap().contains("SUDO_UID"),
+        "{error}"
+    );
+    assert!(!error.contains("safe.directory"), "{error}");
+}
+
 fn handed(other: &Path, sudo_uid: &str) -> Vec<(OsString, OsString)> {
     vec![
         ("GIT_DIR".into(), other.join(".git").into()),
