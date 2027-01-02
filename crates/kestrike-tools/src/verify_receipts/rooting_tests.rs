@@ -2362,3 +2362,55 @@ fn a_binary_s_table_at_the_flat_test_file_is_refused_by_its_kind() {
         Ok(elsewhere("tools/probe.rs"))
     );
 }
+
+/// The manifest and each file that discovery infers are held to the checkout: a
+/// `Cargo.toml` that is a link out of the checkout, and a `tests` directory that is one,
+/// are refused with the path, and the same links to a manifest and a directory inside
+/// the checkout are read.
+#[test]
+fn a_manifest_or_a_discovery_directory_linked_out_of_the_checkout_is_refused() {
+    let outside = Scratch::new("rooting-outside");
+    let source = b"#[test]\nfn runs() {}\n";
+    written(
+        &outside.0,
+        &[("Cargo.toml", OPEN.as_bytes()), ("tests/probe.rs", source)],
+    );
+    let refused = |found: &Result<Rooting, Fault>, path: &str| {
+        let told = faulted(found).map(|(_, reason)| {
+            reason.contains(path) && reason.contains("the file resolves outside the checkout")
+        });
+        assert_eq!(told, Ok(true), "{path}: {found:?}");
+    };
+    let manifest = Scratch::new("rooting-linked");
+    let package = manifest.0.join("crates/far");
+    written(&manifest.0, &[("crates/far/tests/probe.rs", source)]);
+    symlink(outside.0.join("Cargo.toml"), package.join("Cargo.toml")).unwrap();
+    for kind in [Kind::Every, Kind::Test] {
+        let found = rooting(&manifest.0, "far", "probe", kind);
+        refused(&found, "crates/far/Cargo.toml");
+    }
+    let directory = Scratch::new("rooting-linked");
+    let package = directory.0.join("crates/far");
+    written(&directory.0, &[("crates/far/Cargo.toml", OPEN.as_bytes())]);
+    symlink(outside.0.join("tests"), package.join("tests")).unwrap();
+    for kind in [Kind::Every, Kind::Test] {
+        let found = rooting(&directory.0, "far", "probe", kind);
+        refused(&found, "crates/far/tests/probe.rs");
+    }
+    let inside = Scratch::new("rooting-linked");
+    let package = inside.0.join("crates/far");
+    written(
+        &inside.0,
+        &[
+            ("shared/Cargo.toml", OPEN.as_bytes()),
+            ("shared/tests/probe.rs", source),
+        ],
+    );
+    fs::create_dir_all(&package).unwrap();
+    symlink("../../shared/Cargo.toml", package.join("Cargo.toml")).unwrap();
+    symlink("../../shared/tests", package.join("tests")).unwrap();
+    for kind in [Kind::Every, Kind::Test] {
+        let found = rooting(&inside.0, "far", "probe", kind);
+        assert_eq!(found, Ok(Rooting::Tests), "{kind:?}");
+    }
+}

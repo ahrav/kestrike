@@ -27,6 +27,7 @@ use toml::de::{DeTable, DeValue};
 use super::fault::Fault;
 use super::shared::spelled;
 use super::witnesses::{component, manifest_text};
+use crate::control_text::root_in_checkout;
 use crate::ownership::{self, PathError};
 use crate::research_artifacts::on_stack;
 use crate::text::text;
@@ -709,12 +710,15 @@ fn keyed_roots(package: &Path, directory: &str, key: &str) -> Result<Vec<Inferre
 
 /// `Listed` holds the roots of [`keyed_roots`] for one key under the directories of one
 /// package. `roots` calls `listing` with the directory's path before each uncached lookup,
-/// and reuses the roots after a successful lookup for that directory.
+/// and reuses the roots after a successful lookup for that directory. A package that is
+/// [`Listed::held_to`] a checkout gives no root that resolves outside it.
 struct Listed<'a> {
     package: &'a Path,
     key: &'a str,
     held: Vec<(&'static str, Vec<Inferred>)>,
     listing: &'a mut dyn FnMut(&Path),
+    /// The top of the checkout that each inferred file is held to.
+    within: Option<&'a Path>,
 }
 
 impl<'a> Listed<'a> {
@@ -724,7 +728,16 @@ impl<'a> Listed<'a> {
             key,
             held: Vec::new(),
             listing,
+            within: None,
         }
+    }
+
+    /// These roots with each regular file among them held to the checkout at `top`, by the
+    /// containment check of the reader of a root: a discovery directory that is a link out
+    /// of the checkout so gives the rooting no file.
+    fn held_to(mut self, top: &'a Path) -> Self {
+        self.within = Some(top);
+        self
     }
 
     fn roots(&mut self, directory: &'static str) -> Result<&[Inferred], PathError> {
@@ -733,6 +746,11 @@ impl<'a> Listed<'a> {
             None => {
                 (self.listing)(&self.package.join(directory));
                 let roots = keyed_roots(self.package, directory, self.key)?;
+                for root in &roots {
+                    if let (Some(top), Entry::File) = (self.within, root.entry) {
+                        root_in_checkout(&self.package.join(&root.path), top)?;
+                    }
+                }
                 self.held.push((directory, roots));
                 self.held.len() - 1
             }
@@ -1204,7 +1222,10 @@ fn candidates(
 ///
 /// `rooting` returns the manifest's read faults and the fault of the status lookup of
 /// `tests/<target>.rs`, `tests/<target>` or `tests/<target>/main.rs` and of a place that
-/// [`unfound`] reads; a `ValueError` fault that names the
+/// [`unfound`] reads; the fault of [`root_in_checkout`], with the path, for a manifest that
+/// resolves outside the checkout at `top` and for a regular file that discovery infers in
+/// `tests` or `src/bin` and that resolves outside it, as each file of a directory that is
+/// a link out of the checkout does; a `ValueError` fault that names the
 /// manifest and the line where it holds a carriage return with no line feed behind it, which
 /// ends no line of TOML, while a line that ends in a carriage return and a line feed is read;
 /// a `ValueError` fault that names the
@@ -1261,6 +1282,9 @@ pub(super) fn rooted(
     let package = top.join("crates").join(component(krate, "crate")?);
     let manifest = package.join("Cargo.toml");
     let text = manifest_text(&manifest)?;
+    // The manifest is read by its path first, so a fault of its own read stands ahead of
+    // the refusal of one that resolves outside the checkout.
+    root_in_checkout(&manifest, top)?;
     let declared = on_stack(|| declared(&text, target))
         .map_err(|error| {
             let words = format!("the manifest's reader thread does not start: {error}");
@@ -1285,7 +1309,7 @@ pub(super) fn rooted(
         return Ok((Rooting::Unread(clause.clone()), false, None));
     }
     let mut unobserved = |_: &Path| {};
-    let mut listed = Listed::new(&package, target, &mut unobserved);
+    let mut listed = Listed::new(&package, target, &mut unobserved).held_to(top);
     let found = match candidates(&declared, &mut listed, (krate, target), kind) {
         Ok(found) => found,
         Err(Stop::Unread(clause)) => return Ok((Rooting::Unread(clause), false, None)),
