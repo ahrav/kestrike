@@ -52,7 +52,14 @@
 //!   their request to retire: a fresh first acquisition's refusal that asks to retire (`fresh_request_status`,
 //!   which `incarnation::begin` builds for a role read of `Role::Fresh` and for a restart role's resumed first
 //!   acquisition) and a bring-up that ends short of `Live` with the request
-//!   (`short_request_status`, which `serve::ended_short` builds from the owner in its custody). The status names
+//!   (`short_request_status`, which `serve::ended_short` builds from the owner in its custody). One request of a
+//!   restart's own sequence parks on such a status as well: the turn-down over a volume record that the restart
+//!   read again under another layout than its step 1 admitted (LAYOUT-ADMITTED in `failover::restart`), whose
+//!   refused attempt reads the kind `restart`, the store class `successor` and the next step `flip`
+//!   (`relaid_request_status`, which `incarnation::begin` builds beside the fresh one). It acquired no tenure,
+//!   so its status and its entry are of the fresh acquisition's form, with the check `records` or
+//!   `recorded-holder`. Every other request of a restart's own sequence goes to the caller's intake and
+//!   publishes nothing (RETIRE-HANDED in `incarnation`). The status names
 //!   no tenure and carries the request's `(g, owner, E)` as its target, which a holder of the status reads and no
 //!   report carries. Its entry holds the role `Owner` beside the fields its end observed (NO-INVENTED-VALUES),
 //!   under the phase `Parked`, which states a process that still runs, and the label `retire`. A fresh
@@ -118,7 +125,7 @@ use crate::failover::records::{
 use crate::failover::report::{
     Barrier, Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus,
-    RefusedLoad, StoreOutcomes, VolumeEntry, Withdrawal, held_tenure,
+    RefusedLoad, StoreClass, StoreOutcomes, VolumeEntry, Withdrawal, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -1737,6 +1744,48 @@ pub(super) fn fresh_request(exit: &Exit, recovery: &RecoveryStatus) -> bool {
         && part.outcome == Some(RecoveryOutcome::Refused)
 }
 
+/// The parked status of an incarnation whose restart asked to retire over a volume record that it read again
+/// under another layout than its step 1 admitted (REQUEST-PARK): `exit` is [`Exit::Retire`], and the last attempt
+/// `recovery` reads is the one [`relaid_request`] tells, as [`recover`] left it for the incarnation that ended
+/// with `exit`. The status is the one `early_end` builds in the phase `Parked`, with the request's
+/// `(g, owner, E)` as its target: the tenure step 1 read where the reread stood ahead of the bump, and the bumped
+/// tenure behind it. The entry holds the recovery part `recovery` reads at `now_us`: kind `restart`, outcome
+/// `refused`, the check `records` for a reread behind a Report or `recorded-holder` for the lineage arm's, the
+/// next step `flip` and the store class `successor`. The restart acquired no tenure and built no serving
+/// authority, so the entry names no tenure and no serving state and holds no flip flag, as a fresh acquisition's
+/// does: the zone loop joins it to no shard and reads no request from it.
+///
+/// `None` for every other end: another exit, and an end whose last attempt is not that turn-down.
+pub(super) fn relaid_request_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let Exit::Retire(target) = *exit else {
+        return None;
+    };
+    relaid_request(exit, recovery).then(|| {
+        let part = recovery.recovery(now_us);
+        early_end(key, (Phase::Parked, exit), Some(target), (None, part))
+    })
+}
+
+/// Whether an end is one [`relaid_request_status`] builds a status for: `exit` is [`Exit::Retire`], and the last
+/// attempt `recovery` reads is a refused one of kind `restart` with the store class `successor` and the next
+/// step `flip`. One refusal of a restart reads so: a volume record read again under another layout than step 1
+/// admitted, in each of its three forms (`relaid` in `failover::restart`). A restart's other requests carry no
+/// store class, and its other refusals of the class `successor` hold or stop. The judgment reads no clock and
+/// builds no status, as [`fresh_request`] does.
+pub(super) fn relaid_request(exit: &Exit, recovery: &RecoveryStatus) -> bool {
+    let part = recovery.recovery(0);
+    matches!(exit, Exit::Retire(_))
+        && part.kind == Some(RecoveryKind::Restart)
+        && part.outcome == Some(RecoveryOutcome::Refused)
+        && part.store == Some(StoreClass::Successor)
+        && part.next == Some(RecoveryNext::Flip)
+}
+
 /// What a bring-up that ended short of `Live` reads of the owner in its custody for the entry of its request to
 /// retire, each through a reading that takes no clock sample: the `(g, a)` of the tenure's session, the serving
 /// machine's state, its flip request and its withdrawal cause.
@@ -1785,7 +1834,8 @@ pub(super) fn short_request_status(
 
 /// The status of an end ahead of serving that carries an owner's entry with no tenure: the final status of an early
 /// end (EARLY-END), the parked status of [`uncompletable_status`], the parked status of a request to retire
-/// ([`fresh_request_status`], and [`short_request_status`], which sets the entry's tenure, serving state, flip flag
+/// ([`fresh_request_status`], [`relaid_request_status`], and [`short_request_status`], which sets the entry's
+/// tenure, serving state, flip flag
 /// and withdrawal behind this call) and the status that [`device_status`] builds,
 /// which sets the entry's tenure behind this call. For the volume of `holder` and the run `run`:
 /// phase `phase` with no

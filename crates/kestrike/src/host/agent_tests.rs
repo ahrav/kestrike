@@ -5567,6 +5567,42 @@ pub(crate) fn parked_uncompletable(
         .expect("the parked status of a restart refused on such a record")
 }
 
+/// The parked status the host builds for a restart's own request to retire
+/// ([`relaid_request_status`](super::super::recover::relaid_request_status)), for the run `run` of `record`'s
+/// shard, whose restart read `record` and refused `check` there: the refusal carries the flip or the hint that
+/// the restart's own classifier gives the check (`restart::disposition`), the volume's recovery status takes it
+/// as the one attempt of kind `restart`, and the exit is the host's for that refusal. `None` where the host
+/// builds no parked status for that end.
+pub(crate) fn parked_request(
+    record: &ShardRecord,
+    check: crate::failover::restart::Check,
+    run: Run,
+) -> Option<Status> {
+    use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
+    use crate::failover::restart::{Disposition, Refused, disposition};
+    let holder = crate::failover::poll::Holder {
+        volume: record.active,
+        ..crate::failover::takeover::tests::holder_of(record.owner)
+    };
+    let at = Target::of(record);
+    let (flip, hint) = match disposition(&check) {
+        Disposition::Flip => (Some(at), None),
+        Disposition::Hold => (None, Some(at)),
+        Disposition::Neither => (None, None),
+    };
+    let refused = Refused {
+        check,
+        flip,
+        recovery: hint,
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.refuse(RecoveryRefusal::from(&refused));
+    let exit = super::super::recover::restart_exit(&refused);
+    let key = (&holder, record.shard, run);
+    super::super::recover::relaid_request_status(key, &exit, &recovery, 5)
+}
+
 pub(crate) fn unsent_bump(read: Target) -> crate::failover::report::RecoveryRefusal {
     use crate::failover::restart::{Check, Refused};
     use crate::storage::store::{Refusal, StoreError};

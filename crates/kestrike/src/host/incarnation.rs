@@ -35,7 +35,10 @@
 //!   record, since it judges no role read for the name. Third, a fresh acquisition's request to retire
 //!   ([`Unbegun::requested`]): its park publishes the status that carries the entry of that request (REQUEST-PARK
 //!   in [`recover`](mod@super::recover)), which [`begin`] builds for a fresh acquisition alone: a role read of
-//!   `Role::Fresh`, or a restart role's resumed first acquisition, whose end holds a fresh sequence's cause. With none
+//!   `Role::Fresh`, or a restart role's resumed first acquisition, whose end holds a fresh sequence's cause. One
+//!   request of a restart's own sequence parks the same way, on the status [`begin`] builds for it beside the
+//!   fresh one: the turn-down over a volume record read again under another layout (`recover::relaid_request`).
+//!   With none
 //!   of the three, the rule of another shard's name decides: a
 //!   volume record that names
 //!   another shard while the shard record still names this
@@ -164,7 +167,11 @@
 //!   the receipt. A request the intake refuses, or whose intake unwinds, comes back in [`Ending::unreceived`],
 //!   becomes no status, and no answer starts or bars the park. A fresh acquisition's request and a bring-up's
 //!   are handed to no intake: each has a parked status built for it (REQUEST-PARK), and so has the request of
-//!   a restart role's resumed first acquisition, which is a fresh acquisition's. So an incarnation that ends
+//!   a restart role's resumed first acquisition, which is a fresh acquisition's. One request of a restart's own
+//!   sequence has a parked status built for it as well and is handed to no intake: the turn-down over a volume
+//!   record that the restart read again under another layout than its step 1 admitted, which [`begin`] tells by
+//!   its clause beside the fresh one (`recover::relaid_request`: a refused attempt of kind `restart` with the
+//!   store class `successor` and the next step `flip`). So an incarnation that ends
 //!   ahead of serving on a request to retire either has a parked status built for that request, which its
 //!   park alone offers, or hands the request to the intake, and never both. A park follows only a proven stop
 //!   (STOP-BEFORE-WAIT): behind a stop that is not proven a request of the first kind is published by nobody
@@ -204,8 +211,8 @@ use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
     device_status, discarded, fresh_request, fresh_request_status, fresh_rerun_status, gaining,
-    hand_over, held_status, recover, retried, stand_by, survey, uncompletable_status,
-    unheld_status,
+    hand_over, held_status, recover, relaid_request, relaid_request_status, retried, stand_by,
+    survey, uncompletable_status, unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -469,7 +476,9 @@ pub struct Unbegun<'a, D: Disk> {
     pub unheld: Option<Status>,
     /// The parked status of a fresh first acquisition that refused with a request to retire (REQUEST-PARK in
     /// [`recover`](mod@super::recover)), which the park behind this end publishes from its start: a role read of
-    /// `Role::Fresh`, or a restart role's resumed first acquisition. `None` for every other end.
+    /// `Role::Fresh`, or a restart role's resumed first acquisition. It is the parked status of a restart's
+    /// request over a volume record read again under another layout as well (`recover::relaid_request_status`).
+    /// `None` for every other end.
     pub requested: Option<Status>,
 }
 
@@ -484,7 +493,8 @@ pub struct Unbegun<'a, D: Disk> {
 /// the final status of that refusal the same way, with the report entry of what it observed (EARLY-END in
 /// [`recover`](mod@super::recover)). A fresh acquisition whose sequence refuses with a request to retire hands
 /// nothing over: the parked status of that request, dated the same way, comes back in [`Unbegun::requested`]
-/// for the park to publish (REQUEST-PARK there). An end that builds none of these statuses, a held one with none
+/// for the park to publish (REQUEST-PARK there). So does the parked status of a restart's request over a volume
+/// record that it read again under another layout. An end that builds none of these statuses, a held one with none
 /// among them, reads the clock no further.
 ///
 /// `recovery` is the volume's recovery status as the caller gives it, which `begin` does not reset: a caller
@@ -826,7 +836,11 @@ where
             // `Role::Fresh`, or a restart role's resumed first acquisition, whose end holds a fresh sequence's
             // cause. A resume that held ahead of its bump holds such a cause as well and asks no retirement: the
             // exit of its hold is a rerun or a refusal, never a request (`fresh_class`). So the resumed attempt
-            // that refused with a flip target is the one end that the cause adds to the role. Every other request
+            // that refused with a flip target is the one end that the cause adds to the role. One request of a
+            // restart's own sequence has its parked status built here as well, by the same judgment ahead of the
+            // same reading: the turn-down over a volume record read again under another layout, which the refused
+            // attempt tells by its kind `restart`, its store class `successor` and its next step `flip`
+            // (`relaid_request`). Every other request
             // of a restart role goes to the caller's intake (RETIRE-HANDED), and none goes both ways: `incarnate`
             // hands over no request whose status stands here. The reading stands behind that judgment, and the
             // status is built once, at the reading, or at the start where it unwinds. A refusal behind a command
@@ -835,9 +849,14 @@ where
             let fresh = role == Role::Fresh
                 || matches!(&cause, Some(Cause::Fresh(_)))
                 || matches!(&cause, Some(Cause::Late(inner)) if matches!(**inner, Cause::Fresh(_)));
-            let requested = (fresh && fresh_request(&exit, recovery))
+            let asked =
+                (fresh && fresh_request(&exit, recovery)) || relaid_request(&exit, recovery);
+            let requested = asked
                 .then(|| contain(&mut now_us).unwrap_or(started))
-                .and_then(|at| fresh_request_status(key, &exit, recovery, at));
+                .and_then(|at| {
+                    fresh_request_status(key, &exit, recovery, at)
+                        .or_else(|| relaid_request_status(key, &exit, recovery, at))
+                });
             // STOP-BEFORE-WAIT: this end reads no record behind its sequence, so what the fencer released
             // reaches the caller's stop behind no store request. A restart can meet another shard's name that
             // landed behind the role read, at one of its own reads of the volume's record; `foreign` is the role
@@ -2174,7 +2193,10 @@ where
                 // neither: the parked status `requested`, which the park alone offers, or, where `begin` built
                 // none, the handover built here for the caller's intake. `begin` builds `requested` for every
                 // fresh acquisition's request, so the handover is the request of a restart role whose own
-                // sequence refused. What the request reaches turns on the caller's stop: the park runs only
+                // sequence refused. One such request has its status built by `begin` as well, by the clause
+                // beside the fresh one, and so has no handover: the turn-down over a volume record read again
+                // under another layout (`recover::relaid_request`). What the request reaches turns on the
+                // caller's stop: the park runs only
                 // behind a proven stop, so behind a stop that is not proven a request with a status is offered
                 // by no park and handed to no intake, and the exit alone names its target, while the intake is
                 // handed the handover whatever the stop answered.
@@ -2205,7 +2227,8 @@ where
                     Release::Unconnected => Err(transport),
                 };
                 // REQUEST-PARK: a fresh acquisition's request to retire, a resumed one's under a restart role among
-                // them, parks on the status `begin` built for it.
+                // them, parks on the status `begin` built for it, and so does a restart's request over a volume
+                // record read again under another layout.
                 let parks_named = (requested.is_none() && unheld.is_none()).then_some(starting);
                 let parks_on = unheld.or(requested).or(foreign.then_some(starting));
                 // A shared-reach restart refused on a record that no host can complete on parks on the status of

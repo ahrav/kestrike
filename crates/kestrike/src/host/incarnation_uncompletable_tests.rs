@@ -135,7 +135,7 @@ fn starting() -> Status {
 
 /// What this host's agent read behind each of its turns: the statuses it took of the link's cell, the host's
 /// health bit, and whether the turn sent the waiting process a nomination of the second shard.
-type Turns = Rc<RefCell<Vec<(Vec<Status>, bool, bool)>>>;
+pub(super) type Turns = Rc<RefCell<Vec<(Vec<Status>, bool, bool)>>>;
 
 /// The `park` of a case that watches a process of `owned`'s owner through that host's agent, with what its turns
 /// read. The agent holds a restart grace of two detector windows. It syncs `owned` and the record of a second
@@ -145,7 +145,7 @@ type Turns = Rc<RefCell<Vec<(Vec<Status>, bool, bool)>>>;
 /// probers 21 and 22 on every open probe round, and one a window later with their votes again, where the
 /// observer nominates its waiting process, whatever its own health bit reads. Each turn takes the status the
 /// link's cell holds.
-fn observing(link: &Link, owned: ShardRecord) -> (impl FnMut(), Turns) {
+pub(super) fn observing(link: &Link, owned: ShardRecord) -> (impl FnMut(), Turns) {
     let (own, h) = (owned.owner, watch_bounds().detect.h);
     let mut agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
@@ -209,7 +209,7 @@ fn observing(link: &Link, owned: ShardRecord) -> (impl FnMut(), Turns) {
 }
 
 /// The health bit behind each of the six turns, and whether any of them sent the nomination.
-fn read_of(read: &Turns) -> ([bool; 6], bool) {
+pub(super) fn read_of(read: &Turns) -> ([bool; 6], bool) {
     let read = read.borrow();
     let bits: Vec<bool> = read.iter().map(|(_, healthy, _)| *healthy).collect();
     let nominated = read.iter().any(|(.., nominated)| *nominated);

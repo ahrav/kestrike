@@ -1877,6 +1877,88 @@ fn a_restart_s_park_on_a_record_no_host_can_complete_on_pages_record_uncompletab
     }
 }
 
+/// The entry of a restart parked on its request to retire over a volume record that it read again under another
+/// layout than its step 1 admitted, as the host builds it for each of the turn-down's three forms, with no
+/// tenure, sealed in one report more than the longest report window: of the report rows only `restart-relaid`
+/// fires, once. The entry reads the check `records` behind a Report, and `recorded-holder` in the lineage arm
+/// ahead of the preempt and behind Report #2, each beside the kind `restart`, the store class `successor` and the
+/// next step `flip`.
+///
+/// The host builds that status for no other end of a restart. Its four other requests to retire, a retained
+/// refusal, a volume trigger, exhausted counters and a Report refused on what it shows, carry no store class and
+/// keep the handover. A bump or a Confirm that the store refused as no successor, and the lineage arm's last
+/// shard read under another page count, hold with the class `successor` and the next step `hold`, on which
+/// `hold-store` pages; a first read of a volume record that is no successor stops. A builder that read the
+/// check `records` alone fails the second form, and one that read the class alone fails the holds.
+#[test]
+fn a_restart_s_park_on_a_request_over_another_layout_pages_restart_relaid_alone() {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::records::SuccessorRule;
+    use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext, StoreClass};
+    use crate::failover::restart::{Check, Lineage, Local};
+    use crate::failover::retire::Trigger;
+    use crate::host::agent::tests::parked_request;
+    use crate::storage::SessionRefusal;
+    use crate::storage::store::StoreError;
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let layout = StoreError::Successor(SuccessorRule::Layout);
+    let forms = [
+        (Check::Records(layout), RecoveryCheck::Records),
+        (
+            Check::Lineage(Lineage::Reread(layout)),
+            RecoveryCheck::RecordedHolder,
+        ),
+        (
+            Check::Lineage(Lineage::Confirm(Box::new(Check::Records(layout)))),
+            RecoveryCheck::RecordedHolder,
+        ),
+    ];
+    for (check, label) in forms {
+        let parked = parked_request(&read, check.clone(), run);
+        let entry = parked.and_then(|status| status.entry);
+        let entry = entry.unwrap_or_else(|| panic!("{check:?}: the park's entry"));
+        assert_eq!(entry.tenure, None, "{check:?}: the entry carries no tenure");
+        let part = entry.recovery;
+        assert_eq!(
+            (part.kind, part.check, part.store, part.next),
+            (
+                Some(RecoveryKind::Restart),
+                Some(label),
+                Some(StoreClass::Successor),
+                Some(RecoveryNext::Flip)
+            ),
+            "{check:?}"
+        );
+        if label == RecoveryCheck::Records {
+            let control = controls::restart_relaid().fault;
+            let dated = crate::failover::report::Recovery {
+                age_us: control.age_us,
+                ..part
+            };
+            assert_eq!(dated, control, "the control's part is the park's");
+        }
+        let (firing, _) = report_rows_firing(entry);
+        assert_eq!(firing, [("restart-relaid".to_owned(), 1)], "{check:?}");
+    }
+    let pages = StoreError::Successor(SuccessorRule::Pages);
+    let others = [
+        Check::Local(Local::Retained),
+        Check::Volume(Trigger::VolumeState),
+        Check::Exhausted(SessionRefusal::AttemptsExhausted),
+        Check::NotHolding(NotSole::ForeignHolder),
+        Check::NotSole(NotSole::Excess),
+        Check::Bump(pages),
+        Check::Confirm(pages),
+        Check::Lineage(Lineage::Reread(pages)),
+        Check::Records(pages),
+    ];
+    for check in others {
+        let parked = parked_request(&read, check.clone(), run);
+        assert_eq!(parked, None, "{check:?}: no parked status is built");
+    }
+}
+
 /// The shipped row `id`, checked to read `source` over a window counted in records: the helpers below reseal what
 /// a producer published one fixture step apart, so they judge no row whose window or rate is measured in time.
 fn record_row(id: &str, source: &str) -> Value {

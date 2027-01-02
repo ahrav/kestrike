@@ -103,6 +103,9 @@ pub(crate) mod early_end;
 #[path = "incarnation_uncompletable_tests.rs"]
 mod uncompletable;
 
+#[path = "incarnation_relaid_tests.rs"]
+mod relaid;
+
 #[path = "incarnation_target_tests.rs"]
 mod target;
 #[path = "incarnation_unheld_park_tests.rs"]

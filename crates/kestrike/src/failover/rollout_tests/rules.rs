@@ -2967,6 +2967,66 @@ fn the_park_of_a_restart_refused_on_a_record_no_host_can_complete_on_grades_as_a
     }
 }
 
+/// The park of a restart that asks to retire over a volume record it read again under another layout states a
+/// refused restart, and the gate reads it as one. A restart of host 1 on shard 1 is admitted and stands
+/// unreleased; its incarnation is turned down over the layout, behind a Report or in its lineage arm, and parks
+/// on its request ahead of any tenure. While the host's report holds no entry of the shard, as it does for a
+/// request that goes to the caller's intake, the action grades `Inconclusive` and the gate waits. The park's
+/// entry is the one the host's own builder makes for the record's shard and active volume: the role `owner`, no
+/// tenure, the kind `restart` and the outcome `refused`. Under it the action grades `RestartRefused` and the
+/// gate halts, so the rollout starts that host's owner no second time over the replaced record.
+#[test]
+fn the_park_of_a_restart_that_asks_to_retire_over_another_layout_grades_as_a_refused_restart() {
+    use crate::failover::records::SuccessorRule;
+    use crate::failover::restart::{Check, Lineage};
+    use crate::host::agent::tests::parked_request;
+    use crate::storage::store::StoreError;
+    let layout = StoreError::Successor(SuccessorRule::Layout);
+    for check in [
+        Check::Records(layout),
+        Check::Lineage(Lineage::Reread(layout)),
+    ] {
+        let mut world = solo();
+        let mut gate = super::gate();
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert_eq!((action.host, action.shard.0), (host(1), shard(1)));
+        world.later(1);
+        world.unreported.push(shard(1));
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "{check:?}: a report with no entry of the shard"
+        );
+        let waiting = tick(&mut gate, &mut world, Vec::new());
+        assert_ne!(waiting.state, State::Halted, "{:?}", waiting.reason);
+
+        let record = world.records[&shard(1)];
+        let run = crate::host::link::tests::run(7);
+        let parked = parked_request(&record, check.clone(), run);
+        let entry = parked.and_then(|status| status.entry);
+        let entry = entry.unwrap_or_else(|| panic!("{check:?}: the park's entry"));
+        assert_eq!(
+            (entry.shard, entry.volume, entry.tenure),
+            (record.shard, record.active, None),
+            "{check:?}: the park's entry names the record's shard and active volume and no tenure"
+        );
+        world.unreported.clear();
+        world.later(1);
+        world.entries.insert(shard(1), entry);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::RestartRefused),
+            "{check:?}: the park's entry for the record's shard and active volume"
+        );
+        let halted = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (halted.state, halted.reason),
+            (State::Halted, Some(Reason::RestartRefused)),
+            "{check:?}"
+        );
+    }
+}
+
 #[test]
 fn a_restart_parked_for_want_of_a_holder_grades_a_refused_restart_and_halts_the_gate() {
     use crate::failover::report::{Ended, Phase, RecoveryCheck, RecoveryKind, RecoveryNext};
