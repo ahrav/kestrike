@@ -267,12 +267,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 7_090,
+        histories: 7_343,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 237,
+        other_key_rule: 261,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -297,6 +297,81 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
 }
 
 const PASS: &str = "pass";
+
+/// Histories that pass, where the check says neither: one way to place the samples of no
+/// recorded tenure bears each out, and another way does not.
+///
+/// - The end needs second 6 in the later tenure, and B's attempt came too late there unless
+///   second 10 was read in the earlier one. With none of the two and with both it fails.
+/// - One sample is asked for in two tenures: the end needs it in the earlier one, and it
+///   keeps B's attempt from landing in the later one. So it is where another sample explains
+///   the end, and the attempt alone asks for this one.
+/// - With none of the two and with both it passes, and with second 10 alone it fails.
+const UNDECIDED: [&str; 4] = [
+    "(1C3?~@10 T<0 A1<5 C2?~@6 nxA )1 B4?<9 1<B T<1 rB",
+    "A1<5 0<A (1C2?~@10 nxA T<0 )1 B3?<9 1<B T<1 rB",
+    "A1<5 0<A (1C2?~@10 m@7 nxA T<0 )1 B3?<9 1<B T<1 rB",
+    "B1w 0<B T<0 A4?<12 (1m@9 C5?~@10 C6?~@13 A2?<9 nxA )1",
+];
+
+#[test]
+fn a_history_that_one_place_of_its_samples_bears_out_is_undecided() {
+    // Each of the two ends needs the one sample, in a tenure of its own.
+    let shared = "A1<5 0<A (1C2?~@10 nxA T<0 B3<5 nxB )1";
+    let shared = rows(&steps(shared)).expect(shared);
+    for judged in [
+        defined(&shared).map(|fault| fault.text),
+        violation(&stored(&shared)).map(|said| said.rule.text()),
+    ] {
+        assert_eq!(judged, Some(EARLY_END));
+    }
+    for history in UNDECIDED {
+        let rows = rows(&steps(history)).expect(history);
+        assert!(defined(&rows).is_none(), "{history}");
+        for stored in four_orders(&rows) {
+            let said = check(&stored);
+            assert!(
+                matches!(
+                    said,
+                    Verdict::Inconclusive(Inconclusive::UnplacedSample { .. })
+                ),
+                "{history}: {said:?}"
+            );
+        }
+    }
+}
+
+/// B is lost wherever the end read its second. With five places to read one the check reads
+/// no order of the key, and says so. It proves no failure by that, and hides none: where A was
+/// never published, the key's live rows alone fail the end of it, with five places as with one.
+/// A failure that rests on a sample is none of those. In the last history the end can have read
+/// second 10, which is open beside it, and it passes.
+#[test]
+fn a_key_with_more_samples_to_place_than_the_check_asks_is_undecided() {
+    let never_held = "a removal of a label the key never held";
+    let many = " C2?~@10".repeat(5);
+    for (history, rule) in [
+        (
+            "B1 0<B T<0 A1<5 C2?~@10 C2?~@10 C2?~@10 C2?~@10 nxA",
+            Some(LOST),
+        ),
+        (&format!("B1 0<B T<0 A1<5{many} nxA"), None),
+        ("B1 0<B T<0 C2?~@10 nxA", Some(never_held)),
+        (&format!("B1 0<B T<0{many} nxA"), Some(never_held)),
+        (
+            "B1w 0<B (1C3?~@10 T<0 A4?<9 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxA )1",
+            None,
+        ),
+    ] {
+        let said = check(&stored(&rows(&steps(history)).expect(history)));
+        let fails = match said {
+            Verdict::Violation(said) => Some(said.rule.text()),
+            Verdict::Inconclusive(Inconclusive::UnreadPlaces { .. }) => None,
+            said => panic!("{history}: {said:?}"),
+        };
+        assert_eq!(fails, rule, "{history}");
+    }
+}
 
 /// A history with the rule that it breaks and the step at which the operation that
 /// breaks it opened, from one.
@@ -381,6 +456,15 @@ const NAMED: &[Named] = &[
     ("A1w? 0<A T<0 A2? hA hA", LIVE_ONLY, 5),
     ("A1w? B2w? 0<A 0<B T<0 A3?<50 B4?<50 x3-4? nxB hA", LIVE_ONLY, 9),
     ("A1w? B2w? 0<A 0<B T<0 A3?<50 B4?<50 x3-4? hA", LIVE_ONLY, 9),
+    // A cover that the end of B tells of takes the retry of A with it, so the hit is of the
+    // live-only entry. With no cover the end is one of B itself, which is live-only too. With
+    // a cover of B alone, or with no end of B, the retry stands behind A's own capture, which
+    // leaves the captured landing to its witness.
+    ("A1w? B2w? 0<A 0<B T<0 A3? x2-3? nxB hA", LIVE_ONLY, 9),
+    ("A1w? B2w? 0<A 0<B T<0 A3? x2-3 nxB hA", LIVE_ONLY, 9),
+    ("A1w? B2w? 0<A 0<B T<0 A3? nxB hA", LIVE_ONLY, 7),
+    ("A1w? B2w? 0<A 0<B T<0 A3? x2? nxB hA", LIVE_ONLY, 9),
+    ("A1w? B2w? 0<A 0<B T<0 A3? x2-3? hA", LIVE_ONLY, 8),
     // An end of a live-only entry, as a use of it or as its refusal.
     ("A1w? 0<A T<0 dA@9", LIVE_ONLY, 4),
     ("A1w? 0<A T<0 eA", PASS, 0),
@@ -685,6 +769,29 @@ const NAMED: &[Named] = &[
     ("A1<5 (1eA C3@10 0<A )1 T<0", PASS, 0),
     ("A1 0<A T<0 eA (1hA C3@9 rA )1", REMOVED_HIT, 5),
     ("A1<5 0<A T<0 nxA (1hA C3@9 rA )1", REMOVED_HIT, 5),
+    // Attempts whose samples each stand in the tenure that their rows record. The same rows
+    // with no tenure on record are those of `UNDECIDED`, and the last two tell what the
+    // fourth of those rests on: with second 10 alone the second attempt came too late, and
+    // with second 13 beside it the first one had expired.
+    (
+        "(1C3?@10 T<0 A1<5 C2?@6 nxA )1 B4?<9 1<B T<1 rB",
+        PASS,
+        0,
+    ),
+    ("A1<5 0<A (1C2?@10 nxA T<0 )1 B3?<9 1<B T<1 rB", PASS, 0),
+    // A key with no end by expiry needs the sample nowhere, so it can have been read in the
+    // earlier tenure.
+    ("A1w 0<A (1C2?~@10 T<0 )1 B3?<9 1<B T<1 rB", PASS, 0),
+    (
+        "B1w 0<B T<0 A4?<12 (1m@9 C5?@10 A2?<9 nxA )1",
+        EARLY_END,
+        8,
+    ),
+    (
+        "B1w 0<B T<0 A4?<12 (1m@9 C5?@10 C6?@13 A2?<9 nxA )1",
+        PASS,
+        0,
+    ),
     // A counted drop, and one that does not count since the tenure used its cut. A later
     // start from the cut fails, and one from no cut stands until the next capture.
     ("A1 0<A T<0 D0", PASS, 0),
@@ -839,11 +946,12 @@ impl Accounts {
             }
             self.bound += 1;
             let settled = |row: &Row| unanswered.iter().any(|of| of.op == row.op);
-            let said = sparing(&all, &log, entry, &settled);
+            let said = sparing(&all, &log, entry, &settled).expect("a search within its bound");
             let label = entry.label.expect("a captured entry names its label");
             let ops = unanswered.iter().map(|row| row.op).collect();
-            let due = memberships(rows, K, Some((label, ops))).unwrap_or_default();
-            self.bound_parted += usize::from(sorted(&said) != sorted_due(due));
+            let due = memberships(rows, K, Some((label, ops)));
+            let said = said.map(|said| sorted(&said));
+            self.bound_parted += usize::from(said != due.map(sorted_due));
         }
         self.told += 1;
         self.told_parted += usize::from(!tells(rows, None));
@@ -897,7 +1005,7 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
             let doubt = of.ever && !of.always;
             let (member, doubt) = match &spared {
                 Some((bound, _)) if of.always || Some(*bound) != label => (of.always, doubt),
-                Some((_, None)) => (false, true),
+                Some((_, None)) => (true, false),
                 Some((_, Some(left))) => {
                     let held = left
                         .iter()
@@ -1004,11 +1112,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_263,
+        histories: 2_329,
         parted: 0,
-        bound: 561,
+        bound: 579,
         bound_parted: 0,
-        told: 5_707,
+        told: 5_849,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);

@@ -338,8 +338,8 @@ impl<'r, 'l> Orders<'r, 'l> {
         let later = self.constraints[step.i].published_later;
         let taken = |row: &Row| {
             let second = match row.clock {
-                Some(ClockSample::Seconds(second)) if row.ends_by_expiry() => second,
-                _ => row.sample().unwrap_or(0),
+                Some(ClockSample::Seconds(second)) => second,
+                _ => 0,
             };
             (second, from.key.step(row, step.at, later))
         };
@@ -881,17 +881,24 @@ impl<'r, 'l> Orders<'r, 'l> {
         } else {
             word.broken.map(named).or(word.refused.map(|of| of.0))
         };
-        let none = rule!("no legal order of the key's operations");
-        let first = self.ops.first().map_or(OpId(0), |row| row.op);
-        let (at, op, rule) = failure.map_or((u32::MAX, first, none), |(at, op, rule)| {
-            (at, self.ops[usize::from(op)].op, rule)
-        });
+        let Some((at, op, rule)) = failure else {
+            return Ok(Err(self.no_order()));
+        };
         let violation = Violation {
             obligation: Obligation::Restart,
-            op,
+            op: self.ops[usize::from(op)].op,
             rule,
         };
         Ok(Err((Ordinal(at), violation)))
+    }
+
+    fn no_order(&self) -> Failure {
+        let violation = Violation {
+            obligation: Obligation::Restart,
+            op: self.ops.first().map_or(OpId(0), |row| row.op),
+            rule: rule!("no legal order of the key's operations"),
+        };
+        (Ordinal(u32::MAX), violation)
     }
 
     /// Whether the rows alone order everything that decides a membership, so each
@@ -938,7 +945,7 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// The claims of the key over the orders in which no effect of unknown outcome that
     /// `settled` picks newly covers the entry of `label` or lands ahead of it over its
-    /// version, and none where the rows admit no such order with a landing ahead of each
+    /// version, and a failure where the rows admit no such order with a landing ahead of each
     /// capture of that label.
     pub(super) fn sparing(
         &mut self,
@@ -947,12 +954,16 @@ impl<'r, 'l> Orders<'r, 'l> {
     ) -> Result<Result<Kept, Failure>, Inconclusive> {
         self.spare_entry(label, settled, None)?;
         let word = self.word(&mut SearchBudget::per_key())?;
-        let members = word.members.iter().filter(|(hollow, ..)| *hollow < 2);
-        let claims = members.flat_map(|(_, always, ever)| self.members(always, ever));
-        Ok(Ok(Kept {
-            members: 0,
-            claims: claims.collect(),
-        }))
+        let members = word.members.filter(|(hollow, ..)| *hollow < 2);
+        Ok(members.map_or_else(
+            || Err(self.no_order()),
+            |(_, always, ever)| {
+                Ok(Kept {
+                    members: 0,
+                    claims: self.members(&always, &ever),
+                })
+            },
+        ))
     }
 
     /// Reads the orders for the entry of `label` ([`Spared`]).

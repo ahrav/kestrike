@@ -200,10 +200,8 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1w? A2? 0<A T<0 rA x2", unserved(3)),
         ("A1w? A2? 0<A T<0 x2", members(0)),
         // A binding speaks of its own entry. That a cut which no load took up captured another
-        // one with no publication on record leaves it standing. A capture of its own ahead of
-        // each landing does not.
+        // one with no publication on record leaves it standing.
         ("A1 0<A 1<B x1? bA T<0 m", unserved(2)),
-        ("A1? 0<A A1 1<A x1? bA T<1 m", unknown(4)),
         ("A1 0<A 1<B x1? T<0 m", unknown(2)),
         // A capture of B stands behind a landing of it in one order of the two that overlap,
         // and that order keeps A by the binding. The other one leaves the capture with
@@ -211,12 +209,7 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("(1B1 1<B A2 )1 0<A x2? bA T<0 m", unserved(5)),
         // An acknowledged cover had taken A out, so no order keeps it, whatever the range that
         // B's end shows did. That one covers nothing new, and the binding stands beside it.
-        // With the range alone A landed under it, which contradicts the binding, also where
-        // A's publication got no answer. A tenure that dropped its cut is asked no membership.
         ("B1<5 A2 0<A x2 x1-2? nxB bA T<0 m", members(0)),
-        ("B1<5 A2 0<A x1-2? nxB bA T<0 m", unknown(3)),
-        ("B1<5 A2? 0<A x1-2? nxB bA T<0 m", unknown(3)),
-        ("B1<5 A2 0<A x1-2? nxB bA T<0 D0", members(0)),
         // A was superseded where B at version 9 landed, and is owed where B at 8 did.
         ("B8? A1? B9? 0<A 0<B T<0 rB hB", unknown(4)),
         ("B8? A1? B9? 0<A T<0", unknown(4)),
@@ -230,6 +223,20 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A uA T<0", members(1)),
         // A later activation reads the restore of the one ahead of it.
         ("A3? 0<A eA A5? T<0 rA T<0 rA", unserved(2)),
+        // B's hit shows that its attempt landed and took A out, though it got no answer.
+        ("A1 0<A B2? hB T<0", members(0)),
+        // A binding says that the unanswered invalidation left A in place. In the first two
+        // B has not expired, so its end shows that the invalidation landed, over A as well.
+        // In the third A's capture stands ahead of its one landing. So no order bears the
+        // binding out, and A is the member that the fact makes it. Where the tenure dropped
+        // the cut no membership is asked.
+        ("B1<5 A2 0<A x1-2? nxB bA T<0 m", unserved(3)),
+        ("B1<5 A2? 0<A x1-2? nxB bA T<0 m", unserved(3)),
+        ("A1? 0<A A1 1<A x1? bA T<1 m", unserved(4)),
+        ("B1<5 A2 0<A x1-2? nxB bA T<0 D0", members(0)),
+        // B superseded A behind its capture, and the second attempt of A lands nowhere, since a
+        // label lands once. So the binding has nothing to hold.
+        ("A2? 0<A B1<5 A2? x1-2? bA T<0 m", members(0)),
     ] {
         let steps = steps(history);
         let rows = rows(&steps).expect(history);
@@ -520,35 +527,6 @@ fn a_start_with_no_recorded_tenure_follows_the_generation_ahead_of_it() {
         panic!("the later tenure dropped no cut");
     };
     assert_eq!(said.rule.text(), LOST);
-}
-
-/// An invalidation samples no clock, so a second on its row explains no end behind it,
-/// makes no later lookup go back and keeps no attempt behind it from landing. The rows are
-/// those of a history with no such second. In the last one a publication of the other key
-/// samples second 10, which does keep the attempt from landing.
-#[test]
-fn a_second_on_an_invalidation_is_no_sample() {
-    let never_held = "a removal of a label the key never held";
-    for (history, due) in [
-        ("A1<5 0<A x2 nxA T<0", Some(EARLY_END)),
-        ("A1 0<A x2 hA@1 T<0 rA", None),
-        ("m@1 T x9?~ A2?<5 hA@1 0<A", None),
-        ("B1w 0<B m@11 T<0 x9?~ C2?~@10 A1?<5 nxA", Some(never_held)),
-    ] {
-        let mut rows = rows(&steps(history)).expect(history);
-        let covers = rows
-            .iter_mut()
-            .find(|row| row.kind == ActionKind::Invalidate);
-        covers.expect("the invalidation").clock = Some(ClockSample::Seconds(9));
-        let defined = judged(&rows, &[K, J]).map(|fault| fault.text);
-        assert_eq!(defined, due, "{history}");
-        let said = match check(&stored(&rows)) {
-            Verdict::Pass(_) => None,
-            Verdict::Violation(said) => Some(said.rule.text()),
-            verdict => panic!("{history}: {verdict:?}"),
-        };
-        assert_eq!(said, due, "{history}");
-    }
 }
 
 /// A lookup that was answered ahead of the record of a damage had answered without it, also

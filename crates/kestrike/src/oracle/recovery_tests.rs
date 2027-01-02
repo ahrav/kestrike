@@ -2985,7 +2985,8 @@ fn a_binding_settles_no_acknowledged_cover_that_only_some_orders_place_behind_th
 /// landed, on a version that is not A's, and the second one is held from A by the binding
 /// alone: A is a member, and no lookup serves it. With no binding the second may have taken
 /// A out. In the last two the one invalidation that B's end shows covers both versions, so
-/// the rows contradict the binding, and nothing is decided. That holds as well where A's
+/// the rows contradict the binding. A stays a member then, since the fact says that it was
+/// left in place. That holds as well where A's
 /// publication got no answer: its capture shows that it landed, so an order that refuses it
 /// explains nothing. No recorder of the tree writes such rows.
 #[test]
@@ -2997,9 +2998,9 @@ fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
         (&[first, second][..], true, true, true),
         (&[first, second][..], false, true, false),
         (&[second][..], true, true, true),
-        (&[Cover::All][..], true, true, false),
-        (&[Cover::All][..], true, false, false),
-        (&[both][..], true, false, false),
+        (&[Cover::All][..], true, true, true),
+        (&[Cover::All][..], true, false, true),
+        (&[both][..], true, false, true),
     ] {
         let mut s = Script::new();
         let mut earlier = s.begin_publish(K, B, BODY, Some(5));

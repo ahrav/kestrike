@@ -41,8 +41,10 @@
 //! hold below the first tenure activated behind that row alone newly covers it, or
 //! lands ahead of it over its version. Such an
 //! invalidation may have landed for another version of the key. Where the key's
-//! other rows admit no such order, they contradict the binding, and the entry is
-//! an unknown exclusion. An entry that
+//! other rows admit no such order, they contradict the binding, and the entry is the
+//! member that the fact makes it. It is an unknown exclusion where the search of those
+//! orders stops, or where only a clock sample that two tenures could hold bars the last
+//! one. An entry that
 //! unknown outcomes alone remove stays inconclusive with no such row, with a
 //! binding that leaves an unknown removal of it standing, and with both
 //! rows, the binding behind such an invalidation, where no such revival stands. Whoever
@@ -214,7 +216,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             } else {
                 match read.map(|read| bound(&rows, &live, &log, index, entry, read)) {
                     Some(Bound::Member) => members.push(entry),
-                    Some(Bound::NoOrder) => unknown = unknown.or(Some(entry.op)),
+                    Some(Bound::Unread) => unknown = unknown.or(Some(entry.op)),
                     Some(Bound::Left) | None => unknown = unknown.or(doubt),
                 }
             }
@@ -307,14 +309,15 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
 
 /// What a binding of a captured entry says of it at an activation.
 enum Bound {
-    /// The retained set holds the entry in each order that leaves it alone.
+    /// The retained set holds the entry in each order that leaves it alone, or the key's
+    /// other rows admit no such order. They contradict the binding then, which no
+    /// recorder's rows do, and the fact stands.
     Member,
     /// It does not in some such order, or the binding settles nothing.
     Left,
-    /// The key's other rows admit no order that leaves the entry alone, so they
-    /// contradict the binding, which no recorder's rows do, or the search of those
-    /// orders stopped at its bound.
-    NoOrder,
+    /// The search of those orders stopped, or only a sample that two tenures could hold
+    /// bars them.
+    Unread,
 }
 
 /// Whether the binding of captured `entry` recorded at `read` makes it a
@@ -343,12 +346,12 @@ fn bound(
     if settled.is_empty() {
         return Bound::Left;
     }
-    let known = sparing(rows, log, entry, &|row| among(&settled, row));
     let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
-    match known.iter().find(named) {
-        None => Bound::NoOrder,
-        Some(of) if of.always => Bound::Member,
-        Some(_) => Bound::Left,
+    match sparing(rows, log, entry, &|row| among(&settled, row)) {
+        Err(_) => Bound::Unread,
+        Ok(None) => Bound::Member,
+        Ok(Some(known)) if known.iter().find(named).is_some_and(|of| of.always) => Bound::Member,
+        Ok(Some(_)) => Bound::Left,
     }
 }
 

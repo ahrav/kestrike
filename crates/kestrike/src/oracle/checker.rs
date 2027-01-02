@@ -12,7 +12,7 @@ use super::custody::{ended_visibility, judge_custody};
 use super::delivery::{Catalog, judge_deliveries};
 use super::domain::{domain, domain_across_keys};
 use super::history::{Admitted, History, admit_unbounded, judge};
-use super::ids::{KeyId, ResourceId};
+use super::ids::{ClockSample, KeyId, ResourceId};
 use super::ledger::judge_ledger;
 use super::retention::{Joined, judge_retention};
 use super::row::Row;
@@ -239,7 +239,21 @@ fn judge_in(
         if joined.bears_out(key) {
             return Ok(Ok(()));
         }
-        search(key, ops, constrain)
+        if !joined.leaves_unread(key) {
+            return search(key, ops, constrain);
+        }
+        // No order of such a key was read for the sample that an end by expiry rests on, and the
+        // key search knows none that is open beside the end. So each end stands here as if its
+        // deadline had passed, and a failure that is left rests on no sample.
+        let lapsed = |row: &Row| {
+            let mut row = row.clone();
+            if row.ends_by_expiry() {
+                row.clock = Some(ClockSample::Seconds(u64::MAX));
+            }
+            row
+        };
+        let lapsed: Vec<Row> = ops.iter().map(|row| lapsed(row)).collect();
+        search(key, &lapsed.iter().collect::<Vec<_>>(), constrain)
     };
     let uncertain = match judge_candidates(&searched, log, &mut activations, unjoined) {
         Err(reason) => Some(reason),
