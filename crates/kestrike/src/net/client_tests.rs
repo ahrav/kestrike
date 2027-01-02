@@ -1507,12 +1507,6 @@ struct Limits {
     fail_next: Cell<bool>,
     /// When set, the calls that still succeed or refuse before one call fails before taking anything.
     fail_after: Cell<Option<usize>>,
-    /// When set, the calls the end still answers under the limits above before its recovery is due: it then answers each send [`DatagramError::RecoveryDue`], taking nothing, until its next reclaim, which runs the recovery.
-    due_after: Cell<Option<usize>>,
-    /// The headers of the datagrams of each call that the end answered [`DatagramError::RecoveryDue`], a call to an entry.
-    refused: RefCell<Vec<Vec<Vec<u8>>>>,
-    /// When set, the end fails the case at a second send call that finds its recovery due. A caller that keeps calling behind the refusal fails there, where a drain with no end would not return.
-    refuses_once: Cell<bool>,
     /// The lengths of the datagrams each call was given, a failed or refused call included.
     offered: RefCell<Vec<Vec<usize>>>,
 }
@@ -1555,9 +1549,6 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     }
 
     fn reclaim(&mut self) {
-        if self.limits.due_after.get() == Some(0) {
-            self.limits.due_after.set(None);
-        }
         self.end.reclaim();
     }
 
@@ -1568,21 +1559,6 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         let lengths = batch.iter().map(Outgoing::len).collect();
         self.limits.offered.borrow_mut().push(lengths);
-        match self.limits.due_after.get() {
-            Some(0) => {
-                let mut refused = self.limits.refused.borrow_mut();
-                assert!(
-                    refused.is_empty() || !self.limits.refuses_once.get(),
-                    "send call {} finds the recovery due behind the call that this end refused so",
-                    self.limits.offered.borrow().len()
-                );
-                let headers = batch.iter().map(|datagram| datagram.header.to_vec());
-                refused.push(headers.collect());
-                return Err(DatagramError::RecoveryDue);
-            }
-            Some(calls) => self.limits.due_after.set(Some(calls - 1)),
-            None => {}
-        }
         let scripted = match self.limits.fail_after.get() {
             Some(0) => {
                 self.limits.fail_after.set(None);
@@ -1746,134 +1722,6 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     assert_eq!(client.transport().rx_drawn(), drawn);
     let (mut again, _) = Throttled::new(client.transport().end.rejoin());
     rx_drawn_stands(&mut again, &pool, drawn);
-}
-
-/// `close` ends, for its client, at a send call that the transport refuses as recovery due, and its report keeps the failure. Each row closes a client whose GETs left and stay undecided, so the close owes one CANCEL for each, a datagram of its own, and the client's batch of two holds two of them to a pass, which one call carries. The end fails the case inside its own send at a second call that finds its recovery due, so a close that keeps calling behind the refusal fails there and cannot drain without end.
-///
-/// - Three GETs and a recovery due at the close's first call: that call carries the two CANCELs of the first pass and is refused. The close makes no further call. Its report holds the input-output error number, and `blocked` beside it, since the third CANCEL stays unsent and no call carried it.
-/// - Two GETs, the transport takes the first CANCEL, and its recovery is due at the next call, which carries the second CANCEL alone: the report counts one datagram sent and holds the input-output error number, with `blocked` unset, since the refused call held the last CANCEL.
-/// - Three GETs and a transport that takes every datagram: three sent, in the call of the first pass and the call of the second, and neither member set.
-/// - Three GETs and a first call that the transport fails with `EIO`: that is no refusal. The close goes on as it did: the failed call loses its leading CANCEL, the next call carries the one behind it, and the second pass the third, so two leave and the report holds the error number with `blocked` unset.
-///
-/// Each refused call's frames are CANCELs of the row's requests, each request once over the refused frames and the CANCELs that left.
-///
-/// The case rejects a close that goes on to the next pass behind a refused call, which the end fails at its second such call; a close that reads the refusal as a send that took nothing, whose report holds no failure; a close that tells the refusal by `blocked` alone, or sets `blocked` where no CANCEL is left; and a close that ends at any failed call, which leaves the fourth row's two CANCELs unsent.
-#[test]
-fn close_ends_at_a_call_refused_as_recovery_due_and_its_report_keeps_the_failure() {
-    let eio = Some(Some(libc::EIO));
-    let lone = vec![HEADER_LEN];
-    // The GETs that left, the datagrams one call takes at most, the calls ahead of the recovery's being due, whether the first call fails; then `sent`, `blocked` and `failed` of the report and the datagram lengths of each call.
-    type Row = (
-        (u16, usize, Option<usize>, bool),
-        (u32, bool, Option<Option<i32>>),
-        Vec<Vec<usize>>,
-    );
-    let rows: [Row; 4] = [
-        (
-            (3, usize::MAX, Some(0), false),
-            (0, true, eio),
-            vec![vec![HEADER_LEN; 2]],
-        ),
-        (
-            (2, 1, Some(1), false),
-            (1, false, eio),
-            vec![vec![HEADER_LEN; 2], lone.clone()],
-        ),
-        (
-            (3, usize::MAX, None, false),
-            (3, false, None),
-            vec![vec![HEADER_LEN; 2], lone.clone()],
-        ),
-        (
-            (3, usize::MAX, None, true),
-            (2, false, eio),
-            vec![vec![HEADER_LEN; 2], lone.clone(), lone],
-        ),
-    ];
-    for (row, ((gets, per_call, due_after, fails), expected, calls)) in rows.into_iter().enumerate()
-    {
-        let pool = receive_pool();
-        let releases = releases();
-        let (client_end, mut owner_end, net) = network(64, 8400, 63, [Faults::default(); 2]);
-        let mut owner = Owner::new(vec![([1; 32], object(500_000, 63))]);
-        let (transport, limits) = Throttled::new(client_end);
-        let config = ClientConfig { batch: 2, ..CONFIG };
-        let mut client = client_with(&pool, &releases, transport, config);
-        client.session(0);
-        let turn = drive(
-            &mut client,
-            &mut owner,
-            &mut owner_end,
-            &net,
-            0,
-            1_000,
-            active,
-        );
-        let now = turn * 100;
-        let ids: Vec<_> = (0..gets)
-            .map(|_| client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap())
-            .collect();
-        let left = client.poll(now).sent + client.poll(now).sent;
-        assert_eq!(
-            (left, ids.iter().map(|id| id.slot()).eq(0..gets)),
-            (gets.div_ceil(2).into(), true),
-            "row {row}, premise: the GETs of slots 0 up left"
-        );
-        let wires: Vec<u64> = (0..u64::from(gets)).map(|n| n << 48 | n).collect();
-        let before = net.borrow().pending(1);
-        limits.offered.borrow_mut().clear();
-        limits.per_call.set(per_call);
-        limits.due_after.set(due_after);
-        limits.fail_next.set(fails);
-        limits.refuses_once.set(true);
-        let (closed, _transport) = client.close(now);
-        assert_eq!(
-            (closed.sent, closed.blocked, closed.failed),
-            expected,
-            "row {row}: the datagrams sent, whether a CANCEL that no call carried stayed unsent, and the failure"
-        );
-        assert_eq!(
-            *limits.offered.borrow(),
-            calls,
-            "row {row}: the calls of the close"
-        );
-        // The CANCELs that left, each a datagram of one frame behind the packed GETs, and those of the refused call.
-        let mut cancelled = Vec::new();
-        let mut at = 0;
-        net.borrow_mut().retain(1, |datagram| {
-            if at >= before {
-                cancelled.push(kind_request_sequence(datagram));
-            }
-            at += 1;
-            true
-        });
-        assert_eq!(cancelled.len(), expected.0 as usize, "row {row}");
-        let refused = limits.refused.borrow();
-        let found_due = if due_after.is_some() {
-            calls.len() - 1
-        } else {
-            calls.len()
-        };
-        assert_eq!(
-            refused.iter().map(Vec::len).collect::<Vec<_>>(),
-            calls[found_due..].iter().map(Vec::len).collect::<Vec<_>>(),
-            "row {row}: the one call that found the recovery due, by its datagrams"
-        );
-        cancelled.extend(
-            refused
-                .iter()
-                .flatten()
-                .map(|frame| kind_request_sequence(frame)),
-        );
-        let mut requests: Vec<u64> = cancelled.iter().map(|(_, request, _)| *request).collect();
-        requests.sort_unstable();
-        assert!(
-            cancelled.iter().all(|(kind, _, _)| *kind == Kind::Cancel)
-                && requests.windows(2).all(|pair| pair[0] < pair[1])
-                && requests.iter().all(|request| wires.contains(request)),
-            "row {row}: each frame that left or was refused is the CANCEL of one of the row's requests, each once: {cancelled:?}"
-        );
-    }
 }
 
 /// Steady-state get, poll, take, cancel, finish and lease release allocate nothing on the client; the simulated link keeps its own allocations out of the count, so only the client's paths are measured.
