@@ -888,7 +888,11 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
         aged(&setup.state);
         let (before, host) = (files(&setup.state), setup.host().clone());
         let (asked, starts) = (Cell::new(0), Cell::new(0));
-        let fresh = fs::symlink_metadata(setup.state.join("authority")).is_err();
+        // Whether the directory holds no `authority` entry, asked of the directory that the lock holds. A
+        // lookup that fails by another cause than an absent entry fails the case here, in the words of that
+        // cause, and reads as no fresh directory.
+        let fresh = !entry_stands(setup.lock.directory(), "authority")
+            .unwrap_or_else(|why| panic!("{why}"));
         let connect = || {
             asked.set(asked.get() + 1);
             if fresh {
