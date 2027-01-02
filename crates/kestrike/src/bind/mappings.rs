@@ -36,7 +36,7 @@
 //!   to the record's name with its inode and its bytes. The kernel unlinks by a name and takes no file, so the
 //!   removal cannot bind its unlink to the file that it looked at. It reads the held file's count of links
 //!   ahead of the unlink and behind it, and refuses where the count does not show that file to have lost a name.
-//!   What stays is a limit, in the words of the decision on what a release acts on, for a state directory: a
+//!   What stays is a limit. For the record of a state directory: a
 //!   party that puts a file at `mappings.removing` between that look and the unlink loses that file. Where it
 //!   put the file there by a rename over the entry, that rename took the read file's name, the count falls by
 //!   one all the same, and the release answers as for its own removal, with no word of the other file. A move
@@ -1093,14 +1093,22 @@ impl std::error::Error for Precondition {
     }
 }
 
+/// The cause of a `renameat2` that refused a flag, for the text of the caller's refusal: `EINVAL` from the file
+/// system, `ENOSYS` from a kernel with no such call, and `None` for every other error.
+fn flag_refused(error: &io::Error) -> Option<&'static str> {
+    match error.raw_os_error() {
+        Some(libc::EINVAL) => Some("the file system refuses the flag (EINVAL)"),
+        Some(libc::ENOSYS) => Some("the kernel has no renameat2 (ENOSYS)"),
+        _ => None,
+    }
+}
+
 /// The write for a caller that replaces the file it read needs `renameat2` with `RENAME_NOREPLACE` and with
 /// `RENAME_EXCHANGE` in the record's directory, and has no publication without them: `error`, the refusal of
 /// one of the two, gains a text where it is `EINVAL` or `ENOSYS`, and returns as it is otherwise.
 fn unflagged(error: io::Error) -> io::Error {
-    let cause = match error.raw_os_error() {
-        Some(libc::EINVAL) => "the file system refuses the flag (EINVAL)",
-        Some(libc::ENOSYS) => "the kernel has no renameat2 (ENOSYS)",
-        _ => return error,
+    let Some(cause) = flag_refused(&error) else {
+        return error;
     };
     Precondition::error(
         format!(
@@ -1116,10 +1124,8 @@ fn unflagged(error: io::Error) -> io::Error {
 /// directory, to set the record aside at the removal's own name: `error`, the refusal of that move, gains a text
 /// where it is `EINVAL` or `ENOSYS`, and returns as it is otherwise.
 fn unmoved(error: io::Error) -> io::Error {
-    let cause = match error.raw_os_error() {
-        Some(libc::EINVAL) => "the file system refuses the flag (EINVAL)",
-        Some(libc::ENOSYS) => "the kernel has no renameat2 (ENOSYS)",
-        _ => return error,
+    let Some(cause) = flag_refused(&error) else {
+        return error;
     };
     Precondition::error(
         format!(
@@ -2591,7 +2597,7 @@ impl Mappings {
     /// and that decodes as a record. It then moves the entry back to `name` with no entry replaced, syncs the
     /// directory and returns `true`. It returns `false` with nothing moved where no entry stands at the removal's
     /// name, and where an entry stands at `name` or the look at `name` fails: the record's own read answers for
-    /// `name` then, as it did before a removal had a name of its own, and the entry at the removal's name is read
+    /// `name` then, and the entry at the removal's name is read
     /// for no decision. `state_dir` is the path that a refusal of trust names the entry under.
     ///
     /// The caller holds the directory's owner lock, so no removal is under way. The move takes what stands at the
