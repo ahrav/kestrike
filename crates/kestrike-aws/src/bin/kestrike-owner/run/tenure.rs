@@ -33,9 +33,10 @@
 //!   client holds as the lane starts, so the body reads the client's own tally three times: ahead of the
 //!   lane's start, for the requests of the role read, the sequence and the bring-up, where an end starts
 //!   no lane and the tenure ends through its teardown and the stop ([`lane_behind`]); on a serving turn,
-//!   as the duties' gain, at most every 10 ms of the turn clock, where an end ends the tenure on the turn
-//!   that reads it; and once more on the client the incarnation returns. So an owner can serve up to 10 ms
-//!   behind a completion that ends the cycle, and every value of those turns is reset with the cycle. A
+//!   as the duties' gain, once the turn's sample stands 10 ms of the turn clock behind the sample of the
+//!   turn that read it last ([`CHECK_US`]), where an end ends the tenure on the turn that reads it; and
+//!   once more on the client the incarnation returns. So an owner can serve 10 ms and one turn behind a
+//!   completion that ends the cycle, and every value of those turns is reset with the cycle. A
 //!   park behind an exit holds the client inside the incarnation function, so an end a parked
 //!   incarnation's requests name is read only when that park ends. What the library's reading of a tally
 //!   leaves to the tenure's caller is decided here ([`Cycle::read`]): an incarnation that returns no store
@@ -176,8 +177,8 @@ const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
 /// How often a serving turn reads the store client's gain, in microseconds of the turn clock. The hook judges
-/// the period on the turn's sample, the one reading of the turn clock its turn hands it, so a read can come
-/// one turn late.
+/// the period on the turn's sample, the one value of the turn clock its turn hands it, which the serving loop
+/// read at the turn's start, so a read can come one turn late.
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;

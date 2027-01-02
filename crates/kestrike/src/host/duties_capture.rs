@@ -362,8 +362,9 @@ impl std::fmt::Display for PassEnd {
     }
 }
 
-/// The tenure's passes. `last_us` is the turn-clock time from the start to the end of the pass that ended last, a pass
-/// that ended unpublished among them.
+/// The tenure's passes. `last_us` counts, on the turn clock, from the sample of the turn that started the pass that
+/// ended last to the sample of the turn that ended it, a pass that ended unpublished among them: each of the two
+/// lies ahead of its step by its turn's pause (TURN-SAMPLE in `duties.rs`).
 #[cfg(any(test, feature = "measure"))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Passes {

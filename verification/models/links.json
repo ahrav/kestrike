@@ -91,7 +91,7 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "OldSend",
-      "anchors": [{"path": "crates/kestrike/src/host/duties.rs", "quote": "fn view<'a, D: Disk, T: Datagrams<'a>>("}],
+      "anchors": [{"path": "crates/kestrike/src/host/duties.rs", "quote": "fn view<'a, D: Disk, T: Datagrams<'a>>(", "digest": "68c0e818f6b161d67ae77dc6ad15055cc624637acb2efff85a0da9f87e02c222"}],
       "note": "The outstanding read retains its send sample and whether the store could still return the old tenure. The model omits the duties' send period."
     },
     {
@@ -124,7 +124,7 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "NewSend",
-      "anchors": [{"path": "crates/kestrike/src/host/duties.rs", "quote": "fn view<'a, D: Disk, T: Datagrams<'a>>("}],
+      "anchors": [{"path": "crates/kestrike/src/host/duties.rs", "quote": "fn view<'a, D: Disk, T: Datagrams<'a>>(", "digest": "68c0e818f6b161d67ae77dc6ad15055cc624637acb2efff85a0da9f87e02c222"}],
       "note": "A read can be sent before the wait expires or at its close."
     },
     {

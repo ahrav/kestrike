@@ -188,7 +188,8 @@
 //!   The time the report's checkpoint age counts from ([`Owner::observe_shard_view`],
 //!   [`Owner::checkpoint_current`]) is the sample of the turn that adopted the view or found the checkpoint
 //!   current, and the status subtracts it from the sample of the turn that builds it: the age reads longer than
-//!   the checkpoint has been named by the pause between the sample and the adoption, once for each naming, and a
+//!   the checkpoint has been named by the pause between the sample and the adoption, once for each naming,
+//!   shorter by the pause between the sample of the status's turn and its build, and a
 //!   status built in the naming turn reads the age zero.
 //!   The date of a command that the device holds with no answer (`Sighting::Since` in `duties_unanswered.rs`) is
 //!   the sample of a status turn later than the one that knew the command sent, and the command's age is judged

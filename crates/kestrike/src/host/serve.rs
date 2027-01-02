@@ -640,7 +640,9 @@ impl Progress {
 
 /// For a volume label other than `Labeled::Shared`, `turn_up` first returns `Rising::Short` with `Exit::Fault` when `records` is `None`, and with `Exit::Held` at the tenure's target when `records` holds no enrolled read that names the tenure.
 ///
-/// A turn's one reading of `now_us` dates its renewal read and its poll. The record window that gates `Live` is
+/// A turn's one reading of `now_us` is the time of its poll and the time at which the steps of its renewal read
+/// are observed. The renewal read itself is judged due, and its read stamped, on a sample of the serving clock
+/// that [`Renewal`] takes at that step (RECORD-WINDOW in `renewal.rs`). The record window that gates `Live` is
 /// judged behind that poll on the authority's own clock reading ([`Owner::record_window_open`]), to which the
 /// turn's sample is only the time its observation is dated at.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
@@ -1247,7 +1249,8 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// the duties take on that sample reads the turn's start time and can come one turn late. A decision that must be no
 /// older than its own step, a bound or a stamp a deadline counts from, reads the clock again where the caller's
 /// `duties` share the clock with the loop, as an incarnation's do, which pass it to
-/// [`Duties::turn_reading`](super::Duties::turn_reading).
+/// [`Duties::turn_reading`](super::Duties::turn_reading) as a reading or, behind a clock that gave none, as no
+/// reading.
 /// `duties` runs on the owner's thread inside the turn, so it does bounded work that never blocks: a
 /// record view enters as the result a store lane already holds. `duties` leaves the close to the teardown and ends
 /// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn; while
