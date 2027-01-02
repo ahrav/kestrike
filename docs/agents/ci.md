@@ -180,7 +180,17 @@ Pull requests and pushes to `main` run, in dependency order:
    `unshare --user --map-root-user --mount`, print `not run` under the
    hold and pass without their bodies, and no step runs them outside the
    hold: the case stands in a test target, and the step outside the hold
-   runs library tests. The case
+   runs library tests.
+   NOT KEPT: the reason of that sentence. One input: the run of the
+   listed cases outside the hold, on a host that makes the namespace.
+   What happens: the run starts `--lib` and `--test tools` alike and
+   gives both the exact names of the list `MOUNT_CASE`, which does not
+   name this case; the library's test program builds the case as well.
+   So the list, and not the kind of the target, leaves the case out.
+   Where one reads it: the `test` command of that run in
+   `scripts/rust-lane.sh`, and the module `process_support` in
+   `crates/kestrike-tools/src/lib.rs`.
+   The case
    `a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespace`
    of `publish_tests.rs` starts the listed tree-removal case in a process
    of its own, which takes the same
@@ -245,8 +255,15 @@ Pull requests and pushes to `main` run, in dependency order:
    A probe that stands ahead of a run holds the same rule in one
    function, `probed` of
    `crates/kestrike-tools/tests/process_support/mod.rs`: it runs the
-   shell's builtin `:` under `unshare`, an end of 0 runs the body, an
-   end of 1 is said as not run, and any other end fails the case. Its
+   shell's builtin `:` under `unshare`, in a shell that reads no start
+   file, no function and no shell option of its caller, within a bound
+   that its caller gives. An end of 0 is the success: the host made the
+   namespace, and the body runs. An end of 1 with nothing on standard
+   output and a standard error that opens with `unshare: ` is the
+   host's refusal by `unshare`'s own line, and is said as not run. Any
+   other end fails the case, an end of 1 without that line among them.
+   An `unshare` that does not know one of its words writes such a line
+   at 1 as well; each caller's words stand in the code. Its
    readers are `Lane::unshared`, the namespace legs of
    `a_pidfd_is_owned_only_through_records_beneath_the_held_proc`, and
    `unshared` of `crates/kestrike-tools/tests/reach_measure_hold.rs`.
@@ -254,10 +271,19 @@ Pull requests and pushes to `main` run, in dependency order:
    `KESTRIKE_REQUIRE_BODY` as well, so a green run with the variable
    set does not show that their bodies ran.
    `a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails`
-   of `rust_lane_workflows` makes no probe and reads its own run: an
-   end of 1 with no output, and an end of 0 with the line `no mount`
-   by which its script names its own failed mount, are said as not
-   run, and every other end fails the case.
+   of `rust_lane_workflows` makes no probe and reads its own run. An
+   end of 0 with the line `kept 2` is its success, and it then reads
+   the lane's line on standard error. An end of 0 with the line
+   `no mount`, which its script prints where its `mount` ended at 1 or
+   at 32, the two by which `mount` says that it was turned down or did
+   not mount, is said as not run, and so is an end of 1 that holds
+   `unshare`'s own line as the probe reads it. Every other end fails
+   the case: each other end of that `mount` ends the script at 97.
+   `a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output`
+   of `rust_lane::records` probes first and reads its run by the same
+   pair: an end of 0 with the line `kept 1` is its success, an end of 0
+   with the line `no mount` is said as not run, and every other end
+   fails the case.
    Five of the listed cases, the four of `bind::fuse_base_tests` and
    `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
    of `bind::equated_names_tests`, mount a

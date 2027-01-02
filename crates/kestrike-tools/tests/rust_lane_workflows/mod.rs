@@ -1373,15 +1373,17 @@ fn a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_f
     use std::{fs, time::Duration};
 
     use crate::{
-        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, rust_lane::namespaced,
-        rust_lane::unrun,
+        judge_tlc::fixture::top, process_support::turned_down, restart::executable,
+        rust_lane::Lane, rust_lane::unrun, verify_tlc::capture,
     };
 
     let lane = Lane::new();
     let held = lane.path("evidence/tlc");
     fs::create_dir_all(&held).unwrap();
     executable(&lane.bin().join("mountpoint"), "#!/bin/sh\nexit 1\n");
-    let script = "mount -t tmpfs tmpfs \"$HELD\" || { echo 'no mount'; exit 0; }\n\
+    let script = "mounted=0\n\
+                  mount -t tmpfs tmpfs \"$HELD\" || mounted=$?\n\
+                  case $mounted in 0) ;; 1 | 32) echo 'no mount'; exit 0 ;; *) exit 97 ;; esac\n\
                   : > \"$HELD/kept\" || exit 97\n\
                   code=0\n\
                   bash scripts/rust-lane.sh tlc pr > /dev/null || code=$?\n\
@@ -1390,23 +1392,26 @@ fn a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_f
     command
         .args(["--user", "--map-root-user", "--mount", "bash", "-c", script])
         .current_dir(top())
-        .env("HELD", &held);
-    let run = lane.run_within(command, Duration::from_secs(30));
-    if run.code == Some(0) && run.stdout == "no mount\n" {
+        .env("HELD", &held)
+        .env("LC_ALL", "C");
+    let run = capture(command, Duration::from_secs(30));
+    let out = run.out();
+    if run.code == Some(0) && out == "no mount\n" {
         unrun(&format!(
-            "no tmpfs mounts in a user and mount namespace here: {run:?}"
+            "no tmpfs mounts in a user and mount namespace here: {run}"
         ));
         return;
     }
-    if run.code == Some(1) && run.stdout.is_empty() && !namespaced(&run) {
+    if turned_down(run.code, &run.stdout, &run.stderr) {
+        unrun(&format!("the host turned `unshare` down: {run}"));
         return;
     }
-    assert_eq!(run.stdout, "kept 2\n", "{run:?}");
+    assert_eq!((run.code, out.as_str()), (Some(0), "kept 2\n"), "{run}");
     let line = format!(
         "tlc: the old TLC output holds an entry the lane could not remove: {}\n",
         held.display()
     );
-    assert!(run.stderr.ends_with(&line), "{run:?}");
+    assert!(run.err().ends_with(&line), "{run}");
 }
 
 #[cfg(target_os = "linux")]

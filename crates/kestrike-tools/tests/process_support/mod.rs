@@ -28,7 +28,7 @@ const MARKER_BOUND: u64 = 64 * 1024;
 /// How long [`Pinned::carrying`] reads a living process's environment again while its token is absent.
 const TOKEN_WAIT: Duration = Duration::from_secs(2);
 
-/// The bound of the run of [`probed`].
+/// The bound of the probe of `a_pidfd_is_owned_only_through_records_beneath_the_held_proc`.
 const PROBE: Duration = Duration::from_secs(60);
 
 /// One `/proc/<pid>/stat` record: the id, the state letter, the parent, the process group and the start
@@ -173,25 +173,47 @@ pub(crate) fn report(id: u32, options: libc::c_int) -> io::Result<Option<(i32, i
     Ok((pid != 0).then_some((code, status)))
 }
 
+/// `turned_down` is whether a run under `unshare` that had `LC_ALL` as `C` ended as `unshare`
+/// ends where the host turns it down: at 1, the status of `unshare`'s own failure, with nothing
+/// on standard output and a standard error that opens with `unshare: `, the name which that
+/// program puts ahead of each line of its own. A reader says its case as not run for such an end
+/// alone. An end of 1 that something else made, a program that `unshare` started among them,
+/// lacks that line or wrote to standard output, and is no host's answer.
+///
+/// An `unshare` that does not know one of its words ends at 1 with a line of its own as well.
+/// That is a limit of this reading: the words of each caller stand in the code.
+pub(crate) fn turned_down(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> bool {
+    code == Some(1) && stdout.is_empty() && stderr.starts_with(b"unshare: ")
+}
+
 /// `probed` is the probe of a case that needs namespaces of its host, ahead of the run it answers
-/// for: under `unshare`, that program with the words for those namespaces, it runs `bash -c :`
-/// with `LC_ALL` as `C` and returns the run. The run exits 0 where the host makes the namespaces
-/// and starts the shell in them, and 1, the status of `unshare`'s own failure, where `unshare`
-/// ends ahead of the shell: the caller then says its case, or the leg that needs them, as not run.
+/// for: under `unshare`, that program with the words for those namespaces, it runs
+/// `bash -p -c :` with `LC_ALL` as `C`, within `limit`, and returns the run. Under `-p` the
+/// shell processes no `$ENV` and no `$BASH_ENV` file, inherits no shell function from the
+/// environment and ignores `SHELLOPTS`, `BASHOPTS`, `CDPATH` and `GLOBIGNORE` there, so nothing
+/// that the case's caller hands on ends the builtin `:` or writes beside it. The run exits 0
+/// where the host makes the namespaces and starts the shell in them. Where [`turned_down`] holds
+/// of it, `unshare` ended ahead of the shell with a line of its own: the caller then says its
+/// case, or the leg that needs the namespaces, as not run.
 ///
 /// # Panics
 ///
-/// `probed` panics where the probe ends otherwise, as where `unshare` cannot start the shell:
-/// no host explains that end, so the case fails. It panics where `bounded` does, as where
-/// `unshare` does not start.
-pub(crate) fn probed(mut unshare: Command) -> Output {
-    unshare.args(["bash", "-c", ":"]).env("LC_ALL", "C");
-    let probe = crate::restart::bounded(unshare, PROBE);
+/// `probed` panics where the probe ends otherwise, with the run in its message: at 1 without
+/// that line of `unshare` alone, which something else than the host's refusal made, and at each
+/// other end, as where `unshare` cannot start the shell. No host explains such an end, so the
+/// case fails. It panics where `bounded` does, as where `unshare` does not start or the probe
+/// runs past `limit`.
+pub(crate) fn probed(mut unshare: Command, limit: Duration) -> Output {
+    unshare.args(["bash", "-p", "-c", ":"]).env("LC_ALL", "C");
+    let probe = crate::restart::bounded(unshare, limit);
     let code = probe.status.code();
     assert!(
-        matches!(code, Some(0 | 1)),
-        "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {code:?}: {}",
-        String::from_utf8_lossy(&probe.stderr).trim_end()
+        code == Some(0) || turned_down(code, &probe.stdout, &probe.stderr),
+        "the probe ended neither at 0 nor at 1 with a line of `unshare` alone: {}: stdout {:?}, \
+         stderr {:?}",
+        probe.status,
+        String::from_utf8_lossy(&probe.stdout),
+        String::from_utf8_lossy(&probe.stderr)
     );
     probe
 }
@@ -1378,7 +1400,7 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
         let unshared = ["--user", "--map-root-user", "--mount"];
         let mut probe = Command::new("unshare");
         probe.args(unshared);
-        let probe = probed(probe);
+        let probe = probed(probe, PROBE);
         if !probe.status.success() {
             eprintln!(
                 "not run: `unshare {}` makes no namespace on this host: {}",

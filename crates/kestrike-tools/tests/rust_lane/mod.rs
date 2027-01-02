@@ -503,7 +503,9 @@ impl Lane {
     /// `Lane` keeps one descriptor of it. The wrapper inherits another, whose number it gets
     /// twice, in `MOUNT_MARK` and as its first word, and the `mount` that the wrapper starts
     /// inherits that one too. The wrapper closes it ahead of the `exec`, so no process of the
-    /// lane inherits a descriptor of the file.
+    /// lane inherits a descriptor of the file. The wrapper's comparison holds the number and not
+    /// the file behind it: a limit, since a descriptor that was closed and opened again on
+    /// another file at that number on the way to the wrapper passes it.
     ///
     /// # Panics
     ///
@@ -575,24 +577,28 @@ impl Lane {
     }
 
     /// `unshared` is [`probed`] for the lane cases, and it stands ahead of the run it answers for.
-    /// It runs `bash -c :` under `unshare` with `spaces`, the words a case gives `unshare` for
-    /// the namespaces of its run, and returns the run. The run exits 0 where the host makes
-    /// those namespaces for this user and starts in them the shell of a case's body, whose
-    /// builtin `:` starts no further program. It exits 1, the status of `unshare`'s own failure,
-    /// where `unshare` ends ahead of the shell. The probe runs in the lane's environment, so a
+    /// It runs `bash -p -c :` under `unshare` with `spaces`, the words a case gives `unshare` for
+    /// the namespaces of its run, within [`LIMIT`], the bound of a lane's run, and returns the
+    /// run. The run exits 0 where the host makes those namespaces for this user and starts in
+    /// them the shell of a case's body, whose builtin `:` starts no further program. It exits 1,
+    /// the status of `unshare`'s own failure, with a line of `unshare` alone, where the host
+    /// turns `unshare` down ahead of the shell. The probe runs in the lane's environment, so a
     /// stand-in `unshare` on the lane's `PATH` answers it as it answers the run, with `LC_ALL`
     /// as `C`, under which `unshare` words its failure as [`namespaced`] reads it. A caller
     /// reports a probe that exited 1 through [`namespaced`] or with a line of its own.
     ///
     /// # Panics
     ///
-    /// `unshared` panics where the probe ends otherwise than at 0 or 1, as where `unshare`
-    /// cannot start the shell: that end shows neither a host that runs the body nor one whose
-    /// `unshare` fails, so the case fails.
+    /// `unshared` panics where [`Lane::owned`] refuses the probe's command, before it starts,
+    /// and where [`probed`] does: at an end that is neither 0 nor `unshare`'s own failure, as
+    /// where `unshare` cannot start the shell or something else ended the probe at 1. That end
+    /// shows neither a host that runs the body nor one that turns `unshare` down, so the case
+    /// fails. It panics where a stream of the probe is no UTF-8.
     pub(crate) fn unshared(&self, spaces: &[&str]) -> Run {
         let mut probe = self.command("unshare");
         probe.args(spaces);
-        ran(probed(probe))
+        self.owned(&probe);
+        ran(probed(probe, LIMIT))
     }
 
     /// `mount_kept` reads `step`, the run of the lane's last [`Lane::over_mount`], by that run's

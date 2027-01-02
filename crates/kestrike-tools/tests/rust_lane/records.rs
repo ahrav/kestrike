@@ -442,11 +442,15 @@ fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output(
         command.env("HELD", lane.path(held));
         provisioned(&lane, &mut command);
         let step = lane.run(command);
-        if step.stdout == "no mount\n" {
+        if step.code == Some(0) && step.stdout == "no mount\n" {
             unrun(&format!("no tmpfs mounts in the namespace here: {step:?}"));
             return;
         }
-        assert_eq!(step.stdout, "kept 1\n", "{held} {answer:?}: {step:?}");
+        assert_eq!(
+            (step.code, step.stdout.as_str()),
+            (Some(0), "kept 1\n"),
+            "{held} {answer:?}: {step:?}"
+        );
         let guest = lane.path("evidence/guest");
         assert_eq!(
             lane.read("evidence/failure.txt"),

@@ -2354,10 +2354,13 @@ fn a_failed_wait_whose_state_reads_fail_still_sends_sigkill_at_the_tool_s_bound(
     assert_eq!(code, Some(125), "{log}");
 }
 
+/// `unshared` is whether `unshare` makes the namespaces of `words` on this host, by [`probed`]
+/// within [`PREMISE`], the bound of a wait for a precondition of a case. Where the host turns
+/// `unshare` down it prints the `not run` line of the case and returns `false`.
 fn unshared(words: &[&str]) -> bool {
     let mut probe = Command::new("unshare");
     probe.args(words);
-    let probe = probed(probe);
+    let probe = probed(probe, PREMISE);
     if probe.status.success() {
         return true;
     }

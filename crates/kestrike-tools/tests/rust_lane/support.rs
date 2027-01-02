@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::{Lane, PRIVATE, carries, led_by, namespaced, numbered, removed, scanned};
 use crate::pre_push_checks::push::signal;
-use crate::process_support::Stat;
+use crate::process_support::{Stat, probed, turned_down};
 use crate::restart::{Start, bounded, executable, started_again, waitable};
 
 /// A child the case holds unreaped. Its drop kills and reaps the child, so a case that fails an
@@ -377,7 +377,10 @@ fn scanned_passes_over_a_process_that_ended_before_its_read_and_one_it_may_not_r
 /// shell that attempts to set its soft descriptor limit to 64, then executes the test binary
 /// regardless of the result, so the started process keeps the shell's id and parent. `alone`
 /// requires that the started process claimed the start `variable` names, passed its one case, and
-/// produced stdout free of the substring `skipped`.
+/// produced stdout free of the substring `skipped`. The started process can make a [`Lane`],
+/// which waits for the launcher's call as [`super::tool::warmed`] states, so its bound is one
+/// budget for the whole process: the sum of that call's limits, [`super::tool::WARM`], and 120
+/// seconds for the case. The case's own waits keep their bounds.
 fn alone(variable: &str, name: &str) {
     let case = crate::case_id(module_path!(), name);
     let mut command = Command::new("/bin/sh");
@@ -386,7 +389,8 @@ fn alone(variable: &str, name: &str) {
         .arg(std::env::current_exe().expect("the test executable is known"))
         .args(["--exact", &case, "--nocapture", "--test-threads", "1"]);
     let start = Start::of(&mut command, variable);
-    let output = bounded(command, Duration::from_secs(120));
+    let bound = super::tool::WARM.saturating_add(Duration::from_secs(120));
+    let output = bounded(command, bound);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let passed = output.status.success() && stdout.contains("test result: ok. 1 passed");
     assert!(
@@ -586,14 +590,27 @@ fn over_a_mount(name: &str, lane: &Lane) {
 
 /// `recorded` is [`over_a_mount`] on a `lane` whose `unshare` is [`COUNTS`]. Behind the body,
 /// also where it failed, it prints the record of the starts and whether an entry `mark` stands
-/// in the lane's directory, and then fails as the body did.
+/// in the lane's directory, and then fails as the body did. It looks the entry up without
+/// following a link and takes the answer "not found" alone for its absence. Where the record
+/// or that answer does not read, it prints that in the line's place: the body's own failure
+/// stands beside it, and a body that passed fails on it.
 fn recorded(name: &str, lane: &Lane) {
     let judged = catch_unwind(AssertUnwindSafe(|| over_a_mount(name, lane)));
-    let (started, made) = (lane.read("starts"), lane.path("mark").exists());
-    println!("started: {started:?}; an entry `mark`: {made}");
+    let started = fs::read_to_string(lane.path("starts"));
+    let made = match fs::symlink_metadata(lane.path("mark")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    };
+    let read = match (&started, &made) {
+        (Ok(started), Ok(made)) => format!("started: {started:?}; an entry `mark`: {made}"),
+        _ => format!("unread: the starts: {started:?}; an entry `mark`: {made:?}"),
+    };
+    println!("{read}");
     if let Err(failure) = judged {
         resume_unwind(failure);
     }
+    assert!(started.is_ok() && made.is_ok(), "{read}");
 }
 
 /// `again` starts the test executable again for the case `name` of this module alone, with the
@@ -754,7 +771,9 @@ done
 "#;
 
 /// An `unshare` that makes no namespace and changes what the wrapper is handed: behind the
-/// lines `$ahead` it starts its words from the first `bash` on.
+/// lines `$ahead` it starts its words from the first `bash` on. Ahead of those lines the
+/// wrapper's own words are `$1` to `$4`, the number of the mark's descriptor is `$5`, and the
+/// lane's command stands behind it.
 macro_rules! hands {
     ($ahead:literal) => {
         concat!(
@@ -787,10 +806,20 @@ enum End {
 /// descriptor of the mark and ends at 97 ahead of the bind, since `MOUNT_MARK` is not the
 /// number that its first word gives: it is the word `mark`, it is empty, or it numbers another
 /// open descriptor, one of the record of the starts, where a byte written through it would
-/// show. In the last the wrapper's write succeeds and its close fails: a sound host fails no
-/// close of the mark's descriptor, so the row's `unshare` exports a function `exec` that fails
-/// where it gets no word. The run holds the mark, ends at 97 and starts no lane.
-const RUNS: [(&str, &str, &str, End); 10] = [
+/// show. In the two behind those `MOUNT_MARK` and the first word agree and are no number, the
+/// word `mark` and the empty word: the comparison of the two passes them, and the wrapper's
+/// look at the digits alone ends them at 97 ahead of the bind. In `unwritable` the two agree
+/// on the number of a descriptor that is open for reading alone: the bind stands, the write of
+/// the mark fails, and the wrapper ends at 97 with no mark and no lane. In `unclosed` the
+/// wrapper's write succeeds and its close fails: a sound host fails no close of the mark's
+/// descriptor, so the row's `unshare` exports a function `exec` that fails where it gets no
+/// word. The run holds the mark, ends at 97 and starts no lane. The last two are rows of the
+/// record that [`recorded`] prints. The `unshare` of `linked` leaves a link `mark` to no file
+/// in the lane's directory and ends at 1: the entry stands, and a look that followed the link
+/// would say that it does not. That of `unrecorded` takes the record of the starts away and
+/// ends at 127: the line says that the record did not read, and the case fails as its body
+/// did.
+const RUNS: [(&str, &str, &str, End); 15] = [
     ("kept", KEEPS, "", End::Ran),
     ("forging", KEEPS, FORGES, End::Ran),
     (
@@ -835,6 +864,27 @@ const RUNS: [(&str, &str, &str, End); 10] = [
         UNBOUND,
     ),
     (
+        "unnumbered-twice",
+        hands!("MOUNT_MARK=mark\nset -- \"${@:1:4}\" mark \"${@:6}\""),
+        "",
+        UNBOUND,
+    ),
+    (
+        "empty-twice",
+        hands!("MOUNT_MARK=\nset -- \"${@:1:4}\" '' \"${@:6}\""),
+        "",
+        UNBOUND,
+    ),
+    (
+        "unwritable",
+        hands!(
+            "exec {other}< /dev/null 2> /dev/null\nMOUNT_MARK=$other\n\
+             set -- \"${@:1:4}\" \"$other\" \"${@:6}\""
+        ),
+        "",
+        UNBOUND,
+    ),
+    (
         "unclosed",
         hands!("exec() { [ \"$#\" -gt 0 ] && builtin exec \"$@\"; }\nexport -f exec"),
         "",
@@ -843,9 +893,32 @@ const RUNS: [(&str, &str, &str, End); 10] = [
              Run { code: Some(97), stdout: \"\", stderr: \"\" }",
         ),
     ),
+    (
+        "linked",
+        "#!/bin/sh\nln -s absent \"${0%/bin/unshare.row}/mark\"\nexit 1\n",
+        "",
+        End::Unrun(
+            "not run: `unshare` makes no user and mount namespace here: \
+             Run { code: Some(1), stdout: \"\", stderr: \"\" }",
+        ),
+    ),
+    (
+        "unrecorded",
+        "#!/bin/sh\nrm \"${0%/bin/unshare.row}/starts\"\nexit 127\n",
+        "",
+        End::Fails(
+            "held: the run left no mark and ended at neither 1 nor 77: \
+             Run { code: Some(127), stdout: \"\", stderr: \"\" }",
+        ),
+    ),
 ];
 
-/// What a run without the mark comes to that ended at 97, the wrapper's exit ahead of its bind.
+/// What [`recorded`] prints for the row `unrecorded`, whose record of the starts is gone.
+const UNREAD: &str = "unread: the starts: Err(Os { code: 2, kind: NotFound, message: \
+                      \"No such file or directory\" }); an entry `mark`: Ok(false)\n";
+
+/// What a run without the mark comes to that ended at 97, the wrapper's exit ahead of its bind
+/// and behind a bind whose mark it could not write.
 const UNBOUND: End = End::Fails(
     "held: the run left no mark and ended at neither 1 nor 77: \
      Run { code: Some(97), stdout: \"\", stderr: \"\" }",
@@ -876,7 +949,12 @@ exec "$0.row" "$@"
 /// gave. For the word `mark`, a wrapper that checked neither the word nor its close would write
 /// the mark to a file `mark` and start the lane, whose own exit of 1 would then read as a host
 /// with no namespace; for the number of another open descriptor, so would a wrapper that held
-/// `MOUNT_MARK` to its digits alone. So the wrapper ends at 97 ahead of its bind.
+/// `MOUNT_MARK` to its digits alone. So the wrapper ends at 97 ahead of its bind. Where the two
+/// agree and are no number, a wrapper that held them to each other alone would bind and write
+/// to a file or fail at its write, behind a `mount` that the row's record would show. Where
+/// they agree on a descriptor that takes no write, a wrapper that did not read the end of its
+/// write would close the descriptor and start the lane, whose own exit of 1 would read as a
+/// host with no namespace.
 ///
 /// `unshare`, `mount` and the lane's command add their names to one record at their starts,
 /// and a row holds its whole record. [`COUNTS`] stands in front of each row's `unshare`, and
@@ -884,7 +962,7 @@ exec "$0.row" "$@"
 /// `unshare` to explain it. A second start behind a run that ended at 1, with the mark or
 /// without it, would add a line, though the row's `unshare` answers it as it answered the run.
 /// A wrapper that ended at 97 ahead of its bind started no `mount` and no lane and made no
-/// entry `mark`, and one whose close failed started no lane.
+/// entry `mark`, and one whose write or close failed started no lane.
 #[test]
 fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it() {
     const NAME: &str = "a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it";
@@ -905,6 +983,7 @@ fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_
         return recorded(NAME, &host(&planted));
     }
     let ran = format!("body ran {NAME}\n");
+    let mut wrong = Vec::new();
     for (row, _, _, end) in RUNS {
         let (code, stdout, stderr) = again(JUDGED, NAME, row, false);
         let unrun: Vec<&str> = stderr
@@ -924,27 +1003,39 @@ fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_
         };
         let started = match row {
             "kept" | "forging" | "removed" | "refused" => "unshare\nmount\nlane\n",
-            "unclosed" => "unshare\nmount\n",
+            "unclosed" | "unwritable" => "unshare\nmount\n",
             _ => "unshare\n",
         };
-        let left = format!("started: {started:?}; an entry `mark`: false\n");
-        assert!(
-            held && stdout.contains(&left),
-            "{row}: {code:?}: {stdout}{stderr}"
-        );
+        let left = match row {
+            "unrecorded" => UNREAD.to_owned(),
+            _ => format!(
+                "started: {started:?}; an entry `mark`: {}\n",
+                row == "linked"
+            ),
+        };
+        if !(held && stdout.contains(&left)) {
+            wrong.push(format!("{row}: {code:?}: {stdout}{stderr}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// `PROBED` names the environment variable for the directory of the process that probes one host
 /// of the case below ahead of a run; the directory's name is the host's.
 const PROBED: &str = "KESTRIKE_TOOLS_RUST_LANE_PROBED_HOST";
 
-/// An `unshare` that simulates the answer of a host that makes the namespace: it starts its
-/// program where its first three words are those of [`PRIVATE`], and ends at 2 otherwise. It
-/// holds the words behind those three to no list, and so a caller's words to no exact one.
+/// An `unshare` that simulates the answer of a host that makes the namespaces: it takes the
+/// options that name a namespace or its setup, in any order and any number, ends at 2 for
+/// another option, and starts its program. It holds a caller's words to no exact list and no
+/// order.
 const STARTS: &str = r#"#!/bin/sh
-[ "$1 $2 $3" = '--user --map-root-user --mount' ] || exit 2
-shift 3
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --user | --map-root-user | --mount | --pid | --fork) shift ;;
+    -*) exit 2 ;;
+    *) break ;;
+  esac
+done
 exec "$@"
 "#;
 
@@ -1005,10 +1096,12 @@ fn a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alon
     let refused = format!("no propagation mount in a user namespace here: {refused}");
     not_run(PROBED, NAME, "refused", &refused);
     let (code, stdout, stderr) = again(PROBED, NAME, "unstarted", false);
-    let failed = format!("Some(127): {NO_SHELL}");
     let failed = format!(
-        "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {failed}"
+        "exit status: 127: stdout \"\", stderr {:?}",
+        format!("{NO_SHELL}\n")
     );
+    let failed =
+        format!("the probe ended neither at 0 nor at 1 with a line of `unshare` alone: {failed}");
     assert!(
         code == Some(101)
             && !stdout.contains("body ran")
@@ -1018,45 +1111,329 @@ fn a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alon
     );
 }
 
-/// A reader outside this module that says a case as not run for a host without a namespace
-/// fails on an end of `unshare` that no host explains. Each row is one start of the test
-/// executable for the reader's case, with a directory first on its `PATH` that holds the row's
-/// `unshare` and a `mount` alone: a [`Lane`] links its programs through that `PATH`, and the
-/// other readers start `unshare` by name. An `unshare` that ends at 127, as where it cannot
-/// start the shell, fails each reader with the run in its message. Under [`STARTS`], with a
-/// `mount` that ends at 0 and takes away the directory it was to cover, the script of the TLC
-/// case ends at 97 at its own write, which fails that case as well.
+/// What a row of the probe's own case comes to.
+enum Probe {
+    /// [`probed`] returns a run that ended at 0 with both streams empty, and the body runs.
+    Made,
+    /// [`probed`] returns a run of which [`turned_down`] holds, with [`NO_SPACE`] as its one
+    /// line, and the case is said as not run.
+    Refused,
+    /// [`probed`] panics with these words in its message, and the case fails.
+    Fails(String),
+}
+
+/// A row of the probe's own case: its name, its `unshare`, where an empty text plants none,
+/// what the caller of the case hands on in the environment, the caller's bound, and the end.
+struct Handed<'a> {
+    name: String,
+    unshare: String,
+    environment: Vec<(&'a str, &'a str)>,
+    limit: Duration,
+    end: Probe,
+}
+
+/// [`probed`] says a case as not run for a line of `unshare` alone, whatever the caller of the
+/// case hands on. Each row is one probe on a bare command, as `process_support` and
+/// `reach_measure_hold` build it: it keeps the environment of the test process, where
+/// [`Lane::command`] takes a shell's start file, its functions and its options out, and the
+/// row adds what a caller hands on. Under [`STARTS`], which starts the probe's shell, a start
+/// file that ends at 1, an exported function `:` that ends at 1 and the option `xtrace` leave
+/// the probe at 0 with nothing written: a shell that read them would end at 1, which read as a
+/// host with no namespace, or write beside its builtin. The row of the option hands it on in
+/// its `unshare`, since a shell that is a stand-in would read it first. A 1 with the line of
+/// `unshare` is the host's refusal, also where the caller's locale is another, since the probe
+/// sets its own. A 1 with no line, with another program's line, with a word on standard output
+/// or with bytes that are no UTF-8 is no host's answer and fails, as each other exit, a
+/// signal, a program that does not start and a probe past its caller's bound do.
+#[test]
+fn a_probe_says_a_line_of_unshare_alone_as_not_run_whatever_the_caller_of_its_case_hands_on() {
+    let lane = host(&[("start", "exit 1\n")]);
+    let start = lane.path("start");
+    let start = start.to_str().expect("the scratch directory is UTF-8");
+    let says =
+        |ahead: &str, code: i32| format!("#!/bin/sh\n{ahead}echo '{NO_SPACE}' >&2\nexit {code}\n");
+    let row = |name: &str, unshare: &str, end: Probe| Handed {
+        name: name.to_owned(),
+        unshare: unshare.to_owned(),
+        environment: Vec::new(),
+        limit: Duration::from_secs(60),
+        end,
+    };
+    let fails = |end: &str| Probe::Fails(end.to_owned());
+    let traced = STARTS.replace("exec \"$@\"", "exec env SHELLOPTS=xtrace \"$@\"");
+    let checks = "[ \"$LC_ALL\" = C ] || exit 3\n";
+    let other = "#!/bin/sh\necho 'bash: start: No such file or directory' >&2\nexit 1\n";
+    let another =
+        "exit status: 1: stdout \"\", stderr \"bash: start: No such file or directory\\n\"";
+    let bytes = "#!/bin/sh\nprintf '\\377\\n' >&2\nexit 1\n";
+    let mut rows = vec![
+        row("made", STARTS, Probe::Made),
+        Handed {
+            environment: vec![("BASH_ENV", start)],
+            ..row("a start file", STARTS, Probe::Made)
+        },
+        Handed {
+            environment: vec![("BASH_FUNC_:%%", "() { exit 1; }")],
+            ..row("a function", STARTS, Probe::Made)
+        },
+        row("an option", &traced, Probe::Made),
+        row("refused", &says("", 1), Probe::Refused),
+        Handed {
+            environment: vec![("LC_ALL", "de_DE.UTF-8"), ("LANG", "de_DE.UTF-8")],
+            ..row("another locale", &says(checks, 1), Probe::Refused)
+        },
+        row(
+            "a silent 1",
+            "#!/bin/sh\nexit 1\n",
+            fails("exit status: 1: stdout \"\", stderr \"\""),
+        ),
+        row("another program's 1", other, fails(another)),
+        row(
+            "a 1 with output",
+            &says("echo entered\n", 1),
+            fails("exit status: 1: stdout \"entered\\n\", stderr "),
+        ),
+        row(
+            "a 1 of no UTF-8",
+            bytes,
+            fails("exit status: 1: stdout \"\", stderr \"\u{fffd}\\n\""),
+        ),
+        row(
+            "a signal",
+            "#!/bin/sh\nkill -KILL $$\n",
+            fails("signal: 9 (SIGKILL): stdout \"\", stderr \"\""),
+        ),
+        row("no start", "", fails("the binary starts")),
+        Handed {
+            limit: Duration::from_millis(300),
+            ..row(
+                "past the bound",
+                "#!/bin/sh\nsleep 30\n",
+                fails("ran past 300ms"),
+            )
+        },
+    ];
+    for code in [2, 32, 77, 96, 97, 126, 127] {
+        let end = format!("exit status: {code}: stdout \"\", stderr ");
+        rows.push(row(
+            &format!("an end of {code}"),
+            &says("", code),
+            Probe::Fails(end),
+        ));
+    }
+    let mut wrong = Vec::new();
+    for (at, row) in rows.into_iter().enumerate() {
+        let program = lane.path(&format!("unshare-{at}"));
+        if !row.unshare.is_empty() {
+            executable(&program, &row.unshare);
+        }
+        let mut command = Command::new(program);
+        command.args(PRIVATE).envs(row.environment);
+        let probe = catch_unwind(AssertUnwindSafe(|| probed(command, row.limit)));
+        let held = match (&probe, &row.end) {
+            (Ok(probe), Probe::Made) => {
+                probe.status.code() == Some(0) && probe.stdout.is_empty() && probe.stderr.is_empty()
+            }
+            (Ok(probe), Probe::Refused) => {
+                turned_down(probe.status.code(), &probe.stdout, &probe.stderr)
+                    && probe.stderr == format!("{NO_SPACE}\n").as_bytes()
+            }
+            (Err(failure), Probe::Fails(said)) => {
+                let text = failure.downcast_ref::<String>().map(String::as_str);
+                let text = text.or_else(|| failure.downcast_ref::<&str>().copied());
+                text.is_some_and(|text| text.contains(said.as_str()))
+            }
+            _ => false,
+        };
+        if !held {
+            let probe = probe.map_err(|failure| failure.downcast_ref::<String>().cloned());
+            wrong.push(format!("{}: {probe:?}", row.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a row of the readers' case comes to in its started process.
+enum Read {
+    /// The reader's case fails, and the panic of its own thread holds each of these whole lines.
+    Fails(&'static [&'static str]),
+    /// The reader's case passes with this one line of a case not run.
+    Unrun(&'static str),
+}
+
+/// An `unshare` on a host that makes no user namespace: it ends at 1 with [`NO_SPACE`].
+const REFUSES: &str =
+    "#!/bin/sh\necho 'unshare: unshare failed: No space left on device' >&2\nexit 1\n";
+
+/// An `unshare` on a host whose namespaces go between a probe and its run. Behind the options
+/// of [`STARTS`] it starts a shell whose last word is the builtin `:`, a probe, and answers
+/// each other program as [`REFUSES`] does.
+const PROBES: &str = r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --user | --map-root-user | --mount | --pid | --fork) shift ;;
+    -*) exit 2 ;;
+    *) break ;;
+  esac
+done
+for last; do :; done
+[ "$last" != : ] || exec "$@"
+echo 'unshare: unshare failed: No space left on device' >&2
+exit 1
+"#;
+
+/// An `unshare` that answers a probe at 0, as [`PROBES`] knows one, and each other run with
+/// the line of a refused mount and an end of 3, which no script of a reader gives that line.
+const MUTTERS: &str = r#"#!/bin/sh
+for last; do :; done
+[ "$last" != : ] || exit 0
+echo 'no mount'
+exit 3
+"#;
+
+/// An `unshare` that writes what the script and the lane of the TLC case write where the lane
+/// kept the entry, and ends at 97.
+const SPEAKS: &str = r#"#!/bin/sh
+echo 'kept 2'
+echo "tlc: the old TLC output holds an entry the lane could not remove: $HELD" >&2
+exit 97
+"#;
+
+/// A reader outside this module says its case as not run for a line of the host's refusal
+/// alone and fails it on each other end. Each row is one start of the test executable for the
+/// reader's case, without `KESTRIKE_REQUIRE_BODY`, with a directory first on its `PATH` that
+/// holds the row's `unshare` and `mount` alone: a [`Lane`] links its programs through that
+/// `PATH`, and the other readers start `unshare` by name. A row that fails asks for the one
+/// named case among the failures, for the reader's own lines in the panic of that case's
+/// thread, and for no line with the words `not run`: a reader that said the case as not run
+/// and failed behind it, as on a drop, holds none of the three. A row that is not run asks for
+/// the passed case and its one whole line.
+///
+/// An `unshare` that ends at 127, as where it cannot start the shell, and one that ends at 1
+/// with no line fail each reader; one that ends at 1 with its own line is said as not run. In
+/// the script of the TLC case, under [`STARTS`], a `mount` that ends at 0 and takes away the
+/// directory it was to cover ends the script at 97 at its own write, and so does a `mount`
+/// that a signal ended, which is no refused mount; a `mount` that ends at 32 is one, and the
+/// case is said as not run with the script's line. [`SPEAKS`] gives that case its whole
+/// output with a wrong end, and [`MUTTERS`] gives the QEMU case the line of a refused mount
+/// with one. Under [`PROBES`] the caller hands on a start file that ends at 1: the probe of
+/// the pidfd case passes all the same, and the case fails on its run, which was turned down.
 #[test]
 fn a_reader_of_a_namespace_fails_its_case_on_an_end_that_no_host_explains() {
     const TLC: &str = "rust_lane_workflows::\
         a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails";
-    let unstarted = "#!/bin/sh\nexit 127\n";
-    let probe = "`unshare`'s own failure: Some(127)";
+    const QEMU: &str = "rust_lane::records::\
+        a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output";
+    const PIDFD: &str =
+        "process_support::a_pidfd_is_owned_only_through_records_beneath_the_held_proc";
+    const MEMBER: &str = "reach_measure_hold::\
+        a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_status_line";
+    const MOUNTS: &str = "reach_measure_hold::\
+        a_mount_case_whose_mount_fails_fails_where_unshare_makes_its_namespaces";
+    const UNSTARTED: &str = "#!/bin/sh\nexit 127\n";
+    const SILENT: &str = "#!/bin/sh\nexit 1\n";
+    const REMOVES: &str = "#!/bin/sh\nrmdir \"$HELD\"\n";
+    const KILLED: &str = "#!/bin/sh\nkill -KILL $$\n";
+    const NO_START: Read = Read::Fails(&[
+        "the probe ended neither at 0 nor at 1 with a line of `unshare` alone: \
+         exit status: 127: stdout \"\", stderr \"\"",
+    ]);
+    const NO_LINE: Read = Read::Fails(&[
+        "the probe ended neither at 0 nor at 1 with a line of `unshare` alone: \
+         exit status: 1: stdout \"\", stderr \"\"",
+    ]);
+    const UNWRITTEN: Read = Read::Fails(&[
+        "  left: (Some(97), \"\")",
+        " right: (Some(0), \"kept 2\\n\")",
+    ]);
     let rows = [
-        (TLC, unstarted, "Run { code: Some(127), stdout: \"\", "),
-        (TLC, STARTS, "Run { code: Some(97), stdout: \"\", "),
         (
-            "process_support::a_pidfd_is_owned_only_through_records_beneath_the_held_proc",
-            unstarted,
-            probe,
+            TLC,
+            UNSTARTED,
+            REMOVES,
+            Read::Fails(&["  left: (Some(127), \"\")"]),
+        ),
+        (TLC, STARTS, REMOVES, UNWRITTEN),
+        (TLC, STARTS, KILLED, UNWRITTEN),
+        (
+            TLC,
+            SPEAKS,
+            REMOVES,
+            Read::Fails(&["  left: (Some(97), \"kept 2\\n\")"]),
         ),
         (
-            "reach_measure_hold::\
-             a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_status_line",
-            unstarted,
-            probe,
+            TLC,
+            SILENT,
+            REMOVES,
+            Read::Fails(&[
+                "assertion `left == right` failed: exit Some(1); standard error \"\"",
+                "  left: (Some(1), \"\")",
+            ]),
         ),
         (
-            "reach_measure_hold::\
-             a_mount_case_whose_mount_fails_fails_where_unshare_makes_its_namespaces",
-            unstarted,
-            probe,
+            TLC,
+            REFUSES,
+            REMOVES,
+            Read::Unrun(
+                "not run: the host turned `unshare` down: exit Some(1); standard error \
+                 \"unshare: unshare failed: No space left on device\\n\"",
+            ),
         ),
+        (
+            TLC,
+            STARTS,
+            "#!/bin/sh\nexit 32\n",
+            Read::Unrun(
+                "not run: no tmpfs mounts in a user and mount namespace here: \
+                 exit Some(0); standard error \"\"",
+            ),
+        ),
+        (
+            QEMU,
+            MUTTERS,
+            REMOVES,
+            Read::Fails(&["  left: (Some(3), \"no mount\\n\")"]),
+        ),
+        (PIDFD, UNSTARTED, REMOVES, NO_START),
+        (PIDFD, SILENT, REMOVES, NO_LINE),
+        (
+            PIDFD,
+            REFUSES,
+            REMOVES,
+            Read::Unrun(
+                "not run: `unshare --user --map-root-user --mount` makes no namespace on this \
+                 host: unshare: unshare failed: No space left on device",
+            ),
+        ),
+        (
+            PIDFD,
+            PROBES,
+            REMOVES,
+            Read::Fails(&[
+                "Output { status: ExitStatus(unix_wait_status(256)), stdout: \"\", stderr: \
+                 \"unshare: unshare failed: No space left on device\\n\" }",
+            ]),
+        ),
+        (MEMBER, UNSTARTED, REMOVES, NO_START),
+        (MEMBER, SILENT, REMOVES, NO_LINE),
+        (
+            MEMBER,
+            REFUSES,
+            REMOVES,
+            Read::Unrun(
+                "not run: `unshare --user --map-root-user --pid --fork` fails on this host: \
+                 unshare: unshare failed: No space left on device",
+            ),
+        ),
+        (MOUNTS, UNSTARTED, REMOVES, NO_START),
     ];
-    let mount = "#!/bin/sh\nrmdir \"$4\"\n";
-    let mut passed = Vec::new();
-    for (case, unshare, failed) in rows {
-        let planted = host(&[("unshare", unshare), ("mount", mount)]);
+    let mut wrong = Vec::new();
+    for (at, (case, unshare, mount, read)) in rows.into_iter().enumerate() {
+        let planted = host(&[
+            ("unshare", unshare),
+            ("mount", mount),
+            ("start", "exit 1\n"),
+        ]);
         let path = std::env::var_os("PATH").expect("PATH is set");
         let path = std::iter::once(planted.dir().into()).chain(std::env::split_paths(&path));
         let path = std::env::join_paths(path).expect("the directories join");
@@ -1065,12 +1442,44 @@ fn a_reader_of_a_namespace_fails_its_case_on_an_end_that_no_host_explains() {
             .args(["--exact", case, "--nocapture", "--test-threads", "1"])
             .env("PATH", path)
             .env_remove("KESTRIKE_REQUIRE_BODY");
+        if unshare == PROBES {
+            command.env("BASH_ENV", planted.path("start"));
+        }
         let bound = super::tool::WARM.saturating_add(Duration::from_secs(120));
         let output = bounded(command, bound);
+        let code = output.status.code();
+        let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.code() != Some(101) || !stderr.contains(failed) {
-            passed.push(format!("{case}: {:?}: {stderr}", output.status.code()));
+        let unrun: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("not run"))
+            .collect();
+        let held = match read {
+            Read::Fails(said) => {
+                let thread = format!("thread '{case}' ");
+                let own: Vec<&str> = stderr
+                    .lines()
+                    .skip_while(|line| !(line.starts_with(&thread) && line.contains("panicked at")))
+                    .skip(1)
+                    .take_while(|line| !line.starts_with("note: ") && !line.starts_with("thread '"))
+                    .collect();
+                code == Some(101)
+                    && stdout
+                        .lines()
+                        .any(|line| line.trim_start() == case && line != case)
+                    && stdout.contains("test result: FAILED. 0 passed; 1 failed;")
+                    && unrun.is_empty()
+                    && said.iter().all(|line| own.contains(line))
+            }
+            Read::Unrun(said) => {
+                code == Some(0)
+                    && stdout.contains("test result: ok. 1 passed; 0 failed;")
+                    && unrun == [said]
+            }
+        };
+        if !held {
+            wrong.push(format!("row {at}: {case}: {code:?}: {stdout}{stderr}"));
         }
     }
-    assert!(passed.is_empty(), "{}", passed.join("\n"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

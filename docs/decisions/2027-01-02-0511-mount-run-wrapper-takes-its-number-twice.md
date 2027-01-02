@@ -33,3 +33,29 @@ function in the lane's environment, and the probes of `process_support`
 and of `reach_measure_hold.rs` call it, where each ran `true` and read
 every failed end as a host without the namespace. A Linux host with no
 program `unshare` now fails those cases, as it fails every lane case.
+
+`probed` says an end of 1 as not run by `unshare`'s own line alone:
+nothing on standard output, and a standard error that opens with
+`unshare: `, under the C locale that the probe sets. Every other end of
+1 fails the case with the run in its message. The probe's shell starts
+with `-p` and so reads no start file, no function and no shell option
+of the caller of the case. `probed` takes its bound from its caller:
+the bound of a lane's run in `Lane::unshared`, and `PREMISE` in
+`reach_measure_hold.rs`. A host with no `bash`, or whose probe runs
+past that bound, fails those cases.
+
+Reason: a shell reads the start files of its caller, and one that ends
+at 1 ended the probe at 1 ahead of the builtin. That read as a host
+without the namespace, on a host that makes it, where the `true` of the
+earlier probes read no such file and ran the body. An exit of 1 alone
+does not say that `unshare` made it; its line does. An `unshare` that
+does not know one of its words writes such a line at 1 as well: that
+stays a limit, since each caller's words stand in the code.
+
+The TLC case that reads its own run holds the same rule through the
+same function, `turned_down`. Its script takes the status of its
+`mount` once: 1 and 32 print `no mount`, and each other status ends the
+script at 97, so a `mount` that a signal ended is no refused mount. It
+and the QEMU case ask for the end and the line together: 0 with the
+line of the kept entry is the success, and 0 with `no mount` is said as
+not run.
