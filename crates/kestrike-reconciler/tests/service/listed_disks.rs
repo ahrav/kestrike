@@ -67,9 +67,9 @@ fn serve(
 /// or a blocked call of its own, and a thread's wait for a processor.
 ///
 /// The run reads its wall clock once a tick, ahead of the tick's reads, so those readings count the ticks begun.
-/// From the sixth tick on the sleep is the thread's own, as in the binary: behind its sixth status the service
-/// waits in real time for each further tick, for what the tick's computing and the charge of its failed reads
-/// leave of a tick period, and the parent's SIGTERM ends that wait.
+/// A sleep the service asks for once its sixth tick has begun, where it asks for any, is the thread's own, as in
+/// the binary. The parent's SIGTERM comes when the host delivers it: ahead of such a sleep, inside one, or inside
+/// a later tick.
 #[test]
 fn child() {
     let Some(scratch) = child_of("listed_disks::child") else {
@@ -189,24 +189,28 @@ fn start(child: &str, disks: usize) -> (Scratch, ServiceChild) {
     (scratch, child)
 }
 
-/// Each of a run's first six ticks ends within `TICK_US` on the loop's clock for 0, 64 and 4,096 listed
-/// disks, and the sixth status ends within six tick periods of the start.
+/// Each of a run's first six ticks ends within `TICK_US` of its start on the loop's clock for 0, 64 and 4,096
+/// listed disks, and the sixth tick's `ended_us` stands within six tick periods of the loop's own start, the
+/// first reading of its clock. The loop reads `ended_us` ahead of the tick's publication, so neither bound reads
+/// the time a publication takes: a publication of one of the first five ticks that runs past the tick's
+/// deadline delays each later tick, and the sixth publication stands behind both readings.
 ///
 /// The loop's clock is the one [`child`] reads. Two things on it are stepped and take no real time: the charge
 /// of each failed store read, a tenth of a tick, and each sleep the service asks for between two of the six
-/// ticks, by the length asked. No thread sleeps in those waits, so a
-/// wake that the host delivers late lengthens none of them. Nothing else is stepped, and all the service does
-/// counts: a tick has its period, less the charge of its store reads, for its computing, and time that passes
-/// between two ticks behind a tick's deadline delays each later status. A thread's wait for a processor still
-/// counts against the tick and against the run, so a host that takes more than that room from the service turns
-/// the case red with no fault of the service.
+/// ticks, by the length asked. No thread sleeps in those waits, so a wake that the host delivers late lengthens
+/// none of them. Nothing else is stepped, and all the service does counts: a tick has its period, less the
+/// charge of its store reads, for its computing, and time that passes between two ticks behind a tick's deadline
+/// delays each later status. A thread's wait for a processor still counts against the tick and against the run,
+/// so a host that takes more than that room from the service turns the case red with no fault of the service.
 ///
 /// The tick's own bound turns away a service whose tick reads the store once for each listed disk, or computes,
-/// sleeps or stays blocked past the end of its period. The bound on the sixth status turns away a service whose
-/// ticks each stay inside their period and start late: its wait asks for more than is left to the deadline, or it
-/// works or sleeps between two ticks past the end of the period, and the late starts of the run add up to more
-/// than a period less the sixth tick's span. A service whose wait never ends, or whose run ends ahead of its sixth
-/// status, prints too few statuses, and the poll names what it saw ([`await_line_of`]).
+/// sleeps or stays blocked past the end of its period ahead of its reading of `ended_us`. The bound on the sixth
+/// tick turns away a service whose ticks each stay inside their period and start late: its wait asks for more
+/// than is left to the deadline, or it works or sleeps between two ticks past the end of the period, and the
+/// late starts of the run add up to more than a period less the sixth tick's span. A deadline that stands
+/// further out by less than that room passes here, and [`ticks_that_start_on_time_start_one_tick_period_apart`]
+/// turns it away. A service whose wait never ends, or whose run ends ahead of its sixth status, prints too few
+/// statuses, and the poll names what it saw ([`await_line_of`]).
 #[test]
 fn a_tick_under_a_store_that_answers_no_read_stays_inside_its_period_whatever_the_list_holds() {
     let runs = [0, 64, 4096].map(|disks| (disks, start("child", disks)));
@@ -235,7 +239,7 @@ fn a_tick_under_a_store_that_answers_no_read_stays_inside_its_period_whatever_th
         let ended_us = sixth["ended_us"].as_u64().unwrap();
         assert!(
             ended_us <= STATUSES as u64 * TICK_US,
-            "{disks} listed disks: the sixth status stands {ended_us} us behind the run's start"
+            "{disks} listed disks: the sixth tick ended {ended_us} us behind the loop's start"
         );
     }
 }
