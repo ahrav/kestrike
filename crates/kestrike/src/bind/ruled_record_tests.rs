@@ -14,7 +14,7 @@ use super::binder::{
 use super::binder_tests::{
     SECONDARY_BDF, bind_eni, kernel_logs, new_binder, observed, request, untouched,
 };
-use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, euid};
+use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, euid, not_run};
 use super::held_directory::HeldDirectory;
 use super::lock::{STAND_IN_OVERFLOW, overflow_uid};
 use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError};
@@ -166,6 +166,7 @@ fn the_users_of_a_held_directory_s_record_are_root_and_the_directory_s_owner() {
     let root = HeldDirectory::open(Path::new("/")).unwrap();
     let owner = root.metadata().unwrap().uid();
     if user == 0 || owner == user {
+        not_run("this user is root or owns `/`, so `/` is no directory of another user's");
         return;
     }
     let trusted = Trusted::of_held(&root).unwrap();

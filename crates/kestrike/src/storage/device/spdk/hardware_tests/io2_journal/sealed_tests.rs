@@ -23,7 +23,7 @@ const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f50
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 18] = [
+const LATER: [(&str, &str); 19] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
         "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
@@ -70,15 +70,15 @@ const LATER: [(&str, &str); 18] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "dada7e627c09fa9b36bb082e3bb54b4b34f17c176d3d9b1ec8d95f70ff7aceec",
+        "d106b9c08d57f1fe2b45d68a3488908f11b4df7c76ebf8631fc5bed068ed2458",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
-        "ac09ec6d8cd63d03fe415f9f84c55086b537acd5e08368ff3242aee26fe37ffb",
+        "a4e6718c586cdaf8be00dc1080f8fe6dfb8c518fa52ef8db7cf4aeeab6d6abf9",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
-        "3d03cadbe5693275e0d762ce0204ea0ad3b1cc3f43a188912616e47f5754b159",
+        "4f0dac5ad44c5bbbf6543b55aa62b4b82ee646f4b4b2ec268cd084451ed04b41",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
@@ -86,7 +86,7 @@ const LATER: [(&str, &str); 18] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-        "94bf9b79dd22d61c9aaee3c6a9dadc8b2c9616d2c857cc08eead25b91794b8cc",
+        "f99aca9b759f8f96ceb970b42bd24a2c2af0f3a62c03a8642274270e9a1be630",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/pass.rs",
@@ -95,6 +95,10 @@ const LATER: [(&str, &str); 18] = [
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
         "d9b2a89b2b0fb3309fda7b7fe756136f1bac51417a5cf9f2332bf1138fc1ae6e",
+    ),
+    (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/tenure.rs",
+        "175dd020418835d0cb2af00b6308d993c1184a62d4cc60b0ef0e79f88a10e981",
     ),
 ];
 
