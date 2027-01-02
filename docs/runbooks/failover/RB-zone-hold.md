@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 47 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. A run of RB-zone-return records its claim at step 1 under its own hold as well, ahead of any write of the flag; where it cannot read that claim back there, it writes no flag, leaves the hold as read, releases the lock, stops and starts no host. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -285,7 +285,10 @@ escalate to `{escalation_owner}` with the rows.
   times of the stop and of the telling; where the stop past that wait does not end the pass, no later pass of
   the run waits for the telling, for an answer or for that record; where the stop past that wait ends such a
   pass, this Action's order for a pass that it ends holds as it reads and in the place of this one, with what
-  that order asks before the run goes on. Only the three recorded dispositions that end a relying run's claim
+  that order asks before the run goes on. Where the zone still needs the hold behind such a stop, a new run of
+  this runbook sets it: it is an execution of its own and no stopped run, so it owes no read for an abandonment
+  of the run that stopped, and it reads the hold under the lock and sets it as this Action states.
+  Only the three recorded dispositions that end a relying run's claim
   end this claim, an abandonment record of it identifying the `zone` and the `version` that the claim gives in
   the place of a hold recorded as relied on, and every run of RB-zone-return that wrote a claim, under either
   kind of hold, records its end as this Action, this step's Rollback and this step's Evidence have a run that
@@ -370,7 +373,8 @@ escalate to `{escalation_owner}` with the rows.
   that cannot be completed, no clear is made, and for the read that this step's Rollback asks ahead of a restore
   that writes `false` a search that so cannot be completed is one that cannot show that there is no such run,
   and that Rollback's order holds as it reads. Where the operations that this step makes in `{evidence_store}`
-  under the lock, the claim's read-back and the search ahead of a clear among them, take in sum longer than
+  under the lock, the claim's read-back and the search ahead of a clear among them and the look behind a clear
+  apart, which has a time and an order of its own below, take in sum longer than
   `{evidence_store_wait}`, the time that the operator file gives for them, count the operation then open as not
   completed, also where the store answers later: leave the hold unchanged, release the lock and stop. That count
   does not show that a claim was not recorded, and it ends no claim. Where the stop past that wait ends a pass
@@ -554,7 +558,44 @@ escalate to `{escalation_owner}` with the rows.
   and its first line names `{directory_file}` as the file last admitted, with the `version` raised by one and
   `zone_hold` alone behind it. Where the Precondition asks for
   the controller's proof, hand over the two lines that part 5's `install` printed behind its rename; the line
-  that part 4's `check` printed ahead of the rename is no proof.
+  that part 4's `check` printed ahead of the rename is no proof. An edit of this Action that writes `false` ends
+  with one look more, behind the rename and in the same holding of the lock. Ahead of that edit the two persons
+  keep a copy of each record that the search ahead of a clear returned, with all its entries, as they read it
+  for their decision, and obtain `{approver}`'s agreement to both edits, the clear and the set that a failed
+  look makes, as the Precondition asks it of each; without it they do not clear. Where a run clears the hold at
+  its completion or its whole rollback and has a claim on record, under its own hold or under an inherited one,
+  it records that end with the `version` of the hold read under the lock and reads it back, in the same holding
+  of the lock, behind every read that this Action and its own runbook ask ahead of a clear and ahead of the
+  write of `false`; until that read-back stands nobody writes `false`. That end ends the run's claim, and it is
+  no proof that the clear held: the loop can refuse the file, and the look can fail. Behind the rename they make
+  that search again, from the same start and with the same reach, over every `version` for the claims of returns
+  as well, open each record that it returns and compare it with its copy, where there is one. The look is passed
+  only where the search is completed as this Action asks, where each record that was copied is there and begins
+  with every entry of its copy unchanged, and where each entry and each record that the copies lack shows no
+  claim, no record of going on, no reliance on the hold and no work of an execution behind its recorded end. So
+  an entry that a ticket was closed leaves the clear standing. The look fails where one of these is shown or
+  stays unknown, where a record that was copied is missing, cannot be read or no longer begins with its copy,
+  where the order of two entries cannot be told, or where `{evidence_store_wait}`, counted anew from the look's
+  first operation, ends with the look open. On a failed look the two persons at once, in the same holding of the
+  lock, with no further operation in `{evidence_store}` and no wait for an answer, set `zone_hold` to `true` by
+  the same edit, with the `version` one above the clear's and with the `check`, the `install` and the hand-over
+  of lines that this Action asks of each edit; where `check` refuses the file they do not install it. That
+  second edit runs in the shell that holds the lock: they first record the clear's `$kept` with its digest and
+  its `$new`, then run the README's reset line alone and go on at its part 2, and they keep those two files
+  until a document that counts reads the set admitted. A rename shows no admission: until a document shows that
+  set admitted, as the Expected invariant states, nobody relies on the hold, and a refused or unread file goes
+  by the Deviation. Behind the release they tell the escalation owner of the runbook being run what failed the
+  look, each `version` written or tried, the time of each rename, and whether `check` kept the set from being
+  installed or, behind its rename, it reads admitted, refused, unread or not yet known. With the next write that
+  the store takes they record the same in this run's Evidence, with the copies, the times of the look's first
+  and last operation, and each entry or record that the copies lacked with what it shows; a passed look is
+  recorded so as well. The set takes nothing back that the loop started between the two edits, attaches and
+  replacements among them; step 2 watches what waits and does not show what was started. An end that a run
+  recorded ahead of the clear does not serve this set: the hold so set is another hold than the one that the end
+  names, of a later `version`, and what failed the look is its reason. It stays set while no evidence names that
+  reason, while a read of the look stays open, and, where a claim or work of a run shows behind its recorded
+  end, until a later completion, rollback or abandonment of that run stands behind both. The look shows what the
+  store returns at its moment: an entry that the store takes later is none of it.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a pass
   that read the hold and wrote nothing, the document reads the `directory_version` that pass found and
   `holds.operator` as that pass read the flag.
@@ -572,7 +613,12 @@ escalate to `{escalation_owner}` with the rows.
   the file last admitted and reads from the kept version to the restore's, with `zone_hold false -> true` beside it
   where the restore keeps the hold set over a kept copy that reads `false`, and it holds only under the
   `InvocationID` read at the edit.
-- **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it.
+- **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it. A run that
+  stopped on a failed read-back of its claim or of its record of going on, or on a search that could not be
+  completed, tries neither again in that pass. It comes back by beginning this step again, also while the hold
+  reads `true`, and goes further only behind the read for an abandonment where the Action asks one of a stopped
+  run. A run whose execution's name does not distinguish it stays stopped, since each of its passes makes its
+  claims under that same name, and the question stays with `{escalation_owner}`.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
   before the refused attempt leaves nothing to return. Where a restore kept the hold set over an attempted set
@@ -604,7 +650,13 @@ escalate to `{escalation_owner}` with the rows.
   A restore that writes `false` over a set that the reads since the attempt do not rule out as admitted is a
   clear as well, and the same read comes first, starting at the attempted set's `version` (inclusive) or the
   lower start the Action keeps: while it finds such a run, or cannot show that there is none,
-  instead write the previous content with `zone_hold` `true` at a version above both and stop. For either clear
+  instead write the previous content with `zone_hold` `true` at a version above both and stop. Either clear of
+  this Rollback, the opposite value `false` and that restore, ends with the look that the Action orders behind
+  an edit that writes `false`, behind its own rename and in the same holding of the lock, against the copies of
+  what the read that comes first returned. Where the look fails, the two persons set the hold as the Action
+  orders it there; that set is an edit of its own, no repair and no second restore. Where a document that counts
+  has read the restore itself as refused by then, that restore cleared nothing: what this Rollback orders on
+  such a refusal holds, and no set is made. For either clear
   of this Rollback, the opposite value `false` and the restore that writes `false`, the read that comes first
   takes in the read that the Action asks ahead of any clear for the claims of runs of RB-zone-return, over every
   `version` of the zone and whichever run set the hold or attempted the set: while that read finds another
