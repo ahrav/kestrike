@@ -1615,9 +1615,15 @@ fn a_custody_directory_whose_status_does_not_read_behind_the_preflight_starts_no
 /// `leave` writes a file into the stand-in's custody directory at the role's end, as a role
 /// of the lane leaves one: a record of the sweep's boot with no process group, for the
 /// role `profile`/`role`. With `fence` it is the file of a lane's start, under the name
-/// `starting-<this process>.json` and with this process as its `supervisor`. Every other
+/// `starting-<this process>.json` and with this process as its `supervisor`. With
+/// `unreadable` it writes no file and takes every permission from the custody directory, so
+/// no listing of it passes. Every other
 /// word is the file's name, and the record names no supervisor.
 fn leave(custody: &Path, profile: &str, role: &str, left: &str) {
+    if left == "unreadable" {
+        fs::set_permissions(custody, fs::Permissions::from_mode(0)).unwrap();
+        return;
+    }
     let own = std::process::id();
     let (name, supervisor) = match left {
         "fence" => (
@@ -1868,4 +1874,35 @@ fn an_exit_4_that_the_sweep_read_stays_its_result_whichever_line_fails_behind_it
             "write {fails_at}: {text}"
         );
     }
+}
+
+/// A custody directory that cannot be read behind a role's end counts as held. The role of
+/// the first of two batches ends with exit 0 and takes every permission from the custody
+/// directory, so the sweep's read behind the role's end cannot list it. The sweep writes the
+/// line of a custody that is unknown for the role, keeps the role of the later batch unrun
+/// for a held host and ends with exit 4.
+///
+/// The case rejects a sweep that takes a directory it cannot read for one with no file: it
+/// starts the later batch on a host of which it knows nothing.
+#[test]
+fn a_custody_directory_that_cannot_be_read_behind_a_role_s_end_counts_as_held() {
+    let place = Place::new();
+    let custody = place.at("custody");
+    let row = two_batches(r#"{"says": "ok\n", "leaves": "unreadable"}"#);
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    // The directory is given back ahead of each assertion, so the place can be removed.
+    fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(code.unwrap(), 4, "{text}");
+    let unknown = "- clockbound-host/host: custody unknown; the custody directory could not be \
+                   read behind its end: ";
+    assert!(text.contains(unknown), "{text}");
+    let unrun = "- spdk-volume/owner: unrun; custody is held or unknown\n";
+    assert!(text.contains(unrun), "{text}");
+    let started = place.started(&[]).into_iter().map(|(label, _)| label);
+    assert_eq!(
+        started.collect::<Vec<_>>(),
+        ["clockbound-host.host"],
+        "{text}"
+    );
 }
