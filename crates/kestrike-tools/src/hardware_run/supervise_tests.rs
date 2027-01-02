@@ -2678,7 +2678,8 @@ fn a_readiness_line_on_standard_error_is_noted() {
 /// seconds, with a deadline of half a second, on `clocks`, which its caller steps 0.05 seconds a
 /// turn. It returns three readings: the count of the role's `ready` events, whether a role under
 /// `after` starts behind them, which is what [`Lane::wait_after`] of a second lane over the same
-/// log returns, that lane's custody standing in `beside`, and how the case ended. The second
+/// log returns, that lane's custody standing in `beside`, and how the case ended. A case that
+/// ends at its kill point is held to the third turn, as `kill_edge` holds it. The second
 /// lane waits 0.3 seconds on a clock stepped as the first lane's, and `readiness` asserts that a
 /// wait which starts nothing took its six turns: on the host's clock the wait could pass with no
 /// turn, and so with no read of the log.
@@ -2694,6 +2695,10 @@ fn readiness(
     let mut entry = entry();
     let mut reaped = started(&mut lane, place, &run, "0.5", &mut entry);
     let ended = ended(&reaped, Held::Running);
+    assert!(
+        ended != Ended::Kill || lane.clocks.slept == 2,
+        "the kill point falls due on the third turn"
+    );
     let waiter = role("standby", r#"{"after": "owner"}"#);
     let unsignalled = Interrupt::new();
     let waits = stepped(place, 50_000_000);
@@ -2730,54 +2735,99 @@ fn a_case_that_made_its_file_is_not_ready_by_a_line_of_its_streams() {
     );
 }
 
+/// A search over the three paths of `place`, at which nothing stands until a case writes
+/// there. The cases that call it reach the module's private `Search`.
+fn searched(place: &Place) -> super::Search {
+    let environ = Environ::new();
+    let start = Start {
+        argv: &[],
+        environ: &environ,
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+        ready: place.ready(),
+    };
+    super::Search::of(&start)
+}
+
 /// A file that a turn found rules its case for good, also where it is gone ahead of any word.
-/// The role prints nothing and makes no file. The case's hand makes the file, with no byte in
-/// it, ahead of the start, so the first turn finds it; it removes the file behind that turn,
-/// and behind the next it writes the line `READY` to standard output. No `ready` event is
-/// appended, a role under `after` does not start, and the `kill` is not counted: the case runs
-/// to its deadline. A search that looks the file up anew at each turn, and reads the streams on
-/// the turn that finds no entry, gives one event, the start and the kill.
+/// The case's file stands with no byte in it, and a turn finds it and holds it. The file is
+/// then removed, and standard output gets the line `READY`: no later turn notes a readiness,
+/// since the search reads the file it holds and looks at the path no more. A search that looks
+/// the file up anew at each turn, and reads the streams on a turn that finds no entry, notes
+/// the stream's line.
 #[test]
 fn a_file_that_a_turn_found_and_that_is_gone_again_keeps_the_streams_from_counting() {
     let place = Place::new("run-ready-gone");
-    let beside = Place::new("run-ready-gone-after");
+    let mut search = searched(&place);
+    let ready = Text::from("READY");
     fs::write(place.ready(), "").expect("the file is made");
-    let mut clocks = stepped(&place, 50_000_000);
-    clocks.on_sleep = Box::new(|slept| match slept {
-        0 => fs::remove_file(place.ready()).expect("the file is removed"),
-        1 => {
-            let stream = fs::OpenOptions::new().append(true).open(place.stdout());
-            wrote(stream.expect("the stream opens"), "READY\n");
-        }
-        _ => {}
-    });
-    assert_eq!(
-        readiness((&place, &beside), "wait", clocks),
-        (0, false, Ended::Stopped(Text::from("deadline"))),
-        "(the ready events, a start under `after`, the case's end)"
-    );
     assert!(
-        printed(place.stdout(), "READY")(),
-        "the line stands in the stream"
+        !search.holds(&ready),
+        "a file with no line is the readiness"
     );
+    fs::remove_file(place.ready()).expect("the file is removed");
+    fs::write(place.stdout(), "READY\n").expect("the stream is written");
+    for turn in 0..2 {
+        assert!(
+            !search.holds(&ready),
+            "turn {turn}: a stream's line counts behind a file that a turn found"
+        );
+    }
+}
+
+/// An entry that a look found and never held rules its case as well. A directory stands at
+/// the file's path: the look finds an entry and holds nothing. The directory is then removed,
+/// and standard output gets the line `READY`: no later turn notes a readiness. A search that
+/// lets the streams count again once no entry stands and no file is held notes the stream's
+/// line.
+#[test]
+fn an_entry_that_was_never_held_and_is_gone_again_keeps_the_streams_from_counting() {
+    let place = Place::new("run-ready-entry-gone");
+    let mut search = searched(&place);
+    let ready = Text::from("READY");
+    fs::create_dir(place.ready()).expect("a directory is put at the path");
+    assert!(!search.holds(&ready), "a directory is the readiness");
+    assert!(search.file.is_none(), "the search holds a directory");
+    fs::remove_dir(place.ready()).expect("the directory is removed");
+    fs::write(place.stdout(), "READY\n").expect("the stream is written");
+    for turn in 0..2 {
+        assert!(
+            !search.holds(&ready),
+            "turn {turn}: a stream's line counts behind an entry that a look found"
+        );
+    }
 }
 
 /// A case is ready by the line `READY` of the file it made, once. The role makes its file, prints
 /// a line that does not hold the string and appends `READY` to the file, so no stream holds the
-/// string. The event is appended on the turn that finds the file's line, a role under `after`
-/// starts behind it, and the `kill` is counted from it, two turns on, with no second event from
-/// those turns. A search that reads the streams of a case whose file holds a line, and one that
-/// reads no file, find no readiness and run the case to its deadline.
+/// string. The event is appended on the turn that finds the file's line, and a role under
+/// `after` starts behind it. Behind that turn the case's hand appends the line `READY` to the
+/// file once more: no second event follows, and the `kill` falls due on the third turn,
+/// counted from the one event, which `readiness` holds as `kill_edge` does. A search that
+/// reads the streams of a case whose file holds a line, and one that reads no file, find no
+/// readiness and run the case to its deadline. The case reaches `Hooked`, the stepped clock of
+/// the crate's cases, and the lane's private clock.
 #[test]
 fn a_line_in_the_file_a_case_made_gives_its_readiness_once() {
     let place = Place::new("run-ready-line");
     let beside = Place::new("run-ready-line-after");
     let mut clocks = stepped(&place, 50_000_000);
     gated(&mut clocks, printed(place.ready(), "READY\n"));
+    clocks.on_sleep = Box::new(|slept| {
+        if slept == 0 {
+            let file = fs::OpenOptions::new().append(true).open(place.ready());
+            wrote(file.expect("the file opens"), "READY\n");
+        }
+    });
     assert_eq!(
         readiness((&place, &beside), "made-line", clocks),
         (1, true, Ended::Kill),
         "(the ready events, a start under `after`, the case's end)"
+    );
+    assert!(
+        printed(place.ready(), "READY\nREADY\n")(),
+        "the second line stands in the file"
     );
 }
 
@@ -2941,15 +2991,19 @@ fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_
     );
 }
 
+const FULL_TABLE: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_FULL_TABLE";
+
 /// A turn whose process has no free descriptor takes no readiness from a case that makes no
-/// file. The case runs alone in a child of the test executable, since it fills its process's
-/// descriptor table.
+/// file. The case runs alone in a child of the test executable, which takes the claim of its
+/// start, since it fills its process's descriptor table.
 #[test]
 fn a_full_descriptor_table_at_a_turn_takes_no_readiness_from_a_case_that_makes_no_file() {
-    crate::restart::passes_under(
+    let executable = std::env::current_exe().expect("the test executable is named");
+    crate::restart::rerun(
+        std::process::Command::new(executable),
         module_path!(),
         "a_full_descriptor_table_alone",
-        &[&format!("{ALONE}=1")],
+        FULL_TABLE,
     );
 }
 
@@ -2961,51 +3015,19 @@ fn a_full_descriptor_table_at_a_turn_takes_no_readiness_from_a_case_that_makes_n
 /// that case count no more: it is never ready.
 #[test]
 fn a_full_descriptor_table_alone() {
-    if std::env::var_os(ALONE).is_none() {
+    if started_again(FULL_TABLE).is_none() {
         return;
     }
     let place = Place::new("run-ready-full-table");
-    let environ = Environ::new();
-    let start = Start {
-        argv: &[],
-        environ: &environ,
-        cwd: None,
-        stdout: place.stdout(),
-        stderr: place.stderr(),
-        ready: place.ready(),
-    };
+    let mut search = searched(&place);
     let ready = Text::from("READY");
-    let mut search = super::Search::of(&start);
     fs::write(place.stdout(), "READY\n").expect("the stream is written");
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` and `setrlimit` read and write only `limit`, a live local of the type
-    // they take. The case runs alone in its process.
-    let free = unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-        let free = limit.rlim_cur;
-        limit.rlim_cur = 64;
-        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-        free
-    };
-    let mut held = Vec::new();
-    let full = loop {
-        match File::open("/dev/null") {
-            Ok(file) => held.push(file),
-            Err(error) => break error.raw_os_error(),
-        }
-    };
-    assert_eq!(full, Some(libc::EMFILE), "the descriptor table is full");
+    let held = table_filled();
     assert!(
         !search.holds(&ready),
         "a turn with no free descriptor reads a stream"
     );
     drop(held);
-    limit.rlim_cur = free;
-    // SAFETY: `setrlimit` reads only `limit`, a live local of the type it takes.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
     assert!(
         search.holds(&ready),
         "the stream's line is no readiness behind a turn with no free descriptor"
@@ -3482,6 +3504,7 @@ fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read
 fn a_line_with_no_line_feed_leaves_the_search_its_first_bytes_in_room_of_their_own() {
     let place = Place::new("run-ready-file-unended");
     let file = place.scratch.0.join("unended");
+    crate::hit_gate::test_support::fitting(&file, 1 << 16);
     fs::write(&file, vec![b'x'; 1 << 16]).expect("the line is written");
     let held = File::open(&file).expect("the file opens");
     let mut sought = super::Sought::of(super::Stream::Lines(held));
