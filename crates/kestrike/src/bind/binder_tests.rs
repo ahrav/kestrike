@@ -8014,9 +8014,11 @@ const EARLIER_RECORD_SHA256: &str =
 /// THE RELEASE'S RECORD: a release returns the SHA-256 of exactly the bytes it decoded under the owner lock,
 /// and of no earlier and no later read. Another record stands under the record's name until the step that
 /// reads it under the lock, and a copy of that other record is renamed over the name once the locked read has
-/// pinned its file. The file that was read returns to the name ahead of the record's removal, which takes no
-/// other file. So a release that reported the digest of a read ahead of that step, or of a second read
-/// by the name behind the pin, would return the other record's, and one that reported the digest of the
+/// pinned its file. Behind the decode, at the release's next step, the file that was read takes the other
+/// record's bytes in place, and it returns to the name ahead of the record's removal, which takes no other
+/// file. So a release that reported the digest of a read ahead of that step, or of a second read
+/// by the name behind the pin, would return the other record's, one that reported the digest of a later read of
+/// the file that it decoded would return the other record's as well, and one that reported the digest of the
 /// decoded record written again would return that of other bytes than the file held.
 #[test]
 fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_lock() {
@@ -8030,14 +8032,18 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
     );
     record_at(&path, &other).unwrap();
     record_at(&staged, &other).unwrap();
-    let (at, from, aside) = (path.clone(), staged.clone(), read.clone());
+    let (at, from, aside, later) = (path.clone(), staged.clone(), read.clone(), other.clone());
     let ahead = super::replay_control::ahead_of("readRecord", move || {
         fs::write(&at, EARLIER_RECORD).unwrap();
         let renamed = Box::new(move || {
             fs::rename(&at, &aside).unwrap();
             fs::rename(&from, &at).unwrap();
-            let back = move || fs::rename(&aside, &at).unwrap();
-            std::mem::forget(super::replay_control::ahead_of("unlink", back));
+            let changed = move || {
+                fs::write(&aside, later).unwrap();
+                let back = move || fs::rename(&aside, &at).unwrap();
+                std::mem::forget(super::replay_control::ahead_of("unlink", back));
+            };
+            std::mem::forget(super::replay_control::ahead_of("releaseConsult", changed));
         });
         super::held_directory::PINNED.set(Some(renamed));
     });
