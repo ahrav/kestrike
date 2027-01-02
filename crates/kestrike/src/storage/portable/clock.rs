@@ -4,8 +4,11 @@
 
 use super::expiry::NANOS_PER_SECOND;
 
-/// The shortest span between two consecutive UTC month ends, February's 28 days, in nanoseconds.
-const MONTH_END_SPACING_NS: u128 = 28 * 86_400 * NANOS_PER_SECOND as u128;
+/// One leap second, in nanoseconds.
+const LEAP_NS: u128 = NANOS_PER_SECOND as u128;
+
+/// The shortest UTC month, a February of 28 days with no leap second, in nanoseconds: the spacing of its two month ends, which a second removed at its own end shortens by [`LEAP_NS`].
+const MONTH_END_SPACING_NS: u128 = 28 * 86_400 * LEAP_NS;
 
 /// A physical time scale with its leap-second profile, in nanoseconds since the Unix epoch, as a clock contract and a provider name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,11 +31,15 @@ impl ClockScale {
     /// The allowance bounds the leap-second discrepancy between `span_ns` of true time and the difference between its endpoint labels, in nanoseconds.
     ///
     /// A smeared scale spreads each leap second into a rate change, which the contract's rate-error bound covers, so its allowance is zero.
-    /// A stepped scale moves by one second at each leap second, and a leap second falls only at the end of a UTC month; consecutive month ends lie at least 28 days apart, so a span holds at most `span_ns / 28 days + 1` of them and the allowance is that many seconds.
+    /// A stepped scale moves by one second at each leap second, and a leap second falls only at the end of a UTC month, so the allowance is one second for each month end that a span can hold.
+    /// Two consecutive month ends lie at least 28 days less one second apart, a February of 28 days less the second removed at its end, so a shorter span holds at most one.
+    /// Two consecutive months last at least 59 days less two seconds, so `k` consecutive months, for `k` of two or more, last at least `28 k` days, and every other span holds at most `max(2, span_ns / 28 days + 1)`.
     pub(crate) const fn leap_allowance_ns(self, span_ns: u128) -> u128 {
         match self {
             Self::UtcSmeared => 0,
-            Self::UtcStepped => (span_ns / MONTH_END_SPACING_NS + 1) * NANOS_PER_SECOND as u128,
+            Self::UtcStepped if span_ns < MONTH_END_SPACING_NS - LEAP_NS => LEAP_NS,
+            Self::UtcStepped if span_ns < MONTH_END_SPACING_NS => 2 * LEAP_NS,
+            Self::UtcStepped => (span_ns / MONTH_END_SPACING_NS + 1) * LEAP_NS,
         }
     }
 
