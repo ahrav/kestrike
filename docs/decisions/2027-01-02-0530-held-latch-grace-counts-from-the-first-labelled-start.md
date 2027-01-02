@@ -69,4 +69,8 @@ a sealer's reports. `RB-blocker.md`, `RB-hold-device.md` and
 what the notice does behind that sentence.
 
 Limits: the statuses of both cases are the cases' own, and no process runs in
-them. No case gives a notice to an agent with a sync.
+them. A sync that supports the latch no longer ends a notice's count with the
+latch: `a_sync_that_ends_a_latch_ends_the_count_of_a_notice_with_it` of
+`crates/kestrike/src/host/agent_tests.rs` gives an agent a notice behind a
+latch, then such a sync, then a final held status that latches anew, and reads
+that latch standing one restart grace and one microsecond behind the notice.

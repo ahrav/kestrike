@@ -10057,6 +10057,70 @@ fn a_starting_status_labelled_held_behind_a_notice_starts_the_restart_grace_of_t
     }
 }
 
+/// HELD-RESTART-LATCH: a sync that ends a latch ends the count of a notice with it. An agent with a sync latches
+/// a final held status of run 7 at time 0, under the product's grace of 60 s, and takes a notice of run 8 at
+/// 2 s, which starts the notice's count. A sync at 3 s whose record moved two attempts past the restart's read
+/// supports the latch no longer and ends it. At 4 s a sync of the record the restart read stands again, and the
+/// agent takes the final held status of run 9, which latches. The turn one restart grace and one microsecond
+/// behind the notice leaves the latch of run 9 standing. An agent whose sync kept the notice's count for a
+/// volume that is no longer latched would end the new latch in that turn.
+#[test]
+fn a_sync_that_ends_a_latch_ends_the_count_of_a_notice_with_it() {
+    const S: u64 = 1_000_000;
+    assert_eq!(RESTART_GRACE_US, 60 * S, "the product's grace");
+    let records = [record(1, OWN, Some(11))];
+    let volume = records[0].active;
+    let moved = ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..records[0]
+    };
+    let mut agent = synced(&records, &[held_final(&records[0], run(7))]);
+    let placement = placement();
+    let listed = directory(1, &placement);
+    let mut turn = |now: u64,
+                    statuses: &[Status],
+                    unread: &[(VolumeId, Incarnation)],
+                    records: Option<&[ShardRecord]>| {
+        let inputs = Inputs {
+            statuses,
+            unread,
+            sync: records.map(|records| Synced {
+                records,
+                directory: &listed,
+            }),
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        let out = agent.turn(now, inputs);
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+        (agent.latched.iter())
+            .map(|held| held.incarnation)
+            .collect::<Vec<Incarnation>>()
+    };
+    let notice = 2 * S;
+    assert_eq!(
+        turn(notice, &[], &[(volume, incarnation(8))], None),
+        [incarnation(7)],
+        "the notice leaves the latch of run 7 and starts its count"
+    );
+    assert_eq!(
+        turn(3 * S, &[], &[], Some(&[moved])),
+        Vec::<Incarnation>::new(),
+        "the moved record's sync ends the latch"
+    );
+    let again = held_final(&records[0], run(9));
+    assert_eq!(
+        turn(4 * S, &[again], &[], Some(&records)),
+        [incarnation(9)],
+        "the final held status of run 9 latches"
+    );
+    assert_eq!(
+        turn(notice + RESTART_GRACE_US + 1, &[], &[], None),
+        [incarnation(9)],
+        "one restart grace and one microsecond behind the notice"
+    );
+}
+
 #[test]
 fn a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_entry() {
     use crate::failover::restart::{Check, Failed, Lineage};
