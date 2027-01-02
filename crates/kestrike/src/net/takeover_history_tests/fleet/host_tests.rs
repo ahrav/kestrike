@@ -9594,8 +9594,8 @@ fn a_flat_progress_owner_reads_gray_and_no_detector_nominates_it() {
     assert!(log.takeovers.is_empty());
     assert_eq!((log.repair_demands, log.refused), (0, 0));
     assert!(log.exempt.is_empty(), "H0 stays healthy");
-    for at in 0..3 {
-        let recoveries = &report.shards[at].recoveries;
+    for (at, shard) in report.shards[..3].iter().enumerate() {
+        let recoveries = &shard.recoveries;
         assert_eq!(recoveries.len(), 1, "s{at} keeps its boot tenure");
         assert_eq!(recoveries[0].host.get(), 1001);
     }
@@ -15898,8 +15898,8 @@ pub(super) fn three_declaring_hosts_nominate_none_on_declared_evidence_on(root: 
     assert_eq!(shard_owner_changes(report), [0, 0, 0, 0, 0, 0]);
     assert!(taken(report).is_empty(), "{:?}", taken(report));
     // Each held owner's rerun after the heal serves its own shard again, warm and whole.
-    for at in 3..6 {
-        let recoveries = &report.shards[at].recoveries;
+    for (at, shard) in report.shards[..6].iter().enumerate().skip(3) {
+        let recoveries = &shard.recoveries;
         let (boot, rerun) = (recoveries.first().unwrap(), recoveries.last().unwrap());
         assert!(recoveries.len() >= 2, "s{at}: {recoveries:?}");
         assert_eq!(rerun.host, boot.host, "s{at}: {recoveries:?}");
