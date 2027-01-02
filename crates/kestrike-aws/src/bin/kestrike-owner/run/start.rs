@@ -818,7 +818,8 @@ impl Start<'_> {
             checks: 0,
             bind: &bind,
         };
-        let entered = OwnerBudgets::enter(self.host, self.locks, name, HOLDER_BYTES, &seating);
+        let entered =
+            OwnerBudgets::enter_standing(self.host, self.locks, name, HOLDER_BYTES, &seating);
         entered.map_err(|refused| {
             format!("the thread that holds the drive has no processor of its own: {refused}")
         })

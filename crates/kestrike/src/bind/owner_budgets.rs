@@ -26,6 +26,8 @@
 //!   `spread` the free processors below that limit. `enter` uses the processors returned by `spread` as candidates,
 //!   restricting them to the controller's node when that node contains at least one of them. `enter` takes
 //!   [`Seating::standing`] if it is a candidate and the highest candidate otherwise.
+//!   [`OwnerBudgets::enter_standing`] gives `spread` [`Seating::standing`] alone where that processor is free and
+//!   no running owner's check file names it, so no node's bytes and no node's pages lead such a start to another one.
 //!   A later call reads the locked entry and takes another processor. When the bind returns
 //!   `Ok(Some(refused))`, `enter` writes the entry and appends a line containing `refused` to `seat.said`.
 //! - NODES-SPREAD: for each node represented by a processor it is given, `spread` sums the recorded bytes of
@@ -217,6 +219,15 @@ pub(super) fn names_held(dir: &Path) -> io::Result<()> {
         let _ = entered.held.set(held);
         Ok(())
     })
+}
+
+/// What a start needs beyond one free processor of its permitted ones.
+#[derive(Clone, Copy)]
+pub(super) enum Need {
+    /// The processors that one of several owners takes of its share: the count of owners and this owner's index.
+    Share(u8, u8),
+    /// [`Seating::standing`] for the start's own thread, which can take no other processor.
+    Standing,
 }
 
 #[derive(Clone, Copy)]
@@ -605,6 +616,25 @@ impl OwnerBudgets {
         Self::enter_within(host, locks, owner, bytes, seating, None, TABLE_WAIT)
     }
 
+    /// [`OwnerBudgets::enter`] for a start whose thread can take [`Seating::standing`] alone. The other permitted
+    /// processors serve its recovery. Where `seating.standing` is free, lies below `spdk_sys::RTE_MAX_LCORE` and
+    /// stands in no running owner's check file, it is the start's one candidate. Otherwise the start chooses as
+    /// under `enter`, and `seating.bind` refuses a processor that the thread cannot take.
+    ///
+    /// # Errors
+    ///
+    /// Those of `enter`.
+    pub fn enter_standing(
+        host: &Host,
+        locks: &Path,
+        owner: &Path,
+        bytes: u64,
+        seating: &Seating<'_>,
+    ) -> Result<Self, BudgetsRefusal> {
+        let need = Some(Need::Standing);
+        Self::enter_within(host, locks, owner, bytes, seating, need, TABLE_WAIT)
+    }
+
     /// [`OwnerBudgets::enter`] for owner `index` of a process of `owners`, whose share is `seating.permitted`.
     ///
     /// # Errors
@@ -619,8 +649,8 @@ impl OwnerBudgets {
         seating: &Seating<'_>,
         (owners, index): (u8, u8),
     ) -> Result<Self, BudgetsRefusal> {
-        let of = (owners > 1).then_some((owners, index));
-        Self::enter_within(host, locks, owner, bytes, seating, of, TABLE_WAIT)
+        let need = (owners > 1).then_some(Need::Share(owners, index));
+        Self::enter_within(host, locks, owner, bytes, seating, need, TABLE_WAIT)
     }
 
     pub fn seat(&self) -> &Seat {
@@ -837,7 +867,7 @@ impl OwnerBudgets {
         owner: &Path,
         bytes: u64,
         seating: &Seating<'_>,
-        of: Option<(u8, u8)>,
+        need: Option<Need>,
         wait: Duration,
     ) -> Result<Self, BudgetsRefusal> {
         let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
@@ -863,13 +893,18 @@ impl OwnerBudgets {
             });
         }
         let permitted: BTreeSet<u32> = seating.permitted.iter().copied().collect();
-        if let Some((owners, index)) = of
+        if let Some(Need::Share(owners, index)) = need
             && !standing.seats(&permitted, true)
         {
             let short = standing.unseated(index, &permitted, true);
             return Err(BudgetsRefusal::Owners { owners, short });
         }
-        let (cores, free) = standing.clear(&permitted, of.is_some());
+        let several = matches!(need, Some(Need::Share(..)));
+        let (mut cores, free) = standing.clear(&permitted, several);
+        let (clear, _) = standing.clear(&permitted, true);
+        if matches!(need, Some(Need::Standing)) && clear.contains(&seating.standing) {
+            cores = vec![seating.standing];
+        }
         let sets = (&permitted, free.as_slice(), cores.as_slice());
         let named = (standing.processors.as_slice(), standing.checks.as_slice());
         let pages = |node: u32| free_pages(host, node);

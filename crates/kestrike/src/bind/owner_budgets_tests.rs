@@ -1582,6 +1582,82 @@ fn beside_an_ended_entry_a_start_takes_its_controller_s_node_only_at_a_tie_of_th
     }
 }
 
+/// The seat of a start whose thread stands on processor 1 and can take no other, with processor 3 for its recovery: its
+/// processor, its recovery processors and its lines, or its refusal.
+fn held_to_one(host: &Host, locks: &Path) -> Result<(u32, Vec<u32>, Vec<String>), String> {
+    let bind = |processor: u32| match processor == 1 {
+        true => Ok(None),
+        false => Err(io::Error::other("a running owner holds processor 1")),
+    };
+    let seating = Seating {
+        permitted: &[1, 3],
+        standing: 1,
+        controller: None,
+        arena: 0,
+        checks: 0,
+        bind: &bind,
+    };
+    let entered = OwnerBudgets::enter_standing(host, locks, Path::new(C), 1, &seating);
+    let entry = entered.map_err(|refused| refused.to_string())?;
+    let seat = entry.seat();
+    let (recovery, said) = (seat.recovery().to_vec(), seat.said().to_vec());
+    Ok((seat.processor(), recovery, said))
+}
+
+/// Rejects a start that is led by the nodes' bytes from the one processor it can take, which is free, and is then
+/// refused as if a running owner held it. A running owner of one byte polls on processor 2 of node 0, where
+/// processor 1 stands, and the start's recovery processor stands on node 1. No running owner holds a byte on
+/// node 1, and an ended one's entry of two bytes stands there or none does.
+#[test]
+fn a_start_that_can_take_one_processor_alone_takes_it_where_it_is_free_whatever_its_node_holds() {
+    for ended in [true, false] {
+        let (fixture, locks) = host("MemTotal: 8 kB\n");
+        let host = &fixture.host;
+        topology(host, &[(0, &[0, 1, 2]), (1, &[3])]);
+        let killed = enter(host, &locks, B, 2).expect("the owner that ends");
+        assert_eq!(killed.seat().node(), Some(1), "premise: node 1");
+        drop(killed);
+        if ended {
+            fs::write(locks.join("budgets.0.held"), b"/pool/\xff/0\n").unwrap();
+        }
+        let running = asking(host, &locks, A, (&[0, 2], AWAY), 0).expect("the running owner");
+        assert_eq!(running.seat().processor(), 2);
+        let counted = OwnerBudgets::counted(&locks).unwrap();
+        let counted: Vec<_> = (counted.iter())
+            .map(|entry| (entry.bytes, entry.processor, entry.ended))
+            .collect();
+        let rows = [(2, Some(3), true), (1, Some(2), false)];
+        assert_eq!(counted, rows[usize::from(!ended)..]);
+        assert_eq!(
+            held_to_one(host, &locks),
+            Ok((1, vec![3], vec![seat_line("processor 1 of node 0", &[3])])),
+            "beside an ended owner's entry on node 1: {ended}"
+        );
+    }
+}
+
+/// Rejects a start that takes the one processor it can take from a running owner. That owner polls on processor 1 in
+/// the first turn. In the second it polls on processor 2 and its check file names processor 1.
+#[test]
+fn a_start_that_can_take_one_processor_alone_is_refused_where_a_running_owner_polls_or_checks_on_it()
+ {
+    for (permitted, checks, holds) in [(&[0, 1][..], 0, (1, vec![])), (&[0, 1, 2], 1, (2, vec![1]))]
+    {
+        let (fixture, locks) = host("MemTotal: 8 kB\n");
+        let host = &fixture.host;
+        topology(host, &[(0, &[0, 1, 2]), (1, &[3])]);
+        let running = asking(host, &locks, A, (permitted, AWAY), checks).expect("free processors");
+        let (processor, checking, _) = seats(&running);
+        assert_eq!((processor, checking), holds);
+        let before = names(&locks);
+        assert_eq!(
+            held_to_one(host, &locks),
+            Err("the bind to processor 3: a running owner holds processor 1".to_owned())
+        );
+        assert_eq!(names(&locks), before, "a refused start leaves no entry");
+    }
+}
+
 /// Rejects a start that fails on a file beside another owner's entry whose bytes are no UTF-8: the scan
 /// counts that entry as one that names no held directory, so the file names no start's number either.
 #[test]
