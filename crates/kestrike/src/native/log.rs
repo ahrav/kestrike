@@ -35,7 +35,8 @@
 //!   its own checks and its reservation stand ahead of the environment's.
 //!   A refusal ahead of the first pre-init hook finds no destination, and
 //!   the wait returns at once.
-//! - COUNTED: a line the queue refuses is counted, and the count goes out
+//! - COUNTED: a line the queue refuses is counted, a line whose entry gets
+//!   no memory among them, and the count goes out
 //!   as one line, `kestrike: dropped N native log lines`, ahead of the next
 //!   line the queue takes, where the dropped lines would have stood, or at
 //!   the next [`written`]. The count rides with that next line as one entry
@@ -46,7 +47,8 @@
 //!   behind an entry that ended no line, as the first part of a line whose
 //!   last part the queue refused, it takes a line feed ahead of it. A count
 //!   that stands as [`written`] begins is offered at each look of that
-//!   wait, until the queue takes it or the wait ends.
+//!   wait that finds the stream's lock free, until the queue takes it or
+//!   the wait ends.
 //! - ORDER: the stream's lock orders the lines of every thread and of both
 //!   libraries, and the queue's one writer keeps that order.
 //! - FOR THE PROCESS: the destination is set up once, ahead of the first
@@ -134,16 +136,21 @@ impl Queue {
         }
     }
 
-    /// The count line for `dropped` lines, behind a line feed where the
-    /// last entry the queue took ended no line, so that the count starts a
-    /// line.
-    fn counted(&self, dropped: u64) -> Vec<u8> {
+    /// The count line for `dropped` lines, written into `room`, behind a
+    /// line feed where the last entry the queue took ended no line, so
+    /// that the count starts a line. The room stands in the caller's
+    /// frame, so a count asks the allocator for nothing.
+    fn counted<'a>(&self, dropped: u64, room: &'a mut [u8; COUNT_BYTES]) -> &'a [u8] {
         let ahead = if self.ended.load(Ordering::Acquire) {
             ""
         } else {
             "\n"
         };
-        format!("{ahead}kestrike: dropped {dropped} native log lines\n").into_bytes()
+        let mut rest = &mut room[..];
+        // The room holds the longest count line, so the write takes it whole.
+        let _ = writeln!(rest, "{ahead}kestrike: dropped {dropped} native log lines");
+        let written = COUNT_BYTES - rest.len();
+        &room[..written]
     }
 
     /// Offers the count of the lines dropped since the last count went
@@ -151,12 +158,20 @@ impl Queue {
     /// where no line follows. The count stands as dropped until the queue
     /// takes it. The caller holds the stream's lock.
     fn count(&self) {
-        let mut lines = &self.lines;
         let dropped = self.dropped.load(Ordering::Acquire);
-        if dropped > 0 && lines.write(&self.counted(dropped)).is_ok() {
+        if dropped == 0 {
+            return;
+        }
+        let mut room = [0; COUNT_BYTES];
+        if self.taken(self.counted(dropped, &mut room), &[]) {
             self.dropped.fetch_sub(dropped, Ordering::AcqRel);
             self.ended.store(true, Ordering::Release);
         }
+    }
+
+    /// Whether the queue took `count` and `line` behind it as one entry.
+    fn taken(&self, count: &[u8], line: &[u8]) -> bool {
+        self.lines.offer_behind(count, line).is_ok()
     }
 
     /// Takes `line`, of at most [`PART_BYTES`] bytes, or counts it as
@@ -164,16 +179,19 @@ impl Queue {
     /// count rides with it as one entry, which the queue takes or refuses
     /// whole: a count offered by itself would take each slot a slow reader
     /// frees, and no line would get through. Refused together, the count
-    /// stays and rises by one. The caller holds the stream's lock.
+    /// stays and rises by one. A line whose entry gets no memory is
+    /// dropped and counted as a line that finds the queue full is: the
+    /// count is written into a room of this frame, and the entry's one
+    /// copy is asked by a call that can fail, so no line ends the process
+    /// for want of memory on the thread that logs it. The caller holds the
+    /// stream's lock.
     pub(super) fn offer(&self, line: &[u8]) {
-        let mut lines = &self.lines;
         let dropped = self.dropped.load(Ordering::Acquire);
         let taken = if dropped == 0 {
-            lines.write(line).is_ok()
+            self.taken(&[], line)
         } else {
-            let mut entry = self.counted(dropped);
-            entry.extend_from_slice(line);
-            lines.write(&entry).is_ok()
+            let mut room = [0; COUNT_BYTES];
+            self.taken(self.counted(dropped, &mut room), line)
         };
         if !taken {
             self.dropped.fetch_add(1, Ordering::AcqRel);
@@ -313,7 +331,7 @@ pub(super) const LAST_LINES: Duration = Duration::from_secs(2);
 /// How long [`written`] sleeps between two reads of the queue's counts.
 const LOOK: Duration = Duration::from_micros(200);
 
-/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`]. A count of dropped lines that stands is offered at each look, under the stream's lock, until the queue takes it, and the wait ends ahead of its bound only where no count stands (ONE BOUNDED WAIT, COUNTED). An initialization that returns a refusal, the environment's finish and the C boundary's start refused at its environment's stage call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once.
+/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`]. A count of dropped lines that stands is offered at each look that finds the stream's lock free, under that lock, until the queue takes it, and the wait ends ahead of its bound only where no count stands (ONE BOUNDED WAIT, COUNTED). Where another thread holds the lock through the whole wait, the wait ends at its bound with the count unwritten. An initialization that returns a refusal, the environment's finish and the C boundary's start refused at its environment's stage call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once.
 pub(super) fn written() {
     let Some(Ok(destination)) = DESTINATION.get() else {
         return;
@@ -322,9 +340,11 @@ pub(super) fn written() {
     let began = Instant::now();
     loop {
         if queue.dropped.load(Ordering::Acquire) > 0 {
+            // The lock is tried and never waited for: a thread that holds it past this wait's bound holds no end of the process. A look that finds it held offers no count, and the next look tries again.
             // SAFETY: the stream stays open for the process, and its lock orders this count among the lines of every logging thread.
-            let _locked = unsafe { Locked::new(destination.stream) };
-            queue.count();
+            if let Some(_locked) = unsafe { Locked::tried(destination.stream) } {
+                queue.count();
+            }
         }
         let counted = queue.dropped.load(Ordering::Acquire) == 0;
         let tally = queue.lines.tally();

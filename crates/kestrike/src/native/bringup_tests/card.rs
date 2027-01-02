@@ -409,7 +409,9 @@ fn a_function_that_ignores_its_own_reset_stops_behind_the_kernel_s() {
             let card = Rc::clone(&process.script.card);
             card.resets.set(false);
             card.deletes.set(false);
-            *card.kernel.borrow_mut() = kernel.then(|| dir.join("reset"));
+            if kernel {
+                card.reset_by_kernel(&dir);
+            }
             let ended = started(&mut process, stage, None);
             assert_eq!(ended.release.is_ok(), resets, "{stage:?}");
             assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");

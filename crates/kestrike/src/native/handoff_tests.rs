@@ -3,6 +3,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -64,6 +65,54 @@ impl Write for Gated {
             Ok(false) => Err(io::ErrorKind::StorageFull.into()),
             Ok(true) | Err(_) => self.kept.write(bytes),
         }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A sink whose thread says where it stands and then asks the allocator for nothing: each write sets
+/// `stands` and waits for a byte of the gate, or for the gate's end, ahead of passing its bytes to the
+/// stream. The wait is a read of a pipe. A case that is about to refuse every allocation of its process
+/// offers one line, reads `stands` set, and so knows the handoff's drain thread inside a write for as long as
+/// it keeps the gate: a thread that sleeps elsewhere, as at its first wait for a line, can still allocate.
+pub(crate) struct Held {
+    stands: Arc<AtomicBool>,
+    gate: File,
+    stream: File,
+}
+
+/// A [`Held`] sink, the flag its writing thread sets, the gate's write end, whose drop lets every write
+/// through, and the read end of the stream the sink writes to.
+pub(crate) fn held() -> (Held, Arc<AtomicBool>, File, File) {
+    let pipe = || {
+        let (read, write) = io::pipe().expect("a pipe");
+        (
+            File::from(std::os::fd::OwnedFd::from(read)),
+            File::from(std::os::fd::OwnedFd::from(write)),
+        )
+    };
+    let ((gate, opened), (written, stream)) = (pipe(), pipe());
+    let stands = Arc::new(AtomicBool::new(false));
+    let sink = Held {
+        stands: Arc::clone(&stands),
+        gate,
+        stream,
+    };
+    (sink, stands, opened, written)
+}
+
+impl Write for Held {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stands.store(true, Ordering::SeqCst);
+        // A read that a signal interrupts is made again: the write waits for the gate and for nothing else.
+        while let Err(error) = self.gate.read(&mut [0]) {
+            if error.kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+        self.stream.write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -135,6 +184,36 @@ fn an_empty_line_and_a_line_past_the_bound_are_refused_whole() {
     assert_eq!(handoff.write(b"1234567\n").unwrap(), 8);
     assert_eq!(handoff.finish(DEADLINE), tally(1, 2, 1, 0));
     assert_eq!(kept.text(), "1234567\n");
+}
+
+/// A line whose copy for the queue gets no memory is refused whole and counted as refused, and the handoff
+/// goes on: the next line is taken and written. In a child process of the case's own, the calling thread's
+/// next allocation is refused just ahead of the offer, and the refusal fired inside it.
+///
+/// The case rejects a copy that is asked of the allocator by a call that cannot fail, which ends the child
+/// at the refusal.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_line_whose_copy_gets_no_memory_is_refused_and_counted_and_the_next_line_is_written() {
+    use crate::instrument::{refusals, refuse_next};
+    const ID: &str = "native::handoff::tests::a_line_whose_copy_gets_no_memory_is_refused_and_counted_and_the_next_line_is_written";
+    crate::exact_child::run(ID, DEADLINE, || {
+        let kept = Kept::default();
+        let mut handoff = Handoff::over(kept.clone(), "handoff-case-copy", 4, 64).unwrap();
+        let fired = refusals();
+        refuse_next();
+        let refused = handoff.write(b"no memory\n").map_err(|error| error.kind());
+        assert_eq!(
+            refusals(),
+            fired + 1,
+            "the premise: the copy met the refusal"
+        );
+        assert_eq!(refused, Err(io::ErrorKind::OutOfMemory));
+        assert_eq!(handoff.tally(), tally(0, 1, 0, 0));
+        assert_eq!(handoff.write(b"memory\n").unwrap(), 7);
+        assert_eq!(handoff.finish(DEADLINE), tally(1, 1, 1, 0));
+        assert_eq!(kept.text(), "memory\n");
+    });
 }
 
 /// A name that holds a NUL byte, which the standard library's thread builder panics on, is refused as an

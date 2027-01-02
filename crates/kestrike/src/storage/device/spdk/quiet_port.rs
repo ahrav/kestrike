@@ -144,12 +144,16 @@ fn reset(
     let ahead =
         quiet_command(config.command()).and_then(|_| nothing_pending(config.no_request_pending()));
     ahead.map_err(|why| Refusal::at(Step::Command, why))?;
+    // The walk takes a pause that answers: this one is the caller's and always made.
     let walked = |pause: &mut dyn FnMut(Duration)| {
         reset_shown(
             || config.command(),
             || config.no_request_pending(),
             registers,
-            pause,
+            |interval| {
+                pause(interval);
+                Ok(())
+            },
         )
     };
     let mut shown = walked(pause);
@@ -175,7 +179,11 @@ fn standing_ended(
 ) -> Result<(), Refusal> {
     let refused = |why| Refusal::at(Step::Reset, format!("the reset that stood on entry: {why}"));
     (registers.control(0)).map_err(|error| refused(format!("the write of DEV_CTL 0: {error}")))?;
-    reset_awaited(registers, timeout, false, pause).map_err(refused)
+    let made = |interval| {
+        pause(interval);
+        Ok(())
+    };
+    reset_awaited(registers, timeout, false, made).map_err(|why| refused(why.to_string()))
 }
 
 impl<K: Kernel> Port for OnHost<'_, K> {

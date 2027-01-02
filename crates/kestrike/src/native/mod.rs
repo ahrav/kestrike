@@ -127,8 +127,12 @@
 //!   - Process-level work allocates from the process heap uncharged:
 //!     environment initialization and teardown, the environment's arguments,
 //!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
-//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
-//!     reset flag, which stays allocated for the process's life, each
+//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address, whose
+//!     storage its environment's record of a lost port names and the port
+//!     keeps from its loss on, and its
+//!     reset flag, which stays allocated for the process's life, and, where
+//!     the port was lent a writer, the storage of its line of a stop that is
+//!     not shown, of that writer's longest line and a byte, each
 //!     watchdog's thread, each [`Handoff`]'s drain thread with the lines its
 //!     queue holds and each
 //!     [`ControllerSupervisor`]'s id, expected acknowledgement and frame
@@ -226,6 +230,8 @@ mod chain_tests;
 mod containment;
 #[cfg(test)]
 mod containment_lost_channel_tests;
+#[cfg(test)]
+mod containment_no_memory_tests;
 #[cfg(test)]
 mod containment_tests;
 mod dataplane;

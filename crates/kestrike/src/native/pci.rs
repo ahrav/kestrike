@@ -25,6 +25,7 @@
 //! device's to show: the cases run over a file and hold the wait's
 //! decisions alone.
 
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
@@ -123,6 +124,18 @@ impl Function {
     #[cfg(test)]
     pub(crate) fn file_backed(dir: &Path) -> io::Result<Self> {
         let command = Command::file_backed(dir)?;
+        let reset = OpenOptions::new().write(true).open(dir.join("reset"))?;
+        Self::over(command, reset)
+    }
+
+    /// Opens the function over the files of `dir` with its command register opened for reading alone ([`Command::read_only`]): a function whose clear of bus mastering fails at its write, with the system's error.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening or reading `config` or opening `reset`.
+    #[cfg(test)]
+    pub(crate) fn read_only(dir: &Path) -> io::Result<Self> {
+        let command = Command::read_only(dir)?;
         let reset = OpenOptions::new().write(true).open(dir.join("reset"))?;
         Self::over(command, reset)
     }
@@ -319,7 +332,7 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// `TimedOut` where the bit read set at every read. `Unsupported` where the function shows no PCI Express capability, each case of which the doc of [`flr_capable`] names, so that its pending transactions cannot be read. Otherwise the I/O error of a read, as of a `config` that ends ahead of the capability.
+    /// `TimedOut` where the bit read set at every read. `Unsupported` where the function shows no PCI Express capability, each case of which the doc of [`flr_capable`] names, so that its pending transactions cannot be read. The error of a pause that the host turned down ([`pause`](Self::pause)), with which the wait ends ahead of its bound and no further read is made. Otherwise the I/O error of a read, as of a `config` that ends ahead of the capability.
     pub(crate) fn no_request_pending(&self) -> io::Result<()> {
         let Some(express) = pci_express(&self.config)? else {
             return Err(io::ErrorKind::Unsupported.into());
@@ -331,7 +344,7 @@ impl Command {
     fn pending_awaited(&self, express: u64) -> io::Result<()> {
         for read in 0..PENDING_READS {
             if read > 0 {
-                self.pause();
+                self.pause()?;
             }
             if read_u16(&self.config, express + DEVICE_STATUS)? & TRANSACTIONS_PENDING == 0 {
                 return Ok(());
@@ -340,8 +353,12 @@ impl Command {
         Err(io::ErrorKind::TimedOut.into())
     }
 
-    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread, or, in a case that set one, its closure in the pause's place.
-    fn pause(&self) {
+    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread in [`slept`], or, in a case that set one, its closure in the pause's place. The pause hands the answer of its system call back and panics on none (NO PAUSE OF A STOP PANICS).
+    ///
+    /// # Errors
+    ///
+    /// The error of the pause's sleep, as [`slept`] gives it.
+    fn pause(&self) -> io::Result<()> {
         #[cfg(test)]
         if let Some(pause) = self
             .pauses
@@ -359,9 +376,9 @@ impl Command {
                 "the wait for Transactions Pending paused {run} times, past its bound of reads"
             );
             pause();
-            return;
+            return Ok(());
         }
-        std::thread::sleep(PENDING_PAUSE);
+        slept(PENDING_PAUSE)
     }
 
     /// Makes the next bus-master clear run `stall` after its write and before its read-back.
@@ -380,13 +397,128 @@ impl Command {
     }
 }
 
-pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
+/// Why a function is not shown quiet or its reset is not shown: what a check of the command register, of Transactions Pending or of a device register found. A value of fixed size that makes no storage of its own, so a check that fails makes its reason with no call of the allocator, and the reason is written out where its reader's line is made. [`fmt::Display`] writes each I/O error as the standard library does, which makes the text of a system's code in a `String`, and [`Unallocated`] writes the reason with no call of the allocator.
+#[derive(Debug)]
+pub(crate) enum Why {
+    /// The reason's whole words.
+    Words(&'static str),
+    /// An I/O error alone.
+    Io(io::Error),
+    /// What failed and its I/O error, written `{what}: {error}`.
+    Failed(&'static str, io::Error),
+    /// A register that reads all ones, by its name.
+    AllOnes(&'static str),
+    /// A register's name, its value and what the value states, written `{name} {value:#010x} {states}`.
+    States(&'static str, u32, &'static str),
+    /// A register's name and the value it reads, written `{name} reads {value:#010x}`.
+    Reads(&'static str, u32),
+    /// `CAPS` as read, and the address width it states, in bits.
+    Width(u32, u32),
+    /// What reset in progress stayed in `DEV_STS`, `set` or `clear`, and for how long.
+    Stayed(&'static str, Duration),
+}
+
+impl Why {
+    /// Writes the reason to `f`, each I/O error of it through `error`.
+    fn written(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        error: fn(&io::Error, &mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> fmt::Result {
+        match self {
+            Self::Words(words) => f.write_str(words),
+            Self::Io(failed) => error(failed, f),
+            Self::Failed(what, failed) => {
+                write!(f, "{what}: ")?;
+                error(failed, f)
+            }
+            Self::AllOnes(name) => write!(f, "{name} reads all ones"),
+            Self::States(name, value, states) => write!(f, "{name} {value:#010x} {states}"),
+            Self::Reads(name, value) => write!(f, "{name} reads {value:#010x}"),
+            Self::Width(caps, width) => {
+                write!(
+                    f,
+                    "CAPS {caps:#010x} states an address width of {width} bits"
+                )
+            }
+            Self::Stayed(stayed, timeout) => {
+                write!(
+                    f,
+                    "reset in progress stayed {stayed} in DEV_STS for {timeout:?}"
+                )
+            }
+        }
+    }
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn library(error: &io::Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(error, f)
+        }
+        self.written(f, library)
+    }
+}
+
+/// Sleeps `interval` out on the monotonic clock, by one `clock_nanosleep` for a relative time, as the standard library's sleep does. The kernel writes the rest back where a signal interrupts the call, and the call is made again for that rest, so the sleep reads no clock and a signal ends it no earlier: it ends where the rest is slept, and a stream of signals lengthens it by no more than each wake costs. An `interval` of zero makes no call. The sleep `paused` of `kept-threads`' child launch makes the same call and does not serve here: it answers yes or no, so the number is lost, and it takes an interruption for a finished sleep.
+///
+/// NO PAUSE OF A STOP PANICS: the wait for Transactions Pending and the two resets of a port's stop pause here. The standard library's sleep panics on each answer of the call but an interruption, as a host's system call policy can give one, and a panic there ends a stop ahead of the port's loss and its request. This sleep hands the answer back as a value that takes no memory, and the stop that cannot wait ends as not shown.
+///
+/// # Errors
+///
+/// The error number that the call answered, where it is one of the kernel's. `InvalidData`, with no number and no text, for any other answer than 0.
+pub(crate) fn slept(interval: Duration) -> io::Result<()> {
+    /// The greatest error number of the kernel.
+    const ERRNO_MAX: libc::c_int = 4095;
+    let mut rest = libc::timespec {
+        tv_sec: libc::time_t::try_from(interval.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(interval.subsec_nanos()),
+    };
+    while rest.tv_sec > 0 || rest.tv_nsec > 0 {
+        let asked = rest;
+        // SAFETY: `asked` is a `timespec` that outlives the call, which reads it, and `rest` is writable storage for one, which the call writes where a signal interrupts it. The clock and the flags pass by value.
+        let answer = unsafe {
+            libc::clock_nanosleep(libc::CLOCK_MONOTONIC, 0, &raw const asked, &raw mut rest)
+        };
+        match answer {
+            0 => return Ok(()),
+            libc::EINTR => {}
+            number @ 1..=ERRNO_MAX => return Err(io::Error::from_raw_os_error(number)),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    Ok(())
+}
+
+/// The text of an I/O error, or of a reason that holds one ([`Why`]), written with no call of the allocator. The standard library makes the text of a system's code in a `String`, so such an error is written here by its kind's words and its code's number. Every other error is written as the library writes it, from where its text stands: a kind by its words and a custom error by its own.
+pub(crate) struct Unallocated<'a, T>(pub(crate) &'a T);
+
+impl fmt::Display for Unallocated<'_, io::Error> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.raw_os_error() {
+            Some(code) => write!(f, "{} (os error {code})", self.0.kind()),
+            None => fmt::Display::fmt(self.0, f),
+        }
+    }
+}
+
+impl fmt::Display for Unallocated<'_, Why> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn unallocated(error: &io::Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&Unallocated(error), f)
+        }
+        self.0.written(f, unallocated)
+    }
+}
+
+/// The command register of a quiet function, memory decoding on and bus mastering off, or why `read` does not show one, as a value ([`Why`]).
+pub(crate) fn quiet_command_why(read: io::Result<u16>) -> Result<u16, Why> {
     let command = match read {
         Ok(command) => command,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            return Err("the command register reads all zeroes".to_owned());
+            return Err(Why::Words("the command register reads all zeroes"));
         }
-        Err(error) => return Err(format!("the command register: {error}")),
+        Err(error) => return Err(Why::Failed("the command register", error)),
     };
     let why = if command == u16::MAX {
         "the command register reads all ones"
@@ -397,14 +529,27 @@ pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
     } else {
         return Ok(command);
     };
-    Err(why.to_owned())
+    Err(Why::Words(why))
 }
 
-pub(crate) fn nothing_pending(read: io::Result<()>) -> Result<(), String> {
+/// [`quiet_command_why`], with the reason written out.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
+    quiet_command_why(read).map_err(|why| why.to_string())
+}
+
+/// Why `read`, a wait for Transactions Pending, does not show the function with no request pending, as a value ([`Why`]).
+pub(crate) fn nothing_pending_why(read: io::Result<()>) -> Result<(), Why> {
     read.map_err(|error| match error.kind() {
-        io::ErrorKind::TimedOut => "Transactions Pending stayed set through its wait".to_owned(),
-        _ => format!("Transactions Pending: {error}"),
+        io::ErrorKind::TimedOut => Why::Words("Transactions Pending stayed set through its wait"),
+        _ => Why::Failed("Transactions Pending", error),
     })
+}
+
+/// [`nothing_pending_why`], with the reason written out.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) fn nothing_pending(read: io::Result<()>) -> Result<(), String> {
+    nothing_pending_why(read).map_err(|why| why.to_string())
 }
 
 fn read_u16(config: &File, at: u64) -> io::Result<u16> {

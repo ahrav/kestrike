@@ -480,6 +480,7 @@ pub(crate) fn probed(log: &str, bdf: &str) -> bool {
 unsafe extern "C" {
     static mut stderr: *mut libc::FILE;
     fn flockfile(stream: *mut libc::FILE);
+    fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
     fn funlockfile(stream: *mut libc::FILE);
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
@@ -667,11 +668,21 @@ impl Locked {
         unsafe { flockfile(stream) };
         Self(stream)
     }
+
+    /// The guard of `stream`'s lock where no other thread holds it, with no wait for a thread that does.
+    ///
+    /// # Safety
+    ///
+    /// `stream` is an open C stream and stays open until the guard drops.
+    pub(super) unsafe fn tried(stream: *mut libc::FILE) -> Option<Self> {
+        // SAFETY: the caller keeps `stream` open.
+        (unsafe { ftrylockfile(stream) } == 0).then_some(Self(stream))
+    }
 }
 
 impl Drop for Locked {
     fn drop(&mut self) {
-        // SAFETY: `new` took the lock on this thread, and its caller keeps the stream open until this drop.
+        // SAFETY: `new` or `tried` took the lock on this thread, and its caller keeps the stream open until this drop.
         unsafe { funlockfile(self.0) };
     }
 }
@@ -846,9 +857,9 @@ impl Registrations {
         *self.table().0
     }
 
-    /// The environment retains the first lost port's `bdf` for its lifetime.
-    pub(crate) fn lose(&self, bdf: &str) {
-        let _ = self.1.get_or_init(|| Box::leak(bdf.into()));
+    /// The environment retains the first lost port's `bdf` for its lifetime. It names the storage `bdf` stands in, which the caller keeps for the life of the process, and asks the allocator for nothing, so a port records its loss while the process can get no memory.
+    pub(crate) fn lose(&self, bdf: &'static str) {
+        let _ = self.1.get_or_init(|| bdf);
     }
 
     /// An unproven stop at the returned PCI address blocks subsequent port starts throughout the environment.

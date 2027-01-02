@@ -43,7 +43,7 @@
 //!   read-back and waits until the function shows no request of its own
 //!   pending before the driver stops and frees its queues. An ENA function
 //!   writes on behind a clear that read back, so the proof is the function's own
-//!   reset behind the driver's stop (`reset_behind`).
+//!   reset behind the driver's stop (`own_reset_behind`).
 //!   A stop that cannot show one of these,
 //!   or whose driver stop fails, asks the supervisor to contain the host and
 //!   keeps the device lease, so the arena stays registered and held.
@@ -51,6 +51,36 @@
 //!   Pending reads set, for the wait's bound of reads at most, about a
 //!   second; that pause is the quiesced recovery's, outside every
 //!   steady-state turn bound.
+//! - NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: a port
+//!   whose stop is not shown asks for containment before this crate can end
+//!   the process or unwind past the request for want of memory. From the
+//!   entry of the port's stop to the first statement of its supervisor's
+//!   `contain`, no step of this crate on that thread asks the allocator in
+//!   a way whose being turned down ends the process, and no step panics on
+//!   an answer of the kernel. That holds on each road to the loss: a clear
+//!   of bus mastering that fails, a wait that the host turns down, a
+//!   driver's stop that fails, and a reset that neither the device nor the
+//!   kernel shows, both of which are tried. The port's own steps ask the
+//!   allocator for nothing. The reasons travel as values of fixed size and
+//!   are written out into the line's storage alone, which the port took
+//!   where it was lent its writer; a port that was lent no writer writes
+//!   no line and no reason. The line states its act by its supervisor's
+//!   two answers, which the port asks where it writes the line: what
+//!   those calls do is the supervisor's, and a supervisor from outside
+//!   this crate is under no rule of this one. The environment's record of its first
+//!   lost address names the storage of the port's claim. Each wait is one
+//!   sleep for a relative time (`slept` of `pci`), which reads no clock
+//!   and hands the answer of its call back. One step on the road does
+//!   ask:
+//!   the queue's copy of a line that a native library logs there, by a
+//!   call that hands its answer back. Turned down, it loses that one line,
+//!   which is counted, and changes nothing else (`log`). A stop that
+//!   panics inside the port's drop ends in the loss and the call as well,
+//!   however the drop was entered. The call is the port's attempt to ask:
+//!   whether a request goes out, and what `contain` asks of the allocator,
+//!   is its supervisor's rule. Outside the rule stand as well the native
+//!   driver's own heap and an end of the process by another cause, as a
+//!   signal or another thread's refused allocation.
 //! - A restart after a proven stop resets the function, which clears the
 //!   device's queues, before bus mastering returns, then re-initializes,
 //!   reconfigures and starts the driver; it requires function-level reset
@@ -91,11 +121,11 @@ use spdk_sys as sys;
 use super::arrivals::Arrivals;
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::egress::EgressRead;
-use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, reset_behind};
+use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, own_reset_behind};
 use super::env::{Environment, Registrations, capture, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
-use super::pci::{BUS_MASTER, Function};
+use super::pci::{BUS_MASTER, Function, Unallocated, Why};
 use super::registration::{
     ArenaRegistration, DeviceLease, DeviceStopped, RegistrationId, Unregistered,
 };
@@ -289,8 +319,8 @@ impl Cadence {
 static CLAIMED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// A live `PortClaim` grants exclusive use of its PCI address among callers
-/// of [`take`](Self::take).
-pub(crate) struct PortClaim(String);
+/// of [`take`](Self::take). It owns the one copy of the address that its port reads, which a lost port keeps for the life of the process ([`kept`](Self::kept)).
+pub(crate) struct PortClaim(Box<str>);
 
 impl PortClaim {
     /// Claims `address`; `None` while another claim of it lives.
@@ -300,11 +330,18 @@ impl PortClaim {
             return None;
         }
         claimed.insert(address.to_owned());
-        Some(Self(address.to_owned()))
+        Some(Self(address.into()))
     }
 
     fn address(&self) -> &str {
         &self.0
+    }
+
+    /// Keeps the address claimed for the life of the process and gives the claim's own storage of it to the caller, for that life: the claim ends with no release, so no later [`take`](Self::take) of the address succeeds. It asks the allocator for nothing, so a port that loses its function keeps its address claimed and names it while the process can get no memory.
+    fn kept(mut self) -> &'static str {
+        let address = std::mem::take(&mut self.0);
+        std::mem::forget(self);
+        Box::leak(address)
     }
 }
 
@@ -313,7 +350,7 @@ impl Drop for PortClaim {
         CLAIMED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+            .remove(&*self.0);
     }
 }
 
@@ -370,6 +407,20 @@ pub struct EnaPort<'e> {
     /// The writer lent to the port for the driver's reset log by the bring-up that attached it
     /// ([`replay_to`](Self::replay_to)); `None` where that bring-up lent none.
     lines: Option<&'e Handoff>,
+    /// The storage of the line of a stop that is not shown, made where the port is lent its writer
+    /// ([`replay_to`](Self::replay_to)), so that line asks the allocator for nothing where it is wanted
+    /// ([`lost`](Self::lost)). Empty where no writer was lent, and behind the one such line a port offers.
+    unshown: Vec<u8>,
+    /// The address of a lost port: the storage of its claim, which the loss takes over for the life of the
+    /// process ([`PortClaim::kept`]). The address stays claimed by it, the port goes on reading it
+    /// ([`bdf`](Self::bdf)), and the environment's record of a lost port names it ([`Registrations::lose`]),
+    /// so the loss copies no address and the attach makes none beside the claim's. `None` until the port is
+    /// lost, and for a port that held no claim.
+    kept: Option<&'static str>,
+    /// Whether the port's loss came to its request: set just ahead of the supervisor's `contain`, and where
+    /// a port without its lease asks nobody ([`ask`](Self::ask)). A lost port that reads false here ended
+    /// its loss in a panic ahead of the request, and its drop asks.
+    asked: bool,
     contained: bool,
     shared: Option<&'e Registrations>,
     left: Option<Rc<Cell<Option<DeviceStopped>>>>,
@@ -806,6 +857,9 @@ impl<'e> EnaPort<'e> {
             supervisor,
             driver: Driver::Native,
             lines: None,
+            unshown: Vec::new(),
+            kept: None,
+            asked: false,
             contained: false,
             shared: Some(shared),
             left: None,
@@ -984,16 +1038,21 @@ impl<'e> EnaPort<'e> {
 
     /// The PCI address the port attached at.
     pub fn bdf(&self) -> &str {
-        self.address.as_ref().map_or("", PortClaim::address)
+        match &self.address {
+            Some(claim) => claim.address(),
+            None => self.kept.unwrap_or(""),
+        }
     }
 
     /// Makes `lines` the writer of the driver's reset log: from here each re-initialization's log goes to it
     /// and none of it to the environment's stream ([`replay`](Self::replay)). `lines` takes a line whole or
     /// refuses it without a wait, so a recovery that the polling thread runs waits on no reader of the log.
     /// The bring-up calls this behind the attach and ahead of the port's start, where its caller lent it a
-    /// writer.
+    /// writer. The port takes here the storage of its line of a stop that is not shown, ahead of the moment
+    /// that line is wanted ([`Handoff::room`]). It asks nothing of its supervisor here.
     pub(crate) fn replay_to(&mut self, lines: &'e Handoff) {
         self.lines = Some(lines);
+        self.unshown = lines.room();
     }
 
     pub(crate) fn contained(&mut self, contained: bool) {
@@ -1162,14 +1221,11 @@ pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
 
 pub const LEFT: &str = "this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none";
 
-pub(crate) fn unstopped(
-    mut lines: &Handoff,
-    why: &str,
-    supervisor: &dyn Supervisor,
-    contained: bool,
-) {
-    let act = match (supervisor.leaves(), contained) {
-        _ if supervisor.shares() => {
+/// What the line of a stop that is not shown asks of its reader: by whether the supervisor shares its process
+/// (`shares`) or leaves it (`leaves`), and otherwise by whether the host's IOMMU contains the function.
+fn act(leaves: bool, shares: bool, contained: bool) -> &'static str {
+    match (leaves, contained) {
+        _ if shares => {
             "one owner of several in this process keeps the memory that the function can write, and that owner's own line behind this one states the act"
         }
         (true, _) => LEFT,
@@ -1179,8 +1235,34 @@ pub(crate) fn unstopped(
         (false, false) => {
             "this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset"
         }
-    };
+    }
+}
+
+pub(crate) fn unstopped(
+    mut lines: &Handoff,
+    why: &str,
+    supervisor: &dyn Supervisor,
+    contained: bool,
+) {
+    let act = act(supervisor.leaves(), supervisor.shares(), contained);
     let _ = lines.write(format!("no stop is shown of {why}; {act}\n").as_bytes());
+}
+
+/// A formatter's sink over the room `line` was made with: it appends what fits and never grows the storage,
+/// so it asks the allocator for nothing. A line that overruns its room is cut there, at a length that the
+/// writer the room came from refuses ([`Handoff::room`]).
+struct Within<'a>(&'a mut Vec<u8>);
+
+impl fmt::Write for Within<'_> {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+        let fits = part.len().min(self.0.capacity() - self.0.len());
+        self.0.extend_from_slice(&part.as_bytes()[..fits]);
+        if fits == part.len() {
+            Ok(())
+        } else {
+            Err(fmt::Error)
+        }
+    }
 }
 
 pub(crate) fn unported(mut lines: &Handoff, why: &str) {
@@ -1346,20 +1428,22 @@ unsafe impl Port for EnaPort<'_> {
             return Err(Unproven);
         }
         if let Err(error) = self.pci.set_bus_master(false) {
-            self.lost(&format!("the clear of its bus mastering: {error}"));
+            let error = Unallocated(&error);
+            self.lost(format_args!("the clear of its bus mastering: {error}"));
             return Err(Unproven);
         }
         // After a failed start, the port can be `Configured` or `Reinitialized` while the driver still counts it as started and retains queues until stop. A failed restart step leaves the port `Restarting`. The driver's stop returns zero for an unstarted port.
         // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.
-            self.lost("the driver's stop failed");
+            self.lost(format_args!("the driver's stop failed"));
             return Err(Unproven);
         }
         if self.state != State::Stopped
             && let Err(error) = self.reset_device()
         {
-            self.lost(&error.to_string());
+            let (own, kernel) = (Unallocated(&error.0), Unallocated(&error.1));
+            self.lost(format_args!("{own}; the kernel's reset: {kernel}"));
             return Err(Unproven);
         }
         self.state = State::Stopped;
@@ -1526,30 +1610,58 @@ impl EnaPort<'_> {
         }
     }
 
-    fn reset_device(&self) -> io::Result<()> {
+    /// Resets the device behind the driver's stop and reads the reset back: by the device's own reset, and
+    /// where that is not shown by the kernel's reset of the function. Both are tried, and neither asks the
+    /// allocator for anything, so the kernel's reset can show the stop where the process can get no memory.
+    ///
+    /// # Errors
+    ///
+    /// Why the device's own reset is not shown and why the kernel's is not, as values.
+    fn reset_device(&self) -> Result<(), (Why, Why)> {
         let command = self.pci.register();
         let registers: &dyn DeviceRegisters = match &self.driver {
             Driver::Native => &PortRegisters(self.id),
             #[cfg(test)]
             Driver::Scripted { registers, .. } => &**registers,
         };
-        reset_behind(command, registers).or_else(|error| {
-            kernel_reset_behind(&self.pci, registers).map_err(|kernel| {
-                io::Error::other(format!("{error}; the kernel's reset: {kernel}"))
-            })
+        own_reset_behind(command, registers).or_else(|own| {
+            kernel_reset_behind(&self.pci, registers).map_err(|kernel| (own, kernel))
         })
     }
 
-    /// Marks the stop as unproven and records the port with [`Registrations::lose`]. If the port's queues may reference arena memory, requests supervisor containment.
-    fn lost(&mut self, why: &str) {
+    /// Marks the stop as unproven, records the port with [`Registrations::lose`], offers the line of the unshown stop where the port was lent a writer, and asks the supervisor to contain where the port's queues may reference arena memory ([`ask`](Self::ask)).
+    ///
+    /// NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: from the entry of this call to the first statement of the supervisor's `contain` the port asks the allocator for nothing, and its caller hands it `why` unformatted. A refused allocation ends the process, and between a stop that is not shown and the call that asks for its containment that would end the one process whose answer the device's containment waits on. So `why` is formatted where it is written, with an error of the system by its kind and its number ([`Unallocated`]); the line goes into storage the port took where it was lent its writer, which the writer's queue takes as it stands ([`Handoff::offer_made`]); the environment's record names the storage of the port's claim, which the port keeps from here on for the life of the process ([`PortClaim::kept`]); and the line states its act by the supervisor's two answers, which the port asks here, where it writes the line, and nowhere else ([`Supervisor::leaves`], [`Supervisor::shares`]). What those two calls do is their supervisor's, as what `contain` does is: a supervisor from outside this crate is under no rule of this one. A port that was lent no writer writes no line, formats no reason and asks neither answer.
+    ///
+    /// The record stands ahead of the line and the request because a supervisor may hold this thread for good, and a record behind such a call would never refuse a later attach in the environment. The line is offered ahead of the request for the same reason. The native driver's stop has a heap of its own. Another thread's refused allocation, a signal and every other end of the process can come ahead of the request. What `contain` asks of the allocator is its supervisor's rule.
+    fn lost(&mut self, why: fmt::Arguments<'_>) {
         self.state = State::Lost;
+        if let Some(claim) = self.address.take() {
+            self.kept = Some(claim.kept());
+        }
         if let Some(shared) = self.shared {
-            shared.lose(self.bdf());
+            shared.lose(self.kept.unwrap_or(""));
         }
         if let Some(lines) = self.lines {
-            let why = format!("the function at {}: {why}", self.bdf());
-            unstopped(lines, &why, &*self.supervisor, self.contained);
+            let mut line = std::mem::take(&mut self.unshown);
+            let act = act(
+                self.supervisor.leaves(),
+                self.supervisor.shares(),
+                self.contained,
+            );
+            let at = self.bdf();
+            let _ = fmt::write(
+                &mut Within(&mut line),
+                format_args!("no stop is shown of the function at {at}: {why}; {act}\n"),
+            );
+            let _ = lines.offer_made(line);
         }
+        self.ask();
+    }
+
+    /// The request of a lost port: asks the supervisor to contain where the port holds its lease, so its queues may reference arena memory. The port reads as asked from just ahead of the call, so a `contain` that panics is asked no second time, and a loss that panicked ahead of this call is asked for by the port's drop.
+    fn ask(&mut self) {
+        self.asked = true;
         if self.lease.is_some() {
             self.supervisor.contain();
         }
@@ -1612,6 +1724,9 @@ impl EnaPort<'_> {
                 wire: None,
             },
             lines: None,
+            unshown: Vec::new(),
+            kept: None,
+            asked: false,
             contained: false,
             shared: None,
             left: None,
@@ -1741,8 +1856,12 @@ impl<'e> EnaPort<'e> {
 impl Drop for EnaPort<'_> {
     /// Stops a port dropped while it may reach memory; the lease, never returned, keeps the registration held. A port `start` never gave a receive pool posted no receive buffer, and its drop stops nothing: the function keeps the bus mastering the environment's probe turned on and the queues that probe programmed, and, where the driver's configure ran and its enable took effect, the event groups that configure enabled. A port dropped so inside a refused attach holds no lease for the registration's undo to wait on.
     ///
-    /// On a thread that already unwinds, the stop runs caught, so a panic of the stop ends in the drop: one that left a destructor there would abort the process ahead of the caller the first unwind is bound for, the caller left to read the function's stop. The catch ends a panic of the supervisor where the stop asks it to contain, and one whose payload panics in its own drop. The drop makes this one attempt at the stop. Where the caught panic left the port not lost, the stop came to no request of its own, and the drop runs what an unproven stop runs, once and caught as well: it marks the port lost, writes the line of an unshown stop where the port was lent a handoff, and asks the supervisor to contain where the port holds its lease. Where the port reads lost the stop has asked, and the drop asks no second time. Behind a caught panic the stop stays unproven: the port keeps its address claimed and its environment names it, the lease stays unreturned and keeps the registration held, and the first unwind goes on with its own payload where the supervisor returns or panics. On a thread that does not unwind, a panic of the stop leaves the drop, so its caller sees a request to contain that failed.
+    /// The stop runs caught, however the drop was entered, so a panic of the stop never leaves the drop ahead of the port's request (NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST names the road; this is its end in a panic). The drop makes this one attempt at the stop. Where the caught panic left the port not lost, the stop came to no loss of its own, and the drop runs what an unproven stop runs, once and caught as well: it marks the port lost, records it with its environment, offers the line of an unshown stop where the port was lent a writer, and asks the supervisor to contain where the port holds its lease. A port that reads lost and not asked ended its loss in a panic ahead of its request, in this drop's stop or in an earlier one, and the drop makes the request in the loss's place ([`ask`](Self::ask)). Where the port reads asked the stop has asked, and the drop asks no second time: a supervisor whose `contain` panicked is asked once.
+    ///
+    /// Behind a caught panic the stop stays unproven: the port keeps its address claimed and its environment names it, and the lease stays unreturned and keeps the registration held. Then the panic goes where the drop's entry says. On a thread that does not unwind, the stop's panic goes on from the drop with its own payload, so the port's caller sees it, a panic of the supervisor's `contain` among them; a second panic, of the loss or of the request that the drop made in the stop's place, ended in the drop, and the first one goes on. On a thread that already unwinds, the stop's panic ends in the drop, since one that left a destructor there would abort the process ahead of the caller the first unwind is bound for, and the first unwind goes on with its own payload; the stop's payload is dropped there, caught, and the payload of a panic of that drop is forgotten, so neither leaves this drop.
     fn drop(&mut self) {
+        let unwinds = std::thread::panicking();
+        let mut panicked = None;
         if matches!(
             self.state,
             State::Started
@@ -1752,14 +1871,20 @@ impl Drop for EnaPort<'_> {
                 | State::Reinitialized
         ) && self.receive.is_some()
         {
-            if std::thread::panicking() {
-                if crate::storage::contain(|| Port::stop(self)).is_err()
-                    && self.state != State::Lost
-                {
-                    let _ = crate::storage::contain(|| self.lost("its stop panicked"));
+            let stop = std::panic::AssertUnwindSafe(|| Port::stop(self));
+            if let Err(payload) = std::panic::catch_unwind(stop) {
+                if self.state != State::Lost {
+                    let _ =
+                        crate::storage::contain(|| self.lost(format_args!("its stop panicked")));
                 }
+                panicked = Some(payload);
+            }
+        }
+        if self.state == State::Lost && !self.asked {
+            if unwinds || panicked.is_some() {
+                let _ = crate::storage::contain(|| self.ask());
             } else {
-                let _ = Port::stop(self);
+                self.ask();
             }
         }
         if let Some(left) = self.left.take()
@@ -1767,9 +1892,13 @@ impl Drop for EnaPort<'_> {
         {
             left.set(Some(proof));
         }
-        // A lost port keeps its PCI address claimed for the life of the process.
-        if self.state == State::Lost {
-            std::mem::forget(self.address.take());
+        match panicked {
+            Some(payload) if unwinds => {
+                let dropped = std::panic::AssertUnwindSafe(|| drop(payload));
+                kept_threads::forget_payload(std::panic::catch_unwind(dropped));
+            }
+            Some(payload) => std::panic::resume_unwind(payload),
+            None => {}
         }
     }
 }

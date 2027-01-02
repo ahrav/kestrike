@@ -1284,3 +1284,189 @@ fn the_line_of_a_card_that_one_of_several_owners_lost_leaves_the_act_to_that_own
         assert_eq!(kept.text(), line, "contained: {contained}");
     }
 }
+
+/// The port of one owner of several in a process, attached by the bring-up under the supervisor that such
+/// ports take and lent a writer, loses its card where its stop shows no reset: it asks that supervisor
+/// once, and its line leaves the act to the owner's own line.
+///
+/// The case rejects a port that asks its supervisor whether it shares its process and throws the answer
+/// away: its line then names an act of this process's own, by the IOMMU's reading.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_lost_port_of_one_of_several_owners_leaves_the_act_to_that_owner_s_own_line() {
+    let kept = Kept::default();
+    let lines = Handoff::over(kept.clone(), "one-of-several-port", 16, 4096).unwrap();
+    let env = Environment::detached();
+    let records = [record(0x6d, 0), record(0x6d, 1)];
+    let asked = Arc::new(crate::native::Asked::default());
+    let mut rigged = Rigged::new(env.registrations(), &records);
+    rigged.shared.supervisor = asked.clone();
+    rigged.shared.lines = Some(&lines);
+    let deaf = true;
+    rigged.tell(
+        0,
+        Told {
+            deaf,
+            ..Told::default()
+        },
+    );
+    let serial = Serial::default();
+    let arena = new_arena_of_config();
+    let mut lost = registered(env.registrations(), &arena);
+    let ran = tenure(&rigged, &serial, 0, &arena, &mut lost, |serve| {
+        serve("owner 0 ahead of a stop that shows no reset");
+    });
+    let unproven = Ported {
+        served: Some(()),
+        proven: false,
+    };
+    assert_eq!(ran, Ok(unproven));
+    assert_eq!(asked.requests(), 1);
+    let address = records[0].eni.as_ref().unwrap().eni.bdf.clone();
+    drop(rigged);
+    assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0));
+    let line = kept.text();
+    let act = "; one owner of several in this process keeps the memory that the function can write, and that \
+               owner's own line behind this one states the act\n";
+    assert!(
+        line.starts_with(&format!("no stop is shown of the function at {address}: "))
+            && line.ends_with(act),
+        "{line}"
+    );
+}
+
+/// A supervisor that counts its requests and the calls of its two answers, and shares its process from
+/// the moment a case says so.
+#[derive(Default)]
+struct Answering {
+    requests: AtomicU32,
+    leaves: AtomicU32,
+    shares: AtomicU32,
+    shared: AtomicBool,
+}
+
+impl Answering {
+    /// The calls of the answer on leaving, of the answer on sharing, and the requests, so far.
+    fn asked(&self) -> (u32, u32, u32) {
+        (
+            self.leaves.load(Ordering::SeqCst),
+            self.shares.load(Ordering::SeqCst),
+            self.requests.load(Ordering::SeqCst),
+        )
+    }
+}
+
+impl Supervisor for Answering {
+    fn contain(&self) {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn leaves(&self) -> bool {
+        self.leaves.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+
+    fn shares(&self) -> bool {
+        self.shares.fetch_add(1, Ordering::SeqCst);
+        self.shared.load(Ordering::SeqCst)
+    }
+}
+
+/// A start that loses nothing asks its supervisor for neither of its two answers: a port comes up
+/// through the bring-up's own attach with a writer lent, serves, and goes down by a stop that is shown,
+/// and the supervisor counts no call of either answer and no request.
+///
+/// The case rejects a bring-up, or a port, that asks the answers where the writer is lent, for a loss
+/// that may never come.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_loses_nothing_asks_its_supervisor_for_neither_answer() {
+    let lines = Handoff::over(Kept::default(), "no-answer-asked", 16, 4096).unwrap();
+    let env = Environment::detached();
+    let records = [record(0x6e, 0), record(0x6e, 1)];
+    let supervisor = Arc::new(Answering::default());
+    let mut rigged = Rigged::new(env.registrations(), &records);
+    rigged.shared.supervisor = supervisor.clone();
+    rigged.shared.lines = Some(&lines);
+    let serial = Serial::default();
+    let arena = new_arena_of_config();
+    let mut registration = registered(env.registrations(), &arena);
+    let up = &supervisor;
+    let ran = tenure(&rigged, &serial, 0, &arena, &mut registration, |serve| {
+        assert_eq!(up.asked(), (0, 0, 0), "behind the attach, with the port up");
+        serve("owner 0 ahead of a stop that is shown");
+    });
+    let proven = Ported {
+        served: Some(()),
+        proven: true,
+    };
+    assert_eq!(ran, Ok(proven));
+    assert_eq!(supervisor.asked(), (0, 0, 0), "behind the proven stop");
+    assert_eq!(registration.devices(), 0);
+}
+
+/// The line of a lost port states its act by what its supervisor answers at the loss. The supervisor
+/// does not share its process while the port comes up and serves, and shares it from then on; the port's
+/// stop shows no reset, the port asks each answer once and for containment once, and its line leaves the
+/// act to the owner's own line, as for a supervisor that shares.
+///
+/// The case rejects a port whose line states the act of an answer that was asked ahead of the loss.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_answer_that_changed_behind_the_attach_is_the_one_a_lost_port_s_line_states() {
+    let kept = Kept::default();
+    let lines = Handoff::over(kept.clone(), "answer-changed", 16, 4096).unwrap();
+    let env = Environment::detached();
+    let records = [record(0x6f, 0), record(0x6f, 1)];
+    let supervisor = Arc::new(Answering::default());
+    let mut rigged = Rigged::new(env.registrations(), &records);
+    rigged.shared.supervisor = supervisor.clone();
+    rigged.shared.lines = Some(&lines);
+    let deaf = true;
+    rigged.tell(
+        0,
+        Told {
+            deaf,
+            ..Told::default()
+        },
+    );
+    let serial = Serial::default();
+    let arena = new_arena_of_config();
+    let mut lost = registered(env.registrations(), &arena);
+    let up = &supervisor;
+    let ran = tenure(&rigged, &serial, 0, &arena, &mut lost, |serve| {
+        assert_eq!(up.asked(), (0, 0, 0), "behind the attach, with the port up");
+        up.shared.store(true, Ordering::SeqCst);
+        serve("owner 0 ahead of a stop that shows no reset");
+    });
+    let unproven = Ported {
+        served: Some(()),
+        proven: false,
+    };
+    assert_eq!(ran, Ok(unproven));
+    assert_eq!(
+        supervisor.asked(),
+        (1, 1, 1),
+        "each answer and the request, once"
+    );
+    let address = records[0].eni.as_ref().unwrap().eni.bdf.clone();
+    drop(rigged);
+    assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0));
+    let line = kept.text();
+    let act = "; one owner of several in this process keeps the memory that the function can write, and that \
+               owner's own line behind this one states the act\n";
+    assert!(
+        line.starts_with(&format!("no stop is shown of the function at {address}: "))
+            && line.ends_with(act),
+        "{line}"
+    );
+}

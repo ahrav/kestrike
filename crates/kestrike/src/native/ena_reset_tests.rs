@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use super::{
     reset_behind, reset_shown,
 };
 use crate::native::ReleaseStage;
-use crate::native::pci::{Command, Function};
+use crate::native::pci::{Command, Function, Why};
 use crate::native::pci_tests::Dir;
 
 const VERSION: u32 = 0x0000_000a;
@@ -32,14 +33,18 @@ pub(crate) struct Card {
     receives: Cell<bool>,
     resetting: Cell<bool>,
     pub(crate) resets: Cell<bool>,
-    pub(crate) kernel: RefCell<Option<PathBuf>>,
+    /// The `reset` of the function whose reset by the kernel quiets the card, where a case names one: a descriptor opened ahead of the reset, so a read of it asks the allocator for nothing.
+    kernel: RefCell<Option<File>>,
     asked: Cell<bool>,
-    ones: Cell<usize>,
+    /// The reads that answer all ones behind the kernel's reset, each of which takes one from the count.
+    pub(crate) ones: Cell<usize>,
     ends: Cell<bool>,
     pub(crate) deletes: Cell<bool>,
     acts: RefCell<Vec<Act>>,
     given: RefCell<Vec<ReleaseStage>>,
     pub(crate) observer: RefCell<Option<Observer>>,
+    /// What every read of a register fails with, where a case sets it.
+    pub(crate) unread: Cell<Option<fn() -> io::Error>>,
 }
 
 impl Default for Card {
@@ -57,6 +62,7 @@ impl Default for Card {
             acts: RefCell::default(),
             given: RefCell::default(),
             observer: RefCell::default(),
+            unread: Cell::new(None),
         }
     }
 }
@@ -86,8 +92,23 @@ impl Card {
         }
     }
 
-    fn kernel_reset(&self) -> bool {
-        let written = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|file| file.len() == 1);
+    /// Makes the card one that the kernel's reset of the function in `dir` quiets. The card reads that function's `reset` through a descriptor it opens here.
+    pub(crate) fn reset_by_kernel(&self, dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let reset = dir.join("reset");
+        // The kernel's file takes writes alone. The card is the case's own reader of it.
+        let readable = std::fs::set_permissions(&reset, std::fs::Permissions::from_mode(0o600));
+        let reset = readable.and_then(|()| File::open(reset));
+        *self.kernel.borrow_mut() = Some(reset.expect("the function's reset file opens"));
+    }
+
+    /// Whether the kernel reset the function: its `reset` holds the byte `1` of the kernel's write, and nothing else. A file that cannot be read, or that holds other bytes, is no reset.
+    pub(crate) fn kernel_reset(&self) -> bool {
+        use std::os::unix::fs::FileExt;
+        let written = |reset: &File| {
+            let mut read = [0; 2];
+            matches!(reset.read_at(&mut read, 0), Ok(1) if read[0] == b'1')
+        };
         self.kernel.borrow().as_ref().is_some_and(written)
     }
 
@@ -122,6 +143,9 @@ impl Card {
 
 impl DeviceRegisters for Card {
     fn read(&self, register: Register) -> io::Result<u32> {
+        if let Some(error) = self.unread.get() {
+            return Err(error());
+        }
         let kernel = self.kernel_reset();
         if kernel && self.ones.get() > 0 {
             self.ones.set(self.ones.get() - 1);
@@ -200,8 +224,13 @@ fn walked(planted: &Planted, commands: [u16; 2]) -> (Result<(), String>, Vec<Act
     let mut pauses = 0;
     let asked = Cell::new(0);
     let command = || Ok(commands[asked.replace(1)]);
-    let shown = reset_shown(command, || Ok(()), planted, |_| pauses += 1);
-    (shown.map_err(|(_, why)| why), planted.card.acts(), pauses)
+    let pause = |_| {
+        pauses += 1;
+        Ok(())
+    };
+    let shown = reset_shown(command, || Ok(()), planted, pause);
+    let shown = shown.map_err(|(_, why)| why.to_string());
+    (shown, planted.card.acts(), pauses)
 }
 
 #[test]
@@ -288,6 +317,67 @@ fn each_wait_ends_behind_the_timeout_the_device_states() {
     assert_eq!((writes, pauses), (both, 14));
 }
 
+/// A pause that answers an error ends the walk at the reset, not shown, with that error, at the first pause
+/// of the wait for the reset's begin and at the first pause of the wait for its end, and `DEV_STS` is not read
+/// behind a pause that was not made. The error is the one a host's system call policy gives a wait it turns
+/// down.
+///
+/// The case rejects a wait that goes on reading behind a pause it could not make, and a walk that takes the
+/// end of a wait by an error for the reset's begin or its end.
+#[test]
+fn a_pause_that_answers_an_error_ends_the_walk_not_shown_at_either_wait() {
+    let begun = vec![Act::Control(DEV_RESET)];
+    let ended = vec![Act::Control(DEV_RESET), Act::Control(0)];
+    // The pauses that are made ahead of the one that is turned down, the writes of the walk, and its reads
+    // of `DEV_STS`: one ahead of the write, and one behind each pause that was made.
+    for (made, writes, reads) in [(0, begun, 1), (1, ended, 2)] {
+        let planted = Planted::default();
+        let mut pauses = 0;
+        let pause = |_| {
+            pauses += 1;
+            match pauses > made {
+                true => Err(io::Error::from_raw_os_error(libc::EPERM)),
+                false => Ok(()),
+            }
+        };
+        let walked = reset_shown(|| Ok(QUIET), || Ok(()), &planted, pause);
+        let (at, why) = walked.expect_err("a pause was turned down");
+        assert_eq!(at, super::At::Reset, "{made}");
+        let why = crate::native::pci::Unallocated(&why).to_string();
+        assert_eq!(
+            why, "the reset's wait: permission denied (os error 1)",
+            "{made}"
+        );
+        assert_eq!(planted.card.acts(), writes, "{made}");
+        let status = |read: &&Register| **read == Register::DevSts;
+        assert_eq!(
+            planted.reads.borrow().iter().filter(status).count(),
+            reads,
+            "{made}"
+        );
+    }
+}
+
+/// A look for a pending request that answers an error, behind a reset that began and ended, ends the walk at
+/// its read-back, not shown, with that error: the pause of that look's wait comes back so where the host turns
+/// it down. Both writes of the reset were made.
+///
+/// The case rejects a read-back that takes a look it could not make for a function with no request pending.
+#[test]
+fn a_look_for_a_pending_request_that_answers_an_error_ends_the_read_back_not_shown() {
+    let planted = Planted::default();
+    let unmade = || Err(io::Error::from_raw_os_error(libc::EPERM));
+    let walked = reset_shown(|| Ok(QUIET), unmade, &planted, |_| Ok(()));
+    let (at, why) = walked.expect_err("the look was turned down");
+    assert_eq!(at, super::At::ReadBack);
+    assert_eq!(
+        crate::native::pci::Unallocated(&why).to_string(),
+        "Transactions Pending: permission denied (os error 1)"
+    );
+    let both = vec![Act::Control(DEV_RESET), Act::Control(0)];
+    assert_eq!(planted.card.acts(), both);
+}
+
 /// A device that states a reset timeout of 100 ms has each wait last at least that long. The case reads the host's
 /// clock around the walk of a stop, over a device that never shows its reset and over one that never ends it.
 #[test]
@@ -320,14 +410,14 @@ fn a_port_s_stop_that_meets_a_standing_reset_is_refused_with_nothing_written() {
 }
 
 /// The kernel's own reset over a function file whose bus-master bit reads `command`, on a card that reads all ones `ones` times behind it.
-fn kernel_reset(command: u16, ones: usize) -> (io::Result<()>, bool) {
+fn kernel_reset(command: u16, ones: usize) -> (Result<(), Why>, bool) {
     let files = Dir::new(command, Some(true));
     let dir = files.path();
     let card = Card::default();
     card.resets.set(false);
     card.asked.set(true);
     card.ones.set(ones);
-    *card.kernel.borrow_mut() = Some(dir.join("reset"));
+    card.reset_by_kernel(dir);
     let function = Function::file_backed(dir).unwrap();
     let shown = kernel_reset_behind(&function, &card);
     (shown, function.register().command().unwrap() == QUIET)
