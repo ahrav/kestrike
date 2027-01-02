@@ -1,6 +1,6 @@
 //! The proof's cases, over the tree's double of a function and a scripted double of the registers.
 //!
-//! The function is the file-backed function of the PCI cases: a `config` file whose command register the cases read behind the proof. The registers are a script on a scripted clock: the proof's `pause` advances the clock, the status answers by the clock, and every call the proof makes is written to one order log. The device file's open does to the function what the kernel does at that open, by the case's script: it leaves the command register the case names and, where the case names a rewrite, a `config` whose capability list reads otherwise than step 2 read it. A case can name a second rewrite, which the wait for Transactions Pending runs in each of its pauses: a list that changes between two reads of that wait.
+//! The function is the file-backed function of the PCI cases: a `config` file whose command register the cases read behind the proof. The registers are a script on a scripted clock: the proof's `pause` advances the clock, the status answers by the clock, and every call the proof makes is written to one order log. The device file's open does to the function what the kernel does at that open, by the case's script: it leaves the command register the case names and, where the case names a rewrite, a `config` whose capability list reads otherwise than step 2 read it. A case can name further rewrites, one for each pause of step 7 in their order, which the wait for Transactions Pending runs in its pauses and step 7 in the one pause behind the wait: a list that changes between two reads of the step.
 //!
 //! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof. The proof writes nothing to the function's configuration space, so behind a case that register reads what the scripted open and the case's own script left of it. On a host what it reads behind a refusal is the kernel's, by its acts at the device file's open and at each close, which the doubles script at an open that returns and nowhere else. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table and the certificate to its read-backs.
 //!
@@ -90,8 +90,8 @@ pub(crate) struct Scene {
     relisted: Option<fn(&mut Vec<u8>)>,
     /// Rewrites the bytes of the function's `config` at the device file's open, behind step 2's read of them: a list that reads otherwise from the open on, at which the kernel may attempt a reset of the function.
     relisted_at_open: Option<fn(&mut Vec<u8>)>,
-    /// Rewrites the bytes of the function's `config` in each pause of the wait for Transactions Pending, between two of that wait's reads of Device Status.
-    relisted_in_pause: Option<fn(&mut Vec<u8>)>,
+    /// Rewrites of the bytes of the function's `config` for the pauses of step 7, one for each pause in their order: the pauses inside the wait for Transactions Pending, between two of its reads of Device Status, and then the one pause behind the wait. A pause past the last rewrite changes nothing.
+    relisted_in_pauses: Vec<fn(&mut Vec<u8>)>,
     /// What the device file's open answers, where it does not return.
     pub(crate) unopened: Option<Answer>,
     /// The command register the open of the device file leaves.
@@ -127,7 +127,7 @@ impl Scene {
             unconfigured: false,
             relisted: None,
             relisted_at_open: None,
-            relisted_in_pause: None,
+            relisted_in_pauses: Vec::new(),
             unopened: None,
             behind_open: OPENED,
             pending: false,
@@ -218,9 +218,10 @@ impl Controller for Double {
     fn config(&self) -> io::Result<Opened> {
         self.seen.note("config: open");
         let command = Command::file_backed(self.dir.path())?;
-        let (dir, relisted) = (self.dir.path().to_owned(), self.scene.relisted_in_pause);
+        let dir = self.dir.path().to_owned();
+        let mut rewrites = self.scene.relisted_in_pauses.clone().into_iter();
         command.pause_with(move || {
-            if let Some(relisted) = relisted {
+            if let Some(relisted) = rewrites.next() {
                 relist(&dir, relisted);
             }
         });
@@ -963,24 +964,29 @@ fn led_to_0x90(config: &mut [u8]) {
     config[0x90..0x92].copy_from_slice(&[0x10, 0x00]);
 }
 
-/// Step 7 reads the function's shape again ahead of its wait, and a reading that step 2 would refuse ends the proof at the certificate, in the words of what was read. From the device file's open on the list leads to `0xf8`, over a word at `0x102` that reads clear, while Device Status of the capability at `0x50`, the one step 2 judged, reads Transactions Pending set. A step 7 that walked the list by the looser rule would read the word at `0x102`, which is a field of no capability, make a certificate and lift the mark over a request the function still has out. The proof ends at the certificate with the mark standing, behind the calls of the table's order.
+/// Step 7 reads the function's shape again ahead of its wait, and a reading that step 2 would refuse ends the proof at the certificate, in the words of what was read, whatever a word reads that the reading never reaches. From the device file's open on the list leads to `0xf8`, where a capability's Device Status would lie at `0x102`. In the first image Device Status of the capability at `0x50`, the one step 2 judged, reads Transactions Pending set over a word at `0x102` that reads clear; in the two others the word at `0x5a` reads clear, over a word at `0x102` that reads clear and one whose bit 5 reads set. A step 7 that walked the list by the looser rule would read the word at `0x102`, which is a field of no capability, and lift the mark over the first two; one that read at the kept place with no reading of the list would lift it over the last two. Each ends at the certificate with the mark standing, behind the calls of the table's order.
 #[test]
-fn a_request_pending_in_the_judged_capability_is_refused_over_a_list_that_leads_elsewhere_behind_the_open()
- {
+fn a_list_that_leads_to_a_capability_past_0x100_behind_the_open_is_refused_at_the_certificate() {
     let pending: fn(&mut Vec<u8>) = |config| {
         led_to_0xf8(config);
         config[0x5a] = 0x20;
     };
-    let scene = Scene {
-        relisted_at_open: Some(pending),
-        ..Scene::killed()
+    let set_there: fn(&mut Vec<u8>) = |config| {
+        led_to_0xf8(config);
+        config[0x102] = 0x20;
     };
     let why = "Transactions Pending: the PCI Express capability at 0xf8 does not hold Device Capabilities and Device Status whole below 0x100";
-    let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
-    assert_eq!(left.log, ORDER[..15]);
+    for relisted in [pending, led_to_0xf8, set_there] {
+        let scene = Scene {
+            relisted_at_open: Some(relisted),
+            ..Scene::killed()
+        };
+        let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+        assert_eq!(left.log, ORDER[..15]);
+    }
 }
 
-/// Step 7 goes on only where the function's list still leads to the capability that step 2 judged, and never at another place. From the device file's open on the list leads to a PCI Express capability at `0x90`, while the id at `0x50` still stands and the word at `0x5a` reads clear; the word at `0x9a`, Device Status of the capability the list now leads to, reads Transactions Pending set in the first image and clear in the second. A step 7 that kept the place and read the id there alone would read the clear word at `0x5a` and lift the mark in both, in the first over a request that the function shows pending where its list leads; one that went on at the new place would lift it in the second, in a capability that step 2 never judged. Both end at the certificate with the mark standing, in words that name both places.
+/// Step 7 goes on only where the function's list still leads to the capability that step 2 judged, and never at another place. From the device file's open on the list leads to a PCI Express capability at `0x90`, while the id at `0x50` still stands. In the first image the word at `0x9a`, Device Status of the capability the list now leads to, reads Transactions Pending set over a word at `0x5a` that reads clear; in the second both words read clear; in the third the word at `0x5a` reads set. A step 7 that kept the place and read the id there alone would read the word at `0x5a` and lift the mark in the first two, in the first over a request that the function shows pending where its list leads; one that went on at the new place would lift it in the last two, in a capability that step 2 never judged. Each ends at the certificate with the mark standing, in words that name both places: the third is told by the place as well, and not as a bit that stayed set, since no wait is made behind a reading that leads elsewhere.
 #[test]
 fn a_list_that_leads_to_another_capability_behind_the_open_is_refused_whatever_either_word_reads() {
     let pending_there: fn(&mut Vec<u8>) = |config| {
@@ -988,21 +994,18 @@ fn a_list_that_leads_to_another_capability_behind_the_open_is_refused_whatever_e
         config[0x9a] = 0x20;
     };
     let both_clear: fn(&mut Vec<u8>) = |config| led_to_0x90(config);
+    let pending_here: fn(&mut Vec<u8>) = |config| {
+        led_to_0x90(config);
+        config[0x5a] = 0x20;
+    };
     let why = "Transactions Pending: the capability list leads to a PCI Express capability at 0x90, where the function's shape read it at 0x50";
-    for (relisted, what) in [
-        (pending_there, "Transactions Pending set at 0x9a"),
-        (both_clear, "both words clear"),
-    ] {
+    for relisted in [pending_there, both_clear, pending_here] {
         let scene = Scene {
             relisted_at_open: Some(relisted),
             ..Scene::killed()
         };
-        let left = left_by(scene, proved);
-        assert!(left.mark, "the mark was lifted: {what}");
-        let refused = Some((Step::Certificate, why.to_owned()));
-        assert_eq!(left.refused, refused, "{what}");
-        assert_eq!(left.writes, [DISABLED], "{what}");
-        assert_eq!(left.log, ORDER[..15], "{what}");
+        let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+        assert_eq!(left.log, ORDER[..15]);
     }
 }
 
@@ -1048,7 +1051,7 @@ fn a_reset_bit_that_reads_set_behind_the_open_is_refused_at_the_certificate() {
     assert_eq!(left.log, ORDER[..15]);
 }
 
-/// Step 7 reads the shape once more behind its wait. The wait's first read of Device Status at `0x5a` shows Transactions Pending set; in the pause behind it the list comes to lead to `0x90` and the word at `0x5a` to read clear, so the wait's second read passes on a word that the list no longer leads to. A step 7 with no reading behind the wait would make a certificate from that read and lift the mark.
+/// Step 7 reads the shape once more behind its wait. The wait's first read of Device Status at `0x5a` shows Transactions Pending set; in the wait's pause the list comes to lead to `0x90` and the word at `0x5a` to read clear, so the wait's second read passes on a word that the list no longer leads to. A step 7 with no reading behind the wait would make a certificate from that read and lift the mark.
 #[test]
 fn a_list_that_comes_to_lead_elsewhere_inside_the_wait_is_refused_behind_it() {
     let moved: fn(&mut Vec<u8>) = |config| {
@@ -1057,12 +1060,78 @@ fn a_list_that_comes_to_lead_elsewhere_inside_the_wait_is_refused_behind_it() {
     };
     let scene = Scene {
         pending: true,
-        relisted_in_pause: Some(moved),
+        relisted_in_pauses: vec![moved],
         ..Scene::killed()
     };
     let why = "Transactions Pending: the capability list leads to a PCI Express capability at 0x90, where the function's shape read it at 0x50";
     let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
     assert_eq!(left.log, ORDER[..15]);
+}
+
+/// Step 7 reads Device Status once more behind its last reading of the shape, and a list that leads elsewhere and back inside the step ends the proof there. The function's request stays out throughout. The wait's first read at `0x5a` shows it; in the wait's pause the list leads to `0x90` and the word at `0x5a` reads clear, so the wait's second read passes; in the pause behind the wait the list leads back to `0x50` and the word reads set again. Both readings of the shape find the capability at `0x50`, and the function's own bit never read clear. A step 7 that ended at its last reading of the shape would lift the mark.
+#[test]
+fn a_list_that_leads_elsewhere_and_back_inside_step_7_is_refused_at_the_last_read() {
+    let away: fn(&mut Vec<u8>) = |config| {
+        led_to_0x90(config);
+        config[0x5a] = 0x00;
+    };
+    let back: fn(&mut Vec<u8>) = |config| {
+        config[0x41] = 0x50;
+        config[0x5a] = 0x20;
+    };
+    let scene = Scene {
+        pending: true,
+        relisted_in_pauses: vec![away, back],
+        ..Scene::killed()
+    };
+    let why = "Transactions Pending: set again at the last read, behind a wait that read it clear";
+    let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+    assert_eq!(left.log, ORDER[..15]);
+}
+
+/// Step 7 pauses once behind its wait and reads the shape behind that pause. Nothing is pending, so the wait passes on its first read and makes no pause of its own; in the one pause behind it the list comes to lead to `0x90`. A step 7 whose last reading stood ahead of that pause, or that made no pause there, would read the list as it led before and lift the mark.
+#[test]
+fn a_list_that_leads_elsewhere_from_the_pause_behind_the_wait_on_is_refused() {
+    let moved: fn(&mut Vec<u8>) = |config| led_to_0x90(config);
+    let scene = Scene {
+        relisted_in_pauses: vec![moved],
+        ..Scene::killed()
+    };
+    let why = "Transactions Pending: the capability list leads to a PCI Express capability at 0x90, where the function's shape read it at 0x50";
+    let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+    assert_eq!(left.log, ORDER[..15]);
+}
+
+/// The control of the three cases above: a request that is answered inside the wait passes, also where another link of the list changes behind it. The wait's first read shows Transactions Pending set; in the wait's pause the word at `0x5a` comes to read clear, as a function's does whose request was answered, and in the pause behind the wait the entry at `0x40` reads another id. Both readings find the capability at `0x50`, the last read of Device Status is clear, and the proof goes on to the mark's removal. A step 7 that refused wherever its wait had to pause, or wherever a pause changed a link of the list, would refuse a function that came quiet inside the wait.
+#[test]
+fn a_request_answered_inside_the_wait_passes_over_another_link_that_changes_behind_it() {
+    let answered: fn(&mut Vec<u8>) = |config| config[0x5a] = 0x00;
+    let another_id: fn(&mut Vec<u8>) = |config| config[0x40] = 0x05;
+    let scene = Scene {
+        pending: true,
+        relisted_in_pauses: vec![answered, another_id],
+        ..Scene::killed()
+    };
+    let left = left_by(scene, proved);
+    assert_eq!(left.refused, None);
+    assert_eq!((left.certificate, left.mark), (read_backs(), false));
+    assert_eq!(left.log, ORDER);
+}
+
+/// A read of the function's `config` that fails behind step 7's wait ends the proof at the certificate in the read's own words, and is taken for no clear bit. Nothing is pending, so the wait passes on its first read; in the pause behind it the file is cut short. Cut at `0x50` it ends ahead of the capability's entry, and the second reading of the shape fails at that entry. Cut at `0x5a` it holds the list and Device Capabilities whole and ends ahead of Device Status, so the reading passes and the last read of Device Status fails. A step 7 that took a failed last read for a clear bit would lift the mark over the second cut, and one that told each failed reading as a function that shows no capability would give the first another reason than its own.
+#[test]
+fn a_read_that_fails_behind_the_wait_is_refused_in_its_own_words() {
+    let ahead_of_the_entry: fn(&mut Vec<u8>) = |config| config.truncate(0x50);
+    let ahead_of_device_status: fn(&mut Vec<u8>) = |config| config.truncate(0x5a);
+    let why = "Transactions Pending: failed to fill whole buffer";
+    for cut in [ahead_of_the_entry, ahead_of_device_status] {
+        let scene = Scene {
+            relisted_in_pauses: vec![cut],
+            ..Scene::killed()
+        };
+        let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+        assert_eq!(left.log, ORDER[..15]);
+    }
 }
 
 /// The control of the cases above: step 7 asks for the capability's place and its reset bit, and another link of the list that changes is no reason to refuse. From the device file's open on the entry at `0x40` reads another id, and in a second image the capability links on to a new entry at `0xa0`; the capability stands at `0x50` with nothing pending, and the proof passes. A step 7 that held the whole list to what step 2 read would refuse both.
