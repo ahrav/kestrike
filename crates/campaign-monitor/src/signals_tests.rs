@@ -986,11 +986,14 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     );
     assert_eq!(shown(&planted), []);
 
-    let mut starved = job("o", "cluster-late-leak", 1, "oom", None);
-    starved["class"] = json!("control");
-    let signals = shown(&[starved]);
-    assert_eq!(detectors(&signals), ["outcome"]);
-    assert_eq!(signals[0].title, "oom in 1 job(s)");
+    for campaign in ["c", "calibration"] {
+        let mut starved = job("o", "cluster-late-leak", 1, "oom", None);
+        starved["class"] = json!("control");
+        starved["campaign"] = json!(campaign);
+        let signals = shown(&[starved]);
+        assert_eq!(detectors(&signals), ["outcome"], "{campaign}");
+        assert_eq!(signals[0].title, "oom in 1 job(s)");
+    }
 }
 
 /// A job bears the name of a planted control and ends under the same rule. It is
@@ -1044,9 +1047,11 @@ fn a_job_named_like_a_planted_control_keeps_its_service_warning() {
 /// A control that ends `unsuccessful` and not under its own rule did not do
 /// what it is there for: its plant met no check or took no effect, its summary
 /// names no rule or the rule of another control, or it has to end in a
-/// violation. Rejects silence for each `unsuccessful` control, for each but the
-/// runs that caught nothing, and for either rule under any control: with each,
-/// such a run ends a `check` at 0.
+/// violation. It stands in a calibration, where its own rule is silent, and in
+/// another campaign. Rejects silence for each `unsuccessful` control, for each
+/// but the runs that caught nothing, for either rule under any control, and for
+/// any rule under either of the two names: with each, such a run ends a `check`
+/// at 0.
 #[test]
 fn a_control_that_ends_under_another_rule_than_its_own_keeps_its_service_warning() {
     let leak = Some("a healed owner kept the resources of fini");
@@ -1064,22 +1069,83 @@ fn a_control_that_ends_under_another_rule_than_its_own_keeps_its_service_warning
         ("cluster-version-end", leak),
         ("cluster-version-end", None),
         ("cluster-late-leak", version),
+        ("cluster-late-leak", None),
         ("cluster-wrong-owner", version),
     ] {
-        let mut missed = job("v", profile, 1, "unsuccessful", None);
-        missed["class"] = json!("control");
-        missed["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
-        let signals: Vec<_> = detect(&snapshot(json!({"jobs": [missed]})), &[])
-            .into_iter()
-            .map(|signal| (signal.severity, signal.domain, signal.title))
-            .collect();
-        let named = rule.map(|rule| format!(": {rule}")).unwrap_or_default();
-        let title = format!("unsuccessful{named} in 1 job(s)");
-        assert_eq!(
-            signals,
-            [(Severity::Warning, Domain::Service, title)],
-            "{profile}"
-        );
+        for campaign in ["c", "calibration"] {
+            let mut missed = job("v", profile, 1, "unsuccessful", None);
+            missed["class"] = json!("control");
+            missed["campaign"] = json!(campaign);
+            missed["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
+            let signals: Vec<_> = detect(&snapshot(json!({"jobs": [missed]})), &[])
+                .into_iter()
+                .map(|signal| (signal.severity, signal.domain, signal.title))
+                .collect();
+            let named = rule.map(|rule| format!(": {rule}")).unwrap_or_default();
+            let title = format!("unsuccessful{named} in 1 job(s)");
+            assert_eq!(
+                signals,
+                [(Severity::Warning, Domain::Service, title)],
+                "{profile} in {campaign}"
+            );
+        }
+    }
+}
+
+/// A row bears the class, the campaign, the name and the rule of a planted
+/// control. It is that control where it says nothing else: its `purpose`, which
+/// a row of an older producer lacks, can be another one or none that a producer
+/// writes, and the attempt that its result names can have finished with another
+/// class than the result has. Rejects silence for each such row, a warning for a
+/// sound one, a row that no longer parses, and two ends of a control that is none
+/// read as what a control has to do.
+#[test]
+fn a_planted_control_that_its_own_row_contradicts_keeps_its_service_warning() {
+    let (leak, version) = (
+        "a healed owner kept the resources of fini",
+        "a key's version counter reached its end",
+    );
+    for (profile, rule) in [
+        ("cluster-late-leak", leak),
+        ("cluster-version-end", version),
+    ] {
+        for (purpose, finished, silent) in [
+            (None, "unsuccessful", true),
+            (Some(json!("calibration")), "unsuccessful", true),
+            (Some(json!("campaign")), "unsuccessful", false),
+            (Some(Value::Null), "unsuccessful", false),
+            (Some(json!(7)), "unsuccessful", false),
+            (None, "violation", false),
+            (Some(json!("calibration")), "pass", false),
+        ] {
+            let mut ended = control_run("v", profile, 1, "unsuccessful");
+            ended["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
+            ended["attempts"][0]["finished"]["class"] = json!(finished);
+            let mut caught = control_run("w", profile, 2, "violation");
+            caught["attempts"][0]["finding"] = json!("w-0001");
+            if let Some(purpose) = &purpose {
+                ended["purpose"] = purpose.clone();
+                caught["purpose"] = purpose.clone();
+            }
+            let titles = |jobs: &[&Value]| {
+                let signals = detect(&snapshot(json!({"jobs": jobs})), &[]).into_iter();
+                signals
+                    .map(|signal| (signal.severity, signal.domain, signal.title))
+                    .collect::<Vec<_>>()
+            };
+            let case = format!("{profile}, {purpose:?}, {finished}");
+            let warning = |title: String| (Severity::Warning, Domain::Service, title);
+            let outcome = warning(format!("unsuccessful: {rule} in 1 job(s)"));
+            let contrast = warning(format!("{profile} changes outcome with the seed"));
+            let alone: Vec<_> = (!silent).then(|| outcome.clone()).into_iter().collect();
+            assert_eq!(titles(&[&ended]), alone, "{case}");
+            let both: Vec<_> = (!silent)
+                .then_some([contrast, outcome])
+                .into_iter()
+                .flatten()
+                .collect();
+            assert_eq!(titles(&[&ended, &caught]), both, "{case}");
+        }
     }
 }
 
@@ -1110,11 +1176,12 @@ fn resolved_beside(jobs: &[Value], kind: &str, profile: &str) -> Snapshot {
 
 /// A control that passes in run 1 and ends in its violation in run 2 passed
 /// where it had to fail, and no other signal says so. So does `panicking` with
-/// its caught panic, and one that ends at a limit of its host, which has a
+/// its caught panic, one of another name that ends in an engine failure which a
+/// finding covers, and one that ends at a limit of its host, which has a
 /// warning of its own where no finding covers it. Rejects silence for each
 /// control, words that give the service an outcome that its seed changes, a pass
-/// that is no warning where its other run failed outside the service, and one
-/// signal in the place of the two.
+/// that is no warning where its other run failed outside the service, also for
+/// each control but `panicking`, and one signal in the place of the two.
 #[test]
 fn a_control_that_passes_under_one_seed_keeps_a_warning_of_that_pass() {
     let starved = (
@@ -1135,6 +1202,14 @@ fn a_control_that_passes_under_one_seed_keeps_a_warning_of_that_pass() {
             "panicking",
             "engine-failure",
             Some("panic"),
+            Domain::Simulator,
+            "engine-failure in runs 2; pass in runs 1",
+            None,
+        ),
+        (
+            "cluster-wrong-owner",
+            "engine-failure",
+            Some("engine"),
             Domain::Simulator,
             "engine-failure in runs 2; pass in runs 1",
             None,
@@ -1261,9 +1336,10 @@ fn a_control_that_was_inconclusive_in_one_run_keeps_the_contrast_with_its_other_
 /// the four names of the workload, and so one signal, in a calibration as in
 /// another campaign. Rejects a comparison within each class alone, two signals
 /// under one key, the words on a control where a run that is none takes part, a
-/// row without a class that counts as a control in a calibration, and a pass
+/// row without a class that counts as a control in a calibration, a pass
 /// beside a covered failure outside the service that is a warning since one of
-/// the two is a control.
+/// the two is a control, and a detector of its own for such a comparison, from
+/// which no job can be opened.
 #[test]
 fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
     let (plain, control) = (None, Some("control"));
@@ -1320,6 +1396,7 @@ fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
                 .into_iter()
                 .map(|signal| {
                     (
+                        signal.detector,
                         signal.severity,
                         signal.title,
                         signal.subjects,
@@ -1330,6 +1407,7 @@ fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
             assert_eq!(
                 signals,
                 [(
+                    "seed-sensitive",
                     severity,
                     "cluster-wrong-owner changes outcome with the seed".to_owned(),
                     vec![format!(r#"["{campaign}","cluster-wrong-owner","b1","v1"]"#)],
@@ -1514,8 +1592,7 @@ fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
 /// A saved row says that its finding waits, and holds the members of a triage
 /// record that does not wait as well. Rejects a wait that hides what those say:
 /// a replay that diverged, a stall, and a last step that has not ended, which is
-/// no held record. A wait whose member of the two is missing or of another type
-/// stands by its last step alone.
+/// no held record.
 #[test]
 fn a_wait_keeps_what_the_other_members_of_its_triage_record_say() {
     let complete = |status: &str| json!({"state": "complete", "status": status});
@@ -1543,20 +1620,6 @@ fn a_wait_keeps_what_the_other_members_of_its_triage_record_say() {
             "unknown",
             None,
         ),
-        (
-            json!(null),
-            json!(null),
-            complete("diverged"),
-            "waiting",
-            None,
-        ),
-        (
-            json!(false),
-            json!(7),
-            complete("diverged"),
-            "waiting",
-            None,
-        ),
     ] {
         for resolved in [false, true] {
             let shown = snapshot(json!({"findings": [{
@@ -1579,11 +1642,166 @@ fn a_wait_keeps_what_the_other_members_of_its_triage_record_say() {
     }
 }
 
+/// A saved row says that its finding waits and gives its reason. The
+/// supervisor writes neither `stalled` nor `limit_hit` to a wait, and both to a
+/// record with a last step that does not wait. Rejects a wait that passes with
+/// one of the two alone, with a null or another type in the place of one, or
+/// with both and no last step: each is a record of no known shape, and read as
+/// waiting it would end a `check` at 0. Rejects a held record for a wait with
+/// neither, with a last step or without.
+#[test]
+fn a_wait_that_holds_a_part_of_a_replay_record_is_held() {
+    let step = json!({"state": "complete", "status": "diverged"});
+    for (members, state) in [
+        (json!({}), "waiting"),
+        (json!({"latest": step}), "waiting"),
+        (json!({"latest": step, "stalled": false}), "held"),
+        (json!({"latest": step, "limit_hit": null}), "held"),
+        (json!({"latest": step, "stalled": null}), "held"),
+        (
+            json!({"latest": step, "stalled": null, "limit_hit": null}),
+            "held",
+        ),
+        (
+            json!({"latest": step, "stalled": "true", "limit_hit": null}),
+            "held",
+        ),
+        (
+            json!({"latest": step, "stalled": false, "limit_hit": 7}),
+            "held",
+        ),
+        (
+            json!({"latest": null, "stalled": false, "limit_hit": null}),
+            "held",
+        ),
+        (json!({"stalled": false, "limit_hit": null}), "held"),
+        (json!({"stalled": true, "limit_hit": null}), "held"),
+        (json!({"stalled": false, "limit_hit": "oom"}), "held"),
+        (json!({"stalled": true}), "held"),
+    ] {
+        let mut triage = json!({"state": "waiting", "reason": "r"});
+        for (key, member) in members.as_object().unwrap() {
+            triage[key] = member.clone();
+        }
+        for resolved in [false, true] {
+            let shown = snapshot(json!({"findings": [{
+                "id": "a-0001", "resolved": resolved, "triage": triage,
+                "verified": {"kind": "violation",
+                             "admission": {"job": {"experiment": {"profile": "get"}}}}}]}));
+            assert_eq!(shown.findings[0].triage_state(), state, "{members}");
+            let signals: Vec<_> = detect(&shown, &[])
+                .into_iter()
+                .map(|signal| (signal.severity, signal.title, signal.detail))
+                .collect();
+            let held = (
+                Severity::Critical,
+                "triage history held for get".to_owned(),
+                "finding a-0001".to_owned(),
+            );
+            let wanted: Vec<_> = (state == "held").then_some(held).into_iter().collect();
+            assert_eq!(signals, wanted, "{members}, resolved {resolved}");
+        }
+    }
+}
+
+/// A wait gives no reason and holds the whole record of a last step, which alone
+/// would raise a signal of its own. The wait is held, and the signal says what
+/// that step reads. Rejects a held record that keeps a divergence, a stall or a
+/// limit to itself, and words on a step that is none.
+#[test]
+fn a_held_wait_without_a_reason_says_what_its_last_step_reads() {
+    for (status, stalled, limit, said) in [
+        ("diverged", json!(false), Value::Null, "diverged"),
+        ("reproduced", json!(true), Value::Null, "stalled"),
+        (
+            "reproduced",
+            json!(false),
+            json!("oom"),
+            "reproduced and hit oom",
+        ),
+        ("diverged", Value::Null, Value::Null, ""),
+    ] {
+        let shown = snapshot(json!({"findings": [{
+            "id": "a-0001",
+            "triage": {"state": "waiting", "stalled": stalled, "limit_hit": limit,
+                       "latest": {"state": "complete", "status": status}},
+            "verified": {"kind": "violation",
+                         "admission": {"job": {"experiment": {"profile": "get"}}}}}]}));
+        let signals = detect(&shown, &[]);
+        assert_eq!(signals.len(), 1, "{signals:?}");
+        assert_eq!(signals[0].title, "triage history held for get");
+        let beside = if said.is_empty() {
+            String::new()
+        } else {
+            format!("; its wait gives no reason, and its last step reads {said}")
+        };
+        assert_eq!(signals[0].detail, format!("finding a-0001{beside}"));
+    }
+}
+
+/// An open finding stands in no group, in one that counts nothing open, or
+/// beside an open group of another finding, and a resolved group names a
+/// finding that has no row. Rejects silence for each of these, which ends a
+/// `check` at 0 over a list and a roll-up that do not agree, the reason of a
+/// kind that is not known, and a signal for a finding that is rightly resolved,
+/// for an open one in its open group, or for a kind that is not one of the four.
+#[test]
+fn a_finding_and_a_group_that_do_not_agree_fail_the_read_rule() {
+    let orphan = "a-0001 (open, and no open failure group holds it)";
+    let missing = "b-0001 (failure group names it, and no finding row does)";
+    for kind in [
+        "engine",
+        "unsuccessful",
+        "inconclusive",
+        "incomplete",
+        "violation",
+    ] {
+        let group = |findings: &[&str], unresolved: u64| {
+            json!({"kind": kind, "identity": null, "findings": findings, "profiles": ["get"],
+                   "runs": [0], "unresolved": unresolved})
+        };
+        for (open, groups, said) in [
+            (true, json!([]), Some(orphan)),
+            (true, json!([group(&["a-0001"], 0)]), Some(orphan)),
+            (true, json!([group(&["c-0001"], 1)]), Some(orphan)),
+            (true, json!([group(&["a-0001"], 1)]), None),
+            (false, json!([group(&["a-0001"], 0)]), None),
+            (
+                false,
+                json!([group(&["a-0001", "b-0001"], 0)]),
+                Some(missing),
+            ),
+        ] {
+            let row = |id: &str, open: bool| {
+                json!({"id": id, "resolved": !open, "triage": null,
+                       "verified": {"kind": kind, "admission": {"job": {"experiment": {
+                           "profile": "get"}}}}})
+            };
+            let shown = snapshot(json!({
+                "findings": [row("a-0001", open), row("c-0001", false)],
+                "failure_groups": groups,
+            }));
+            let signals = detect(&shown, &[]);
+            let held: Vec<_> = of(&signals, "held-record")
+                .into_iter()
+                .map(|signal| (signal.severity, signal.detail.as_str()))
+                .collect();
+            let said = said.filter(|_| kind != "violation");
+            let wanted = said.map(|said| format!("Held rows carry no verified outcome: {said}"));
+            let wanted: Vec<_> = wanted
+                .iter()
+                .map(|detail| (Severity::Critical, detail.as_str()))
+                .collect();
+            assert_eq!(held, wanted, "{kind}, open {open}, {groups}");
+        }
+    }
+}
+
 /// Three queues that `dispatch` leaves as they are: free space under the need
 /// of one start, one unresolved failure pin at `backlog` 1, and the job of a
 /// stopped calibration. Rejects advice that tells its reader to start anything,
-/// or to run `campaign dispatch` in whichever words, ahead of the report and of
-/// the hold, also within the sentence on the lock,
+/// or to run `campaign dispatch` or `campaign calibrate` in whichever words,
+/// ahead of the report and of the hold, also within the sentence on the lock,
 /// which each of the three meets with a start that runs no job, a member of the
 /// report under the limit of another, and advice that turns on who reads the
 /// lock.
@@ -1637,6 +1855,15 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
             advice.to_owned()
         });
         assert_eq!(advice[0], advice[1]);
+        assert_eq!(
+            advice[0],
+            "Where a dispatch window ended with jobs still queued, read its report first: `state` \
+             says why it ended, `paused` names each limit that it met, such as `disk` or \
+             `archive`, also one that it passed, `refusals` one such as `backlog`, and `unfit` a \
+             job too large to start. Clear a hold that still applies, then start `campaign \
+             dispatch`, or `campaign calibrate` for the jobs of a calibration, which no dispatch \
+             starts."
+        );
         let places = [
             "read its report",
             "`state` says why it ended",
@@ -1670,8 +1897,11 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
 }
 
 /// A group that an hour-old sample holds is old, and one that came behind that
-/// sample is NEW. Rejects a comparison with the last sample, which ends the
-/// word at the next poll, and one with the first sample, which never ends it.
+/// sample is NEW, and so is one that the last sample lacks. Rejects a comparison
+/// with the last sample alone, which ends the word at the next poll, one with the
+/// first sample, which never ends it, and one with the hour-old sample alone,
+/// which has no word for a group that was resolved and failed again within the
+/// hour.
 #[test]
 fn a_failure_group_is_new_for_its_first_hour() {
     let now = 10_000_000;
@@ -1697,6 +1927,12 @@ fn a_failure_group_is_new_for_its_first_hour() {
         at(second, held())
     ]));
     assert!(!new(&[at(600 * second, held()), at(second, held())]));
+    for first in [2 * hour, 1_500 * second] {
+        let resolved = [at(first, held()), empty(300 * second)];
+        assert!(new(&resolved), "back within the hour");
+        let polled = [resolved.to_vec(), vec![at(second, held())]].concat();
+        assert!(!new(&polled), "one poll behind its return");
+    }
 }
 
 #[test]

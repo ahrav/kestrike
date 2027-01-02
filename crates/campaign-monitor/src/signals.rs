@@ -94,29 +94,33 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// The sample that the NEW marker compares against: the newest one at
-    /// least [`BASELINE_MS`] older than the snapshot, else the oldest one
-    /// older than it. Against the last sample the next poll of any reader of
-    /// the history would end the marker for all. The distance is one of
-    /// snapshot stamps: a gap between samples or a repeated snapshot keeps a
-    /// group NEW for longer on the wall clock, and a reset or a full history
-    /// that reaches back less far ends it sooner. `None` when no sample is
-    /// older or the last one is newer than the snapshot.
-    fn previous(&self) -> Option<&Sample> {
+    /// The samples that the NEW marker compares against: the newest one at
+    /// least [`BASELINE_MS`] older than the snapshot, else the oldest one older
+    /// than it, and the last one older than it. A group that either one lacks is
+    /// NEW. By the last sample alone the next poll of any reader of the history
+    /// would end the marker for all; by the other one alone a group that was
+    /// resolved and failed again within the hour would have none. The distance is
+    /// one of snapshot stamps: a gap between samples or a repeated snapshot keeps
+    /// a group NEW for longer on the wall clock, and a reset or a full history
+    /// that reaches back less far ends it sooner. None where no sample is older or
+    /// the last one is newer than the snapshot.
+    fn earlier(&self) -> [Option<&Sample>; 2] {
         let now = self.snapshot.observed_ms;
         if self
             .history
             .last()
             .is_some_and(|sample| sample.observed_ms > now)
         {
-            return None;
+            return [None; 2];
         }
-        self.history
+        let older = self.history.partition_point(|held| held.observed_ms < now);
+        let older = &self.history[..older];
+        let baseline = older
             .iter()
             .rev()
             .find(|sample| now.saturating_sub(sample.observed_ms) >= BASELINE_MS)
-            .or_else(|| self.history.first())
-            .filter(|sample| sample.observed_ms < now)
+            .or_else(|| older.first());
+        [baseline, older.last()]
     }
 }
 
@@ -254,11 +258,17 @@ fn kind_domain(kind: &str) -> Option<Domain> {
     })
 }
 
+/// The finding kinds of [`kind_domain`] whose findings and groups are also
+/// held against each other: an open finding has to stand in an open group, and
+/// a group's member has to have a row. The held-record detector names one that
+/// does not. One of another kind raises nothing for it.
+const PAIRED: [&str; 4] = ["engine", "unsuccessful", "inconclusive", "incomplete"];
+
 /// `failure_groups` emits one critical signal per unresolved failure group
-/// with a recognized kind. A group is NEW when [`Context::previous`] gives
-/// a sample and that sample lacks the group's key.
+/// with a recognized kind. A group is NEW when one of the samples that
+/// [`Context::earlier`] gives lacks the group's key.
 fn failure_groups(context: &Context) -> Vec<Signal> {
-    let previous = context.previous();
+    let earlier = context.earlier();
     let state = shell_quote(&context.snapshot.state);
     context
         .snapshot
@@ -267,7 +277,9 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
         .filter(|group| group.unresolved > 0)
         .filter_map(|group| {
             let domain = kind_domain(&group.kind)?;
-            let new = previous.is_some_and(|sample| !sample.identities.contains(&group.key()));
+            let key = group.key();
+            let mut earlier = earlier.into_iter().flatten();
+            let new = earlier.any(|sample| !sample.identities.contains(&key));
             let named = || group.cause.as_deref().unwrap_or(&group.kind).to_owned();
             let (cause, shared, joined) = match group.join() {
                 Join::Place { build, place } => (
@@ -355,33 +367,46 @@ fn held_records(context: &Context) -> Vec<Signal> {
         }
     }
     let mut described = subjects.clone();
+    let open: BTreeSet<&String> = (snapshot.failure_groups.iter())
+        .filter(|group| group.unresolved > 0)
+        .flat_map(|group| &group.findings)
+        .collect();
     for finding in &snapshot.findings {
+        let kind = finding.kind().unwrap_or_default();
         let reason = match (&finding.held, &finding.verified) {
             (Some(reason), _) => reason.as_str(),
             (None, None) => "neither verified nor held",
             (None, Some(_)) if finding.profile().is_none() => "verified record lacks its profile",
-            (None, Some(_))
-                if finding
-                    .kind()
-                    .is_none_or(|kind| kind_domain(kind).is_none()) =>
-            {
+            (None, Some(_)) if kind_domain(kind).is_none() => {
                 "verified record lacks a known finding kind"
+            }
+            (None, Some(_))
+                if PAIRED.contains(&kind) && !finding.resolved && !open.contains(&finding.id) =>
+            {
+                "open, and no open failure group holds it"
             }
             (None, Some(_)) => continue,
         };
         subjects.push(finding.id.clone());
         described.push(format!("{} ({reason})", finding.id));
     }
+    let rows: BTreeSet<&String> = snapshot.findings.iter().map(|row| &row.id).collect();
     let mut listed: BTreeSet<&str> = subjects.iter().map(String::as_str).collect();
     let mut members = Vec::new();
     for group in &snapshot.failure_groups {
-        if kind_domain(&group.kind).is_some() {
+        let known = kind_domain(&group.kind).is_some();
+        if known && !PAIRED.contains(&group.kind.as_str()) {
             continue;
         }
+        let reason = if known {
+            "failure group names it, and no finding row does"
+        } else {
+            "failure group lacks a known kind"
+        };
         for member in &group.findings {
-            if listed.insert(member) {
+            if !(known && rows.contains(member)) && listed.insert(member) {
                 members.push(member.clone());
-                described.push(format!("{member} (failure group lacks a known kind)"));
+                described.push(format!("{member} ({reason})"));
             }
         }
     }
@@ -455,12 +480,18 @@ fn triage(context: &Context) -> Vec<Signal> {
                 _ => continue,
             },
         };
+        let beside = finding.step_of_bare_wait().map_or(String::new(), |step| {
+            let limit = (finding.limit_hit())
+                .map(|limit| format!(" and hit {limit}"))
+                .unwrap_or_default();
+            format!("; its wait gives no reason, and its last step reads {step}{limit}")
+        });
         signals.push(signal(
             severity,
             domain,
             "triage",
             title,
-            format!("finding {}", finding.id),
+            format!("finding {}{beside}", finding.id),
             vec![finding.id.clone()],
         ));
     }
@@ -478,8 +509,16 @@ fn settled<'a>(context: &'a Context) -> impl Iterator<Item = &'a (&'a Job, Outco
 /// verdict of that calibration judges. The supervisor keeps the campaign
 /// `calibration` for them and admits the class `control` in no other, so a row
 /// of that class in another campaign contradicts itself and is no control here.
+/// Nor is one whose `purpose` is another one, or whose settled result has
+/// another class than the attempt that it names finished with.
 fn is_control(job: &Job) -> bool {
-    job.class.as_deref() == Some("control") && job.campaign == "calibration"
+    let purpose = job.purpose.as_ref();
+    let settled = job.result.as_ref().map(|result| result.class.as_deref());
+    let finished = job.outcome_attempt().and_then(|row| row.finished.as_ref());
+    job.class.as_deref() == Some("control")
+        && job.campaign == "calibration"
+        && purpose.is_none_or(|purpose| purpose == "calibration")
+        && (settled.zip(finished)).is_none_or(|(class, finish)| class == Some(&finish.class))
 }
 
 /// Whether `job` is a control that ended `unsuccessful` as it has to. No

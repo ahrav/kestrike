@@ -16,7 +16,7 @@ use serde_json::Value;
 /// The one snapshot format this monitor reads.
 pub const FORMAT: u64 = 1;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Snapshot {
     pub format: u64,
     /// The observed host's wall clock, in milliseconds since the Unix
@@ -103,7 +103,7 @@ impl Drop for Snapshot {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ConfigRow {
     #[serde(default)]
     pub verified: Option<Configuration>,
@@ -111,12 +111,12 @@ pub struct ConfigRow {
     pub held: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Configuration {
     pub config: BTreeMap<String, u64>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct HeldEntry {
     #[serde(default)]
     pub entry: String,
@@ -128,7 +128,7 @@ pub struct HeldEntry {
 /// producer read them, `unknown` with its reason when it could not. An
 /// empty `holders` list means no process visible in the PID namespace of
 /// the producer's procfs holds the lock.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Lock {
     #[serde(default)]
     pub holders: Option<Vec<LockHolder>>,
@@ -138,7 +138,7 @@ pub struct Lock {
 
 /// One lock holder. A `mode` of `exclusive` is a controller such as
 /// `dispatch`; `shared` is a report snapshot; any other mode is unknown.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct LockHolder {
     #[serde(default)]
     pub command: Option<String>,
@@ -183,7 +183,7 @@ impl Snapshot {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 pub struct Space {
     pub free_bytes: u64,
     pub free_inodes: u64,
@@ -230,7 +230,7 @@ impl JobState {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Job {
     pub id: String,
     #[serde(default)]
@@ -245,6 +245,11 @@ pub struct Job {
     pub seed: u64,
     #[serde(default)]
     pub class: Option<String>,
+    /// What the job was admitted for, as its row holds it; `None` where the row
+    /// has no such member. A value of any type parses, so that a row with a wrong
+    /// one costs its own exemption and not the whole snapshot.
+    #[serde(default, deserialize_with = "present")]
+    pub purpose: Option<Value>,
     #[serde(default)]
     pub attempts_allowed: u64,
     #[serde(default)]
@@ -263,7 +268,7 @@ pub struct Job {
     pub attempts_held: Option<Held>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Held {
     #[serde(default)]
     pub held: Option<String>,
@@ -295,7 +300,7 @@ impl Job {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Settled {
     #[serde(default)]
     pub attempt: Option<u64>,
@@ -311,7 +316,7 @@ pub struct Settled {
     pub held: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct AttemptRow {
     #[serde(default)]
     pub number: Option<u64>,
@@ -344,7 +349,7 @@ impl AttemptRow {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Finish {
     #[serde(default)]
     pub class: String,
@@ -364,7 +369,7 @@ pub struct Finish {
     pub kernel: Kernel,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Kernel {
     #[serde(default)]
     pub cpu_usage_usec: Option<u64>,
@@ -378,7 +383,7 @@ pub struct Kernel {
     pub pids: BTreeMap<String, u64>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Sim {
     #[serde(default)]
     pub class: Option<String>,
@@ -473,9 +478,10 @@ impl FindingRow {
     /// string for a `complete` state, null for an `interrupted` state and one of
     /// the two for any other state, and a record without a boolean `stalled` or
     /// a string or null `limit_hit`. The supervisor writes those two to no wait,
-    /// so a wait stands without them where it has no latest step or an
-    /// `interrupted` one or a `complete` one with a recognized status; a saved
-    /// wait that holds both reads as the record that they belong to.
+    /// so a wait stands without both of them where it has no latest step or an
+    /// `interrupted` one or a `complete` one with a recognized status. A saved
+    /// wait that holds either one is read as the record that they belong to,
+    /// which needs both of them and a latest step.
     pub fn triage_state(&self) -> &str {
         let Some(triage) = &self.triage else {
             return if self.verified.is_some() {
@@ -493,45 +499,64 @@ impl FindingRow {
         if triage["state"] == "pending" {
             return "pending";
         }
-        let waits = triage["state"] == "waiting";
-        if waits && !triage["reason"].is_string() {
-            return "held";
-        }
-        if waits && triage.get("latest").is_none() {
-            return "waiting";
-        }
-        let latest = &triage["latest"];
-        let limit = matches!(
-            triage.get("limit_hit"),
-            Some(Value::Null | Value::String(_))
-        );
-        let status = match (latest["state"].as_str(), latest.get("status")) {
-            (Some("complete"), Some(Value::String(status))) => {
-                if STATUSES.contains(&status.as_str()) {
-                    status.as_str()
-                } else {
-                    "unknown"
-                }
+        if triage["state"] == "waiting" {
+            if !triage["reason"].is_string() {
+                return "held";
             }
-            (Some("interrupted"), Some(Value::Null)) => "interrupted",
-            (Some("complete" | "interrupted"), _) => return "held",
-            (Some(_), Some(Value::String(_) | Value::Null)) => "unknown",
-            _ => return "held",
-        };
-        let Some(stalled) = triage["stalled"].as_bool().filter(|_| limit) else {
-            return if waits && status != "unknown" {
-                "waiting"
-            } else {
-                "held"
-            };
-        };
-        match status {
-            "diverged" | "unreproduced" => status,
-            _ if stalled => "stalled",
-            _ => status,
+            if triage.get("stalled").is_none() && triage.get("limit_hit").is_none() {
+                return match triage.get("latest").map(latest_state) {
+                    Some("held" | "unknown") => "held",
+                    _ => "waiting",
+                };
+            }
         }
+        step_state(triage)
+    }
+
+    /// What the latest step says of a wait that is `held` since it gives no
+    /// reason; `None` for any other record and where that step is held too.
+    pub fn step_of_bare_wait(&self) -> Option<&str> {
+        let triage = self.triage.as_ref()?;
+        let bare = triage["state"] == "waiting" && !triage["reason"].is_string();
+        bare.then(|| step_state(triage))
+            .filter(|state| *state != "held")
     }
 }
+
+/// The status of `latest`, the latest step of a triage record, or the label
+/// of [`FindingRow::triage_state`] for a step without one.
+fn latest_state(latest: &Value) -> &str {
+    match (latest["state"].as_str(), latest.get("status")) {
+        (Some("complete"), Some(Value::String(status))) => {
+            if STATUSES.contains(&status.as_str()) {
+                status
+            } else {
+                "unknown"
+            }
+        }
+        (Some("interrupted"), Some(Value::Null)) => "interrupted",
+        (Some("complete" | "interrupted"), _) => "held",
+        (Some(_), Some(Value::String(_) | Value::Null)) => "unknown",
+        _ => "held",
+    }
+}
+
+/// The state of a `triage` record that has to hold a latest step, `stalled`
+/// and `limit_hit`.
+fn step_state(triage: &Value) -> &str {
+    let limit = matches!(
+        triage.get("limit_hit"),
+        Some(Value::Null | Value::String(_))
+    );
+    let stalled = triage["stalled"].as_bool().filter(|_| limit);
+    match (latest_state(&triage["latest"]), stalled) {
+        ("held", _) | (_, None) => "held",
+        (status @ ("diverged" | "unreproduced"), _) => status,
+        (_, Some(true)) => "stalled",
+        (status, Some(false)) => status,
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct FailureGroup {
     #[serde(default)]
