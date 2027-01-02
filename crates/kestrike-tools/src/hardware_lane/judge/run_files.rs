@@ -1420,7 +1420,13 @@ fn case_defect<'a>(
                 ", which is no event of that kind for the case"
             ));
         }
-        let (_, lost) = chained(case).find(|(_, copy)| !logged(copy))?;
+        let Some((_, lost)) = chained(case).find(|(_, copy)| !logged(copy)) else {
+            // The log holds the kill the entry records, so its word is the word the lane
+            // appended it with.
+            let killed = Some(keyed(entry, "killed")).filter(|killed| truthy(killed));
+            let unworded = killed.and_then(|killed| kill_run(run, log, [start, killed, end]));
+            return unworded.map(|defect| text!(name, " records a kill: ", defect));
+        };
         Some(text!(
             name,
             " records the event ",
@@ -1736,25 +1742,13 @@ fn own_run(
             names[0]
         ));
     }
-    let word = match run_word(run) {
-        Ok(word) => Value::String(Text::from(word)),
-        Err(none) => return Some(none),
-    };
-    let carries = |event: &Value| equal(member(event, INVOCATION), &word);
     let mut held = vec![(Text::from("start event"), start)];
     for (name, event) in names.iter().zip(logged) {
         held.push((text!("observation ", name), *event));
     }
     held.push((Text::from("exit event"), end));
-    if let Some((event, _)) = held.iter().find(|(_, event)| !carries(event)) {
-        return Some(text!(
-            "the ",
-            event,
-            " that the observer's log ",
-            log,
-            " holds for the case carries another word of its run than the receipt's directory, \
-             or none"
-        ));
+    if let Some(unworded) = unworded(run, log, &held) {
+        return Some(unworded);
     }
     // The events of the entry that the order judge reads, by the name it finds each under.
     let observed: &[Value] = match entry.get("observed") {
@@ -1782,6 +1776,53 @@ fn own_run(
         }
     }
     None
+}
+
+/// The defect of the events `held`, each with the words a reason names it by, against the word
+/// of the run whose directory is `run`: the sentence of [`run_word`] for a directory that holds
+/// no word, and otherwise the first of `held` whose `invocation` is another value than that
+/// word, or none. `log` is the log's path as a reason writes it.
+fn unworded(run: &Path, log: &str, held: &[(Text, &Value)]) -> Option<Text> {
+    let word = match run_word(run) {
+        Ok(word) => Value::String(Text::from(word)),
+        Err(none) => return Some(none),
+    };
+    let carries = |event: &Value| equal(member(event, INVOCATION), &word);
+    let (event, _) = held.iter().find(|(_, event)| !carries(event))?;
+    Some(text!(
+        "the ",
+        event,
+        " that the observer's log ",
+        log,
+        " holds for the case carries another word of its run than the receipt's directory, or \
+         none"
+    ))
+}
+
+/// The defect of a recorded kill against the word of its run, without the case's name, and
+/// none where the kill is of the receipt's own run or of a lane that wrote no word. `start`,
+/// `killed` and `end` are the start event, the kill and the exit event the case records. Where
+/// one of the three holds a member `invocation`, or the directory `run` holds an entry of that
+/// name, each of the three must hold the word of that directory, by [`unworded`]. A lane that
+/// wrote no word leaves none in the four places, and its kill is not held here.
+fn kill_run(run: &Path, log: &str, [start, killed, end]: [&Value; 3]) -> Option<Text> {
+    let held = [
+        ("start event", start),
+        ("kill", killed),
+        ("exit event", end),
+    ];
+    let worded = |(_, event): &(&str, &Value)| {
+        shape::object(event).is_ok_and(|event| event.get(INVOCATION).is_some())
+    };
+    let named = fs::symlink_metadata(run.join(INVOCATION)).is_ok();
+    if !named && !held.iter().any(worded) {
+        return None;
+    }
+    unworded(
+        run,
+        log,
+        &held.map(|(words, event)| (Text::from(words), event)),
+    )
 }
 
 /// The name by which the order judge finds `event` for an entry of a chain: its `name` where

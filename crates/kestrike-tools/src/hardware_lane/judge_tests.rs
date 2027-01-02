@@ -6015,6 +6015,114 @@ fn a_recorded_kill_names_its_case_and_stands_in_the_log_within_the_case_s_run() 
     assert_eq!(judged(), unheld, "the kill's line behind the exit event");
 }
 
+/// The lane gives each run of a role one word, which it writes into the run's directory as the
+/// file `invocation` and into each event the run appends. The killed set is a recording of a
+/// lane that wrote no word, in no event and in no directory, and it credits. Given one word in
+/// the first owner's directory and in the start event, the kill and the exit event of its
+/// case, in the receipt and in the log alike, it credits as well. It is refused by the kill
+/// where the kill alone holds another run's word between a start event and an exit event of
+/// the directory's word, and where the kill holds no word between the two; and by the
+/// directory where the kill holds a word and the directory holds no file. A judge that holds
+/// no kill to a word credits all three, one that reads the kill's word only where the kill
+/// holds one credits the second, and one that takes a directory with no file for a lane that
+/// wrote no word credits the third.
+#[test]
+fn a_recorded_kill_is_held_to_the_word_of_its_run_where_the_run_left_one() {
+    const WORD: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210";
+    let profile = "host-pair-two-owners-sigkill";
+    // The words of the case's start event, its kill and its exit event, and the directory's.
+    let judged = |words: [Option<&str>; 3], file: Option<&str>| {
+        let mut written = Written::new();
+        let tokens = [
+            "--profile",
+            profile,
+            "--manifest",
+            "@manifest:killed",
+            "--revision",
+            revision_of("killed-owner-a"),
+            "@run:killed-client-a",
+            "@run:killed-owner-a",
+            "@run:killed-owner-b",
+        ];
+        let args: Vec<OsString> = tokens
+            .into_iter()
+            .map(|token| written.token(token))
+            .collect();
+        let run = resolved(&written.holder.0).join("killed-owner-a");
+        let log = run.join("../observer/k1.jsonl");
+        let mut events = planted_log(&log);
+        let mut worded = receipt("killed-owner-a").clone();
+        let Value::Object(case) = &mut cases_mut(&mut worded)[0] else {
+            panic!("a recorded case is an object")
+        };
+        for (key, word) in ["start", "killed", "end"].into_iter().zip(words) {
+            let Some(Value::Object(event)) = case.get_mut(key) else {
+                panic!("the first owner's case records its {key}")
+            };
+            let before = json::line_sorted(&Value::Object(event.clone()));
+            assert!(events.contains(&before), "the log holds the {key} event");
+            if let Some(word) = word {
+                event.insert("invocation", Value::String(Text::from(word)));
+            }
+            let after = json::line_sorted(&Value::Object(event.clone()));
+            events = events.replacen(&before, &after, 1);
+        }
+        fs::write(&log, events).expect("the log is written");
+        fs::write(run.join("receipt.json"), json::text(&worded)).expect("the receipt is written");
+        if let Some(word) = file {
+            fs::write(run.join("invocation"), format!("{word}\n")).expect("the word is written");
+        }
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        ((judged.code, judged.out, judged.err), run, log)
+    };
+    let credited = format!("{profile}: credited on platform row x86_64-nitro-ebs\n");
+    let credited = (0, credited, String::new());
+    let (recorded, ..) = judged([None; 3], None);
+    assert_eq!(
+        recorded, credited,
+        "the recorded set, of a lane that wrote no word"
+    );
+    let (whole, ..) = judged([Some(WORD); 3], Some(WORD));
+    assert_eq!(
+        whole, credited,
+        "one word in the three events and the directory"
+    );
+    let refused = |defect: &str| {
+        let reason = uncredited("owner-a", OWNER_CASE, &format!("records a kill: {defect}"));
+        (
+            1,
+            format!("{profile}: not credited: {reason}\n"),
+            String::new(),
+        )
+    };
+    let unworded = |log: &Path| {
+        refused(&format!(
+            "the kill that the observer's log {} holds for the case carries another word of its \
+             run than the receipt's directory, or none",
+            shown(log)
+        ))
+    };
+    let (other, _, log) = judged([Some(WORD), Some(OTHER), Some(WORD)], Some(WORD));
+    assert_eq!(other, unworded(&log), "the kill alone holds another word");
+    let (none, _, log) = judged([Some(WORD), None, Some(WORD)], Some(WORD));
+    assert_eq!(
+        none,
+        unworded(&log),
+        "the kill holds no word between two that do"
+    );
+    let (bare, run, _) = judged([None, Some(WORD), None], None);
+    let absent = format!(
+        "the receipt's directory holds no word of its run at {}: {GONE}",
+        shown(&run.join("invocation"))
+    );
+    assert_eq!(
+        bare,
+        refused(&absent),
+        "a worded kill in a directory with no word"
+    );
+}
+
 /// The observer numbers each event it appends, so a log holds no two exit events of a role
 /// under one ordinal that differ, and a role's `end` event names its last exit event by that
 /// ordinal. The stopped owner's receipt credits beside the log of its run, and still with its
