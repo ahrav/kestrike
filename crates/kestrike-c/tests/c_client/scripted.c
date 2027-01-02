@@ -3,8 +3,9 @@
  * A stand-in for the library, for the cases that run a `serve` to its end:
  * the fourteen calls the service makes, with no runtime behind them, and
  * `poll`, which the service calls for room on standard output ahead of a
- * line's write, and `nanosleep`, its wait ahead of a request it submits
- * again. A case builds it under the library's file name and links the
+ * line's write, `nanosleep`, its wait ahead of a request it submits
+ * again, and `pthread_create`, by which it makes the threads of its threaded
+ * step. A case builds it under the library's file name and links the
  * service against it. The ready line's case reads what a `serve` does behind
  * a `READY` line that went out inside its bound and behind one that went out
  * past it, the signals' case reads which signals a `serve` that is up
@@ -63,8 +64,11 @@
  * service, and by the act `late`'s time more at the one wait that act
  * names, which so takes none of the host's time. So a
  * case works each time of a reply from the count of the requests and of the
- * waits. The owner holds one request at a time: a case runs the service's
- * threaded step with one thread. The first peer's client holds the first
+ * waits. The owner holds one request at a time, and a request that is
+ * submitted while another stands ends the process: a case runs the service's
+ * threaded step with two threads under the act `together` or `apart`, which
+ * say how the two threads' gets stand to each other. The first peer's client
+ * holds the first
  * session: one activation, boot 1 of the owner boot nonce, tenure 1.8.
  * A case writes the words of one act or more into the acts' file between two
  * request lines; the stand-in reads the file where the next step first reads
@@ -127,6 +131,16 @@
  *   the error stream.
  * - `unlent`: no put may be submitted until the next acts' file is taken: a
  *   lend there ends the process behind a word on the error stream.
+ * - `together:<n>`: the next `n` gets are held in pairs, in the order of
+ *   their submits: two gets of a pair may stand at one time, and the wait of
+ *   each returns once the waits of both were entered. So each get of a pair
+ *   was submitted and waited for while the other was, whatever the threads'
+ *   order, and a case reads two gets under way at one time from no clock.
+ * - `apart:<n>`: the next `n` gets run one behind the other: the submit of
+ *   each waits until no request stands.
+ * - `threads:<n>`: of the threads the service makes until the next acts'
+ *   file is taken, the first `n` start, and the making of each later one
+ *   fails as the system's does where it has no room for a thread.
  *
  * `poll` returns the C library's answer. Under a script, the word of
  * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
@@ -149,10 +163,12 @@
 #define _GNU_SOURCE
 #include <kestrike.h>
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -255,7 +271,15 @@ static struct {
 	const char *acts, *putting, *getting, *purging;
 	char puts[64], gets[64], purges[64];
 	uint32_t peers, serving, lent_len;
-	int gone, moving, standing, same, woke_late, none, unlent;
+	int gone, moving, same, woke_late, none, unlent;
+	/*
+	 * The gets the act `together` still holds in pairs and the count of those
+	 * it has taken, the waits entered for each pair, the gets the act `apart`
+	 * still holds one behind the other, and the threads the act `threads`
+	 * lets start, -1 for every one, with the count of those made under it.
+	 */
+	int together, paired, apart, threads, made;
+	unsigned entered[8];
 	uint16_t refusals;
 	uint64_t now_us, late_us;
 	kestrike_peer_row row[2];
@@ -273,8 +297,20 @@ static struct {
 		uint32_t metadata, body, lent_len;
 		uint8_t lent[OWNER_ROOM];
 	} first;
-	kestrike_completion completion;
+	/* The two requests that can stand at one time, by their ticket's entry: a get's pair under the act `together`, or -1. */
+	struct {
+		int standing, pair;
+		kestrike_completion completion;
+	} request[2];
 } owner;
+
+/*
+ * The lock of THE SCRIPTED OWNER's state, which each call of the stand-in
+ * holds, and the condition a call waits on for another thread's call: the
+ * service's threaded step calls from two threads.
+ */
+static pthread_mutex_t owner_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t owner_moved = PTHREAD_COND_INITIALIZER;
 
 /* Ends the process behind `word` on the error stream: a service did what the acts rule out. */
 static void owner_ended(const char *word)
@@ -334,6 +370,7 @@ static void owner_started(const char *acts, uint32_t peers)
 	owner.acts = acts;
 	owner.peers = peers < 2 ? peers : 2;
 	owner.now_us = 1000000;
+	owner.threads = -1;
 	for (at = 0; at < 2; at++) {
 		owner.row[at].admitted = KESTRIKE_PEER_UNADMITTED;
 		owner.row[at].fault_present = KESTRIKE_ABSENT;
@@ -399,6 +436,8 @@ static void owner_acted(void)
 	owner.woke_late = 0;
 	owner.none = 0;
 	owner.unlent = 0;
+	owner.threads = -1;
+	owner.made = 0;
 	while (fscanf(file, "%63s", word) == 1) {
 		kestrike_peer_row *row = &owner.row[owner.serving];
 		uint8_t boot = row->owner_nonce[15];
@@ -440,6 +479,16 @@ static void owner_acted(void)
 			owner.none = 1;
 		} else if (strcmp(word, "unlent") == 0) {
 			owner.unlent = 1;
+		} else if (strncmp(word, "together:", 9) == 0) {
+			owner.together = (int)strtoul(word + 9, NULL, 10);
+			owner.paired = 0;
+			memset(owner.entered, 0, sizeof owner.entered);
+			if (owner.together < 0 || owner.together > 16)
+				abort();
+		} else if (strncmp(word, "apart:", 6) == 0) {
+			owner.apart = (int)strtoul(word + 6, NULL, 10);
+		} else if (strncmp(word, "threads:", 8) == 0) {
+			owner.threads = (int)strtoul(word + 8, NULL, 10);
 		} else {
 			abort();
 		}
@@ -503,17 +552,23 @@ static uint8_t owner_ending(const char **next)
 /*
  * Submits a request of the scripted owner, which ended as `outcome`: its
  * completion, with the serving endpoint as the one that decided it and the
- * clock's two instants around its step, is the one that stands, which
- * `result` names as the ticket. Returns the completion, for what the outcome
- * adds. A request that is submitted while another stands ends the process.
+ * clock's two instants around its step, stands at the first free entry, which
+ * `result` names as the ticket. `pair` is a get's place among the gets the
+ * act `together` holds in pairs, and -1 for every other request. Returns the
+ * completion, for what the outcome adds. A request that is submitted while
+ * another stands ends the process, but a get of a pair beside one other
+ * request.
  */
-static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_result *result)
+static kestrike_completion *owner_submitted(uint8_t outcome, int pair,
+					    kestrike_submit_result *result)
 {
-	kestrike_completion *completion = &owner.completion;
+	unsigned entry = owner.request[0].standing ? 1 : 0;
+	kestrike_completion *completion = &owner.request[entry].completion;
 
-	if (owner.standing)
+	if (owner.request[entry].standing || (entry == 1 && pair < 0))
 		abort();
-	owner.standing = 1;
+	owner.request[entry].standing = 1;
+	owner.request[entry].pair = pair;
 	memset(completion, 0, sizeof *completion);
 	completion->outcome = outcome;
 	completion->attempted_us = owner.now_us;
@@ -522,7 +577,7 @@ static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_res
 	completion->endpoint = owner.serving;
 	completion->endpoint_present = KESTRIKE_PRESENT;
 	completion->status_present = KESTRIKE_ABSENT;
-	result->ticket.entry = 0;
+	result->ticket.entry = entry;
 	result->ticket.generation = 1;
 	result->ticket_present = KESTRIKE_PRESENT;
 	result->cause = 0;
@@ -588,8 +643,10 @@ int32_t kestrike_now_us(kestrike_handle_token handle, uint64_t *now_us)
 	(void)handle;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
+	pthread_mutex_lock(&owner_lock);
 	owner_acted();
 	*now_us = owner.now_us;
+	pthread_mutex_unlock(&owner_lock);
 	return KESTRIKE_OK;
 }
 
@@ -687,7 +744,9 @@ static unsigned owner_found(const uint8_t *key)
  * A get of THE SCRIPTED OWNER: failed where it meets an owner that is gone,
  * else ended as the act `gets` says, which is missing, unavailable or the
  * owner's own answer: complete with the bytes the owner keeps under `key`,
- * or missing.
+ * or missing. Under the act `apart` the submit waits until no request
+ * stands, and under the act `together` the get is one of a pair, which may
+ * stand beside one other request.
  */
 int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 		     uint64_t intended_us, uint64_t deadline_us,
@@ -696,25 +755,36 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 	kestrike_completion *completion;
 	uint8_t ending;
 	unsigned at;
+	int pair = -1;
 
 	(void)handle;
 	(void)intended_us;
 	(void)deadline_us;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
+	pthread_mutex_lock(&owner_lock);
 	if (owner.none)
 		owner_ended("a get under the act none");
+	if (owner.apart > 0) {
+		owner.apart--;
+		while (owner.request[0].standing || owner.request[1].standing)
+			pthread_cond_wait(&owner_moved, &owner_lock);
+	} else if (owner.together > 0) {
+		owner.together--;
+		pair = owner.paired++;
+	}
 	ending = owner.gone ? KESTRIKE_OUTCOME_FAILED : owner_ending(&owner.getting);
 	owner.gone = 0;
 	at = owner_found(key);
 	if (ending == 0)
 		ending = at == owner.objects ? KESTRIKE_OUTCOME_MISSING : KESTRIKE_OUTCOME_COMPLETE;
-	completion = owner_submitted(ending, result);
+	completion = owner_submitted(ending, pair, result);
 	if (ending == KESTRIKE_OUTCOME_COMPLETE) {
 		completion->bytes = owner.object[at].bytes;
 		completion->metadata_len = owner.object[at].metadata;
 		completion->body_len = owner.object[at].body;
 	}
+	pthread_mutex_unlock(&owner_lock);
 	return KESTRIKE_OK;
 }
 
@@ -827,9 +897,9 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 		result->ticket_present = KESTRIKE_ABSENT;
 		result->cause = KESTRIKE_CAUSE_INVALID;
 	} else if (ending == OWNER_FAILED_UNSTATED) {
-		(void)owner_submitted(KESTRIKE_OUTCOME_FAILED, result);
+		(void)owner_submitted(KESTRIKE_OUTCOME_FAILED, -1, result);
 	} else if (ending != 0) {
-		completion = owner_submitted(ending, result);
+		completion = owner_submitted(ending, -1, result);
 		if (ending == KESTRIKE_OUTCOME_FAILED) {
 			completion->status_present = KESTRIKE_PRESENT;
 			completion->status = OWNER_REFUSAL + owner.refusals++;
@@ -855,7 +925,7 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 		owner.object[at].metadata = put->metadata_len;
 		owner.object[at].body = put->body_len;
 		memcpy(owner.object[at].bytes, owner.lent, owner.lent_len);
-		completion = owner_submitted(KESTRIKE_OUTCOME_PUBLISHED, result);
+		completion = owner_submitted(KESTRIKE_OUTCOME_PUBLISHED, -1, result);
 		if (slow) {
 			owner.now_us += OWNER_STEP_US;
 			completion->end_us = owner.now_us;
@@ -912,19 +982,35 @@ int32_t kestrike_invalidate(kestrike_handle_token handle, const uint8_t *key,
 		owner_keeps_earlier(at);
 		owner.object[at] = owner.object[--owner.objects];
 	}
-	(void)owner_submitted(ending == 0 ? KESTRIKE_OUTCOME_ACKNOWLEDGED : ending, result);
+	(void)owner_submitted(ending == 0 ? KESTRIKE_OUTCOME_ACKNOWLEDGED : ending, -1, result);
 	return KESTRIKE_OK;
 }
 
-/* A wait of THE SCRIPTED OWNER: the completion of the request that stands. */
+/*
+ * A wait of THE SCRIPTED OWNER: the completion of the request that stands at
+ * the ticket's entry. The wait of a get of a pair returns once the waits of
+ * both gets of the pair were entered, so each of the two was submitted and
+ * waited for while the other was.
+ */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
 		      kestrike_taken *taken)
 {
+	int pair;
+
 	(void)handle;
-	if (owner.acts == NULL || ticket.entry != 0)
+	if (owner.acts == NULL || ticket.entry > 1)
 		return KESTRIKE_REFUSED;
+	pthread_mutex_lock(&owner_lock);
+	pair = owner.request[ticket.entry].pair;
+	if (pair >= 0) {
+		owner.entered[pair / 2]++;
+		pthread_cond_broadcast(&owner_moved);
+		while (owner.entered[pair / 2] < 2)
+			pthread_cond_wait(&owner_moved, &owner_lock);
+	}
 	taken->state = KESTRIKE_TAKEN_DONE;
-	taken->completion = owner.completion;
+	taken->completion = owner.request[ticket.entry].completion;
+	pthread_mutex_unlock(&owner_lock);
 	return KESTRIKE_OK;
 }
 
@@ -937,14 +1023,17 @@ int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 	return KESTRIKE_REFUSED;
 }
 
-/* The release of a request of THE SCRIPTED OWNER: no request stands, and the next may be submitted. */
+/* The release of a request of THE SCRIPTED OWNER: it stands no longer, and the next may be submitted. */
 int32_t kestrike_completion_release(kestrike_handle_token handle,
 				    kestrike_ticket ticket)
 {
 	(void)handle;
-	if (owner.acts == NULL || ticket.entry != 0)
+	if (owner.acts == NULL || ticket.entry > 1)
 		return KESTRIKE_REFUSED;
-	owner.standing = 0;
+	pthread_mutex_lock(&owner_lock);
+	owner.request[ticket.entry].standing = 0;
+	pthread_cond_broadcast(&owner_moved);
+	pthread_mutex_unlock(&owner_lock);
 	return KESTRIKE_OK;
 }
 
@@ -964,13 +1053,40 @@ int nanosleep(const struct timespec *wait, struct timespec *left)
 		errno = failed;
 		return failed == 0 ? 0 : -1;
 	}
+	pthread_mutex_lock(&owner_lock);
 	owner.now_us += (uint64_t)wait->tv_sec * 1000000 + (uint64_t)wait->tv_nsec / 1000;
 	if (owner.late_us > 0) {
 		owner.now_us += owner.late_us;
 		owner.late_us = 0;
 		owner.woke_late = 1;
 	}
+	pthread_mutex_unlock(&owner_lock);
 	return 0;
+}
+
+/*
+ * The C library's `pthread_create`, which the service calls for the threads
+ * of its threaded step. Under the act `threads` only the first threads of its
+ * number start, and the making of each later one fails as the system's does
+ * where it has no room for a thread.
+ */
+int pthread_create(pthread_t *thread, const pthread_attr_t *attributes, void *(*body)(void *),
+		   void *given)
+{
+	union {
+		void *symbol;
+		int (*make)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+	} real;
+	int refused;
+
+	pthread_mutex_lock(&owner_lock);
+	refused = owner.acts != NULL && owner.threads >= 0 && owner.made >= owner.threads;
+	owner.made += !refused;
+	pthread_mutex_unlock(&owner_lock);
+	if (refused)
+		return EAGAIN;
+	real.symbol = dlsym(RTLD_NEXT, "pthread_create");
+	return real.make(thread, attributes, body, given);
 }
 
 /*

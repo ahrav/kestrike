@@ -557,12 +557,21 @@
 //!   are no miss.
 //! - `concurrent-gets` makes `--gets` gets of the fill set from `--threads`
 //!   threads, each with a clone of the handle, and passes where every get
-//!   returned its object's exact bytes. A get the owner refused under
+//!   returned its object's exact bytes and two gets or more were under way
+//!   at one time. The threads that started meet ahead of their first gets,
+//!   and the step's fact states, behind its readings and as `atonce`, the
+//!   most gets that were under way at one time: a get is under way from
+//!   the return of the call that submitted it to the return of the call
+//!   that waited for it, which is the caller's view and says nothing of
+//!   when the owner held it. Threads that ran one behind the other print
+//!   `atonce:1` and fail the step, and `--threads` takes 2 or more, since
+//!   one thread has nothing to show. A get the owner refused under
 //!   pressure fails the step and stands in its reply; the step submits it
 //!   no second time. `--gets` is no fewer than `--threads`, so each thread
 //!   makes a get, and a thread makes no get at or behind the step's
 //!   deadline: a step cut there fails. So does a step for one of whose
-//!   threads the system has no thread: that worker makes no get, the
+//!   threads the system has no thread: that worker makes no get and holds
+//!   no other at the meeting, the
 //!   others are waited for, and the service answers on.
 //! - `status` prints the facts of the steps so far: `fill`, `put`, `get`,
 //!   `miss` and `concurrent`, each as its last step left it, a start's puts
@@ -647,7 +656,9 @@
 //! the bytes the seed gives, where an event arm asks of the gets what the
 //! next paragraph states, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
-//! from `--threads` threads read `Complete` with their objects' digests.
+//! from `--threads` threads read `Complete` with their objects' digests,
+//! with from 2 gets to the count of the threads under way at one time, as
+//! the fact's `atonce` states them.
 //! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
 //! for a count that word refuses.
 //!

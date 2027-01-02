@@ -115,7 +115,7 @@ const CHECKER: &str = "program::the_exercise_s_steps_put_again_behind_a_restart_
 /// The words of the hosted program's `check requests` behind its state
 /// directory, for the exercise's case: the case's seed and cycle and the
 /// shape of its threaded step.
-const CHECK: &str = "--seed 7 --cycle 2 --threads 1 --gets 4";
+const CHECK: &str = "--seed 7 --cycle 2 --threads 2 --gets 4";
 
 /// Runs the hosted program's `check requests` with the words of
 /// [`CHECKING`] and ends the process with its status, where the variable
@@ -800,6 +800,7 @@ soak/mod.rs :: state ^= state << 13; :: c_client.c :: *state ^= *state << 13;
 soak/mod.rs :: state ^= state >> 7; :: c_client.c :: *state ^= *state >> 7;
 soak/mod.rs :: state ^= state << 17; :: c_client.c :: *state ^= *state << 17;
 native/hosted/words.rs :: const LATER: u64 = 2; :: c_client.c :: #define LATER 2
+native/hosted/words.rs :: const TOGETHER: u32 = 2; :: c_client.c :: #define TOGETHER 2
 ";
 
 /// A program of the backing's case: it prints the pages that `backing_pages`
@@ -1532,7 +1533,7 @@ mod program {
         let warm = format!("{first},{}", read(1));
         let missed = "1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-";
         let cold = format!("{missed},100.9:Missing:-,101.9:Missing:-,{}", read(2));
-        let kept = format!("concurrent=1/4;{tally} fill={stored}");
+        let kept = format!("concurrent=2/4;{tally};atonce:2 fill={stored}");
         let (was, restarted, took) = (nonce(0, 1), nonce(0, 2), nonce(1, 1));
         let result = |reason: Option<&str>, open: &str, hit: Option<u32>| {
             resulted(reason, open, hit, [0, 0, 0])
@@ -1542,7 +1543,7 @@ mod program {
             let reply = format!("ok put=10{place}.9:Published us=1000 attempts={attempts}");
             (put(place), reply)
         };
-        let threaded = "concurrent-gets --seed 7 --threads 1 --gets 4 --limit-ms 1000";
+        let threaded = "concurrent-gets --seed 7 --threads 2 --gets 4 --limit-ms 1000";
         let script = [
             said(&line("fill"), format!("ok fill={stored} us={}", us(4))),
             published(0, 1),
@@ -1554,7 +1555,8 @@ mod program {
                 ),
             ),
             said(&line("miss"), "ok miss=255.7:Missing us=1000".to_owned()),
-            said(threaded, format!("ok concurrent=1/4;{tally} us=")),
+            said("!together:4", String::new()),
+            said(threaded, format!("ok concurrent=2/4;{tally};atonce:2 us=")),
             said(
                 "status",
                 format!(
@@ -1659,7 +1661,7 @@ mod program {
             let stored = "1.7:Published,2.7:Published,3.7:Published,4.7:Published";
             let once = |read: &str| format!("{read}:1");
             let tally = fill.split(',').map(once).collect::<Vec<_>>().join(",");
-            let kept = format!("concurrent=1/4;{tally} fill={stored} ");
+            let kept = format!("concurrent=2/4;{tally};atonce:2 fill={stored} ");
             let first = |place: u8| complete(&scene.own, 100 + place, 9, 30_000);
             let named = |place: u8| later(&scene.own, 100 + place, 9, 30_000);
             let earlier = |place: u8| format!("{}:earlier", first(place));
@@ -1697,7 +1699,7 @@ mod program {
                 (at("replace", place), reply)
             };
             let purge = "ok purge-replace=101.9:Acknowledged:Published us=1000,1000 attempts=1";
-            let threaded = "concurrent-gets --seed 7 --threads 1 --gets 4 --limit-ms 1000";
+            let threaded = "concurrent-gets --seed 7 --threads 2 --gets 4 --limit-ms 1000";
             let act = |acts: &str| (format!("!{acts}"), String::new());
             // The status with no owner change, over `reads` and their count.
             let unchanged = |reads: &[String], counted: &str| {
@@ -1717,7 +1719,8 @@ mod program {
                 said(&at("purge-replace", 1), purge.to_owned()),
                 said(&line("get"), got("", &ahead, &counts(2, 0, 0))),
                 said(&line("miss"), "ok miss=255.7:Missing us=1000".to_owned()),
-                said(threaded, format!("ok concurrent=1/4;{tally} us=")),
+                act("together:4"),
+                said(threaded, format!("ok concurrent=2/4;{tally};atonce:2 us=")),
                 said("status", unchanged(&ahead, &counts(2, 0, 0))),
                 said("?", resulted(None, "warm", None, [2, 0, 0])),
             ];
@@ -2001,6 +2004,69 @@ mod program {
                     "failed code=check:get get={missed},{unnamed},101.9:Missing:- us={us} replaced=later:0,earlier:0,missing:0"
                 ),
             ),
+        ];
+        replied(&scene, &script);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The threaded step over the stand-in's scripted owner, in one `serve` of
+    /// two peers, each reply written by hand. The step's threads stand at one
+    /// gate ahead of their first gets, and the fact states, as `atonce`, the
+    /// most gets that were under way at one time, from the return of a get's
+    /// submit to the return of its wait. No reading rests on a clock: the
+    /// stand-in's acts say how the two threads' gets stand to each other.
+    ///
+    /// Under the act `apart` a get's submit waits until no request stands,
+    /// so the two threads' gets run one behind the other: each of the four
+    /// returns its object's bytes, the fact states one get at one time, and
+    /// the reply reads `failed` with `check:concurrent`. Under `together` the
+    /// wait of a get returns once the waits of both gets of its pair were
+    /// entered: two gets are under way at one time, and the reply reads `ok`
+    /// with two. Under `threads:1` the system refuses the second thread: the
+    /// first holds nobody at the gate and makes its two gets, and the reply
+    /// reads `failed` by its count, with one get at one time. A line that
+    /// names one thread is refused as words are, with nothing submitted.
+    ///
+    /// The case rejects a step that passes by its count of exact gets alone,
+    /// a count taken around a whole get, ahead of its submit, a gate that
+    /// waits for a thread that did not start, at which the service would
+    /// stand to its limit on a clock that no request moves, and a step that
+    /// takes one thread.
+    #[test]
+    fn the_threaded_step_passes_only_where_two_gets_were_under_way_at_one_time() {
+        let scene = Scene::made();
+        let fill = filled(&scene.own);
+        let stored = "1.7:Published,2.7:Published,3.7:Published,4.7:Published";
+        let reads: Vec<&str> = fill.split(',').collect();
+        let once = |read: &&str| format!("{read}:1");
+        let tally = reads.iter().map(once).collect::<Vec<_>>().join(",");
+        let threaded = |threads: u8| {
+            format!("concurrent-gets --seed 7 --threads {threads} --gets 4 --limit-ms 1000")
+        };
+        let said = |line: &str, reply: String| (line.to_owned(), reply);
+        let serial = format!("2/4;{tally};atonce:1");
+        let halved = format!("2/4;{}:1,{}:1;atonce:1", reads[0], reads[2]);
+        let script = [
+            said(
+                "fill --seed 7 --limit-ms 1000",
+                format!("ok fill={stored} us=1000,1000,1000,1000"),
+            ),
+            said("!apart:4", String::new()),
+            said(
+                &threaded(2),
+                format!("failed code=check:concurrent concurrent={serial} us="),
+            ),
+            said("!together:4", String::new()),
+            said(
+                &threaded(2),
+                format!("ok concurrent=2/4;{tally};atonce:2 us="),
+            ),
+            said("!threads:1", String::new()),
+            said(
+                &threaded(2),
+                format!("failed code=check:concurrent concurrent={halved} us="),
+            ),
+            said(&threaded(1), "failed code=check:words".to_owned()),
         ];
         replied(&scene, &script);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");

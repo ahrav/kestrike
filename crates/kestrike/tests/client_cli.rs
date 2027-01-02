@@ -705,7 +705,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         ],
     ];
     // A request word without one of its words, with a word of another step, with a value outside its range, with fewer gets than threads or with a state directory that is no absolute path, and a `check requests` without its seed, with a count of threads or of gets the threaded word refuses, or with an arm of another name than the three.
-    let requests: [&[&str]; 15] = [
+    let requests: [&[&str]; 17] = [
         &["fill", "--limit-ms", "1000"],
         &["fill", "--seed", "7", "--limit-ms", "0"],
         &["miss", "--seed", "7", "--limit-ms", "1000", "--cycle", "1"],
@@ -730,6 +730,29 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "100",
             "--limit-ms",
             "1000",
+        ],
+        &[
+            "concurrent-gets",
+            "--seed",
+            "7",
+            "--threads",
+            "1",
+            "--gets",
+            "100",
+            "--limit-ms",
+            "1000",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "1",
+            "--gets",
+            "100",
         ],
         &[
             "loaded-stop",
@@ -3099,12 +3122,14 @@ mod words {
         };
         let get = format!("{},{put}", fill.join(","));
         let published = " put=100.9:Published";
-        let concurrent = format!("4/100;{}", counted.join(","));
+        let concurrent = format!("4/100;{};atonce:4", counted.join(","));
         // The last digit of the first object's digest, changed: another byte was read.
         let last = if fill[0].ends_with('0') { '1' } else { '0' };
         let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
         let wrong = get.replacen(&fill[0], &flipped, 1);
         let short = concurrent.replacen("4/100;", "3/100;", 1);
+        // The same gets with one under way at one time: threads that ran one behind the other.
+        let serial = concurrent.replacen(";atonce:4", ";atonce:1", 1);
         // Four statuses the check does not read, each written as a line: a first word that only begins with `ok`, a word that is no pair, a pair with no key, and a key given twice, a wrong value first and the right one last.
         let good = status(&get, published, &concurrent);
         let tagged = good.replacen("ok", "okay", 1);
@@ -3127,6 +3152,10 @@ mod words {
             ),
             (
                 status(&get, published, &short),
+                opened(false, "\"check:concurrent\""),
+            ),
+            (
+                status(&get, published, &serial),
                 opened(false, "\"check:concurrent\""),
             ),
         ];
@@ -3206,7 +3235,7 @@ mod words {
             .collect();
         let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
         let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
-        let concurrent = format!("4/100;{}", counted.join(","));
+        let concurrent = format!("4/100;{};atonce:4", counted.join(","));
         // A status of two puts: the get fact, and the pairs behind the five facts.
         let status = |get: &str, puts: &str, more: &str| {
             format!(
@@ -3479,7 +3508,7 @@ mod words {
         let later = format!("100.9:Complete:{digits}:later");
         let (earlier, missing) = (format!("{first}:earlier"), "100.9:Missing:-:missing");
         let tallied: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
-        let concurrent = format!("4/100;{}", tallied.join(","));
+        let concurrent = format!("4/100;{};atonce:4", tallied.join(","));
         let (was, new) = ("a0".repeat(16), "a1".repeat(16));
         let owned = |arm: &str| {
             let later = match arm {

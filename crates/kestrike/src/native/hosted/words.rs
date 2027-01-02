@@ -17,6 +17,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
@@ -40,6 +41,10 @@ thread_local! {
     pub(super) static PUBLISHED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// What a case runs on the calling thread behind each read of the rows that the word `put` makes ahead of a submit, ahead of that submit's lend: the seam through which a case lets a session's activation fall between that read and the table's taking of the submit.
     pub(super) static READ: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    /// Whether the gets of a threaded step on the calling thread run one behind the other: each worker then holds one lock around each of its gets, from ahead of its submit to behind its wait. The seam through which a case makes threads whose every get is exact hold no two gets at one time.
+    pub(super) static APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The barrier each get of a threaded step on the calling thread stands at, behind the return of its submit and ahead of its wait: the seam through which a case holds two gets under way at one time, by no clock.
+    pub(super) static HELD: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The state directory's entry a served start listens at.
@@ -70,6 +75,8 @@ const REST: Duration = Duration::from_millis(5);
 const BEYOND: Duration = Duration::from_secs(60);
 /// The cache version at which the words `replace` and `purge-replace` put an object's later bytes: the one above [`VERSION`], which is the one version the purge of `purge-replace` names.
 const LATER: u64 = 2;
+/// The fewest gets under way at one time that pass the threaded step, and so the fewest threads its words take: fewer show no two gets together.
+const TOGETHER: u32 = 2;
 
 /// Which of an object's two writes a request holds: the one every put of the fill set and of the word `put` makes, at [`VERSION`] with [`Object::bytes`], or the one that replaces it, at [`LATER`] with [`Object::later`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,14 +326,14 @@ impl Ask {
     }
 }
 
-/// The threads and the gets of the threaded step, as `--threads` and `--gets` give them to the step and to `check requests` alike: 1 to [`ENTRIES`] threads, and no fewer gets than threads, so each thread makes a get and the count of threads a fact states is the count that read.
+/// The threads and the gets of the threaded step, as `--threads` and `--gets` give them to the step and to `check requests` alike: [`TOGETHER`] to [`ENTRIES`] threads, since the step shows gets under way at one time and one thread's gets show none, and no fewer gets than threads, so each thread makes a get and the count of threads a fact states is the count that read.
 ///
 /// # Errors
 ///
 /// The word that is missing, repeated or outside that range, as a sentence.
 pub(super) fn shape(words: &Words) -> Result<(u32, u32), String> {
     let threads = words.parsed("--threads", |threads| {
-        number(threads).filter(|threads| (1..=ENTRIES).contains(threads))
+        number(threads).filter(|threads| (TOGETHER..=ENTRIES).contains(threads))
     })?;
     let gets = words.parsed("--gets", |gets| {
         number(gets).filter(|gets| *gets >= threads)
@@ -359,11 +366,21 @@ type Ended = Option<Result<Completion, Refusal>>;
 fn settled(
     handle: &Handle,
     deadline_us: u64,
+    submit: impl FnMut() -> Result<Submitted, Refused>,
+) -> Ended {
+    settled_by(handle, deadline_us, submit, |ticket| handle.wait(ticket))
+}
+
+/// [`settled`] with the wait for a submitted request as `wait` makes it: the threaded step counts its gets under way around that wait ([`UnderWay`]).
+fn settled_by(
+    handle: &Handle,
+    deadline_us: u64,
     mut submit: impl FnMut() -> Result<Submitted, Refused>,
+    mut wait: impl FnMut(Ticket) -> Taken,
 ) -> Ended {
     loop {
         let ended = match submit() {
-            Ok(submitted) => match handle.wait(submitted.ticket) {
+            Ok(submitted) => match wait(submitted.ticket) {
                 Taken::Done(completion) => Ok(completion),
                 // A wait answers no `Pending`, and a ticket this call alone holds names its request.
                 Taken::Pending | Taken::Gone => return None,
@@ -554,10 +571,90 @@ struct Got {
     hit_us: Option<u64>,
 }
 
-/// A get of `object`, as [`Got`] holds it, held to the write `take` names: the one the start holds last under the object's key.
-fn read(handle: &Handle, object: Object, take: Take, deadline_us: u64) -> Got {
-    let get = || handle.get(object.key(), handle.now_us(), deadline_us);
-    let ended = settled(handle, deadline_us, get);
+/// The gets of the threaded step that are under way, and the most that were under way at one time. A get is under way from the return of the call that submitted it to the return of the call that waited for it. That is the caller's view: it says nothing of when the owner held the request.
+#[derive(Default)]
+struct UnderWay {
+    /// The gets under way, and the most that were.
+    counts: Mutex<(u32, u32)>,
+    /// The barrier a case has each get stand at behind its count ([`HELD`]).
+    #[cfg(test)]
+    held: Option<std::sync::Arc<std::sync::Barrier>>,
+}
+
+impl UnderWay {
+    /// Counts a get whose submit has returned.
+    fn began(&self) {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        counts.0 += 1;
+        counts.1 = counts.1.max(counts.0);
+        drop(counts);
+        #[cfg(test)]
+        if let Some(held) = &self.held {
+            held.wait();
+        }
+    }
+
+    /// Counts a get whose wait has returned.
+    fn ended(&self) {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner).0 -= 1;
+    }
+
+    /// The most gets that were under way at one time.
+    fn most(&self) -> u32 {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner).1
+    }
+}
+
+/// The gate the threads of the threaded step meet at ahead of their first get: a thread stands here until each thread that started stands here too, so the threads' first gets are submitted together. Only threads that started are waited for, which the step tells the gate behind the making of its last thread, so a thread the system turned away holds nobody. The step's deadline ends the wait as well, which a thread looks at every [`AGAIN`].
+#[derive(Default)]
+struct Meet {
+    /// The threads that stand at the gate, and the threads that started, once the step told them.
+    stood: Mutex<(u32, Option<u32>)>,
+    moved: Condvar,
+}
+
+impl Meet {
+    /// Stands at the gate until each thread that started stands at it, or until `deadline_us` on `handle`'s clock.
+    fn stand(&self, handle: &Handle, deadline_us: u64) {
+        let mut stood = self.stood.lock().unwrap_or_else(PoisonError::into_inner);
+        stood.0 += 1;
+        self.moved.notify_all();
+        while stood.1.is_none_or(|started| stood.0 < started) && handle.now_us() < deadline_us {
+            let waited = self.moved.wait_timeout(stood, AGAIN);
+            stood = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Tells the gate that `count` threads started: it waits for no other.
+    fn started(&self, count: u32) {
+        self.stood.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(count);
+        self.moved.notify_all();
+    }
+}
+
+/// A get of `object`, as [`Got`] holds it, held to the write `take` names: the one the start holds last under the object's key. A get of the threaded step is counted in `under_way` around its wait.
+fn read(
+    handle: &Handle,
+    object: Object,
+    take: Take,
+    under_way: Option<&UnderWay>,
+    deadline_us: u64,
+) -> Got {
+    let get = || {
+        let submitted = handle.get(object.key(), handle.now_us(), deadline_us)?;
+        if let Some(under_way) = under_way {
+            under_way.began();
+        }
+        Ok(submitted)
+    };
+    let wait = |ticket| {
+        let taken = handle.wait(ticket);
+        if let Some(under_way) = under_way {
+            under_way.ended();
+        }
+        taken
+    };
+    let ended = settled_by(handle, deadline_us, get, wait);
     let returned = match &ended {
         Some(Ok(completion)) if completion.outcome() == Outcome::Complete => Some(completion),
         _ => None,
@@ -895,7 +992,7 @@ impl Service {
                     let replace = put.and_then(|_| replace_of(&self.replaced, &object));
                     let take = replace.map_or(Take::First, |_| Take::Later);
                     (handle.now_us() < deadline_us)
-                        .then(|| (read(handle, object, take, deadline_us), put, replace))
+                        .then(|| (read(handle, object, take, None, deadline_us), put, replace))
                 };
                 let reads: Vec<_> = objects.map_while(started).collect();
                 let text = joined(reads.iter().map(|(read, ..)| read.fact.clone()));
@@ -955,7 +1052,7 @@ impl Service {
         })
     }
 
-    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The fact holds the two counts and then each distinct reading with the gets that gave it; the step passes where every get returned its object's exact bytes. A worker makes no get at or behind the step's deadline, so a step cut there fails by its count, and the words give no fewer gets than threads, so each thread makes a get.
+    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The threads that started meet at one gate ahead of their first gets ([`Meet`]), and the step keeps the most gets that were under way at one time ([`UnderWay`]). The fact holds the two counts, then each distinct reading with the gets that gave it, and then that number as `atonce`; the step passes where every get returned its object's exact bytes and two gets or more were under way at one time, so threads that ran one behind the other pass no step. A worker makes no get at or behind the step's deadline, so a step cut there fails by its count, and the words give no fewer gets than threads, so each thread makes a get.
     fn concurrent(
         &mut self,
         handle: &Handle,
@@ -965,9 +1062,21 @@ impl Service {
     ) -> String {
         let (deadline_us, began) = (deadline(handle, limit), Instant::now());
         let objects = Object::fill(seed);
+        let meet = Meet::default();
+        let under_way = UnderWay {
+            counts: Mutex::default(),
+            #[cfg(test)]
+            held: HELD.take(),
+        };
+        #[cfg(test)]
+        let apart = APART.get().then(Mutex::<()>::default);
+        let (meet, under_way) = (&meet, &under_way);
+        #[cfg(test)]
+        let apart = &apart;
         let worker = |thread: u32| {
             let handle = handle.clone();
             move || {
+                meet.stand(&handle, deadline_us);
                 let (mut exact, mut tally) = (0_u32, BTreeMap::new());
                 for get in (thread..gets).step_by(threads as usize) {
                     // A step ends at its deadline: a get behind it is not made, and the step then fails by its count of exact gets.
@@ -975,7 +1084,10 @@ impl Service {
                         break;
                     }
                     let object = objects[get as usize % objects.len()];
-                    let read = read(&handle, object, Take::First, deadline_us);
+                    #[cfg(test)]
+                    let _one = (apart.as_ref())
+                        .map(|one| one.lock().unwrap_or_else(PoisonError::into_inner));
+                    let read = read(&handle, object, Take::First, Some(under_way), deadline_us);
                     exact += u32::from(read.reading == Reading::Exact);
                     *tally.entry(read.fact).or_insert(0_u32) += 1;
                 }
@@ -994,6 +1106,8 @@ impl Service {
                 builder.spawn_scoped(scope, worker(thread)).ok()
             };
             let workers: Vec<_> = (0..threads).map(started).collect();
+            // The gate waits for the threads that started, and for no other.
+            meet.started(workers.iter().flatten().count() as u32);
             // A thread that did not start, as one that unwound, made no get that counts.
             let ended = |worker: Option<std::thread::ScopedJoinHandle<'_, _>>| {
                 worker.and_then(|worker| worker.join().ok())
@@ -1008,11 +1122,13 @@ impl Service {
             *readings.entry(fact.as_str()).or_insert(0_u32) += count;
         }
         let counted = |(fact, count): (&&str, &u32)| format!("{fact}:{count}");
-        let text = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
+        let most = under_way.most();
+        let readings = joined(readings.iter().map(counted));
+        let text = format!("{threads}/{gets};{readings};atonce:{most}");
         self.facts.insert("concurrent", text.clone());
         let us = began.elapsed().as_micros();
         let pairs = Record::default().with("concurrent", text).with("us", us);
-        reply(exact == gets, "concurrent", pairs)
+        reply(exact == gets && most >= TOGETHER, "concurrent", pairs)
     }
 }
 
@@ -1663,7 +1779,7 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
 
 /// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to the generation this seed and cycle give, their sum, and asks a read of each.
 ///
-/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these, and behind a put each replace of its key that passed ([`written`]); `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `replaced`, the status's count of what its gets returned of the replaced keys; `purged` and `earlier`, no replaced key that returned its first bytes where they may not come back; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
+/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these, and behind a put each replace of its key that passed ([`written`]); `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `replaced`, the status's count of what its gets returned of the replaced keys; `purged` and `earlier`, no replaced key that returned its first bytes where they may not come back; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest, and behind them, as `atonce`, the most gets that were under way at one time, from 2 to the threads.
 ///
 /// An event arm, `restart` or `takeover`, asks two puts or more of the put fact, the put behind the change beside the one ahead of it, and asks of the gets what a cold owner gives: the last put's object `Complete` with its digest at each place it stands, and each other object so or `Missing` with no object. So `None` under an event arm says that the start's last put was published by the owner the arm names, under a tenure above that of the put before it, and that a get returned that put's bytes.
 ///
@@ -1734,6 +1850,14 @@ pub(crate) fn check(
     }
     let tallied = |(fact, count): (&&str, &usize)| format!("{fact}:{count}");
     let concurrent = format!("{threads}/{gets};{}", joined(tally.iter().map(tallied)));
+    // Behind those words the fact states the most gets that were under way at one time: two or more, since the step shows gets under way together, and no more than its threads, since a thread has one get under way.
+    let at_once = (facts.get("concurrent"))
+        .and_then(|stated| {
+            stated
+                .strip_prefix(concurrent.as_str())?
+                .strip_prefix(";atonce:")
+        })
+        .and_then(number::<u32>);
     let reads = |fact: &str, expected: &str| facts.get(fact).copied() == Some(expected);
     let holds = [
         (
@@ -1754,7 +1878,10 @@ pub(crate) fn check(
             "check:miss",
             reads("miss", &format!("{}:Missing", Object::absent(seed).name())),
         ),
-        ("check:concurrent", reads("concurrent", &concurrent)),
+        (
+            "check:concurrent",
+            at_once.is_some_and(|most| (TOGETHER..=threads).contains(&most)),
+        ),
     ];
     (holds.into_iter().find(|(_, holds)| !holds)).map(|(code, _)| code)
 }

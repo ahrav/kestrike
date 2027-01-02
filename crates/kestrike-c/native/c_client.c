@@ -140,6 +140,17 @@
  * killed; a miss passes where the start passes one for a put, and only
  * where the replace too stood ahead of the change.
  *
+ * The step `concurrent-gets` shows that gets were under way at one time, as
+ * the hosted program's does. It takes two threads or more. The threads that
+ * started stand at one gate ahead of their first gets, so a thread the system
+ * refused holds nobody, and the step's deadline ends the wait. The step keeps
+ * the most gets that were under way at one time, a get from the return of
+ * the call that submitted it to the return of the call that waited for it,
+ * which is this caller's view, and its fact states that number behind its
+ * readings as `atonce`. The step passes only where every get returned its
+ * object's exact bytes and that number is 2 or more: threads that ran one
+ * behind the other state 1 and fail.
+ *
  * The answer of `status` holds the facts of the steps the start answered and,
  * beside them, by the facts' keys in their byte order, what the hosted
  * program's `check requests` reads of an owner change: `session`, the owners
@@ -223,6 +234,8 @@ static const uint32_t FILL[4] = { 8192, 15743, 200000, 241011 };
 #define REST_US 5000
 /* The cache version at which `replace` and `purge-replace` put an object's later bytes. */
 #define LATER 2
+/* The fewest gets under way at one time that pass the threaded step, and the fewest threads its words take. */
+#define TOGETHER 2
 
 /* SHA-256 (FIPS 180-4), for the digest a get's fact carries. */
 struct sha256 {
@@ -581,6 +594,42 @@ static void rowed(kestrike_handle_token handle, struct rows *rows)
 enum { REQUEST_GET, REQUEST_PUT, REQUEST_PURGE };
 
 /*
+ * The gets of the step `concurrent-gets` that are under way, and the most
+ * that were under way at one time, under their lock. A get is under way from
+ * the return of the call that submitted it to the return of the call that
+ * waited for it: that is this caller's view, and it says nothing of when the
+ * owner held the request. `threaded` is set on each thread of that step,
+ * whose gets alone are counted.
+ */
+static pthread_mutex_t counting = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t under_way, most_under_way;
+static _Thread_local int threaded;
+
+/*
+ * Waits for the request of `ticket`, which the caller has just submitted, as
+ * kestrike_wait does, and on a thread of the step `concurrent-gets` counts
+ * the request among the gets under way around that wait.
+ */
+static int32_t waited(kestrike_handle_token handle, kestrike_ticket ticket, kestrike_taken *taken)
+{
+	int32_t answer;
+
+	if (threaded) {
+		pthread_mutex_lock(&counting);
+		if (++under_way > most_under_way)
+			most_under_way = under_way;
+		pthread_mutex_unlock(&counting);
+	}
+	answer = kestrike_wait(handle, ticket, taken);
+	if (threaded) {
+		pthread_mutex_lock(&counting);
+		under_way--;
+		pthread_mutex_unlock(&counting);
+	}
+	return answer;
+}
+
+/*
  * Submits one request of `object` through `handle` and reads how it ended into
  * `ended`: as `what` names it, a lend, its write and its put, a get, or an
  * invalidate of the cache version VERSION alone; then
@@ -628,7 +677,7 @@ static void settled(kestrike_handle_token handle, struct object object, int what
 			return;
 		if (submitted.ticket_present != KESTRIKE_PRESENT) {
 			ended->cause = submitted.cause;
-		} else if (kestrike_wait(handle, submitted.ticket, &taken) != KESTRIKE_OK) {
+		} else if (waited(handle, submitted.ticket, &taken) != KESTRIKE_OK) {
 			/* A wait with no answer left its entry: cancelled, and released if kept. */
 			(void)kestrike_cancel(handle, submitted.ticket, &at);
 			(void)kestrike_completion_release(handle, submitted.ticket);
@@ -713,7 +762,8 @@ static const struct {
  * the table with its words' numbers in `value`, or -1 for a line the table
  * refuses: a step or a word outside the table, a word of another step, a word
  * given twice, left out or with no value, or a number outside its range. The
- * threaded step takes one thread or more and no fewer gets than threads, and
+ * threaded step takes two threads or more, since one thread's gets show
+ * nothing of gets under way at one time, and no fewer gets than threads, and
  * a limit is above zero. The word `--ended` reads as 1 where it stands with
  * `killed` and as 0 where it was left out; any other value of it is refused.
  */
@@ -756,7 +806,7 @@ static int asked(char *line, uint64_t *value)
 			return -1;
 	}
 	if (((STEP[step].words >> LIMIT_MS & 1) && value[LIMIT_MS] == 0) ||
-	    (step == CONCURRENT_GETS && (value[THREADS] == 0 || value[GETS] < value[THREADS])))
+	    (step == CONCURRENT_GETS && (value[THREADS] < TOGETHER || value[GETS] < value[THREADS])))
 		return -1;
 	return step;
 }
@@ -1145,10 +1195,17 @@ static void answered(struct line *reply, const char *failed, int fact, const str
  */
 #define READINGS 128
 static pthread_mutex_t tallying = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gathering = PTHREAD_COND_INITIALIZER;
 static struct tally {
 	kestrike_handle_token handle;
 	uint64_t deadline_us;
 	uint32_t seed, threads, gets, exact, readings;
+	/*
+	 * The threads that stand at the step's gate, and how many started, -1
+	 * until the last thread was made.
+	 */
+	uint32_t arrived;
+	int started;
 	int over;
 	struct {
 		char fact[READING];
@@ -1164,9 +1221,39 @@ struct worker {
 };
 
 /*
+ * The gate of the step: a thread stands here ahead of its first get until
+ * each thread that started stands here too, so the threads' first gets are
+ * submitted together. Only threads that started are waited for, which the
+ * step counts behind the making of its last thread, so a thread the system
+ * refused holds nobody; and the step's deadline ends the wait, which is
+ * looked at each millisecond of the host's clock.
+ */
+static void gathered(void)
+{
+	uint64_t now_us;
+
+	pthread_mutex_lock(&tallying);
+	tally.arrived++;
+	pthread_cond_broadcast(&gathering);
+	while ((tally.started < 0 || tally.arrived < (uint32_t)tally.started) &&
+	       kestrike_now_us(tally.handle, &now_us) == KESTRIKE_OK &&
+	       now_us < tally.deadline_us) {
+		struct timespec turn;
+
+		clock_gettime(CLOCK_REALTIME, &turn);
+		turn.tv_nsec += 1000000;
+		turn.tv_sec += turn.tv_nsec / 1000000000;
+		turn.tv_nsec %= 1000000000;
+		(void)pthread_cond_timedwait(&gathering, &tallying, &turn);
+	}
+	pthread_mutex_unlock(&tallying);
+}
+
+/*
  * Thread `number` makes the gets `number`, `number + threads` and so on below
  * `gets`, and get `g` reads object `g` modulo the fill set, each with a copy
- * of the handle's token: its own get, wait, read and release. A thread makes
+ * of the handle's token: its own get, wait, read and release. It stands at
+ * the step's gate ahead of its first get. A thread makes
  * no get at or behind the step's deadline.
  */
 static void *worked(void *given)
@@ -1174,6 +1261,8 @@ static void *worked(void *given)
 	struct worker *worker = given;
 	uint64_t get, now_us;
 
+	threaded = 1;
+	gathered();
 	for (get = worker->number; get < tally.gets; get += tally.threads) {
 		struct object object = filled(tally.seed, (unsigned)(get % 4));
 		struct ended ended;
@@ -1217,9 +1306,12 @@ static int64_t since(const struct timespec *began)
 
 /*
  * The step `concurrent-gets`: `gets` gets of the fill set of `seed` from
- * `threads` threads. The fact holds the two counts and then each reading with
- * its count; the step passes where every get returned its object's exact
- * bytes. A thread the system refuses makes no get, so the step then fails by
+ * `threads` threads, which stand at one gate ahead of their first gets. The
+ * fact holds the two counts, then each reading with its count, and then, as
+ * `atonce`, the most gets that were under way at one time, as `waited`
+ * counts them. The step passes where every get returned its object's
+ * exact bytes and two gets or more were under way at one time. A thread the
+ * system refuses makes no get, so the step then fails by
  * its count, and the threads that started are joined ahead of the reply, each
  * waited for through its own gets' completions. Its `us` runs from ahead of
  * the first thread's making to the last join, the tally's setup outside it.
@@ -1230,6 +1322,7 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 	struct worker worker[ENTRIES];
 	struct timespec began;
 	uint32_t at;
+	int started = 0;
 
 	memset(&tally, 0, sizeof tally);
 	tally.handle = handle;
@@ -1237,12 +1330,20 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 	tally.seed = (uint32_t)value[SEED];
 	tally.threads = (uint32_t)value[THREADS];
 	tally.gets = (uint32_t)value[GETS];
+	tally.started = -1;
+	under_way = most_under_way = 0;
 	clock_gettime(CLOCK_MONOTONIC, &began);
 	for (at = 0; at < tally.threads; at++) {
 		worker[at].number = at;
 		worker[at].started =
 			pthread_create(&worker[at].thread, NULL, worked, &worker[at]) == 0;
+		started += worker[at].started;
 	}
+	/* The gate waits for the threads that started, and for no other. */
+	pthread_mutex_lock(&tallying);
+	tally.started = started;
+	pthread_cond_broadcast(&gathering);
+	pthread_mutex_unlock(&tallying);
 	for (at = 0; at < tally.threads; at++)
 		if (worker[at].started)
 			pthread_join(worker[at].thread, NULL);
@@ -1253,7 +1354,9 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 	for (at = 0; at < tally.readings; at++)
 		add(text, "%s%s:%" PRIu32, at > 0 ? "," : "", tally.reading[at].fact,
 		    tally.reading[at].count);
-	answered(reply, tally.exact == tally.gets ? NULL : FACT[CONCURRENT], CONCURRENT, text, us);
+	add(text, ";atonce:%" PRIu32, most_under_way);
+	answered(reply, tally.exact == tally.gets && most_under_way >= TOGETHER ? NULL : FACT[CONCURRENT],
+		 CONCURRENT, text, us);
 }
 
 /*

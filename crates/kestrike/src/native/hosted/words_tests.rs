@@ -18,6 +18,8 @@ use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
 use crate::native::hosted_tests::reaches;
 
+#[path = "words_tests/at_once.rs"]
+mod at_once;
 #[path = "words_tests/replaced.rs"]
 mod replaced;
 
@@ -78,7 +80,7 @@ fn status(threads: u32, gets: u32) -> BTreeMap<&'static str, String> {
         ("miss", format!("255.{SEED}:Missing")),
         (
             "concurrent",
-            format!("{threads}/{gets};{}", counted.join(",")),
+            format!("{threads}/{gets};{};atonce:{threads}", counted.join(",")),
         ),
     ])
 }
@@ -236,6 +238,7 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
         "get --seed 7 --limit-ms 5000 --ended killed --ended killed",
         "miss --seed 7 --limit-ms 5000 --ended killed",
         "concurrent-gets --seed 7 --threads 0 --gets 100 --limit-ms 5000",
+        "concurrent-gets --seed 7 --threads 1 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 9 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 4 --gets 0 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 4 --gets 3 --limit-ms 5000",
@@ -272,7 +275,7 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
         let last = if text.ends_with('0') { "1" } else { "0" };
         format!("{}{last}", &text[..text.len() - 1])
     };
-    let faults: [(&str, BTreeMap<&'static str, String>); 10] = [
+    let faults: [(&str, BTreeMap<&'static str, String>); 15] = [
         ("check:get", changed("get", &flipped)),
         (
             "check:get",
@@ -304,6 +307,29 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
             "check:concurrent",
             changed("concurrent", &|text| text.replacen(":25", ":24", 1)),
         ),
+        // The gets under way at one time: one alone shows no two together, five pass the step's four threads, and a fact that states none, or no number, states nothing of them.
+        (
+            "check:concurrent",
+            changed("concurrent", &|text| text.replace(";atonce:4", ";atonce:1")),
+        ),
+        (
+            "check:concurrent",
+            changed("concurrent", &|text| text.replace(";atonce:4", ";atonce:5")),
+        ),
+        (
+            "check:concurrent",
+            changed("concurrent", &|text| text.replace(";atonce:4", "")),
+        ),
+        (
+            "check:concurrent",
+            changed("concurrent", &|text| text.replace(";atonce:4", ";atonce:")),
+        ),
+        (
+            "check:concurrent",
+            changed("concurrent", &|text| {
+                text.replace(";atonce:4", ";atonce:2,")
+            }),
+        ),
         (
             "check:fill",
             changed("fill", &|text| text.replace(".7:", ".8:")),
@@ -311,6 +337,11 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     ];
     for (code, status) in &faults {
         assert_eq!(checked(status), Some(*code), "{status:?}");
+    }
+    for most in [2, 3] {
+        let stated = format!(";atonce:{most}");
+        let status = changed("concurrent", &|text| text.replace(";atonce:4", &stated));
+        assert_eq!(checked(&status), None, "{most} gets at one time");
     }
     for fact in ["fill", "put", "get", "miss", "concurrent"] {
         let mut lacking = whole.clone();
@@ -452,6 +483,8 @@ fn stated(handle: &Handle, name: &str) -> String {
 /// A service that ran each step of the sequence through `handle`, beside the link's owner, each with a reply of `ok`: a served start as it stands ahead of an owner change.
 fn warmed(handle: &Handle) -> Service {
     let mut service = Service::default();
+    // Each get of the threaded step's four threads stands at a barrier of four behind its submit, so the step holds four gets under way at one time by no clock.
+    HELD.set(Some(Arc::new(std::sync::Barrier::new(4))));
     let steps = [
         "fill --seed 7 --limit-ms 30000",
         "put --seed 7 --cycle 3 --place 0 --limit-ms 30000",
@@ -506,6 +539,8 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
     let runtime = roomy(&gate);
     let (handle, mut service) = (runtime.handle(), Service::default());
     let mut expected = status(4, 100);
+    // Each get of the threaded step's four threads stands at a barrier of four behind its submit: four gets are under way at one time, by no clock.
+    HELD.set(Some(Arc::new(std::sync::Barrier::new(4))));
     let steps = [
         ("fill --seed 7 --limit-ms 30000", "fill"),
         ("put --seed 7 --cycle 3 --place 0 --limit-ms 30000", "put"),
@@ -1361,6 +1396,8 @@ fn a_concurrent_step_makes_no_get_behind_its_deadline() {
     );
     let fact = pairs(&reply)["concurrent"];
     let readings = fact.strip_prefix("4/4000;").expect("the fact's two counts");
+    let readings = readings.rsplit_once(";atonce:");
+    let (readings, _) = readings.expect("the gets under way at one time");
     let counts = readings.split(',').filter(|reading| !reading.is_empty());
     let made: u32 = counts
         .map(|reading| reading.rsplit_once(':').expect("a count").1)
@@ -1778,7 +1815,9 @@ fn a_load_whose_get_the_transport_never_took_fails_the_reply_beside_its_admissio
 
 /// A worker of `concurrent-gets` whose thread the system refuses makes no get: the step fails with `check:concurrent` by its count, the workers that started are joined and their gets stand in the fact, and the service answers the next word and stops in order. The refusal is the system's own: the worker asks for a stack no address space holds. It is set ahead of the first worker and then ahead of the third of four.
 ///
-/// The case rejects a step that unwinds out of the service where a thread is refused, which would end the start with no release.
+/// A thread that does not start holds nobody at the step's gate. With the third and fourth of four refused, the two that started pass the gate together: each of their gets stands at this case's barrier of two behind its submit ([`HELD`]), so the fact states their four gets and two under way at one time, by no clock.
+///
+/// The case rejects a step that unwinds out of the service where a thread is refused, which would end the start with no release, and a gate that waits for the step's four threads, at which the two that started stand until the step's limit and then make no get.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1793,14 +1832,20 @@ fn a_worker_the_system_refuses_a_thread_fails_the_step_and_the_service_answers_o
     let line = "concurrent-gets --seed 7 --threads 4 --gets 8 --limit-ms 30000";
     for (first, made) in [(0_u32, 0_u32), (2, 4)] {
         UNSTARTED.set(Some(first));
+        HELD.set(Some(Arc::new(std::sync::Barrier::new(2))));
         let reply = step(&mut service, &handle, line);
         UNSTARTED.set(None);
+        HELD.set(None);
         assert!(
             reply.starts_with("failed code=check:concurrent concurrent=4/8;"),
             "{reply}"
         );
         let fact = pairs(&reply)["concurrent"];
-        let counts = fact["4/8;".len()..].split(',');
+        let stated = fact["4/8;".len()..].rsplit_once(";atonce:");
+        let (readings, most) = stated.expect("the gets under way at one time");
+        // The workers that started met with no other: two of them held two gets at one time, and none held none.
+        assert_eq!(most, if made == 0 { "0" } else { "2" }, "{reply}");
+        let counts = readings.split(',');
         let counted: u32 = counts
             .filter(|reading| !reading.is_empty())
             .map(|reading| reading.rsplit_once(':').expect("a count").1)
@@ -1810,8 +1855,13 @@ fn a_worker_the_system_refuses_a_thread_fails_the_step_and_the_service_answers_o
         let status = step(&mut service, &handle, "status");
         assert_eq!(pairs(&status)["concurrent"], fact, "{status}");
     }
-    let whole = step(&mut service, &handle, line);
+    let whole = {
+        // Each of the four threads' gets stands at a barrier of four, so four are under way at one time.
+        HELD.set(Some(Arc::new(std::sync::Barrier::new(4))));
+        step(&mut service, &handle, line)
+    };
     assert!(whole.starts_with("ok concurrent=4/8;"), "{whole}");
+    assert!(whole.contains(";atonce:4 "), "{whole}");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
