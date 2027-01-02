@@ -4125,6 +4125,8 @@ mod runs {
         }
     }
 
+    /// A lab build's run names itself a lab build on the line ahead of its first line, in the words the
+    /// library holds for it, and the run of every other build holds no such line.
     #[test]
     fn a_run_names_its_zone_and_its_writer_on_its_first_line_and_on_no_other() {
         for writer in [900_u64, 4407] {
@@ -4141,10 +4143,14 @@ mod runs {
             child.signal(libc::SIGTERM);
             assert_eq!(exit_code(&mut child), Some(0));
             let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let lab = kestrike_reconciler::run::LAB_LINE
+                .map_or_else(String::new, |line| format!("kestrike-reconciler: {line}\n"));
             let opens = format!(
-                "kestrike-reconciler: zone=1 name=zz-fixture-1a writer={writer}; times in force, in "
+                "{lab}kestrike-reconciler: zone=1 name=zz-fixture-1a writer={writer}; times in force, in "
             );
             assert!(log.starts_with(&opens), "{log}");
+            let named = usize::from(!lab.is_empty());
+            assert_eq!(log.matches("lab build").count(), named, "{log}");
             assert_eq!(log.matches("writer=").count(), 1, "{log}");
             let sealed = fs::read(scratch.path().join("state").join("status.sealed")).unwrap();
             assert_eq!(

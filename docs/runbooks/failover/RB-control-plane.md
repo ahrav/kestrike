@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1597,7 +1597,8 @@
     `complete.instances`, `complete.volumes` and `complete.store` read true again where no listing or store
     read fails. `complete.reports` stays false while the admitted directory lists a host in the zone: the report
     source answers `Unreachable` for every host
-    on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
+    in a shipped build of this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), and a lab build's source reads the
+    hosts' report records of the zone's store ([the reports a tick reads](../../agents/reconciler.md#the-reports-a-tick-reads)), so under a shipped build a false
     `complete.reports` does not show that the repair failed.
   - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's
     status line behind that tick's publish, a tick makes its calls in series, and no deadline bounds a whole
@@ -2130,7 +2131,7 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   a lost active volume with none of them the receipt waits for the operator as a rejection's does.
 - **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until its settle time passed and each source
   read complete once. That settle time is the longer of two report periods and `attach_settle_us`, 30 s at the
-  default configuration. With the report source answering `Unreachable`, the hold stays on while the directory lists
+  default configuration. With the report source answering `Unreachable`, as a shipped build's answers, the hold stays on while the directory lists
   a host in the zone.
 - **Timeout:** `{warm_up_wait}`.
 - **Deviation:** a shard row reads `Replacing` with `phase` `Issued` for many ticks. Beside a shard record of single
@@ -2514,8 +2515,9 @@ directory and the host disagree on, after a key change on one side, or a report 
   the host's entry in `report_keys` of `{directory_file}` with the key the host derives
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key, and no step gives a file of a report that the
   host sealed, over which `kestrike-reconciler report` ends 1 with `Tag` where the two keys differ); read the directory's `version` history for a
-  key edit. On this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
-  the tag check and `report-forged` cannot fire from the service.
+  key edit. In a shipped build of this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
+  the tag check and `report-forged` cannot fire from the service. A lab build's source reads the hosts' report records of the zone's store
+  ([the reports a tick reads](../../agents/reconciler.md#the-reports-a-tick-reads)), and under it a record whose seal does not hold reaches the tag check.
 - **Expected invariant:** a refused report leaves in place the last report that the loop accepted from the host. It
   clears the measured gap of that held report, so a nomination in it ends no owner until the host's next accepted
   report ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).

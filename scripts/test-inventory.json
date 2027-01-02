@@ -6198,7 +6198,27 @@
             "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
             "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof",
             "host::ranges::tests::an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_its_drive_s_head",
-            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error"
+            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error",
+            "host::report_writer::tests::a_write_carries_the_newest_seal_and_none_that_waited_behind_another",
+            "host::report_writer::tests::the_place_holds_one_seal_and_a_delivery_replaces_it",
+            "host::report_writer::tests::each_write_stands_on_the_version_the_writer_last_knew",
+            "host::report_writer::tests::a_write_of_unknown_outcome_is_settled_by_a_read_ahead_of_the_next_write",
+            "host::report_writer::tests::behind_a_run_of_unknown_outcomes_the_next_commit_carries_the_newest_seal_and_no_older_one",
+            "host::report_writer::tests::a_seal_that_lands_while_the_settling_read_is_out_is_the_one_the_write_carries",
+            "host::report_writer::tests::a_seal_that_lands_as_a_write_begins_is_committed_by_the_attempt_behind_one_unknown_write",
+            "host::report_writer::tests::an_ended_writer_s_late_write_takes_the_place_of_no_newer_seal",
+            "host::report_writer::tests::a_record_of_the_writer_s_own_boot_with_a_higher_sequence_ends_the_held_seal",
+            "host::report_writer::tests::two_writers_that_run_at_once_are_named_once_for_each_change_of_boot_and_neither_stops",
+            "host::report_writer::tests::each_failure_is_counted_and_its_kind_named_once_behind_the_start_and_behind_each_commit",
+            "host::report_writer::tests::a_seal_whose_header_states_no_writer_of_this_host_is_dropped_and_counted",
+            "host::report_writer::tests::a_delivery_returns_while_a_store_request_holds_the_writer",
+            "host::report_writer::tests::a_failed_attempt_is_not_tried_again_ahead_of_the_next_pace",
+            "failover::store_reports::tests::each_host_has_its_answer_at_its_place_and_a_failed_read_is_that_host_s_alone",
+            "failover::store_reports::tests::the_reads_go_out_at_most_sixteen_to_a_call_in_the_hosts_order",
+            "failover::store_reports::tests::an_answer_is_the_record_as_this_call_read_it_and_never_an_earlier_one",
+            "failover::store_reports::tests::a_record_longer_than_the_longest_report_is_cut_one_byte_past_it",
+            "failover::store_reports::tests::a_call_that_panics_or_answers_another_count_reads_unreachable_for_its_hosts_alone",
+            "failover::store_reports::tests::a_report_the_host_agent_sealed_reaches_the_loop_s_reader_through_the_writer_the_store_and_the_source"
           ]
         },
         "inspect_cli": {

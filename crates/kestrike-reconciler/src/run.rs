@@ -16,8 +16,9 @@
 //! by [`sources::Counted`](crate::sources::Counted)). Every other build installs
 //! [`sources::NoReports`](crate::sources::NoReports), which answers `Unreachable` for every host, so a shipped
 //! build's loop chooses no candidate and the confirmations that bind from a service with a report source bind
-//! for no build that ships. `installed` is the one item that names the cfg, once for each of the two, and a lab
-//! build's names itself a lab build on standard error ahead of the run's first line.
+//! for no build that ships. `installed` and `LAB_LINE` are the items that name the cfg, each once for each of
+//! the two: a lab build's run names itself a lab build on standard error ahead of its first line, and the run of
+//! every other build prints no such line.
 //!
 //! READ-FAULT: behind each tick's publish, and ahead of its status line, the loop names on standard error each
 //! source whose reads failed in the tick, one line a source, so the tick's files are in place before a line waits
@@ -279,6 +280,19 @@ fn loop_us(clock: &mut impl FnMut() -> io::Result<u64>, origin: u64) -> Result<u
         .map_err(|error| Exit::Open(format!("the boot clock: {error}")))
 }
 
+/// The line by which a lab build's run names itself on standard error ahead of its first line, and `None` in
+/// every other build (LAB-SOURCE).
+#[cfg(kestrike_lab)]
+pub const LAB_LINE: Option<&str> = Some(
+    "lab build: this binary was compiled under the cfg kestrike_lab and reads the hosts' report records of the \
+     store table as its report source; it stays on the lab host that built it and is no release artifact",
+);
+
+/// The line by which a lab build's run names itself on standard error ahead of its first line, and `None` in
+/// every other build (LAB-SOURCE).
+#[cfg(not(kestrike_lab))]
+pub const LAB_LINE: Option<&str> = None;
+
 /// The report source of a shipped build, beside the exchange as it was given (LAB-SOURCE).
 #[cfg(not(kestrike_lab))]
 pub(crate) fn installed<X: Exchange, C>(
@@ -290,17 +304,13 @@ pub(crate) fn installed<X: Exchange, C>(
 }
 
 /// The report source of a lab build: the store's, over the exchange that the store client sends through as well
-/// (LAB-SOURCE). It says on standard error that the build is a lab build.
+/// (LAB-SOURCE).
 #[cfg(kestrike_lab)]
 pub(crate) fn installed<X: Exchange, C>(
     exchange: X,
     failures: &Failures,
     marks: &Rc<Marks<C>>,
 ) -> (StoreReports<Shared<X>, Counted<C>>, Shared<X>) {
-    cli::report(format_args!(
-        "lab build: this binary was compiled under the cfg kestrike_lab and reads the hosts' report records of \
-         the store table as its report source; it stays on the lab host that built it and is no release artifact"
-    ));
     let exchange = Shared::new(exchange);
     let reports = StoreReports::new(exchange.clone(), Counted::new(failures, marks));
     (reports, exchange)
@@ -442,6 +452,9 @@ where
     };
     let mut held = left.as_ref().map(|left| left.held.clone());
     let mut below: Option<CapBelowShards> = None;
+    if let Some(line) = LAB_LINE {
+        cli::report(format_args!("{line}"));
+    }
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
         "store table {:?} at {}: opened, TableId {}, state {}",
@@ -733,7 +746,9 @@ mod tests;
 
 /// LAB-SOURCE, held in this file, which alone names the lab cfg: over an exchange that holds one host's report
 /// record, a lab build's source answers the record, and the source of every other build answers `Unreachable`
-/// and sends no read.
+/// and sends no read. A lab build holds the line that names it, in these words, and every other build holds
+/// none; the case of the run's first line in the crate's `service` target reads the line on a run's standard
+/// error.
 #[cfg(test)]
 mod lab_source_tests {
     use kestrike::failover::records::{Host, Namespace};
@@ -778,9 +793,14 @@ mod lab_source_tests {
         if cfg!(kestrike_lab) {
             assert_eq!(answers, [Ok(Some(b"a host's record".to_vec()))]);
             assert_eq!(reads.get(), 1);
+            let line = "lab build: this binary was compiled under the cfg kestrike_lab and reads the hosts' \
+                        report records of the store table as its report source; it stays on the lab host that \
+                        built it and is no release artifact";
+            assert_eq!(super::LAB_LINE, Some(line));
         } else {
             assert_eq!(answers, [Err(Unreachable)]);
             assert_eq!(reads.get(), 0);
+            assert_eq!(super::LAB_LINE, None);
         }
     }
 }

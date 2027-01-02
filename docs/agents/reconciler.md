@@ -1102,30 +1102,128 @@ names no host, so nothing shows one that stands at another host's place:
 an absence there counts as an answer of a host that gave none, and the
 loop can then read that host lost.
 
-The service of this tree holds no source that reads a host's report: its
-source answers `Unreachable` for every host
-([Status output](#status-output)). What a source owes has no code to hold
-it yet. A change that brings a source meets these conditions and states
-how it meets each:
+A shipped build of the service of this tree holds no source that reads a
+host's report: its source, `NoReports`, answers `Unreachable` for every host
+([Status output](#status-output)). A lab build, one compiled under the cfg
+`kestrike_lab`, installs the
+source that reads the hosts' report records of the zone's store (`installed`
+in `crates/kestrike-reconciler/src/run.rs`, `StoreReports` in
+`crates/kestrike/src/failover/store_reports.rs`), and no other build does. A
+lab build names itself on standard error ahead of the run's first line:
+
+```text
+kestrike-reconciler: lab build: this binary was compiled under the cfg kestrike_lab and reads the hosts' report records of the store table as its report source; it stays on the lab host that built it and is no release artifact
+```
+
+So
+the confirmations that bind from a service with a report source
+([step 2 of RB-activation](../runbooks/failover/RB-activation.md#step-2-the-gone-rules-settle-time-covers-every-detach-in-flight))
+bind for no build that ships.
+
+One record of the zone's store holds one host's newest sealed report, under
+the item key `report#` and the host's number in decimal (`Key::Report` in
+`crates/kestrike/src/storage/store/contract.rs`). Its bytes are the report
+as the host's agent sealed it. The store, the source and `kestrike-record`
+open no seal and hold no report key: the loop's reader judges the bytes
+under the report key the directory holds for the host, as it judges every
+answer. The record takes no watermark entry, and `kestrike-record` takes no
+key of it. A person reads such a record in two steps. The item under the
+record's key is read strongly consistent, as
+[reading a store record](../runbooks/failover/README.md#reading-a-store-record)
+reads an item, and its `val`, which `base64 -d` writes into a file, is a
+host report file: the word `report` of the reconciler's program prints it
+where it verifies under the report key the directory holds for its writer
+([reading a host report](../runbooks/failover/README.md#reading-a-host-report)).
+What a lab build's service made of the record stands in its own lines: a
+failed read on the tick's `reports:` line ([Failed reads](#failed-reads)),
+and a report that the loop refused on its line of
+[Refused reports](#refused-reports).
+
+A host's writer keeps the record (`crates/kestrike/src/host/report_writer.rs`).
+It stands behind a place for one seal, which the agent's caller fills
+through the agent's report seam: a delivery replaces the seal that waited
+there and returns with no store request, so a store that is slow or out of
+reach leaves the agent's caller, the owner process and the report file as
+they stand. The writer sends one request at a time and each write on the
+version it last knew, a create where it knows the record absent. At each
+write it takes the seal the place holds at that moment, so a write carries
+the newest seal and never one that waited behind another; it keeps no
+queue. A write whose outcome it does not know, unknown or throttled, is
+settled by a read of the record ahead of the next write. Behind each
+attempt the writer rests one second (`PACE_US`, the period at which the
+supervisor's agent seals, which a `const` assertion holds below the floor of
+`report_period_us`), so a write that fails or is throttled goes out again no
+sooner than the next pace. The
+pace asks this of the table: one write of the report's whole size for each
+host in each second in which the host has a new seal, on the table that
+also holds the shard records, so an operator sizes the table's write
+capacity for both.
+
+A write commits only on the version its writer last knew. So the late write
+of a writer that ended takes the place of no newer seal: the running
+writer's commit has passed the version it names. Where the store refuses a
+write's condition, the writer reads the record. A record of its own boot
+with the held seal's sequence or a higher one is done. A record of another
+boot is replaced on its version, and the change of boot is counted. Two
+writers that run at once for one host number each find the other's record
+behind their own commit: each names the second writer once for each change
+of boot, on the stream its caller gives it, and neither stops. The loop
+reads the two boots as it reads any two boots of a host: its reader keeps
+up to four boots of a host, accepts a report of a kept boot whose sequence
+is above that boot's highest, and turns down a report at or below it as a
+duplicate (`admit` in `crates/kestrike/src/failover/report.rs`,
+`ZoneLoop::intake` in `crates/kestrike/src/failover/zone_loop/observe.rs`).
+So a report whose boot goes back to one the loop has read reads as an
+advance only with a higher sequence of that boot, and an older seal that
+another hand puts in a record's place is refused as a duplicate
+([Refused reports](#refused-reports)).
+
+The rights, in words. An owner host's role reads one item and puts one item
+under a condition on the zone's table, each for the item whose key is
+`report#` and its own host number, and for no other host's. A role that can
+put another host's item cannot forge its seal, and it can put an older
+sealed report of that host in the place of a newer one, which the loop
+refuses as the paragraph above states. No role deletes a report item: the
+source answers a dead host's last report. The service's role needs nothing
+new, since it already reads every item of the table
+([Credential read](#credential-read)). This change writes no policy file
+and no role, and no program of this tree starts the writer: the
+supervisor's call of it comes with the change that gives a pair of hosts
+their table.
+
+What a source owes is held, for the store's source, by the cases of
+`crates/kestrike/src/failover/store_reports_tests.rs`. A change that brings
+another source meets these conditions and states how it meets each. The
+store's source meets each as its item states:
 
 - `ReportSource::latest` keeps at most 16 requests in flight (`AT_ONCE` in
-  `crates/kestrike/src/storage/store/contract.rs`).
+  `crates/kestrike/src/storage/store/contract.rs`). The store's source
+  sends its reads through the exchange that the store client sends through,
+  in store calls of at most 16 reads, in the hosts' order.
 - It holds each request to a deadline of its own, so a host whose request
   fails or reaches its deadline reads `Unreachable` and every other host's
-  answer stands.
+  answer stands. The store's source takes the exchange's deadline for each
+  read, one second for the DynamoDB class.
 - It puts each answer at its host's place in the list it was asked for,
-  whatever the order in which the requests end.
+  whatever the order in which the requests end. The store's source takes
+  each call's answers in the order of the call's reads.
 - It turns the failure of one request, a panic of its own code among
   them, into that host's `Unreachable`: a panic that leaves the call takes
   every host's answer of that tick with it. For a zone that lists no host
-  the loop calls it with an empty list.
+  the loop calls it with an empty list. A call of the exchange that panics,
+  or that answers another count of reads than it was asked, reads
+  `Unreachable` for each host of that call in the store's source, and for
+  no host of another call; an empty list sends nothing.
 - It carries the reports of a whole zone on each tick. A report is at most
   93,163 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
   the directory lists at most 4,096 hosts (`MAX_HOSTS` in
   `crates/kestrike/src/failover/zone_loop/directory.rs`), so the reports
   of one call can hold 382 MB (4,096 x 93,163 bytes), which the loop holds
   in memory until it has read them. The figure counts the reports' bytes
-  alone, and nothing that a source or the loop allocates around them.
+  alone, and nothing that a source or the loop allocates around them. The
+  store's source cuts a record at one byte past a report's longest length,
+  so a longer record adds no more than that byte and its reader refuses it
+  by its length.
 - Its requests for a whole zone end inside the tick beside the zone's
   store reads ([A tick that runs over](#a-tick-that-runs-over)). 16 is the
   most a source keeps in flight, and the figures here take it as the size
@@ -1140,7 +1238,10 @@ how it meets each:
 
   At 7 ms a group the 256 groups of 4,096 hosts take 1.79 s of each tick,
   and the 3 groups of 48 hosts take 21 ms. Each figure follows from the
-  survey's formula: the tree holds no measurement of a source.
+  survey's formula: the tree holds no measurement of a source. The store's
+  source adds its calls to the tick's store time, reads and calls, which
+  the overrun line prints
+  ([A tick that runs over](#a-tick-that-runs-over)).
 - No program takes a retired host out of the directory
   ([RB-host-replacement](../runbooks/failover/RB-host-replacement.md)), so
   the count of hosts that a tick asks only rises over a zone's life, up to
@@ -1272,7 +1373,10 @@ loop's clock for a tick that ran over: the overrun line's store time
 divided by its count of calls, `<s>` by `<c>` below. It is the store's
 mean call time, for a tick whose every store read answered, which
 [Store reads](#store-reads) tells from the journal: in another tick
-`<s>`, `<k>` and `<c>` hold the failed sends and the second sends as well. The
+`<s>`, `<k>` and `<c>` hold the failed sends and the second sends as well. In
+a lab build they hold the report source's calls too, one call for each 16
+hosts the directory lists in the zone, each read of which is a read of `<k>`
+([The reports a tick reads](#the-reports-a-tick-reads)). The
 tick's `status.json` gives a least count of its reads where
 `complete.store` reads true and no row reads `Unobserved`: one read for
 the census, one for each row that reads `Initial` and three for each
@@ -1586,7 +1690,8 @@ passes the silent window.
 The silent window bounds the age that the loop counts. The attempt's real age
 at the end's last reading of the clock can exceed it by up to one report
 period and one tick period, while each read of the report source returns the
-newest sealed report. A pause of the agent between the clock reading that it
+newest sealed report, and by the store source's sum beside them where the
+source is the store's and stands behind the newest seal by up to that sum. A pause of the agent between the clock reading that it
 hands to `Agent::turn` and the delivery of that turn's report adds its length
 to the real age and is in no term: the seal dates the attempt by that
 reading. A caller of `Agent::turn` hands over in that reading the time at
@@ -1637,7 +1742,62 @@ of a late report: a gap above that bound nominates nothing, as where a read
 between two advances showed the earlier report across a tick that ran over,
 and a late report whose gap fits the bound nominates with its excess
 counted. The dating rests on a premise that the loop does not check: a read
-of the report source returns the newest report its host has sealed. A read
+of the report source returns the newest report its host has sealed. The
+store's source holds that premise to a bound, by the form of the road and
+with no check of a clock. An answer of the store's source stands behind its
+host's newest seal by no more than the sum of three terms, four seconds for
+the DynamoDB class:
+
+1. One pace of the writer, one second (`PACE_US` in
+   `crates/kestrike/src/host/report_writer.rs`): a seal that lands as an
+   attempt begins waits for the rest behind that attempt.
+2. One write's deadline, one second (`DYNAMODB` in
+   `crates/kestrike-aws/src/config.rs`, which the store class states as
+   `Store::request_us`): the write that is out ends.
+3. One write of unknown outcome with its read, two seconds: where that
+   write ends with no known outcome, the next attempt reads the record, one
+   deadline, and then writes the seal that is the newest at that moment, one
+   deadline (`Writer::attempt` in the writer's file).
+
+The read itself adds nothing to the sum, on two grounds. It is a strongly
+consistent read (`ConsistentRead` in `Table::key_body` of
+`crates/kestrike-aws/src/dynamo.rs`), so the table adds no lag of its own
+behind a commit. And the tick dates a report by its survey's time, a
+reading of the loop's clock that the run takes ahead of the directory read
+and of the source's call (`now_us` in `run` of
+`crates/kestrike-reconciler/src/run.rs`, which `ZoneLoop::intake` stamps
+each answer with), so the read stands behind the date and the answer is no
+older at its date than the sum. The source sends its reads 16 at a time, so
+an answer of the first call waits for the last call's return: up to one read
+deadline for each 16 hosts of the zone, which comes to 256 of them for the
+directory's 4,096 hosts where every call takes its whole deadline. That wait lies behind the date, inside the
+tick, where the loop counts it: it is part of the time from the survey to
+the end's last reading of the clock, which the loop holds to one tick period
+(CALL-IN-TICK), and a tick that takes it runs over. While the store answers
+nothing, that wait grows by one read deadline for each 16 hosts, and it
+bounds a round of a service that acts as it bounds a survey alone: the
+loop's bound on a step holds the acts back. A step that the run hands to
+`ZoneLoop::actuate` one tick period or more behind its survey's time returns
+`Discard::Overrun` ahead of its first effect (TICK-ORDER in
+`crates/kestrike/src/failover/zone_loop/actuate.rs`), and a step that began
+in time sends no provider request once the clock reads that bound
+(CALL-IN-TICK), so a round whose report reads alone pass one tick period
+makes no act.
+
+The sum holds between two commits of the writer with at most one write of
+unknown outcome. Past it the record is late unevenly and never evenly. An
+even lateness needs a place where one seal waits behind another, and the
+road has none: the place holds one seal, the writer keeps no queue and each
+write carries the newest seal, and the source answers the record as its
+read finds it and keeps nothing between two calls. While the writer's
+writes fail or end unknown, the record keeps its version, the loop reads no
+advance, and the gap that follows is measured and counted as this section
+states; the commit that ends such a run carries the newest seal and no
+older one. The sum is the sixth term of the real age beside the five that step 4
+of [RB-activation](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source)
+compares with the silent window: the loop counts no time between a seal and
+the date of its read, so the sum adds to the one report period and one tick
+period by which a refusal's real age can exceed the counted one. A read
 that finds no report behind one that was read, and a report that fails its
 check, leave the held report's gap unmeasured until the host's next advance,
 and they change no other reading of the host. A gap is also unmeasured
@@ -4920,7 +5080,8 @@ The files:
   it ahead of the tag to look the key up. `status.json` holds no member
   for it.
 
-The report source answers `Unreachable` for every host, so each active or
+A shipped build's report source answers `Unreachable` for every host
+([The reports a tick reads](#the-reports-a-tick-reads)), so each active or
 draining host reads `Unknown` and a retired host reads `Lost` from its
 retirement. No owner entry then gives a shard its class: a row reads
 `Blocked` from the state `VolumeImpaired` or `LossUnconfirmed` alone (the
@@ -5276,7 +5437,7 @@ kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 rea
 ```
 
 The source is `store`, `instances` or `volumes`, the words of the status
-line's `complete=`. The line names the source's first failed read of the
+line's `complete=`, or in a lab build `reports`, the fourth of those words. The line names the source's first failed read of the
 tick, and a count follows where more than one read of the source failed
 in it. Where a failed read of the source returned another fault than the
 first one, the words `; the first with another fault: ` and the first
@@ -5319,6 +5480,19 @@ read every shard can print a `store:` line.
   second for each read the line counts rules out that every counted read
   ran to its deadline. A longer tick shows neither a silent store nor a
   slow one, and the count holds the failed reads of every fault.
+- `reports`: a lab build's source alone counts under this word
+  ([The reports a tick reads](#the-reports-a-tick-reads)). The line holds
+  the key of the host's report record the read asked for, `report#<host>`,
+  and the fault the store exchange returned, in the words of `store`, as
+  `tick 4: reports: GetItem of report#7 returned Transport`. The host of
+  each such read reads `Unreachable` on that tick and no other host does.
+  The fault `Panicked` stands for each read of a call of the exchange that
+  panicked. The report records are read through the store's exchange and
+  ahead of the store's own records, so where a call of the tick ended
+  before a complete reply, the first such call stands on the `reports:`
+  line where that line is printed, and on the `store:` line otherwise. A
+  failed report read counts apart from the store's: it changes neither the
+  count of the `store:` line nor the fault in a shard row's `error`.
 - `instances` and `volumes`: the first failure the zone listing met, in
   the forms [Verdict output](#verdict-output) lists, with
   `DescribeInstanceStatus` as the action of the instance listing. An
@@ -5419,8 +5593,11 @@ kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused n
   leaves that set with no line; no directory the loop admits drops a
   listed host (`Directory::succeeds`).
 
-The service's own report source answers `Unreachable` for every host, so
-the service prints neither line until a report source reaches it. A line
+A shipped build's report source answers `Unreachable` for every host, so
+a shipped service prints neither line. A lab build's source reads the
+hosts' report records
+([The reports a tick reads](#the-reports-a-tick-reads)), and its service
+prints each line as this section states. A line
 that standard error refuses ends nothing, as the lines of
 [Failed reads](#failed-reads).
 
