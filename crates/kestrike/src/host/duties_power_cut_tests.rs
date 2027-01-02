@@ -72,7 +72,8 @@ struct InBlocks {
     /// Below the first block, from that durable end on, that does not stand whole on the medium of the cut. A restart
     /// owes these changes, whether or not the tenure saw their blocks complete.
     whole: usize,
-    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE.
+    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE whose block the
+    /// cut itself landed: a block that stood on the medium ahead of the cut is no credit of the cut's.
     removed: bool,
 }
 
@@ -789,10 +790,22 @@ fn landed_by_blocks(
     landed
 }
 
+/// Whether the last of the changes `gained` is an INVALIDATE whose block is one of the units that a cut `landed`. `ends`
+/// holds the log's end behind each of the changes.
+fn landed_removal(gained: &[Mutation], ends: &[u64], landed: &[u64]) -> bool {
+    let (Some(Mutation::Invalidate(_)), Some(end)) = (gained.last(), ends.last()) else {
+        return false;
+    };
+    let unit = crate::storage::warm_sim::block_unit(end - 1);
+    landed.contains(&u64::from(unit))
+}
+
 /// What a power cut leaves in the store and on the device.
 struct CutVolume {
     store: Shared,
     media: Media,
+    /// The Publishes that the store was asked for by the cut. One whose write the cut stands ahead of has no reply.
+    publishes: Vec<Asked>,
     image: Vec<u8>,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -804,6 +817,7 @@ struct CutVolume {
 /// that the store parked.
 fn cut_power(
     (store, media): (&Shared, &Media),
+    publishes: &RefCell<Vec<Asked>>,
     control: &crate::storage::device::sim::SimControl,
     shape: Shape,
     (turn, seed): (u64, u64),
@@ -841,6 +855,7 @@ fn cut_power(
     Ok(CutVolume {
         store: kept,
         media: copied_media(media),
+        publishes: publishes.borrow().clone(),
         image: image_of(media, &waiting),
         waiting,
         landed,
@@ -1008,7 +1023,7 @@ fn tenure_or_cut(
                 }
                 record
             };
-            let held_by_blocks = |media: &Media| {
+            let held_by_blocks = |kept: &CutVolume| {
                 let acked = acked.borrow();
                 if acked.is_empty() {
                     return Some(InBlocks::default());
@@ -1016,17 +1031,17 @@ fn tenure_or_cut(
                 let (session, durable) = read.get()?;
                 let ends: Vec<u64> = ends.borrow().iter().copied().collect::<Option<_>>()?;
                 let below = |hole: u64| ends.iter().take_while(|end| **end <= hole).count();
-                let hole = later_walk_tests::first_hole(media, session, durable);
+                let hole = later_walk_tests::first_hole(&kept.media, session, durable);
                 let (read, whole) = (below(durable), below(hole));
-                let removed = matches!(acked[read..whole].last(), Some(Mutation::Invalidate(_)));
+                let gained = read..whole;
                 Some(InBlocks {
                     read,
                     whole,
-                    removed,
+                    removed: landed_removal(&acked[gained.clone()], &ends[gained], &kept.landed),
                 })
             };
             let left_by = |kept: CutVolume, within: Within, turn: u64| {
-                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept.media));
+                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept));
                 Left {
                     record: stored_record(&kept.store),
                     paged: paged_in(&kept.store),
@@ -1046,7 +1061,7 @@ fn tenure_or_cut(
                     window: windowed.get().unwrap_or(turn),
                     released: kept.released,
                     publications: publications.get(),
-                    publishes: publishes.borrow().clone(),
+                    publishes: kept.publishes,
                     reads: kept.reads,
                     within,
                     covers: covers.borrow().clone(),
@@ -1087,7 +1102,8 @@ fn tenure_or_cut(
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        let kept = cut_power((&store, &media), &rounds.control, shape, (turn, seed));
+                        let volume = (&store, &media);
+                        let kept = cut_power(volume, &publishes, &rounds.control, shape, (turn, seed));
                         ends_by(kept, Within::default(), turn);
                     }
                     if blocked && ended.get() && failure.borrow().is_none() {
@@ -1124,7 +1140,11 @@ fn tenure_or_cut(
                             // The duties' turn makes no change of the ledger, so what is noted here holds at the cut.
                             let named = noted(owner.tenure().get()).checkpoint;
                             let (volume, control) = ((store.clone(), media.clone()), control.clone());
-                            let cuts = move || cut_power((&volume.0, &volume.1), &control, shape, (turn, seed));
+                            let asked = Rc::clone(&publishes);
+                            let cuts = move || {
+                                let volume = (&volume.0, &volume.1);
+                                cut_power(volume, &asked, &control, shape, (turn, seed))
+                            };
                             let (exit, cut) = struck(at, cuts, || duties.turn(owner, now));
                             if let Some((kept, mut ahead)) = cut {
                                 ahead.named = named;
@@ -3331,6 +3351,16 @@ fn unmarked(name: &str, swept: &Swept) {
 
 fn failure_of(name: &str, swept: &Swept) -> String {
     clean(name, swept).expect_err("the planted defect fails the case's judgment")
+}
+
+/// The blocks of a FILL and of the INVALIDATE behind it both stand whole at each of three cuts. The cut adds the REMOVE
+/// where it landed the INVALIDATE's own block, and not where it landed no block or the FILL's alone.
+#[test]
+fn a_cut_credits_its_last_invalidate_only_where_it_landed_that_change_s_block() {
+    let gained = [Mutation::Fill(1, vec![1]), Mutation::Invalidate(1)];
+    let [fill, removal] = [6, 7].map(|lsn| u64::from(crate::storage::warm_sim::block_unit(lsn)));
+    let added = [&[][..], &[fill], &[removal]].map(|own| landed_removal(&gained, &[7, 8], own));
+    assert_eq!(added, [false, false, true]);
 }
 
 #[test]
