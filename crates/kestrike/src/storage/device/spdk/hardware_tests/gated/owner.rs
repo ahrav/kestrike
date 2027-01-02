@@ -53,6 +53,7 @@ use super::super::cell::device::{Spdk, asked_of, granted, no_iommu_allowed, note
 use super::super::cell::exercise::{
     CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals, record_name,
 };
+use super::super::cell::gate;
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
@@ -437,12 +438,17 @@ fn connected<'a, 'l>(
         Refused::new("registration")
     })?;
     let lock: &'l crate::bind::OwnerLock = &rig.lock.0;
+    let leased = registration.devices();
+    gate::attaching();
     let ended = match connect(&rig.host.0, lock, &mut registration) {
         Ok((disk, _, compared)) => {
             rig.started.push(registration.report());
             Ok((disk, compared))
         }
         Err(ConnectError::Attach(error)) => {
+            if registration.devices() == leased {
+                gate::unattached();
+            }
             noted("attach", &error);
             let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
                 .and_then(|watchdog| registration.unregister(&watchdog).ok());

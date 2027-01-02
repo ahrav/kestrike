@@ -2164,6 +2164,7 @@ impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
                 }
             }
             let stopped = disk.stop_proof().ok_or_else(|| Cut::new("stop-proof"))?;
+            super::gate::shown();
             let undone = self.undone(stopped)?;
             disk.detach(&undone).map_err(|_| Cut::new("detach"))
         })();
@@ -2211,8 +2212,13 @@ impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
         let registration = self.registration.as_mut().ok_or("no registration")?;
         let claimed = (self.limits, claim);
         let (host, lock, config) = (self.host, self.lock, self.config);
+        let leased = registration.devices();
+        super::gate::attaching();
         let attached =
             withheld::Pending::attach(host, lock, registration, config, mappings, claimed);
+        if attached.is_err() && registration.devices() == leased {
+            super::gate::unattached();
+        }
         let attached = attached.map_err(|error| format!("the withheld attach: {error:?}"))?;
         let pending = self.withheld.insert(attached);
         let unverified = |error| format!("the arena's registration: {error:?}");
@@ -2268,6 +2274,8 @@ impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
             return Err(unauthorized(AdmissionError::Binding));
         };
         let (host, lock, limits) = (self.host, self.lock, self.limits);
+        let leased = registration.devices();
+        super::gate::attaching();
         let connected: SingleConnected<SpdkDisk<'l, N>> = match kept {
             Kept::Admission(admitted) => {
                 let entry = admitted.entry();
@@ -2278,6 +2286,7 @@ impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
             Kept::Built(entry) => {
                 let reach = identity_reach(entry.kind, entry.pci);
                 let Ok(record) = LocalSource::local(lock) else {
+                    super::gate::unattached();
                     return Err(unauthorized(AdmissionError::Record));
                 };
                 let held = (record, reach, &entry);
@@ -2287,6 +2296,9 @@ impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
         let (disk, pair, compared) = match connected {
             Ok(connected) => connected,
             Err(ConnectError::Attach(error)) => {
+                if (self.registration.as_ref()).is_some_and(|held| held.devices() == leased) {
+                    super::gate::unattached();
+                }
                 noted("attach", &error);
                 self.refused = Some(format!("attach: {error:?}"));
                 return Err(ConnectError::Attach(error));
@@ -2359,6 +2371,7 @@ impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
                 Err(cut)
             }
             Ok(mut stopped) => (stopped.proof().ok_or_else(|| Cut::new("stop-proof")))
+                .inspect(|_| super::gate::shown())
                 .and_then(|proof| self.undone(proof))
                 .and_then(|undone| stopped.detach(&undone).map_err(|_| Cut::new("detach"))),
         };
@@ -2554,7 +2567,9 @@ fn driven(
     started.append(&mut drive.started);
     let finished = drive.finish();
     let refused = drive.refused.take();
-    if drive.unstopped {
+    // The process's gate answers beside the drive's own bit: neither the arena nor the storage goes while a
+    // controller of the process is not shown stopped.
+    if drive.unstopped || super::gate::live() {
         *unstopped = true;
         std::mem::forget((arena, storage));
         let why = finished.err().unwrap_or_default();

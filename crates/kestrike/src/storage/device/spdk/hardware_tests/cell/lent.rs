@@ -59,10 +59,18 @@ impl<'l> Range<'_, '_, 'l> {
             last
         };
         self.proof = several::stopped(&mut disk, now_us, std::thread::yield_now);
-        match self.proof {
-            Some(_) => Ok(()),
-            None => Err(Cut::unproven("the range's driver")),
-        }
+        proven(self.proof.as_ref())
+    }
+}
+
+/// The answer of a range's stop by its proof. The proof shows that the range's own commands are drained, as
+/// its lease's `drained` states, and says nothing of the controller, which is the holder's. So a range's proof
+/// takes nothing back at the process's gate: the count fell for no range and falls at the stop of the
+/// controller itself alone.
+pub(super) fn proven(proof: Option<&DeviceStopped>) -> Result<(), Cut> {
+    match proof {
+        Some(_) => Ok(()),
+        None => Err(Cut::unproven("the range's driver")),
     }
 }
 
@@ -312,8 +320,13 @@ fn split<'c>(
     let behind =
         |step: &str, why: &dyn std::fmt::Debug| (format!("the drive's {step}: {why:?}"), true);
     DriveStage::<TestPlatform, _>::claim(stage).map_err(|why| ahead("claim", &why))?;
-    DriveStage::<TestPlatform, _>::attach(stage, registration)
-        .map_err(|why| ahead("attach", &why))?;
+    let leased = registration.devices();
+    super::gate::attaching();
+    let attached = DriveStage::<TestPlatform, _>::attach(stage, registration);
+    if attached.is_err() && registration.devices() == leased {
+        super::gate::unattached();
+    }
+    attached.map_err(|why| ahead("attach", &why))?;
     registration.map().map_err(|why| behind("map", &why))?;
     registration
         .verify()
@@ -331,6 +344,7 @@ fn undone(
     if attached {
         let proof = DriveStage::<TestPlatform, _>::stop(stage);
         let proof = proof.map_err(|why| said("the drive's stop", &why))?;
+        super::gate::shown();
         let taken = registration.device_stopped(proof);
         taken.map_err(|why| said("the drive's stop proof", &why))?;
     }
@@ -417,7 +431,10 @@ pub(super) fn held(
     };
     // The environment was allowed the controller alone, so the process holds no network function to show stopped.
     match several::close(ran, || Ok(()), registration, &watchdog, None) {
-        Closed::Released { .. } => (Ok(served), End::Whole),
+        Closed::Released { .. } => {
+            super::gate::shown();
+            (Ok(served), End::Whole)
+        }
         Closed::Kept { held, drive, left, .. } => {
             std::mem::forget((drive, left));
             watchdog.disarm();

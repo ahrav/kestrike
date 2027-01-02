@@ -1641,6 +1641,7 @@ fn standing_of(step: Binding) -> Standing {
 /// it holds, and the tenure is refused.
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), Untenured> {
     marked(state, boot).map_err(Untenured::marked)?;
+    super::gate::custody(state, boot);
     if !early {
         return Ok(());
     }
@@ -1979,8 +1980,8 @@ fn driven<T>(
     drop(bench);
     drop(unwound);
     drop(guard);
-    if !idle {
-        // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
+    if !idle || super::gate::live() {
+        // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends. The process's gate answers beside the bench's own bit.
         std::mem::forget((env, arena));
         let unproven = "a driver's stop is unproven".to_owned();
         return Ok((ran, Stopped::Unproven(unproven)));

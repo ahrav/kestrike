@@ -334,10 +334,26 @@ pub(crate) fn untenured(refused: Refused) -> Untenured {
     Untenured::refused(refused.code)
 }
 
+/// The start of the cell's environment, and behind it the gate of [`super::gate`]: the gate is registered
+/// behind the library's own start, so its exit function runs ahead of each one that the start registered, and
+/// ahead of the first attach. Where the gate cannot be armed the environment is finished again and the start
+/// is refused under the code `gate`, so nothing is attached.
 pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
-    initialized(cpus, Environment::initialize)
+    let initialize = initialized(cpus, Environment::initialize);
+    move |nvme| {
+        let env = initialize(nvme)?;
+        match super::gate::armed() {
+            Ok(()) => Ok(env),
+            Err(unarmed) => {
+                if let Err(unfinished) = unbound(env) {
+                    noted("gate", &unfinished);
+                }
+                Err(Refused::because("gate", unarmed))
+            }
+        }
+    }
 }
 
 /// The closure holds through `start` what `claimed` of the binding file answers: the head form's claim of the recorded function, and nothing in the start form, whose `claimed` takes no lock. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment through [`posture_started`], which calls `start` only where `posture_refused` of the binding file gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone; each start of that form makes its thread's answer anew, that it read both roads and found both closed only once its environment stands, and [`posture_policy`] gives each registration of that thread its policy from that answer. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
@@ -406,7 +422,17 @@ pub(crate) fn attachable(
     Ok((lock, nvme))
 }
 
+/// The words of a teardown that is left undone while the process's gate counts a controller that is not shown
+/// stopped.
+const LIVE: &str = "a controller of this process is not shown stopped";
+
+/// Finishes the environment. While the process's gate counts a controller that is not shown stopped the
+/// environment is forgotten in its place, and the answer is an error.
 pub(crate) fn unbound(env: Environment) -> Result<(), String> {
+    if super::gate::live() {
+        std::mem::forget(env);
+        return Err(format!("{LIVE}: the environment stays"));
+    }
     let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable))
         .map_err(|error| format!("watchdog {:?}", error.kind()))?;
     env.finish(&watchdog)
@@ -730,7 +756,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
     }
 }
 
-/// Ends the environment, then releases the arena.
+/// Ends the environment, then releases the arena. While the process's gate counts a controller that is not
+/// shown stopped both are forgotten in the place of that, and the answer is an error.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
     finish_by((env, arena), unbound)
 }
@@ -739,6 +766,10 @@ pub(crate) fn finish_by(
     (env, arena): Teardown,
     ended: impl FnOnce(Environment) -> Result<(), String>,
 ) -> Result<(), String> {
+    if super::gate::live() {
+        std::mem::forget((env, arena));
+        return Err(format!("{LIVE}: the environment and the arena stay"));
+    }
     ended(env)?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
@@ -825,6 +856,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let mut registration =
             (self.registration.take()).ok_or_else(|| Cut::new("registration"))?;
         let stopped = disk.stop_proof().ok_or_else(|| Cut::new("stop-proof"))?;
+        super::gate::shown();
         registration
             .device_stopped(stopped)
             .inspect_err(|error| noted("device-stopped", error))
@@ -924,12 +956,17 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|error| Refused::because("registration", format!("{error:?}")))?;
+        let leased = registration.devices();
+        super::gate::attaching();
         let attached = attach_or_hold(&mut registration, |registration| {
             bind(&self.host, self.lock, registration, config, pair, limits)
         });
         let mut disk = match attached {
             Ok(disk) => disk,
             Err(error) => {
+                if registration.devices() == leased {
+                    super::gate::unattached();
+                }
                 noted("attach", &error);
                 let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
                     .and_then(|watchdog| registration.unregister(&watchdog).ok());

@@ -73,6 +73,9 @@ mod exercise_tests;
 pub(super) mod extend;
 #[cfg(test)]
 mod extend_tests;
+pub(super) mod gate;
+#[cfg(test)]
+mod gate_tests;
 pub(super) mod holds;
 #[cfg(test)]
 mod holds_tests;

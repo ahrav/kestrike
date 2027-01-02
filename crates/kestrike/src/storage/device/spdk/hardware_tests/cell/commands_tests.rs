@@ -25357,3 +25357,111 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
         "a clean tenure states no cause"
     );
 }
+
+/// The record that the gate's thread writes beside the stop mark, for `boot` and start 3.
+fn parked_record(boot: &str) -> String {
+    let park = "the process stands at its end: a controller of it is not shown stopped";
+    format!("{{\"boot_id\":\"{boot}\",\"ordinal\":3,\"park\":\"{park}\"}}\n")
+}
+
+/// The line of a command's cut over a directory whose record `cell-parked` names the running boot.
+const PARKED_CUT: &str = "cell: the owner of start 3 stands over a stop that is not shown (the process stands at \
+                          its end: a controller of it is not shown stopped): cell-parked names this boot, and \
+                          nothing more is sent to this host";
+
+/// A stop over a directory whose owner stands over a stop that is not shown ends with status 1 and the
+/// record's sentence, ahead of its rules, its kind's factory and any act on a unit. A record of another boot
+/// gives it nothing: the stop then goes on as it does with no record, here to the refusal of its caller. The
+/// case turns down a stop that asks the manager to end the unit of a parked owner, and one that takes a record
+/// of another boot for a cut.
+#[test]
+fn a_stop_over_a_parked_owner_s_directory_ends_as_a_cut_ahead_of_its_rules_and_its_units() {
+    use super::binding::{Binder, INSTANCE};
+    use super::commands::{Owner, stop_by};
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let base = base(&state);
+    let host = super::measure_steps_tests::made_host(&scratch.path().join("host"), INSTANCE, BOOT);
+    let made = std::cell::Cell::new(0);
+    let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        made.set(made.get() + 1);
+        Ok(Box::new(binder))
+    };
+    let mut units = Counted(0);
+    let _said = super::said::Deferred::begin();
+    let other = "6f2a9a1c-0000-4000-8000-0000000000ff";
+    std::fs::write(state.join("cell-parked"), parked_record(other)).unwrap();
+    let caller = (euid(), (1000, &host));
+    let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
+    assert_eq!(
+        (exit, made.get(), units.0),
+        (2, 0, 0),
+        "a record of another boot"
+    );
+    let told = super::said::waiting();
+    let named = |line: &String| line.contains("cell-parked names this boot");
+    assert!(!told.iter().any(named), "{told:#?}");
+    std::fs::write(state.join("cell-parked"), parked_record(BOOT)).unwrap();
+    let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
+    assert_eq!(
+        (exit, made.get(), units.0),
+        (1, 0, 0),
+        "a record of this boot"
+    );
+    assert_eq!(
+        super::said::waiting()[told.len()..],
+        [PARKED_CUT.to_owned()]
+    );
+}
+
+/// A check over a directory whose owner stands over a stop that is not shown ends with status 1, the record's
+/// sentence and no verdict. Behind a refused open with no listener a check prints a verdict and ends 0, which
+/// it still does beside a record of another boot. The case turns down a check that passes over a parked
+/// owner.
+#[test]
+fn a_check_over_a_parked_owner_s_directory_ends_as_a_cut_and_prints_no_verdict() {
+    let cell = Cell::new(Opened::Refused);
+    let _said = super::said::Deferred::begin();
+    std::fs::write(cell.dir().join("cell-parked"), parked_record("b2")).unwrap();
+    let (exit, out) = cell.check(&seen("b1", true), None);
+    assert_eq!(exit, 0, "a record of another boot: {out}");
+    assert_eq!(tagged(&out, "RESULT").unwrap()["open"], "refused");
+    let told = super::said::waiting();
+    std::fs::write(cell.dir().join("cell-parked"), parked_record("b1")).unwrap();
+    let (exit, out) = cell.check(&seen("b1", true), None);
+    assert_eq!((exit, out.as_str()), (1, ""), "a record of this boot");
+    assert_eq!(
+        super::said::waiting()[told.len()..],
+        [PARKED_CUT.to_owned()]
+    );
+}
+
+/// A start over a directory whose owner stands over a stop that is not shown ends with status 1 and the
+/// record's sentence, ahead of its rules, its units and its launch. The case turns down a start that lists
+/// the units, takes a lock or binds beside a parked owner.
+#[test]
+fn a_start_over_a_parked_owner_s_directory_ends_as_a_cut_ahead_of_its_rules_and_its_launch() {
+    use super::binding::{Binder, INSTANCE};
+    use super::commands::{Owner, start_by};
+    let (scratch, vars) = launchable_in(private_scratch());
+    let (root, state) = (scratch.path(), scratch.path().join("state"));
+    let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let kind = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        panic!("a start beside a parked owner made its kind")
+    };
+    let unit = || -> Result<(), Unlaunched> { panic!("a start beside a parked owner ran a unit") };
+    std::fs::write(state.join("cell-parked"), parked_record(BOOT)).unwrap();
+    let _said = super::said::Deferred::begin();
+    let exit = start_by(
+        &var,
+        (euid(), (1000, &host)),
+        &kind,
+        |_| Recording::new(&unit),
+        |_, _, _, _, _, _| panic!("a start beside a parked owner reached its launch"),
+    );
+    assert_eq!(exit, 1);
+    assert_eq!(super::said::waiting(), [PARKED_CUT.to_owned()]);
+}

@@ -167,3 +167,63 @@ the run started them.
 
 The store is in memory. It takes the stated time and keeps the product's order of requests, and it shows nothing of a
 store's failure. The case that ends a life with a fault drains at its teardown, so no run shows a process kill.
+
+## 6. An owner that stands at its end
+
+Read this before you act on a cell whose owner did not end, and before you change `gate.rs` in this directory or a
+line that it names. It holds for every owner of the cell: the fixture owner, the gated owner and the product's owner.
+
+**The rule.** A process of the rig that may still have a live controller does not end by itself. The process counts the
+controllers it may have attached: the count rises ahead of each line that can attach one, and falls at the proof of a
+stop, or where an attach answered an error and left no device counted in its registration. A step that fails behind
+the proof (the record of the stop, the undo of the registration, the detach) leaves the count fallen, so such a tenure
+ends as an unproven one, with the stop mark and status 1, and its process ends. Every other answer leaves the count
+raised: a patience that ends, a driver that gives no proof, a driver that was kept or dropped with no stop, an unwind
+that something caught. A held drive counts once, for its controller: the proof of a range shows that the range's own
+commands are drained, and takes nothing back.
+
+While the count is raised no line of the cell lets go of the environment, the arena or the product's storage: the end
+of a tenure, of a measured run and of the product's owner each ask the count beside their own bit, and forget what
+they hold in the place of finishing it.
+
+**The gate.** `started` of `device.rs` arms it behind the library's start and ahead of the first attach: one exit
+function and one handler of `SIGABRT`. With the count raised the exit function parks the thread that ends the
+process, and the handler writes its line and waits; with the count at zero both return. An abort comes from the guard
+`AbortOnUnwind`, from a call for memory that is turned down, and from the C library. A call into the library that
+never returns needs no gate: the process stands in it.
+
+The same handler takes `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`, each where its default action stands: an owner
+gives them to it ahead of its own handler of the stop request, which keeps its place for the time of the serving and
+whose drop puts the gate's back. With the gate armed and the count raised the handler writes its line and waits.
+Otherwise it sets the default action again and raises the signal, so the process ends by that signal, with that
+status. A signal that is ignored, or that another handler holds, keeps its action.
+
+**What a standing owner looks like from outside.**
+
+- Its process lives and holds the owner lock `bind.lock` of its state directory, so a second holder gets `WouldBlock`.
+- Its standard error holds one line, `kestrike: the process stands at its end: a controller of it is not shown
+  stopped; custody stays held until the host is contained`, or the same line with `at its abort` or `at a signal to
+  end it`, and behind the exit function's line the park's line of what ends the custody. The exit function's line
+  comes again each minute.
+- Its state directory holds the stop mark `cell-unstopped` with this boot's id, and beside it `cell-parked`: one line
+  of JSON with `boot_id`, the start's `ordinal` where the owner has one, and `park`, which reads that the process
+  stands at its end, or that a stop ran past half of the unit's stop bound. The gate's one thread lays the mark by
+  `mark_written` and tries again each second until it stands, then writes `cell-parked` the same way.
+- No end record of that start says clean, and the cycle counts as none.
+- The unit's manager gets `EXTEND_TIMEOUT_USEC` from the gate's thread, at the stand, or once the owner's stop is
+  half of the unit's stop bound old with a controller not shown stopped. An owner that asked for more time and then
+  showed its stop ends its cycle as a cut: the manager would have ended it at its bound.
+
+**What a command does then.** `start`, `check` and `stop` read `cell-parked` first. Where it names the running boot
+each ends with status 1 and one line, `the owner of start <n> stands over a stop that is not shown (...): cell-parked
+names this boot, and nothing more is sent to this host`, ahead of its rules, its units, its locks and its calls. A
+record that is missing, unread or of another boot gives no command anything: each then does what it does with no
+record. Behind that line send the host nothing more, no read either: the host is its provider's to end.
+
+**What the gate does not hold.** An end from outside ends the process with its pages: `SIGKILL`; the unit's manager
+at its stop bound, which is `--property=TimeoutStopSec=` of `cased_words` in `units.rs`, where the asks do not reach
+it or the unit names no notify socket; the kernel for want of memory; and `SIGPIPE`, `SIGXFSZ` and each other signal
+that the kernel acts on by ending the process and that no handler of the process holds. A fault of memory (`SIGSEGV`,
+`SIGBUS`) ends it as well, but for a thread that ran into its stack's guard page, which the Rust runtime ends by an
+abort, where the gate stands. Behind each of these ends the controller may still write pages that the kernel has taken
+back, so treat the host as lost: its provider ends it, and nothing more is sent to it.

@@ -168,6 +168,14 @@ fn failed(why: &str) -> i32 {
     1
 }
 
+/// The cut of `start`, `check` and `stop` over a directory whose owner stands over a stop that is not shown.
+/// Where the record `cell-parked` of `state` names the boot that `boot` reads, the command ends with status 1
+/// and the record's sentence, ahead of anything else it does over that directory. The record gives no command a yes:
+/// where it is missing, unread or of another boot, the command goes on as it does with no such record.
+pub(crate) fn parked_cut(state: &Path, boot: impl FnOnce() -> Option<String>) -> Option<i32> {
+    super::gate::parked(state, boot).map(|parked| failed(&parked))
+}
+
 #[cfg(test)]
 pub(crate) fn exited(exit: i32, why: &str) -> i32 {
     match exit {
@@ -1213,7 +1221,13 @@ impl Hand<'_> {
     ) -> Option<(OwnerLock, E)> {
         let noted = |code: &str| open_published(self.base, self.ordinal, &refusal(code), &mut put);
         let untenured = match bound {
-            Ok(bound) => return Some(bound),
+            Ok(bound) => {
+                // The environment stands and nothing is attached yet: the gate's thread gets the stop request
+                // that the owner's signal handler sets and the stop bound of the owner's unit.
+                let stop_bound = Duration::from_millis(stop_timeout_ms(self.base.limit_s));
+                super::gate::unit(Serving::requested, stop_bound);
+                return Some(bound);
+            }
             Err(untenured) => untenured,
         };
         if untenured.is_marked() {
@@ -1243,6 +1257,9 @@ impl Hand<'_> {
             let released = self.released(lock, binding, until);
             released.map_err(|error| format!("release: {error}"))
         };
+        // Once the gate's thread has asked the unit's manager for more time, a stop that was shown behind the
+        // ask ends the cycle as a cut.
+        let stopped = super::gate::cut(stopped);
         let custody = (self.ordinal, Some(boot), self.early);
         let host = self.binder.host();
         let unbegun = std::cell::Cell::new(None);
@@ -1465,6 +1482,7 @@ pub(crate) enum Untaken {
 /// `taken` can return a took publication error after `custody_begun` succeeds.
 pub(crate) fn taken(dir: &Path, ordinal: u64, boot: &str, early: bool) -> Result<(), Untaken> {
     custody_begun(dir, boot, early).map_err(Untaken::Custody)?;
+    super::gate::named(ordinal);
     let took = took_record(ordinal, boot);
     state::publish(dir, &record_name("took", ordinal), took.as_bytes())
         .map_err(|error| Untaken::Took(format!("the took record: {:?}", error.kind())))
@@ -1968,12 +1986,14 @@ fn tenure(
 }
 
 /// When `idle` is false, `tenure_stopped_by` suppresses destruction of `pair` because the driver's stop is unproven.
+/// It does the same while the process's gate counts a controller that is not shown stopped, whatever the rig's
+/// own bit reads: an unwind that a frame caught, and a lease that an attach kept, mark no rig.
 pub(crate) fn tenure_stopped_by(
     idle: bool,
     pair: Teardown,
     finish: impl FnOnce(Teardown) -> Result<(), String>,
 ) -> Stopped {
-    if !idle {
+    if !idle || super::gate::live() {
         std::mem::forget(pair);
         return Stopped::Unproven("a driver's stop is unproven".to_owned());
     }
@@ -2099,6 +2119,11 @@ pub(crate) fn owner_held<P: Into<Parted>>(
     step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
+    // The gate's handler takes the signals that end a process ahead of the owner's own handler of them, which
+    // keeps its place for the time of the serving and whose drop puts the gate's back.
+    if let Err(unset) = super::gate::signalled() {
+        told(format_args!("{unset}"));
+    }
     let (serving, banner) = super::binding::serving();
     // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
     let held = unsafe { super::binding::HeldLog::begin() };
@@ -2550,7 +2575,13 @@ pub(crate) fn start_by<U: Units>(
     units: impl FnOnce(&Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
-    let read = Exercise::read(var).and_then(|mut exercise| {
+    let read = Exercise::read(var);
+    let boot = || caller.1.instance_and_boot().map(|(_, boot)| boot);
+    let parked = read.as_ref().ok();
+    if let Some(exit) = parked.and_then(|exercise| parked_cut(&exercise.base.state, boot)) {
+        return exit;
+    }
+    let read = read.and_then(|mut exercise| {
         ruled(&exercise.base, owner, caller)?;
         super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
         passable(&passed_env(var))?;
@@ -2876,6 +2907,11 @@ pub(crate) fn stop_by(
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> i32 {
+    if let Some(exit) = parked_cut(&base.state, || {
+        caller.1.instance_and_boot().map(|(_, boot)| boot)
+    }) {
+        return exit;
+    }
     if let Err(reason) =
         caller_ruled(caller).and_then(|()| state_path_ruled(base, owner, StatePath::Recovery))
     {
@@ -3831,6 +3867,9 @@ pub(crate) fn checked<'p, C: Call>(
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
+    if let Some(exit) = parked_cut(&exercise.base.state, || seen.boot.clone()) {
+        return exit;
+    }
     let Seam {
         publisher,
         kept,
