@@ -5522,6 +5522,27 @@ impl Taken {
     }
 }
 
+/// A seal that the next one replaced between two looks of a script reaches no reader: the report file holds
+/// the latest seal alone, and a script gives its reader the bytes that a look finds. A sealer is turned three
+/// times, a report period apart, and installs the reports 1, 2 and 3. The script's reader ([`Taken`]) looks
+/// at the file behind the first turn and behind the third, and the reports it holds are 1 and 3. A script
+/// that read each change of the file's bytes would hold 2 between them.
+#[test]
+fn a_seal_that_the_next_one_replaced_between_two_looks_of_the_script_reaches_no_reader() {
+    let stage = Stage::keyed("supervise-unread-seal");
+    let mut over = sealer_over(&stage);
+    let mut taken = Taken::default();
+    sealed_report(&mut over, &stage, 1, &[]);
+    taken.read(&stage);
+    sealed_report(&mut over, &stage, 2, &[]);
+    sealed_report(&mut over, &stage, 3, &[]);
+    taken.read(&stage);
+    let read: Vec<u64> = (taken.reports.iter())
+        .map(|report| report.sequence)
+        .collect();
+    assert_eq!(read, [1, 3]);
+}
+
 /// The frames an alarm row's case lays out for one start of its stage.
 type Frames<'l> = &'l dyn Fn(&Stage, Incarnation, Option<Ended>) -> Vec<(&'static str, Status)>;
 

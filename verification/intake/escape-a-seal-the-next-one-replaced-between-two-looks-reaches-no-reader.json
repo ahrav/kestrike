@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-seal-the-next-one-replaced-between-two-looks-reaches-no-reader",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/supervise/tests.rs",
+    "function": "Taken::read"
+  },
+  "defect": "The script of an alarm row's case looks at the report file at intervals and gives its reader the bytes that a look finds, so of two seals that the writer installs between two looks the first reaches no reader.",
+  "property": {
+    "text": "the case's script reads each change of that file's bytes through one failover::report::Reader",
+    "place": "obligation",
+    "pointer": "an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property is an older sentence of the record's transition, word for word; no code keeps it, and the transition says what the script does. The case bind::supervise::tests::a_seal_that_the_next_one_replaced_between_two_looks_of_the_script_reaches_no_reader shows the one input: a sealer installs the reports 1, 2 and 3, the script's reader looks behind the first and behind the third, and it holds 1 and 3. That case stands in no record's tests. Each supervision is held to the list of the reports that its writer installed (INSTALLED of crates/kestrike/src/bind/supervise/report.rs), so a report that the script missed is told from one that the writer left out."
+}

@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin-the-transition-s-older-words",
-  "kind": "contract-change",
-  "changed": "One clause of the transition of an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin in verification/obligations.json; no invariant and no line of code changes. The transition said \"the case's script reads each change of that file's bytes through one failover::report::Reader\", and an earlier row of this record put the script's looks in the place of those words. The older words stand again at their place, byte for byte, and directly behind them the transition marks them NOT KEPT with the reason: the script looks at the file at intervals, so a seal that the next one replaced between two looks reaches no reader. Behind the mark stand the words that say what the script does: it looks at that file again and again and gives each change of its bytes that a look finds to that reader, and each supervision's reports are held to the list of the reports that its writer installed (INSTALLED of crates/kestrike/src/bind/supervise/report.rs), as the record's row on the writer's list states.",
-  "property_action": {
-    "action": "none",
-    "reason": "The transition holds its older sentence again with the mark that the cases do not keep it, and no property joins or leaves the record: the cases, their script and the judgment of a supervision stand as the record's earlier rows left them. LIMITS: the older sentence promises a read of each change that no case gives; a seal that the script's looks missed is shown by the writer's list alone, which a test build keeps and no other."
-  }
-}
