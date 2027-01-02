@@ -2804,6 +2804,44 @@ fn two_silent_hosts_renew_a_demand_at_its_deadline_and_not_behind_it() {
         ending_at_90(2, 100),
     ];
     assert_eq!(run(9), ended);
+
+    // The first tick behind the one at 80 comes at 91, one later than the deadline.
+    let mut w = suspecting_at_70(held);
+    let both = |owner, n| (owner != 14).then(|| stalled(owner, n));
+    assert_eq!(three_owners(&mut w, 8..=8, &both), [ending_at_90(1, 80)]);
+    w.heartbeat(&stalled(11, 9), key, 85).unwrap();
+    assert_eq!(
+        ticked(&mut w, 91),
+        (91, None, (3, 2, Some(0)), vec![3]),
+        "a first tick behind the deadline"
+    );
+}
+
+/// At a threshold of four, three counted suspects renew the demand where two of them sent nothing and the third reports
+/// itself unhealthy, and where two heard, stalled hosts are out of the count and not one alone.
+#[test]
+fn two_silent_hosts_of_three_counted_renew_a_demand_beside_two_heard_stalled_hosts() {
+    let hosts = [11, 12, 24, 14, 23];
+    let records: Vec<_> = (1..).zip(hosts).map(|(s, h)| record(s, h, 2)).collect();
+    let four = WatchBounds {
+        self_suspect: 4,
+        ..bounds()
+    };
+    let mut w = watch_with(&records, four);
+    let mut repairs = Vec::new();
+    for n in 1..=7 {
+        for owner in [11, 12, 24] {
+            let bytes = match (owner, n) {
+                (_, 5) => continue,
+                (24, 6..) => held(owner, n),
+                _ => stalled(owner, n),
+            };
+            w.heartbeat(&bytes, key, n * H - 5).unwrap();
+        }
+        repairs.push(tick(&mut w, n * H));
+    }
+    assert_eq!(repairs[..4], [None; 4]);
+    assert_eq!(repairs[4..], [demand(5, 70), demand(3, 80), demand(3, 90)]);
 }
 
 /// A suspect's last close stands as an empty one until its next: an unhealthy heartbeat that arrives in the open window
@@ -3436,7 +3474,17 @@ fn a_recovering_declaration_counts_again_without_a_heartbeat() {
         };
         Some(sealed(&reached, &[], OWN))
     });
-    for (run, ticks) in [("flat", flat), ("then stalled", then_stalled)] {
+    // The same with counters that fall back to zero in the same boot.
+    let then_zero = recovering(&|owner, n| match n {
+        4 => healthy(owner, n),
+        _ => Some(stalled(owner, n)),
+    });
+    let runs = [
+        ("flat", flat),
+        ("then stalled", then_stalled),
+        ("then zero", then_zero),
+    ];
+    for (run, ticks) in runs {
         for (n, (repair, suspected, _, _)) in (4..).zip(&ticks) {
             assert_eq!(*repair, None, "{run}: window {n}");
             assert_eq!(*suspected, 1, "{run}: window {n}: only the silent owner");
@@ -3470,26 +3518,31 @@ fn a_returning_host_that_sends_only_unhealthy_heartbeats_counts_again() {
 }
 
 /// An unobserved close resets the gray exit count and shows no window in which a host was heard, so every recovering
-/// host counts at that tick.
+/// host counts at that tick, also where each of them sent a further healthy heartbeat with progress ahead of it.
 #[test]
 fn an_observer_pause_counts_recovering_declarations() {
-    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
-    let mut w = watch(&records);
-    let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
-    assert_eq!(run_one_class(&mut w, 3, &three, &|_| SILENT).1, None);
-    for owner in [11, 12, 23] {
-        w.heartbeat(&beat(owner, 7, 4, &[]), key, 35).unwrap();
+    for further in [false, true] {
+        let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
+        let mut w = watch(&records);
+        let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
+        assert_eq!(run_one_class(&mut w, 3, &three, &|_| SILENT).1, None);
+        for owner in [11, 12, 23] {
+            w.heartbeat(&beat(owner, 7, 4, &[]), key, 35).unwrap();
+        }
+        assert_eq!(tick(&mut w, 40), None, "one progressing window");
+        assert_eq!(w.census().suspected, 0);
+        for owner in [11, 12, 23].into_iter().filter(|_| further) {
+            w.heartbeat(&beat(owner, 7, 5, &[]), key, 45).unwrap();
+        }
+        // The tick comes more than a window and the jitter after the last one, so the close is unobserved.
+        assert_eq!(
+            tick(&mut w, 66),
+            Some(RepairDemand {
+                suspects: 3,
+                until: 86
+            })
+        );
     }
-    assert_eq!(tick(&mut w, 40), None, "one progressing window");
-    assert_eq!(w.census().suspected, 0);
-    // The tick comes more than a window and the jitter after the last one, so the close is unobserved.
-    assert_eq!(
-        tick(&mut w, 66),
-        Some(RepairDemand {
-            suspects: 3,
-            until: 86
-        })
-    );
 }
 
 /// A healthy heartbeat exempts its sender before the window close that turns the declared suspicion gray: a census
