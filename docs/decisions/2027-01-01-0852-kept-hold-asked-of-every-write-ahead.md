@@ -13,9 +13,10 @@ than the state's. `refuted` of
 holds the rule, and `preempted` of `gated/reading.rs` hands it every write
 that the record states ahead of the hold, each with what the record states
 came of it. Until now only a write with a `completed` line refused a hold.
-The rule covers the five states that keep their write in a record that no
-point armed: `activation-write`, `root-slot-write`, `segment-write`,
-`header-write` and `suffix-write`.
+The rule first covered the five states that keep their write in a record that
+no point armed: `activation-write`, `root-slot-write`, `segment-write`,
+`header-write` and `suffix-write`. The section of 2027-01-02 on the selection,
+below, holds a landed hold and a point's hold to it as well.
 
 Reason: the wrapper asks its hold at a write's submit, ahead of the write's
 line and of the driver (`HoldAt::submit_write` calls `held` before
@@ -66,18 +67,14 @@ Choices that the rule leaves open, and what was chosen:
   not have a `completed` line.
 - The count of `completed` lines of a piece, the fold of the pieces and the
   count of publications read a write with no terminal as before.
-- A hold that lands its write and a record that a point armed keep their
-  rules. A landed hold in a record with no point is asked of the writes with
-  a `completed` line alone. A point's record is held by `publications`,
-  which counts each write that has no `refused` line, with a `completed`
-  line or with none, and takes a publication only by its block's whole
-  completion.
+- A hold that lands its write and a record that a point armed first kept
+  their rules: a landed hold in a record with no point was asked of the
+  writes with a `completed` line alone, and a point's record left a refused
+  write out ahead of its count. The section of 2027-01-02 on the selection
+  replaces this choice.
 
 What the rule does not show:
 
-- A refused or unterminated write that the state names ahead of a landed
-  hold with no point still refuses nothing, and a landed hold's write is
-  not asked what the writes ahead make of it.
 - The replay does not ask whether a write with no terminal overlaps a held
   write's range; the wrapper's hold ends its arming where an overlapping
   write is still with a driver.
@@ -135,3 +132,58 @@ would close that. Such a field is a change of the product's status and no part
 of this unit. The cases lay their records by hand, and one takes its record
 from the wrapper over the simulated driver; no exercise on a device stands
 behind the rule.
+
+## 2027-01-02. Every hold is asked at each submit, a landed hold and a point's among them
+
+The replay asks its hold of each write that the record states ahead of the
+held one, whatever came of that write, for a hold that lands its write and for
+a point's hold as for a kept hold with no point. It counts each write that a
+driver took, with a `completed` line or with no terminal. And it holds a
+landed hold to take its own write behind those writes, as it holds a kept one.
+This replaces the fourth choice of the first section, under which a landed
+hold with no point was asked of the writes with a `completed` line alone and a
+point's record left a refused write out ahead of its count. `refuted` of
+`gated/hold.rs` holds the rule for a record with no point and `publications`
+for a point's.
+
+Reason: the wrapper's hold is one function for both kinds of hold
+(`HoldAt::held`). It is asked at each write's submit, ahead of the write's
+line and of the driver, and it counts a write once the driver took the submit
+(`HoldAt::passed_on`). A write that the hold takes is kept, and has no line,
+or lands: a refusal of it then ends the arming, and until its completion the
+hold takes no other write. So no run of the wrapper leaves a line of a write
+that the hold's state names ahead of the held write's line, with a `refused`
+line, with no terminal or with a `completed` line. The first form took two
+such records: a landed segment behind a refused payload write, which the hold
+had taken at that write's submit, and a point's kept segment behind a refused
+payload write behind its publication. A reader that took them could credit a
+hold that the record does not show.
+
+Ahead of a hold's write a write with no terminal is one a driver took, for a
+landed hold as for a kept one, by the reasons the first section gives. With
+the completed writes alone as the hold's state, the other root slot's hold
+would be asked of a refused write by the width of a first slot that was not
+the first a driver took, and a landed header below a fill with no terminal
+would read as one behind no fill.
+
+What a reader sees: the refusal names its cause. A write ahead of a landed
+hold that the state names refuses the record with the words that such a hold
+takes the write at its submit, or, where the write has a `completed` line,
+with the words the replay had for it before. A landed hold's own write that
+its state does not name behind the writes ahead refuses the record with the
+words that such a hold takes no such write. A point's record keeps its one
+reason.
+
+The line `armed` needs no rule of its own. It is the record's first line
+behind its header and stands ahead of the first attach's line, a write's line
+names an attach's line ahead of it, and the replay refuses an `armed` line at
+another place. So no write is stated ahead of the arming, and the replay's
+hold is asked of the writes that the wrapper's hold was asked of.
+
+What the rule does not show:
+
+- Under an invalidation's point the replay does not ask its hold of the blocks
+  ahead: that hold passes a block on that carries no removal, and the record
+  does not state what a block carried.
+- Most cases lay their records by hand, and some take theirs from the wrapper
+  over the simulated driver. No exercise on a device stands behind the rule.

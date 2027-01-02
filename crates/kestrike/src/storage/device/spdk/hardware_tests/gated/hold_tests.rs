@@ -2491,6 +2491,40 @@ fn a_kept_hold_counts_a_write_from_its_accepted_submit_and_no_refused_one() {
     }
 }
 
+/// A hold that lands its write counts a write from its driver's acceptance of the submit too. Under
+/// `header-landed` a payload write at unit 44 is with the driver, its completion held back at the
+/// device, when a payload write at unit 36 is submitted: the hold lands the write at unit 36 and
+/// stands at its completion. The record states the write at unit 44 with no terminal, ahead of the
+/// held write's line, and replays with its hold. A replay that asked a landed hold of its own write
+/// and counted the completed writes alone would find no payload write ahead of the header, and
+/// refuse the wrapper's own record.
+#[test]
+fn a_landed_hold_counts_a_write_with_no_terminal_from_its_accepted_submit() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    let mut case = holding(Instant::HeaderLanded);
+    // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the case proves.
+    unsafe { case.held.submit_write(token(1), units(44, 1), memory(0)) }.unwrap();
+    case.control.hold(token(1));
+    // SAFETY: as above.
+    unsafe { case.held.submit_write(token(2), units(36, 1), memory(1)) }.unwrap();
+    assert_eq!(case.picked(), [0_u64; 0], "the held write's completion");
+    let held = case.trip().map(|trip| (trip.kept, trip.start));
+    assert_eq!(held, Some((false, 36 * UNIT)));
+    let lines = case.lines();
+    let count = |member: &str| stated(&lines, member).len();
+    let counts = (count("write"), count("completed"), count("held"));
+    assert_eq!(counts, (2, 0, 1), "{lines:?}");
+    let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+    let replayed = super::reading::replay(&record);
+    let parked = replayed.map(|replay| replay.parked.map(|hold| (hold.kept, hold.start)));
+    assert_eq!(parked, Ok(Some((false, 36 * UNIT))), "{lines:?}");
+    case.stopped();
+}
+
 /// A landed write's hold is its driver's. A second driver of the tenure that submits a write under the
 /// same token, picks that write's completion and stops neither ends the hold nor trips it: its write
 /// passes on behind its own lines, and the first driver's completion then leaves the trip record of the

@@ -1295,43 +1295,44 @@ A reader takes the record by these rules.
   a segment's or a header's write below the `payload` byte or a suffix block that is not inside the
   delta region, from the `delta` byte to the `payload` byte; or
   a `held` line stands behind a write, stated ahead of the held write, that the
-  hold's state names ahead of the held one. The writes ahead are every `write` line of the record for a
-  kept hold, and those ahead of the held write's line for a landed one. A write with a `completed`
+  hold's state names ahead of the held one; or the held write is none the hold takes behind the
+  writes ahead that a driver took. The writes ahead are every `write` line of the record for a
+  kept hold, and those ahead of the held write's line for a landed one. The rule is the wrapper's
+  own selection rule, run as the wrapper's hold ran under the regions of the `armed` line, for a
+  hold that keeps its write and for one that lands it. The wrapper
+  asks its hold at a write's submit, ahead of the write's line and of the driver, and counts a
+  write once its driver took the submit. So the replay asks its hold of each write ahead, in the
+  record's order and whatever came of the write, and counts each that a driver took. A write with
+  a `completed`
   line, whole or failed, is one a driver took, and a line whose status is `unsent` is a failed
-  one; a write with a `refused` line reached no device and counts for nothing among the
-  writes a driver took. The rule is the wrapper's own selection rule,
-  given the writes a driver took in the record's order under the regions of the `armed` line. Under
-  a `-landed` state in a record with no point those are the writes with a `completed` line alone: a
-  `write` line with no terminal counts for nothing there.
-  A hold of `activation-write`, `root-slot-write`, `segment-write`, `header-write` or `suffix-write`
-  in a record with no point is replayed as the wrapper's hold ran. The wrapper
-  asks its hold at a write's submit, ahead of the write's line and of the driver, and a kept write
-  takes no line, so while such a hold is armed no write that its state names has a line. A `write`
-  line of one ahead of the `held` line refuses the record with a `completed` line, with a `refused`
-  line and with no terminal alike. Ahead of such a hold's line a `write` line with no terminal is of
-  a write a driver took: a refusal has its line just behind the write's, a line that does not sync
+  one. Ahead of a hold's write a `write` line with no terminal is of
+  a write a driver took too: a refusal has its line just behind the write's, a line that does not sync
   latches the record, which takes no `held` line then, and a submit that unwinds voids the arming.
-  So the writes that count as taken ahead of that hold are those with a `completed` line and those
-  with no terminal, and a write with a `refused` line is none of them. Behind those writes the held
+  A write with a `refused` line reached no device: the hold was asked of it and did not count it.
+  A kept write
+  takes no line, so while a hold that keeps its write is armed no write that its state names has a
+  line: a `write` line of one ahead of the `held` line refuses the record with a `completed` line,
+  with a `refused` line and with no terminal alike. A hold that lands its write passes the first
+  write its state names on and takes no other, and its arming ends where the driver refuses that
+  write or its completion states no whole transfer: a `write` line of one ahead of the held
+  write's line refuses the record whatever its terminal too. Behind the writes ahead the held
   write must be one the hold takes, or the record does not replay: it has its state's shape, a held
-  header starts below the last payload write taken ahead of it, and a held suffix block stands behind
-  a payload write taken ahead of it. That payload write need not have a `completed` line. Under a
-  `-landed` state in a record with no point a write with a `refused` line and a `write` line with no
-  terminal refuse nothing, and the held write is not asked what the writes ahead make of it. A record
+  header starts below the last payload write taken ahead of it, a held suffix block stands behind
+  a payload write taken ahead of it, and the other root slot's write stands behind a first slot's
+  write. That payload write need not have a `completed` line. A record
   that a point armed is held by the rule of its point, which
-  "The point of a crash exercise's kill" states: among the writes ahead of its hold that rule counts
-  each one with no `refused` line, with a `completed` line or with no terminal. An earlier
+  "The point of a crash exercise's kill" states: its hold is asked at each submit as well, of a
+  write with a `refused` line too, and counts each write with no `refused` line. An earlier
   write of the activation record's shape refuses a hold of `activation-write`, and an earlier write of
-  a root slot's shape a hold of `root-slot-write`. Under `root-slot-landed` the root slots' writes of
-  the held write's width ahead of the held one all start where the first of them did, and elsewhere
-  than the held write: one at the held start, or two at two starts, refuse the hold, and a root slot's
-  write of another width refuses nothing. An earlier payload write, one that starts at or past the
+  a root slot's shape a hold of `root-slot-write`. Under `root-slot-landed` the first write of a
+  root slot's shape that a driver took ahead of the held one is the first slot's: a later write of
+  its width at another start refuses the hold, and so does a held write at its start or of
+  another width, and a root slot's
+  write of another width ahead refuses nothing. An earlier payload write, one that starts at or past the
   `payload` byte, refuses a held segment, whether it starts below the held write or past it. An earlier
   payload write that starts below the payload write before it refuses a held header. An earlier write
   of one unit inside the delta region, from the `delta` byte to the `payload` byte, behind an earlier
-  payload write refuses a held suffix block, at whatever start. Under a `-landed` state in a record
-  with no point the payload write before a header's
-  and the payload write ahead of a suffix block are writes with a `completed` line. An earlier
+  payload write refuses a held suffix block, at whatever start. An earlier
   write that the regions place
   in the checkpoint slots or the delta region refuses no held segment and no held header.
 - A tenure has one arming. An `unheld` line states that it ended and that the tenure ran on with no hold,
@@ -2593,7 +2594,7 @@ region between the two, whose completion states a whole transfer and was handed 
 block that carries a fill's insert. A write whose completion states a failure, an `unsent` status as a
 failed `nvme` status, is a completed write that failed and no publication. From the first publication on,
 the hold takes the first write its point
-names among the writes a driver takes behind it:
+names among the writes submitted behind it, at that write's submit and ahead of the driver:
 
 | Point | The held write |
 | --- | --- |
@@ -2604,8 +2605,11 @@ names among the writes a driver takes behind it:
 | `invalidation-write`, `invalidation-landed` | the first write of one unit inside the delta region whose block carries an invalidation's removal |
 
 The record's `armed` line states such a hold with a fourth member, `"behind":"publication"`. A replay holds
-the hold to this rule by the record's `write` and `completed` lines in their order, and a record whose hold
-has no publication ahead of it does not replay.
+the hold to this rule by the record's `write`, `refused` and `completed` lines in their order. It asks
+the hold at each write's submit, of a write that the driver then refused as of one it took, and counts
+each write the driver took. A record whose hold had taken a write stated ahead of the held one does not
+replay, and neither does a record whose hold
+has no publication ahead of it.
 
 An invalidation's point is told by the block and not by the order of the writes. The suffix log has one
 block write outstanding at a time and a fill is acknowledged ahead of its block, so a fill's insert can
