@@ -6424,13 +6424,20 @@ family=SuffixBound reads=1-2 writes=2-2
     }
 
     /// A report that cannot be written ends 2 and not by its verdict: on a device that takes no byte, on a
-    /// descriptor opened for reading alone, and on a regular file at the process's file size limit, where the
-    /// word takes the limit's signal as the write's error. A shell sets that limit to zero and becomes the
-    /// program, so a word that kept the signal's default disposition would end by the signal, with no status,
-    /// as the premise's shell does.
+    /// descriptor opened for reading alone, on a regular file at the process's file size limit, where the
+    /// word takes the limit's signal as the write's error, and on a pipe whose reader has gone. A shell sets
+    /// that limit to zero and becomes the program, so a word that kept the signal's default disposition would
+    /// end by the signal, with no status, as the premise's shell does. Each run's standard error is the one
+    /// line that names the write with the kernel's error for that stream: a word that took a refused write
+    /// for a written report would end by its verdict, and one that named the write and no cause would print
+    /// a shorter line.
     /// The case covers `compare` of an equal and of a differing pair and `listed` of one file on each stream.
+    /// With standard output closed at the program's start the runtime opens the null device in its place,
+    /// which takes the report: each of the three runs ends by its verdict, 0, 1 and 0, with nothing on
+    /// standard error.
     #[test]
     fn a_report_that_cannot_be_written_ends_2() {
+        use std::os::unix::process::CommandExt;
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
         let files = Files::new("unwritten");
         let whole = files.write("whole", &print(BUILD_A, ROWS));
@@ -6449,16 +6456,38 @@ family=SuffixBound reads=1-2 writes=2-2
         the_limit_s_signal_ends_a_write_to(fs::File::create(&report).unwrap());
         let limited = fs::OpenOptions::new().write(true).open(&report).unwrap();
         let shell = ["-c", "ulimit -f 0; exec \"$@\"", "sh", PROGRAM];
-        for (program, ahead, out) in [
-            (PROGRAM, &shell[..0], full),
-            (PROGRAM, &shell[..0], unwritable),
-            ("/bin/sh", &shell[..], limited),
+        let runs = [
+            (&["compare".as_ref(), whole, whole][..], 0),
+            (&["compare".as_ref(), whole, lacking], 1),
+            (&["listed".as_ref(), whole], 0),
+        ];
+        for (program, ahead, out, cause) in [
+            (
+                PROGRAM,
+                &shell[..0],
+                full,
+                "No space left on device (os error 28)",
+            ),
+            (
+                PROGRAM,
+                &shell[..0],
+                unwritable,
+                "Bad file descriptor (os error 9)",
+            ),
+            (
+                "/bin/sh",
+                &shell[..],
+                limited,
+                "File too large (os error 27)",
+            ),
+            (
+                PROGRAM,
+                &shell[..0],
+                super::closed_pipe(),
+                "Broken pipe (os error 32)",
+            ),
         ] {
-            for words in [
-                &["compare".as_ref(), whole, whole][..],
-                &["compare".as_ref(), whole, lacking],
-                &["listed".as_ref(), whole],
-            ] {
+            for (words, _) in runs {
                 let before = listing(&files.0);
                 let output = Command::new(program)
                     .env_clear()
@@ -6476,12 +6505,40 @@ family=SuffixBound reads=1-2 writes=2-2
                     Some(2),
                     "{words:?}: an unwritten report ends 2 whatever the verdict: {stderr}"
                 );
-                assert!(
-                    stderr.starts_with("kestrike-inspect: formats: writing the report: "),
-                    "{words:?}: {stderr}"
+                assert_eq!(
+                    stderr,
+                    format!("kestrike-inspect: formats: writing the report: {cause}\n"),
+                    "{words:?}"
                 );
                 assert_eq!(listing(&files.0), before, "a run changed the directory");
             }
+        }
+        for (words, verdict) in runs {
+            let before = listing(&files.0);
+            let mut command = Command::new(PROGRAM);
+            command
+                .env_clear()
+                .current_dir(&files.0)
+                .arg("formats")
+                .args(words)
+                .stdin(Stdio::null());
+            // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
+            unsafe {
+                command.pre_exec(|| match libc::close(1) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                });
+            }
+            let output = command.output().unwrap();
+            assert_eq!(
+                (
+                    status(&output),
+                    String::from_utf8_lossy(&output.stderr).as_ref()
+                ),
+                (Some(verdict), ""),
+                "{words:?} with standard output closed at the start: the null device takes the report"
+            );
+            assert_eq!(listing(&files.0), before, "a run changed the directory");
         }
     }
 
@@ -7106,11 +7163,15 @@ family=SuffixBound reads=1-2 writes=2-2
     }
 
     /// A report of `built` that cannot be written ends 2 and not by its verdict: on a device that takes no
-    /// byte, for a run whose verdict is 0, every output with its equal laid file, and for one whose verdict
-    /// is 1, with no laid file. A `built` that returned its verdict's status behind a failed write would end
-    /// 0 or 1.
+    /// byte and on a pipe whose reader has gone, for a run whose verdict is 0, every output with its equal
+    /// laid file, and for one whose verdict is 1, with no laid file. A `built` that returned its verdict's
+    /// status behind a failed write would end 0 or 1. Each run's standard error is the one line that names
+    /// the write with the kernel's error for that stream. With standard output closed at the program's
+    /// start the runtime opens the null device in its place, which takes the report, and each run ends by
+    /// its verdict with nothing on standard error.
     #[test]
     fn built_ends_2_where_its_report_cannot_be_written_whatever_its_verdict() {
+        use std::os::unix::process::CommandExt;
         let files = Files::new("built-unwritten");
         lay(&files);
         let (whole, none) = (built(&outputs(), &[]), built(&[], &[]));
@@ -7119,26 +7180,59 @@ family=SuffixBound reads=1-2 writes=2-2
             [Some(0), Some(1)],
             "premise: the two verdicts where the report is written"
         );
-        for words in [&whole, &none] {
-            let full = fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .unwrap();
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        for (out, cause) in [
+            (full, "No space left on device (os error 28)"),
+            (super::closed_pipe(), "Broken pipe (os error 32)"),
+        ] {
+            for words in [&whole, &none] {
+                let before = listing(&files.0);
+                let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                    .env_clear()
+                    .current_dir(&files.0)
+                    .arg("formats")
+                    .args(words)
+                    .stdin(Stdio::null())
+                    .stdout(out.try_clone().unwrap())
+                    .output()
+                    .unwrap();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(status(&output), Some(2), "{words:?}: {stderr}");
+                assert_eq!(
+                    stderr,
+                    format!("kestrike-inspect: formats: writing the report: {cause}\n"),
+                    "{words:?}"
+                );
+                assert_eq!(listing(&files.0), before, "a run changed the directory");
+            }
+        }
+        for (words, verdict) in [(&whole, 0), (&none, 1)] {
             let before = listing(&files.0);
-            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+            command
                 .env_clear()
                 .current_dir(&files.0)
                 .arg("formats")
                 .args(words)
-                .stdin(Stdio::null())
-                .stdout(full)
-                .output()
-                .unwrap();
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(status(&output), Some(2), "{words:?}: {stderr}");
-            assert!(
-                stderr.starts_with("kestrike-inspect: formats: writing the report: "),
-                "{words:?}: {stderr}"
+                .stdin(Stdio::null());
+            // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
+            unsafe {
+                command.pre_exec(|| match libc::close(1) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                });
+            }
+            let output = command.output().unwrap();
+            assert_eq!(
+                (
+                    status(&output),
+                    String::from_utf8_lossy(&output.stderr).as_ref()
+                ),
+                (Some(verdict), ""),
+                "{words:?} with standard output closed at the start: the null device takes the report"
             );
             assert_eq!(listing(&files.0), before, "a run changed the directory");
         }

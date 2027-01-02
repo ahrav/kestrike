@@ -5,7 +5,7 @@
 //! limit is `capped` of `file_size_limit.rs`, so both format helpers share one ([`run_limited`]).
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -117,6 +117,33 @@ fn at_the_file_size_limit(
     (output, held, probe.metadata().unwrap().len())
 }
 
+/// The write end of a pipe whose read end is closed. A child that another case forks while both ends are
+/// open holds a copy of the read end until its `execve`, so the helper waits until the kernel reports the
+/// write end as one with no reader, for at most ten seconds, and a probe write then fails with `EPIPE`.
+fn closed_pipe() -> File {
+    let (reader, writer) = std::io::pipe().expect("premise: a pipe");
+    drop(reader);
+    let mut writer = File::from(std::os::fd::OwnedFd::from(writer));
+    let mut end = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `end` is one initialized `pollfd`, which outlives the call.
+    let reported = unsafe { libc::poll(&raw mut end, 1, 10_000) };
+    assert!(
+        reported == 1 && end.revents & libc::POLLERR != 0,
+        "premise: the pipe's read end stayed open for ten seconds"
+    );
+    let refusal = writer.write(b"x").map_err(|refusal| refusal.raw_os_error());
+    assert_eq!(
+        refusal,
+        Err(Some(libc::EPIPE)),
+        "premise: a pipe whose reader has gone"
+    );
+    writer
+}
+
 /// Starts `program` with the one word `format-set`, an empty environment and no standard input, and holds the
 /// run to the word's contract: exit status 0, nothing on standard error, and on standard output the form
 /// line, the digest line with the SHA-256 of `program`'s own file, as [`hashed`] gives it, and the rows of
@@ -125,14 +152,18 @@ fn at_the_file_size_limit(
 /// another program of the host, in the place of `program`'s own path: a word that read the digest of the
 /// file it was called by, and not of the file the kernel started, prints that program's digest and fails the
 /// comparison as well. The reader of one set takes the text back as that digest and
-/// that set. Four further runs, on a standard output that takes no set whole, are each held to exit status 2
+/// that set. Five further runs, on a standard output that takes no set whole, are each held to exit status 2
 /// and the line `<name>: format-set: writing the answer: ` with the kernel's error: a descriptor opened for
 /// reading alone, where a program that printed through the process's own handle, which reports such a write
-/// as done, would end 0; a device that takes no byte; a regular file at the process's file size limit,
+/// as done, would end 0; a device that takes no byte; a pipe whose reader has gone, where a writer that took
+/// the refused write for a written set would end 0 and one that named no cause would print a shorter line;
+/// a regular file at the process's file size limit,
 /// where a word that kept the limit's signal at its default disposition would end by the signal, with no
 /// status; and a regular file whose size limit, 512 bytes, lies inside the set, which then holds the set's
 /// first bytes up to the limit and nothing else: a word that took the count of one `write` for the whole set
-/// would end 0 there, behind a set that is cut short. The runs with a working directory start in
+/// would end 0 there, behind a set that is cut short. One more run starts with standard output closed: the
+/// runtime opens the null device in its place, which takes the set, so the run ends 0 with nothing on
+/// standard error. The runs with a working directory start in
 /// [`working_directory`], which holds no entry behind them: a word that made a file beside its set fails
 /// there. Returns the set's text.
 pub fn printed_set(program: &Path, name: &str) -> String {
@@ -153,6 +184,22 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     let unwritten = run(Some(File::open(program).unwrap()));
     let full = fs::OpenOptions::new().write(true).open("/dev/full");
     let full = run(Some(full.unwrap()));
+    let broken = run(Some(closed_pipe()));
+    let mut closed = Command::new(program);
+    closed
+        .arg0(CALLED)
+        .env_clear()
+        .current_dir(&dir)
+        .arg("format-set")
+        .stdin(Stdio::null());
+    // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
+    unsafe {
+        closed.pre_exec(|| match libc::close(1) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let closed = closed.output().unwrap();
     let (limited, taken, _) = at_the_file_size_limit(&dir, program, 0, "echo line");
     let (short, prefix, room) = at_the_file_size_limit(&dir, program, 512, "printf '%02000d' 0");
     let output = run(None);
@@ -174,6 +221,11 @@ pub fn printed_set(program: &Path, name: &str) -> String {
             &full,
             "No space left on device (os error 28)",
             "a device that takes no byte",
+        ),
+        (
+            &broken,
+            "Broken pipe (os error 32)",
+            "a pipe whose reader has gone",
         ),
         (
             &limited,
@@ -201,6 +253,14 @@ pub fn printed_set(program: &Path, name: &str) -> String {
         taken.len(),
         0,
         "{program:?}: the file at the limit took no byte"
+    );
+    assert_eq!(
+        (
+            closed.status.code(),
+            String::from_utf8_lossy(&closed.stderr).as_ref()
+        ),
+        (Some(0), ""),
+        "{program:?}, standard output closed at the start: the null device takes the set"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{program:?}: {stderr}");
