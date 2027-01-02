@@ -18,7 +18,7 @@ use super::super::fixtures::{
     uncounted, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Behind, Ended, created as published, entered, linked, written};
+use super::{Behind, Ended, created as published, duplicate, entered, linked, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -2568,6 +2568,110 @@ fn a_closed_standard_output_is_an_error_of_the_streams_comparison() {
     assert_eq!(written, Err(unread));
 }
 
+/// Each standard stream that is closed at the comparison is met by its number. One file stands
+/// under standard output and under standard error in a thread's own descriptor table, each by
+/// an open of its own, and the case then closes there standard input alone, standard error
+/// alone, standard output with standard error, and all three. A closed standard input changes
+/// nothing: the two streams are compared as one file, and the note and the text stand in the
+/// file in turn. In each other state the two streams read as not compared, the text for
+/// standard output is refused with the comparison's error, the system's error for a
+/// descriptor that is not open, and the file holds no byte.
+///
+/// The case rejects a comparison that takes a standard error whose status is not read for a
+/// stream of another file than standard output's, which writes the text at standard output's
+/// own offset.
+#[test]
+fn each_standard_stream_closed_at_the_comparison_is_met_by_its_number() {
+    let closed = io::Error::from_raw_os_error(libc::EBADF);
+    let unread = format!("standard output is not compared with standard error: {closed}");
+    let (out, err) = (libc::STDOUT_FILENO, libc::STDERR_FILENO);
+    type State = (
+        &'static [libc::c_int],
+        bool,
+        Result<(), String>,
+        &'static str,
+    );
+    let states: [State; 4] = [
+        (&[libc::STDIN_FILENO], true, Ok(()), "a note\na line\n"),
+        (&[libc::STDERR_FILENO], false, Err(unread.clone()), ""),
+        (
+            &[libc::STDOUT_FILENO, libc::STDERR_FILENO],
+            false,
+            Err(unread.clone()),
+            "",
+        ),
+        (
+            &[libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO],
+            false,
+            Err(unread),
+            "",
+        ),
+    ];
+    for (given, compared, lined, held) in states {
+        let desk = Desk::new();
+        let log = log(&desk, "log");
+        let both = log.clone();
+        let apart = std::thread::spawn(move || {
+            own_descriptors();
+            for stream in [out, err] {
+                let opened = File::options().write(true).open(&both);
+                set_under(stream, opened.expect("the file opens").as_raw_fd());
+            }
+            given.iter().for_each(|stream| given_up(*stream));
+            noted_and_lined()
+        });
+        let found = apart.join().expect("the thread ends");
+        assert_eq!(found, (compared, Ok(()), lined), "{given:?}");
+        let kept = fs::read_to_string(&log).expect("the file reads");
+        assert_eq!(kept, held, "{given:?}");
+    }
+}
+
+/// A duplicate is asked of a stream's number and is a descriptor of the caller's own at 3 or
+/// above. The case's thread holds a descriptor table of its own with one file under standard
+/// output and with standard input and standard error closed, so 0 and 2 are its least free
+/// numbers: the duplicate of standard output takes a number of 3 or above, and a text written
+/// through it stands in the file. The duplicate of each closed number, asked behind that one,
+/// is the system's error for a descriptor that is not open: the first duplicate took neither
+/// number, and a closed number gives no descriptor.
+///
+/// The case rejects a duplicate at the least free number, which sets standard output's file
+/// under a closed standard stream, where the standard library's next write on that stream
+/// lands in the file, and a duplicate that returns a descriptor for a number that holds no
+/// file.
+#[test]
+fn a_duplicate_of_a_stream_s_number_is_the_caller_s_own_descriptor_at_3_or_above() {
+    let desk = Desk::new();
+    let log = log(&desk, "log");
+    let under = log.clone();
+    let apart = std::thread::spawn(move || {
+        own_descriptors();
+        let opened = File::options().write(true).open(&under);
+        set_under(
+            libc::STDOUT_FILENO,
+            opened.expect("the file opens").as_raw_fd(),
+        );
+        let shut = [libc::STDIN_FILENO, libc::STDERR_FILENO];
+        shut.into_iter().for_each(given_up);
+        let copy = duplicate(libc::STDOUT_FILENO).map(File::from);
+        let number = copy.as_ref().map(AsRawFd::as_raw_fd).ok();
+        let written = copy.and_then(|mut copy| copy.write_all(b"a line\n"));
+        let unopened = shut.map(|stream| duplicate(stream).map(drop));
+        let number_of = |error: io::Error| error.raw_os_error();
+        (
+            number,
+            written.map_err(number_of),
+            unopened.map(|copy| copy.map_err(number_of)),
+        )
+    });
+    let (number, written, unopened) = apart.join().expect("the thread ends");
+    assert!(number.is_some_and(|number| number >= 3), "{number:?}");
+    assert_eq!(written, Ok(()));
+    assert_eq!(unopened, [Err(Some(libc::EBADF)); 2]);
+    let kept = fs::read_to_string(&log).expect("the file reads");
+    assert_eq!(kept, "a line\n");
+}
+
 /// A standard output that is closed behind the streams' comparison refuses the text for it:
 /// the text's write returns the system's error for a descriptor that is not open, and no
 /// byte counts as written. The case's thread holds a descriptor table of its own and sets
@@ -2606,6 +2710,44 @@ fn a_standard_output_closed_behind_the_comparison_refuses_the_text() {
     assert_eq!(held.as_deref(), Some("a note\na line\n"));
     let closed = io::Error::from_raw_os_error(libc::EBADF).to_string();
     assert_eq!(refused, [Err(closed.clone()), Err(closed)]);
+    let kept = fs::read_to_string(&log).expect("the file reads");
+    assert_eq!(kept, "a note\na line\n", "no byte of the refused texts");
+}
+
+/// A standard error that is closed behind the streams' comparison refuses the text for
+/// standard output as well: the text is written behind what standard error holds, and the
+/// read of standard error's offset returns the system's error for a descriptor that is not
+/// open. The case's thread sets one file under both streams in its own descriptor table, each
+/// by an open of its own. Ahead of the close a note and a text stand in the file in turn;
+/// behind it a second text and a second note are each refused with that error's number, and
+/// the file holds what it held.
+///
+/// The case rejects a text's write that passes over standard error's offset where it is not
+/// read, which writes the second text, and a note's write that counts the note as written on
+/// the closed stream.
+#[test]
+fn a_standard_error_closed_behind_the_comparison_refuses_the_text_and_the_note() {
+    let desk = Desk::new();
+    let log = log(&desk, "log");
+    let both = log.clone();
+    let apart = std::thread::spawn(move || {
+        own_descriptors();
+        for stream in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+            let opened = File::options().write(true).open(&both);
+            set_under(stream, opened.expect("the file opens").as_raw_fd());
+        }
+        let mut err = Behind::new(io::stderr());
+        let number_of = |error: io::Error| error.raw_os_error();
+        let noted = err.write_all(b"a note\n").map_err(number_of);
+        let first = err.output()("a line\n").map_err(number_of);
+        given_up(libc::STDERR_FILENO);
+        let second = err.output()("a second line\n").map_err(number_of);
+        let late = err.write_all(b"a second note\n").map_err(number_of);
+        (err.compared(), [noted, first], [second, late])
+    });
+    let (compared, written, refused) = apart.join().expect("the thread ends");
+    assert_eq!((compared, written), (true, [Ok(()), Ok(())]));
+    assert_eq!(refused, [Err(Some(libc::EBADF)); 2]);
     let kept = fs::read_to_string(&log).expect("the file reads");
     assert_eq!(kept, "a note\na line\n", "no byte of the refused texts");
 }
@@ -2760,6 +2902,53 @@ fn the_entry_writes_no_observation_where_the_streams_are_not_compared() {
     assert_eq!(entry(Some(lines.clone()), beside.clone()), 0);
     assert_eq!(read(&lines), ended.out);
     assert_eq!(read(&beside), format!("{notes}{}", text(&observation)));
+}
+
+/// Lines that are not written whole are told on standard error also where the two streams
+/// were not compared, and that note is written where standard error's own offset stands: the
+/// limit that the usage text names. The case's thread holds a descriptor table of its own,
+/// with one file under standard error and standard output closed at the comparison, which so
+/// fails; it then sets the same file under standard output by a second open, so the two
+/// streams are one regular file under an offset each that the command could not compare. The
+/// lines are written from the file's start through a duplicate of standard output's number,
+/// and their sync fails: the status is 3, and the note stands at the file's start, over the
+/// lines' first bytes, with the rest of the lines behind it.
+///
+/// The case rejects a command that writes no note where the streams were not compared,
+/// which leaves a run whose lines standard output refused with no word on standard error,
+/// and one that keeps the ending's status there.
+#[test]
+fn a_note_of_lines_not_written_whole_stands_at_standard_error_s_own_offset_where_not_compared() {
+    let desk = Desk::new();
+    let log = log(&desk, "log");
+    let both = log.clone();
+    let lines = "MEASURE {\"name\": \"a row of the kind\", \"value\": 1}\n".repeat(4);
+    let ended = Ended {
+        code: 0,
+        out: lines.clone(),
+        err: Vec::new(),
+    };
+    let apart = std::thread::spawn(move || {
+        own_descriptors();
+        let opened = || File::options().write(true).open(&both);
+        let under = opened().expect("the file opens");
+        set_under(libc::STDERR_FILENO, under.as_raw_fd());
+        given_up(libc::STDOUT_FILENO);
+        let mut err = Behind::new(io::stderr());
+        let under = opened().expect("the file opens");
+        set_under(libc::STDOUT_FILENO, under.as_raw_fd());
+        let out = || duplicate(libc::STDOUT_FILENO).map(File::from);
+        let unsynced = |_: &File| Err(io::Error::other("no sync"));
+        let close = crate::fixtures::close;
+        let code = written(&ended, &[], &mut err, out, unsynced, close);
+        (err.compared(), code)
+    });
+    let found = apart.join().expect("the thread ends");
+    assert_eq!(found, (false, 3));
+    let note = "measure-pair: the lines are not written whole: no sync\n";
+    assert!(note.len() < lines.len(), "the lines reach past the note");
+    let kept = fs::read_to_string(&log).expect("the file reads");
+    assert_eq!(kept, format!("{note}{}", &lines[note.len()..]));
 }
 
 /// A record's path whose directory does not exist is refused with the system's text of the

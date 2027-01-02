@@ -6422,6 +6422,13 @@ read, that word among them, prints its cause and the whole usage text on standar
 The tool runs on Linux, where the hit gate's module is built; on another system it exits 2 with
 `measure-pair: error: the run needs Linux`.
 
+The tool compares its two streams once, behind its reads. Where both are one regular file under an
+offset each, it moves each write on standard error up to standard output's offset, so the observation
+stands over no line. Where it cannot compare them, since the status of one is not read, it writes no
+observation and each note at standard error's own offset. That is a limit: where the two are one such
+file all the same and the lines are not written whole, the note that says so can stand over the lines.
+The exit status 3 is the sign of lines that are not written whole, and the file's text is not.
+
 The first line of the samples file names its form. The command reads line 1 with `measure::reader` to
 pick the form and refuses, as no JSON object, a first line that opens with a byte order mark, repeats a
 key or holds a whole number above 2^64 - 1; the hit gate judge's `parse`, which then reads the hit gate's

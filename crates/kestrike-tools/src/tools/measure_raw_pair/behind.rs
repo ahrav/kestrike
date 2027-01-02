@@ -9,6 +9,11 @@
 //! no descriptor, so a run under a limit on open descriptors compares its streams as any other run does.
 //! The comparison holds neither file: descriptors 1 and 2 name the same open files from the comparison to
 //! the last write, and a caller that gives a stream another file meanwhile starts the tool in a child.
+//! That sentence says which files the comparison's answer is of. No call here rests on it: each call on a
+//! standard stream, the look, an offset's read and move, the text's write and [`duplicate`], hands the
+//! stream's number to the system call, which refuses a number that holds no open file, and takes no borrow
+//! of the stream's descriptor. A stream that is closed, at the comparison or behind it, is so the error of
+//! the call that met it, and the one owned descriptor is made from a number that a duplication returned.
 //!
 //! Where the two streams are one regular file and an offset of the two is not read or not moved, nothing is
 //! written and the write returns that error: a byte written there is not known to stand behind what the
@@ -21,7 +26,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::rc::Rc;
 
 /// What comparing the two streams gave: whether standard error and standard output are one regular file,
@@ -66,12 +71,11 @@ impl Behind {
         let compared = Rc::clone(&self.1);
         move |text| match &*compared {
             Ok(true) => {
-                let (out, err) = (io::stdout(), io::stderr());
-                raised(out.as_fd(), err.as_fd())?;
-                Unowned(out.as_fd()).write_all(text.as_bytes())
+                raised(libc::STDOUT_FILENO, libc::STDERR_FILENO)?;
+                Unowned(libc::STDOUT_FILENO).write_all(text.as_bytes())
             }
             Ok(false) => {
-                let mut out = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+                let mut out = File::from(duplicate(libc::STDOUT_FILENO)?);
                 out.write_all(text.as_bytes())
             }
             Err(error) => {
@@ -86,7 +90,7 @@ impl Behind {
 /// Compares what standard error and standard output are, each by the status of its own descriptor, so the
 /// comparison takes no descriptor. Each stream is named by its number, and no borrow of it is taken
 /// ahead of the look: a stream that is closed is refused by the look itself. The offsets' reads and the
-/// writes borrow the streams' descriptors behind a comparison that found both open.
+/// writes behind the comparison name the streams by their numbers as well.
 fn one() -> Compared {
     let (on, of) = (status(libc::STDERR_FILENO)?, status(libc::STDOUT_FILENO)?);
     let regular = on.st_mode & libc::S_IFMT == libc::S_IFREG;
@@ -106,19 +110,42 @@ fn status(stream: libc::c_int) -> io::Result<libc::stat> {
     Ok(unsafe { found.assume_init() })
 }
 
-/// A stream's borrowed descriptor as a writer: each write is one `write(2)`, and its error is the
-/// call's own, that of a stream closed since the comparison among them, so no byte counts as
-/// written that the call did not write. The crate's `stream::Unbuffered` is not used here: it
-/// counts a text as written on a stream that is closed.
-struct Unowned<'fd>(BorrowedFd<'fd>);
+/// A duplicate of the file at the descriptor number `stream`, which need not be open, as a descriptor
+/// that the caller owns. The duplicate takes the least free number of 3 or above and is closed at an
+/// `exec`, as the standard library's clone of a descriptor is.
+///
+/// # Errors
+///
+/// The duplication's own: that of a number that holds no open file, and that of a process at its limit
+/// on open descriptors.
+pub(crate) fn duplicate(stream: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor's number and an integer minimum and
+    // touches no memory of the caller. It asks nothing of the number: one that holds no open file is
+    // refused with an error, and no value of the caller has to own or to borrow the file at it.
+    let copy = unsafe { libc::fcntl(stream, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call returned `copy`, a descriptor that it opened for this caller, which no other
+    // value owns. The ownership taken here is of `copy` alone and never of `stream`.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
 
-impl Write for Unowned<'_> {
+/// The stream at a descriptor's number as a writer: each write is one `write(2)` on the number, and
+/// its error is the call's own, that of a stream closed since the comparison among them, so no byte
+/// counts as written that the call did not write. The writer owns and borrows no descriptor. The
+/// crate's `stream::Unbuffered` is not used here: it counts a text as written on a stream that is
+/// closed.
+struct Unowned(libc::c_int);
+
+impl Write for Unowned {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         // SAFETY: `bytes` is an initialized slice that outlives the call, and the count is its
-        // length. `write` takes a descriptor's number and refuses one that holds no open file.
-        // The comparison found this stream open, and its answer stands while descriptors 1 and
-        // 2 are not closed and opened again behind it.
-        let wrote = unsafe { libc::write(self.0.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+        // length. `write` takes a descriptor's number and asks nothing of it: a number that holds
+        // no open file is refused with an error. Which file the number holds is the comparison's
+        // answer only while descriptors 1 and 2 are not closed and opened again behind it; the
+        // call is sound whichever file, or none, the number holds.
+        let wrote = unsafe { libc::write(self.0, bytes.as_ptr().cast(), bytes.len()) };
         usize::try_from(wrote).map_err(|_| io::Error::last_os_error())
     }
 
@@ -127,8 +154,9 @@ impl Write for Unowned<'_> {
     }
 }
 
-/// Moves the offset of `short` up to the offset of `held` where it stands below it.
-fn raised(short: BorrowedFd<'_>, held: BorrowedFd<'_>) -> io::Result<()> {
+/// Moves the offset of the descriptor number `short` up to the offset of the number `held` where it
+/// stands below it. Neither number need be open: a closed one is the error of its offset's read.
+fn raised(short: libc::c_int, held: libc::c_int) -> io::Result<()> {
     let (at, end) = (
         sought(short, 0, libc::SEEK_CUR)?,
         sought(held, 0, libc::SEEK_CUR)?,
@@ -139,17 +167,18 @@ fn raised(short: BorrowedFd<'_>, held: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 
-/// The offset of `stream` behind a seek to `offset` from `whence`.
+/// The offset of the descriptor number `stream`, which need not be open, behind a seek to `offset`
+/// from `whence`.
 fn sought(
-    stream: BorrowedFd<'_>,
+    stream: libc::c_int,
     offset: libc::off_t,
     whence: libc::c_int,
 ) -> io::Result<libc::off_t> {
     // SAFETY: `lseek` takes a descriptor's number and two integers and touches no memory of the
-    // caller: a number that holds no open file is refused with an error. The comparison found
-    // this stream open, and its answer stands while descriptors 1 and 2 are not closed and
-    // opened again behind it.
-    let at = unsafe { libc::lseek(stream.as_raw_fd(), offset, whence) };
+    // caller. It asks nothing of the number: one that holds no open file is refused with an error.
+    // Which file the number holds is the comparison's answer only while descriptors 1 and 2 are
+    // not closed and opened again behind it; the call is sound whichever file, or none, it holds.
+    let at = unsafe { libc::lseek(stream, offset, whence) };
     if at < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -157,9 +186,13 @@ fn sought(
 }
 
 impl Write for Behind {
+    /// One write of a note, behind a move of standard error's offset where the two streams are one
+    /// regular file. The offsets are read by the streams' numbers. The bytes go through the standard
+    /// library's handle of standard error, which makes its own `write(2)` on the number 2 and reads
+    /// a stream that is closed as a write done: a note on a closed standard error is passed over.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if let Ok(true) = &*self.1 {
-            raised(self.0.as_fd(), io::stdout().as_fd())?;
+            raised(libc::STDERR_FILENO, libc::STDOUT_FILENO)?;
         }
         self.0.write(bytes)
     }

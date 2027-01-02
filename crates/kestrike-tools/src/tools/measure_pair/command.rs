@@ -12,7 +12,7 @@
 use std::ffi::{CStr, CString, OsString};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 use crate::tools::measure_drive::{Plan, printed};
-use crate::tools::measure_raw_pair::behind::Behind;
+use crate::tools::measure_raw_pair::behind::{Behind, duplicate};
 use crate::tools::measure_raw_pair::plan::within_ceilings;
 use crate::verify_receipts::{DESCRIPTORS, open_followed};
 
@@ -205,7 +205,11 @@ each, as a shell's > log 2> log opens them, each write on standard error is firs
 standard output's offset, so the observation overwrites no line; the notes may be overwritten.
 Where an offset of such a file is not read or not moved, that write on standard error is not
 made. Where the command cannot tell whether the two streams are one file, since the status of
-one is not read, it writes its notes and no observation.
+one is not read, it writes its notes and no observation. Each note is then written where
+standard error's own offset stands. That is a limit of the command: where the two streams are
+one regular file under an offset each all the same and the lines are not written whole, the
+note that says so can stand over lines that the file holds. The sign of lines that are not
+written whole is the exit status 3, and no text of such a file.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
@@ -441,8 +445,10 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         return 2;
     }
     let (ended, observed) = observed(args);
-    // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
-    let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
+    // The lines go to a duplicate of the descriptor, as the driver's command prints its text. The
+    // duplicate is asked of the stream's number, so a standard output that is closed is the
+    // duplication's error and no borrow of a closed descriptor.
+    let out = || duplicate(libc::STDOUT_FILENO).map(File::from);
     let mut err = Behind::new(err);
     // Streams that were not compared may be one file, where an observation could stand over a line.
     let observed = if err.compared() { observed } else { Vec::new() };
@@ -459,7 +465,12 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
 /// print's two steps behind its write, and an ending that holds no such text asks for no
 /// file. A text for standard output that is not written whole, where `out` gives no file or
 /// the write, the sync or the close fails, gives one more line on `err` and the status 3, in
-/// place of the ending's.
+/// place of the ending's. That line is written in each such end, whatever the comparison of
+/// the two streams gave: lines that standard output refuses are told on standard error, at a
+/// status that is not 0. Where the two streams were not compared, the command's `err` writes
+/// the line at standard error's own offset, and where both are one regular file under an
+/// offset each all the same it can stand over lines of that file: the status 3 is the sign
+/// of such an end, and the file's text is not.
 fn written(
     ended: &Ended,
     observed: &[String],
