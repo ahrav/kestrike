@@ -107,6 +107,7 @@ fn child() {
         volumes,
         signal::boot_us,
         run::wall_us,
+        std::thread::sleep,
     );
     std::process::exit(i32::from(exit.code()));
 }

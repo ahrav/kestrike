@@ -1,6 +1,7 @@
 //! Once [`install`] installs `stop` for SIGTERM and SIGINT, receiving either signal sets the process-wide stop
 //! flag, which [`stopping`] reads and [`wait_until`] polls. [`wait_until`] interprets deadlines in microseconds on
-//! the clock it is given, in the service `CLOCK_BOOTTIME` ([`boot_us`]).
+//! the clock it is given, in the service `CLOCK_BOOTTIME` ([`boot_us`]), and sleeps through the call it is given,
+//! in the service `std::thread::sleep`.
 //!
 //! The flag and the dispositions belong to the process: the handlers remain installed after the run returns, and
 //! once `stop` sets the flag, later calls to [`wait_until`] return `Ok(true)` before checking the deadline.
@@ -64,18 +65,27 @@ pub fn boot_us() -> io::Result<u64> {
 }
 
 /// [`wait_until`] returns `Ok(true)` when it observes the stop flag, or `Ok(false)` when it observes `clock` at
-/// `until_us` or later first. Between checks, [`wait_until`] requests a sleep of at most 100 ms.
+/// `until_us` or later first. Between checks it calls `sleep` once, with what `clock` leaves to `until_us` and
+/// 100 ms at most, and sleeps by no other call.
 ///
 /// # Errors
 ///
 /// `clock`'s error.
-pub fn wait_until(until_us: u64, mut clock: impl FnMut() -> io::Result<u64>) -> io::Result<bool> {
+pub fn wait_until(
+    until_us: u64,
+    mut clock: impl FnMut() -> io::Result<u64>,
+    mut sleep: impl FnMut(Duration),
+) -> io::Result<bool> {
     while !stopping() {
         let now = clock()?;
         if now >= until_us {
             return Ok(false);
         }
-        std::thread::sleep(Duration::from_micros(until_us - now).min(Duration::from_millis(100)));
+        sleep(Duration::from_micros(until_us - now).min(Duration::from_millis(100)));
     }
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "signal_tests.rs"]
+mod tests;

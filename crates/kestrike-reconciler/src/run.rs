@@ -5,8 +5,9 @@
 //! ([`status`]), so a printed line's files are in place. The loop core reads no clock: this module reads the clock
 //! [`serve`] is given, in the binary `CLOCK_BOOTTIME` ([`signal::boot_us`]), which counts the time the host spends
 //! suspended, for each tick's `now_us`, its end and each mark of its progress, reads the wall clock for each
-//! status's stamp, and sleeps on the
-//! given clock until the loop's deadline. The loop checks the stop flag before it starts each tick.
+//! status's stamp, and waits on the
+//! given clock until the loop's deadline, asleep through the call [`serve`] is given, in the binary
+//! `std::thread::sleep` ([`signal::wait_until`]). The loop checks the stop flag before it starts each tick.
 //!
 //! SURVEY-WRITES-NOTHING: each tick calls `ZoneLoop::tick`, whose survey makes store reads and source reads only.
 //! The survey accesses its sources through the three read traits.
@@ -264,7 +265,8 @@ fn loop_us(clock: &mut impl FnMut() -> io::Result<u64>, origin: u64) -> Result<u
 /// Runs the zone `service` configures. It installs the stop handlers, opens and locks `service`'s state directory,
 /// takes its watermark log and loads the watermark, then calls `table` for the store exchange, so a refused state
 /// directory or a watermark that fails to load ends the run before any store request. `clock` reads the loop's
-/// clock in microseconds; the binary passes [`signal::boot_us`].
+/// clock in microseconds; the binary passes [`signal::boot_us`]. `sleep` is the one call the wait for the next
+/// tick sleeps through ([`signal::wait_until`]); the binary passes `std::thread::sleep`.
 pub fn serve<X, F, I, V>(
     service: &Service,
     table: impl FnOnce() -> Result<(X, F), String>,
@@ -272,6 +274,7 @@ pub fn serve<X, F, I, V>(
     volumes: V,
     clock: impl FnMut() -> io::Result<u64>,
     wall: impl FnMut() -> u64,
+    sleep: impl FnMut(Duration),
 ) -> Exit
 where
     X: Exchange,
@@ -330,6 +333,7 @@ where
         (exchange, faults),
         &mut sources,
         wall,
+        sleep,
     )
 }
 
@@ -341,7 +345,7 @@ where
 /// zone loop unless two of the tick's clock readings stand that far apart. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
-/// reports one line for each source in it (READ-FAULT).
+/// reports one line for each source in it (READ-FAULT). Between two ticks the loop waits through `sleep` alone.
 fn run<X, F, I, V, C>(
     service: &Service,
     state: &HeldDirectory,
@@ -349,6 +353,7 @@ fn run<X, F, I, V, C>(
     (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V, C>,
     mut wall: impl FnMut() -> u64,
+    mut sleep: impl FnMut(Duration),
 ) -> Exit
 where
     X: Exchange,
@@ -672,7 +677,7 @@ where
         let deadline = zone_loop
             .deadline()
             .unwrap_or(now_us.saturating_add(tick_us));
-        match signal::wait_until(origin.saturating_add(deadline), &mut clock) {
+        match signal::wait_until(origin.saturating_add(deadline), &mut clock, &mut sleep) {
             Ok(true) => return Exit::Stopped,
             Ok(false) => {}
             Err(error) => return Exit::Open(format!("the boot clock: {error}")),

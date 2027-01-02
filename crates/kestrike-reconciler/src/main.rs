@@ -308,6 +308,7 @@ fn run(service: &Service) -> u8 {
         volumes,
         signal::boot_us,
         run::wall_us,
+        std::thread::sleep,
     );
     match &exit {
         Exit::Stopped => {}

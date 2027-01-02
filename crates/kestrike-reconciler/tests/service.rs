@@ -3805,7 +3805,15 @@ mod runs {
             }
             stamp
         };
-        let exit = run::serve(&service, opener, instances, volumes, clock, wall);
+        let exit = run::serve(
+            &service,
+            opener,
+            instances,
+            volumes,
+            clock,
+            wall,
+            std::thread::sleep,
+        );
         if scenario == "limited" {
             file_size_limit(None);
         }
@@ -6220,6 +6228,7 @@ mod long_ticks {
             volumes,
             clock,
             run::wall_us,
+            std::thread::sleep,
         );
         std::process::exit(i32::from(exit.code()));
     }
@@ -6929,6 +6938,7 @@ mod unread_shards {
             volumes,
             clock,
             run::wall_us,
+            std::thread::sleep,
         );
         std::process::exit(i32::from(exit.code()));
     }

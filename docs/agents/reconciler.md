@@ -948,7 +948,8 @@ the build command that records the revision.
 ### Tick timing
 
 The loop reads `CLOCK_BOOTTIME`, which counts the time the host spends
-suspended, for each tick's time and for its sleep, so a suspend reads as
+suspended, for each tick's time and for the wait between two ticks, whose
+sleep is the thread's own, so a suspend reads as
 elapsed time and a listing read outside the listing gap of the one before
 restarts the zone's dwells and error runs, as
 [A tick that runs over](#a-tick-that-runs-over) states. `tick_us`

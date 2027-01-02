@@ -97,7 +97,15 @@ fn child() {
     };
     let none = || None::<CallFaults>;
     let opener = || Ok((table, none));
-    let exit = run::serve(&service, opener, instances, volumes, clock, run::wall_us);
+    let exit = run::serve(
+        &service,
+        opener,
+        instances,
+        volumes,
+        clock,
+        run::wall_us,
+        std::thread::sleep,
+    );
     std::process::exit(i32::from(exit.code()));
 }
 
