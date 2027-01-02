@@ -113,7 +113,7 @@ fn fresh_dir(root: &Path, case: &str, count: u32) -> io::Result<PathBuf> {
 fn libdir(case: &str, archives: &[&str]) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
     let dir = fresh_dir(
-        Path::new(env!("OUT_DIR")),
+        crate::generators_tests::judged_output(),
         case,
         MADE.fetch_add(1, Ordering::Relaxed),
     )

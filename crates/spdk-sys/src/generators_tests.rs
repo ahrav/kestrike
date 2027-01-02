@@ -30,12 +30,22 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `scratch` requests mode 0700 for a new directory for `case` in the resolved `OUT_DIR` and
+/// The process's one judgment of `OUT_DIR`: the resolved output directory, or the refusal.
+static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+/// `judged_output` is the resolved output directory of the build, in which every case of the crate
+/// compiles, runs and writes and from which it reads what the build made. The process's first
+/// call of it or of [`scratch`] passes `OUT_DIR` to [`judgment`], and every call panics with a
+/// refusal of that judgment.
+pub(crate) fn judged_output() -> &'static Path {
+    held(&JUDGED, Path::new(env!("OUT_DIR")))
+}
+
+/// `scratch` requests mode 0700 for a new directory for `case` in [`judged_output`] and
 /// returns it: it is one call of [`scratch_under`] with the process's cell and `OUT_DIR`. The
 /// process's first call passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every
 /// call panics with a refusal that result holds, so no case takes a directory from this helper
-/// below a root that the rule refuses. A case that writes below `OUT_DIR` with no call of this
-/// helper stands under no judgment. The output directory is judged once a process: a directory
+/// below a root that the rule refuses. The output directory is judged once a process: a directory
 /// whose owner or mode changes while the process runs is not judged again. `case` is one
 /// fragment of a file's name: [`made`] refuses one that holds `/`.
 ///
@@ -47,34 +57,38 @@ fn crate_dir() -> &'static Path {
 /// target directory is cleared by the host, by the hand step that `docs/agents/ci.md` gives for
 /// the lanes' cache directories, and not by this helper.
 pub(crate) fn scratch(case: &str) -> PathBuf {
-    static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     scratch_under(&JUDGED, Path::new(env!("OUT_DIR")), case)
 }
 
 /// `scratch_under` is the helper on the cell `judged` and the root `root`. The first call on a
 /// cell passes `root` to [`judgment`] and the cell keeps the result, a refusal as well as a
-/// resolved root. Every call hands [`made`] what the cell holds, so a later call on the same cell
-/// reads no root again. A case passes a cell of its own with a stand-in lineage.
+/// resolved root. Every call hands [`made`] the root that the cell holds, so a later call on the
+/// same cell reads no root again. A case passes a cell of its own with a stand-in lineage.
 fn scratch_under(judged: &OnceLock<Result<PathBuf, String>>, root: &Path, case: &str) -> PathBuf {
-    made(judged.get_or_init(|| judgment(root)), case)
+    made(held(judged, root), case)
 }
 
-/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in the root
-/// that `judged` holds, and retries with a fresh count on `AlreadyExists`. `case` is one fragment
+/// `held` is the resolved root that the cell `judged` holds, behind the judgment of `root` where
+/// the cell is empty. It panics with the refusal where the cell holds one.
+fn held<'j>(judged: &'j OnceLock<Result<PathBuf, String>>, root: &Path) -> &'j Path {
+    match judged.get_or_init(|| judgment(root)) {
+        Ok(root) => root,
+        Err(refusal) => panic!("{refusal}"),
+    }
+}
+
+/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in `root`, a
+/// judged root, and retries with a fresh count on `AlreadyExists`. `case` is one fragment
 /// of a file's name.
 ///
 /// # Panics
 ///
-/// `made` panics, ahead of any directory, with the refusal that `judged` holds and then where
-/// `case` holds `/`: the lookup of the directory would then pass through a directory below the
+/// `made` panics, ahead of any directory, where `case` holds `/`: the lookup of the directory
+/// would then pass through a directory below the
 /// root that no judgment read, so the directory can lie elsewhere than in the root. It also
 /// panics where the directory cannot be made.
-fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
+fn made(root: &Path, case: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
-    let root = match judged {
-        Ok(root) => root,
-        Err(refusal) => panic!("{refusal}"),
-    };
     assert!(
         !case.contains('/'),
         "the scratch label {case:?} holds '/', so its directory would not lie in {} itself; pass \

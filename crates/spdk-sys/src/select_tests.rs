@@ -176,7 +176,7 @@ fn build_script() -> PathBuf {
 
 pub(crate) fn compiled_build_script() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = Path::new(env!("OUT_DIR")).join("bindings-only-build-script");
+    let script = crate::generators_tests::judged_output().join("bindings-only-build-script");
     let compiled = Command::new(env!("SPDK_SYS_RUSTC"))
         .args(["--edition", "2024", "--cap-lints", "allow", "-o"])
         .arg(&script)
@@ -2072,7 +2072,7 @@ struct Tree(PathBuf);
 
 impl Tree {
     fn new(case: &str) -> Self {
-        Self(std::fs::canonicalize(crate::generators_tests::scratch(case)).unwrap())
+        Self(crate::generators_tests::scratch(case))
     }
 }
 

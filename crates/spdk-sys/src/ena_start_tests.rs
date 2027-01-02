@@ -117,7 +117,7 @@ const ROWS: [Row; 4] = [
 /// device holds. The port's stop returns the posted buffers to the receive pool.
 #[test]
 fn a_failed_start_keeps_what_the_device_may_hold_until_the_stop() {
-    let out = Path::new(env!("OUT_DIR"));
+    let out = crate::generators_tests::judged_output();
     let dir = out.join("ena-start");
     fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("probe");

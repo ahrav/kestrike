@@ -234,7 +234,7 @@ const ROWS: [Row; 5] = [
 /// ends the program on this way.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
-    let out = Path::new(env!("OUT_DIR"));
+    let out = crate::generators_tests::judged_output();
     let dir = out.join("ena-probe");
     fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("probe");
