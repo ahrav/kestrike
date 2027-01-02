@@ -747,13 +747,18 @@
 //! the end of this section says.
 //!
 //! A start that ends at or behind its environment's native initialization
-//! with no stop of its port proven is asked to show its network function
-//! stopped, once, on its polling thread, but for a stop that its release
-//! did not admit: its bus mastering cleared and read
+//! with no stop of its port proven has its network function shown
+//! stopped, once, on its polling thread: its bus mastering cleared and read
 //! back where the start is shown to control that function, by a port of
 //! its environment at the recorded address, and read, with nothing
 //! written, where it is not, and behind either no request of the
-//! function's own pending. Where that shows the function stopped, nothing
+//! function's own pending. NOT KEPT in three cases, in each of which the
+//! start parks as the next sentences say: where the teardown's deadline
+//! passed ahead of its release's caller's stop or of its port's stop
+//! stage, nothing of the function is read or written; where its bring-up
+//! unwound behind its taking of the environment's reservation, and where
+//! its release returned held at its caller's stop behind an attached
+//! port, the function is asked once and the answer ends no hold. Where that shows the function stopped, nothing
 //! of the record changes: `failed` names the stage that refused, or
 //! `none`, and `held` the stage where the release held, or `none`. Where
 //! it does not, the start parks the same way in place of exiting: behind
@@ -857,8 +862,8 @@
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
 //! all of which run before the release begins. Then the release, under
-//! the `--teardown-ms` deadline, which is armed ahead of its first stage
-//! where its watchdog's thread starts:
+//! the `--teardown-ms` deadline, whose worker the start reserved ahead of
+//! its first stage and which begins where the release begins:
 //! the port's stop, which waits about a second at most for the function's
 //! pending requests, then waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts,

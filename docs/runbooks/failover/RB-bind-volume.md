@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 194 |
+| Revision | 195 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -1542,20 +1542,22 @@ What the read does not see:
     publishes no `end` record. Ahead of that line `kestrike-client` writes the native log of its
     environment's start, the drivers' probe report, on the error stream, as a best effort of at most two
     seconds: the journal can hold that log whole, in part or not at all, and the park follows in each
-    case, with its one attempt at that line. The client begins no line of the log past those two seconds;
+    case, with its one attempt at that line. The starter's own notice can stand in the journal ahead of every
+    line of that log. The client begins no line of the log past those two seconds;
     the one line the stream was taking then can stand behind the park's line or inside it. The second,
     `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
     function's bus mastering off and, read behind that, no request of the function's own pending.
     `kestrike-client` attempts its `end` record ahead of this park where its
     starter did not unwind, and the park stands also where the record's publication failed; a starter that
-    unwinds parks with no attempt at the record. So a missing record shows either no attempt or a failed
+    unwinds parks with no attempt at the record. NOT KEPT as the rule of every such park: a start can park with
+    no attempt at its `end` record also where its starter did not unwind. So a missing record shows either no attempt or a failed
     publication, and the custody is the same. In that record `failed=none` says that the start came
     up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
     reason to keep custody. The first does not show that the device
-    failed to prove its stop: the release asks for its watchdog ahead of its first stage, so the first line can
-    stand over a stop of the port that has not returned, and it can follow a proven stop, where the stop returned
-    proven behind the deadline or a later stage passed it. The second does not show a broken host: the start may not have been shown to control
+    failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
+    follow a proven stop. NOT KEPT in its first half: the release begins its watchdog's deadline ahead of its
+    first stage, so the first line can also stand over a stop of the port that has not returned. The second does not show a broken host: the start may not have been shown to control
     the function, in which case its own check read the function's command register and wrote nothing, though
     the environment's probe may have written to the function before it, a read of that register may have
     failed, or the function's bus mastering read off while a request of its own stayed pending or its
@@ -1563,7 +1565,8 @@ What the read does not see:
     A release that holds ahead of the undo behind the port's own
     stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
     where the client's own clear of the function reads back and the function then shows no request
-    pending. Where a pool refused and the deadline had
+    pending. NOT KEPT for a watchdog that cannot be armed: a start whose watchdog's worker cannot start is
+    refused ahead of its first stage, with nothing acquired. Where a pool refused and the deadline had
     passed by the refusal's return, the release's watchdog asks the client to
     contain: the client parks with its attempt at the first line and publishes no `end` record. Where the clear
     does not read back or a request stays pending, the client parks, with the

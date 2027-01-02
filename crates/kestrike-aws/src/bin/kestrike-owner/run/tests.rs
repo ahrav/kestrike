@@ -127,7 +127,9 @@ const USAGE: &str = concat!(
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  13  a stop of a device was not proven on a host that may run without an IOMMU, inside the ",
     "incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot ",
-    "proves the devices quiet or asks for a reboot of the host, and one that finds none goes on\n",
+    "proves the devices quiet or asks for a reboot of the host, and one that finds none goes on; ",
+    "behind a store cycle that the run had read as ended or as not proven by then, that ",
+    "stop ends the run with status 9\n",
     "  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does ",
     "not end: it keeps its custody, and its line asks for its end",
 );

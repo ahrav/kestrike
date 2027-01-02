@@ -28,10 +28,22 @@ The release judges two shapes (`Custody::reset`):
 
 So under a claim no release goes on from that stage without a reset
 read back. A release held at `PortStop` undoes, finishes and unmaps
-nothing and, with the teardown's deadline not passed, asks nothing of
-the supervisor; the release's one teardown watchdog is asked for once,
-ahead of the stage, and watches the stage where its thread starts. The start's
+nothing, arms no
+teardown watchdog and asks nothing of the supervisor. The start's
 caller reads the hold, as it reads a claim's stop that is not shown.
+
+NOT KEPT, for the watchdog and for the asking, since the decision of
+2026-12-31 in
+[`2026-12-31-2255-teardown-watchdog-covers-the-release.md`](2026-12-31-2255-teardown-watchdog-covers-the-release.md):
+the worker of the release's one teardown watchdog is reserved ahead of
+the start's first stage, and its deadline runs from the release's begin,
+so it runs at that hold. Kept, with the deadline not passed: the held
+release undoes, finishes and unmaps nothing and asks nothing of the
+supervisor (`native::bringup_tests::card::a_reset_that_is_not_shown_keeps_the_memory_and_names_the_next_act`).
+Not kept where the deadline has passed: the watchdog asks the
+supervisor once, and a release whose deadline had passed by the stage is
+held there as expired with no stop and no reset attempted
+(`native::bringup_tests::a_watchdog_due_at_its_arm_holds_the_release_at_its_first_gated_stage_with_no_stop_called`).
 
 The invariant: no memory that a device can still write is given back.
 

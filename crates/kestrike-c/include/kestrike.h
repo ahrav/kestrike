@@ -646,8 +646,9 @@ typedef struct kestrike_slot {
  * descriptor 0, so a record that names the controller writes both.
  *
  * `teardown_us` is the deadline of the release's watched steps, which
- * stands from the release's first stage where its watchdog's thread
- * starts. By the sums of the source's constants, which are no readings
+ * stands from the release's first stage on: the start reserves its
+ * watchdog's worker ahead of its first stage. By the sums of the
+ * source's constants, which are no readings
  * of a run, the pauses the stop of the port asks for sum to 8.19 s on
  * the road where the function's own reset is shown behind every pause
  * of its waits, and to 30.17 s on the longest road counted, where that
@@ -1079,7 +1080,15 @@ uint32_t kestrike_version(void);
  * back, ahead of everything the release gives back: a clear alone
  * returns no such start, and a function that is quiet and has no port
  * returns none either. Such a start ends held, and the host then wants
- * a reboot by a platform reset. Where bus
+ * a reboot by a platform reset. NOT KEPT in three cases, in each of
+ * which the call returns KESTRIKE_START_CONTAINED with no more shown of
+ * the function: where the teardown's deadline passed ahead of the
+ * release's caller's stop or of its port's stop stage, the library makes
+ * no read, no clear and no reset of the function; where the start's
+ * bring-up unwound behind its taking of the environment's reservation,
+ * and where its release returned held at its caller's stop behind an
+ * attached port, the function is asked once and the answer ends no
+ * hold. Where bus
  * mastering is not shown off, or that bit stays set or cannot be read, or
  * that reset is not shown, as where no port of the start's environment
  * holds the function, a

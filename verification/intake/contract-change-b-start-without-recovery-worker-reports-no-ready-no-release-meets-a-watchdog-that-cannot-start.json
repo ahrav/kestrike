@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-start-without-recovery-worker-reports-no-ready-no-release-meets-a-watchdog-that-cannot-start",
+  "kind": "contract-change",
+  "changed": "The invariant and the reference of b-start-without-recovery-worker-reports-no-ready keep every sentence with its words. Two carry a NOT KEPT note behind them. The invariant held that, where the teardown watchdog's thread starts, on which held=none of the serve's end record rests as well, the release runs to its end with nothing asking the supervisor to contain: that is kept with the teardown's deadline not passed, as in the record's cases, and is not what the thread's start alone gives, since a deadline that passes inside the release holds it and contains the start, with no end record. The reference held that a release whose teardown watchdog cannot start ends held at Undo with Cause::Watchdog: a start of the dataplane's bring-up (native/bringup.rs run) now reserves the worker of its teardown watchdog ahead of its first stage, and a worker that cannot start refuses the start there with the start's own watchdog error, so such a start reaches neither its burst stage nor a recovery worker; Cause::Watchdog stays the hold of a start of several owners. No test of the record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-start-without-recovery-worker-reports-no-ready",
+    "reason": "The record's sentence on a teardown watchdog that cannot start described a release that no start of one owner can reach any more: the thread, its name and the state it shares are allocated ahead of the first stage, while no device can write, and a reservation that is refused refuses the start there. The case of that refusal is native::bringup_tests::a_refused_reservation_of_the_watchdog_refuses_the_start_ahead_of_the_probe, which the records of the bring-up's failed starts and of the release's order list. The record's own cases fail the recovery worker alone, over a scripted clock that stands still, and pass as they did."
+  }
+}

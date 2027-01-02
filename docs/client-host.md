@@ -347,7 +347,8 @@ them at one moment, can each end at 1 by the third.
 signal, before it kills the process. It bounds no stop of the program.
 `--teardown-ms` covers the release from its first stage through the
 checkpoint of the environment's finish, the port's stop and the pools'
-release among them, where the release's watchdog thread starts: behind it
+release among them; the start reserves the watchdog's worker ahead of its
+first stage: behind it
 the client is asked to contain and parks, and it ends no stage that is
 under way. By the sums of the source's constants, which are no readings of
 a run and both of which
@@ -412,7 +413,9 @@ contains the device. A client asked to contain first writes the native log
 of its environment's initialization, the drivers' probe report, on the error
 stream, as a best effort of at most two seconds: the journal can hold that
 log whole, in part or not at all, one line of it can stand behind the park's
-lines or inside them, and the park follows in each case. Each call that parks makes at most one attempt at a
+lines or inside them, and the park follows in each case. The starter's own
+notice can stand in the journal ahead of every line of that log. A start can
+park with no attempt at its `end` record. Each call that parks makes at most one attempt at a
 line that ends `custody stays held until the host is contained`: the port,
 the starter and the watchdog's worker can each park, so a journal can hold
 the line more than once, and custody is kept whatever the count. A
@@ -427,7 +430,10 @@ A start that its registration or its port's attach refuses, or whose
 environment a refused page hold left live and not ready, has its network
 function shown stopped, and then reset through its port with the reset read
 back, ahead of everything its release gives back. A clear of bus mastering
-alone returns no such start. Where
+alone returns no such start. NOT KEPT where the teardown's deadline passed
+ahead of that stage of the release, or ahead of its caller's stop: the
+release then makes no stop and no reset of the function, and the client
+parks. Where
 that stop or that reset is not shown, and so where the function has no port
 in the start's environment, also where it reads quiet, the start parks with its arena mapped and its
 registration standing where one was made, and its `end` record names

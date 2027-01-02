@@ -147,7 +147,9 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Left.status(),
         "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
          incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot \
-         proves the devices quiet or asks for a reboot of the host, and one that finds none goes on",
+         proves the devices quiet or asks for a reboot of the host, and one that finds none goes on; \
+         behind a store cycle that the run had read as ended or as not proven by then, that \
+         stop ends the run with status 9",
     ),
 ];
 
