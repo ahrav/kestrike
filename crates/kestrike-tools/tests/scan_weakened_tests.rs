@@ -1583,11 +1583,12 @@ fn a_count_or_a_field_that_leaves_an_object_that_remains_blocks() {
     }
 }
 
-/// The row that loses runs holds no number of them beside its list, and each change cuts a list `members` at the
-/// root, one inside another row, one in a list among the lane's rows and one in the rows of a list beside the lane
-/// as well. It rejects a scan that reads a row's numbers and texts alone, one that counts a list only beside
-/// `executions`, one that takes each list of this name, or that of an item of a nested list, for a row's runs, and
-/// one that compares rows without an `id` by their places in the list.
+/// The row that loses runs holds no number of them beside its list. Each change that blocks also cuts four other
+/// lists `members`, and one change cuts those alone: `note.members`, one inside another row, one in a list among
+/// the lane's rows and one in the rows of a list beside the lane. It rejects a scan that reads a row's numbers and
+/// texts alone, one that counts a list only beside `executions`, one that takes each list of this name, or that of
+/// an item of a nested list, for a row's runs, and one that compares rows without an `id` by their places in the
+/// list.
 #[test]
 fn a_row_that_remains_and_loses_members_blocks() {
     let repo = Repo::new("members");

@@ -8795,11 +8795,12 @@ Weakens-Test: CLASS:PATH: REASON
 ```
 
 The length of the list `members` of a qualified row in the inventory is a
-declared budget, as the row's numbers are; the list of a row that has no ID of
-its own is compared with nothing. At the same lane and row ID, a shorter list,
-or one that goes or stops being a list where it had members, reports
-`budget-lowered`; a row that leaves no row behind at its old place is not
-compared. A member that is added is no finding, and neither is one that is
+declared budget of every such row, as the row's numbers are. The scan compares
+it only at a matching lane and string `id`, so the reviewer asks for a reason
+for a shorter list that the scan cannot match. At the same lane and row ID, a
+shorter list, or one that goes or stops being a list where it had members,
+reports `budget-lowered`; a row that leaves no row behind at its old place is
+not compared. A member that is added is no finding, and neither is one that is
 renamed with the count kept: the scan compares no name, so read what a renamed
 member ran.
 
