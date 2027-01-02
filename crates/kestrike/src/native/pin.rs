@@ -209,7 +209,7 @@ impl<R: Ring> Pins<R> {
             let pinned = self.slot().and_then(|slot| {
                 self.ring
                     .pin(slot, base, piece)
-                    .inspect_err(|_| self.free.push(slot))
+                    .inspect_err(|_| self.spare(slot))
                     .map(|()| slot)
             });
             match pinned {
@@ -230,22 +230,32 @@ impl<R: Ring> Pins<R> {
         if self.next == SLOTS {
             return Err(libc::ENOSPC);
         }
+        // The room for the slot's way back is taken here, with the slot, for it and for the slot of each piece that stands pinned. A host that gives none leaves the slot without room, and its unpin then leaves it unused.
+        let _ = self.free.try_reserve(self.pieces.len() + 1);
         self.next += 1;
         Ok(self.next - 1)
     }
 
+    /// Puts `slot` back for a later pin where `free` has the room for it, which [`slot`](Self::slot) took where it first gave the slot out, and leaves it unused where that room was refused. `free` never grows here, so an unpin asks the host for no memory: a hosted start unpins its arena between its failed initialization and its hold, where a refused allocation would end the process.
+    fn spare(&mut self, slot: u32) {
+        if self.free.len() < self.free.capacity() {
+            self.free.push(slot);
+        }
+    }
+
+    /// Takes out the pieces that lie whole inside `va..va + len`, in the order of their addresses, by a walk from each piece to the next one inside the range, with no list of them. A piece that reaches past the range's end stays pinned, and so does one that begins ahead of `va`.
     pub(crate) fn unpin(&mut self, va: usize, len: usize) {
         let end = va.saturating_add(len);
-        let inside: Vec<usize> = self
-            .pieces
-            .range(va..end)
-            .filter(|&(&base, &(_, len))| base + len <= end)
-            .map(|(&base, _)| base)
-            .collect();
-        for base in inside {
-            let (slot, _) = self.pieces.remove(&base).expect("the piece was listed");
+        let mut at = va;
+        while let Some((&base, &(slot, piece))) = self.pieces.range(at..end).next() {
+            // The pieces overlap nowhere, so one that reaches past the end is the last that begins inside the range.
+            if base + piece > end {
+                break;
+            }
+            at = base + piece;
+            self.pieces.remove(&base);
             if self.ring.unpin(slot).is_ok() {
-                self.free.push(slot);
+                self.spare(slot);
             }
         }
     }

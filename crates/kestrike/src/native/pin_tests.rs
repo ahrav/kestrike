@@ -411,6 +411,27 @@ fn an_unpin_takes_whole_pieces_and_a_stuck_slot_is_used_no_more() {
     assert_eq!(journal.events(), slots, "the second pin took another slot");
 }
 
+/// An unpin never grows the list of free slots, so it asks the host for no memory: a slot goes back for a later pin only into room that was taken where the slot was first given out. The first pin of a table meets one refused allocation, which is that room; its range is pinned all the same and leaves the table at its unpin, and its slot is then used no more, so the table holds one range fewer than its 16,384 slots.
+///
+/// The case rejects an unpin that grows the list, which gives the slot out again: the table then takes a range for each of its slots.
+#[cfg(debug_assertions)]
+#[test]
+fn a_slot_whose_room_the_host_refused_is_left_unused_at_its_unpin() {
+    let (mut pins, _) = table();
+    let page = |index: usize| (1 << 40) + index * PAGE;
+    let before = crate::instrument::refusals();
+    crate::instrument::refuse_next();
+    assert_eq!(pins.pin(page(0), PAGE), Ok(()));
+    let refused = crate::instrument::refusals() - before;
+    assert_eq!(refused, 1, "premise: the room for the slot was refused");
+    pins.unpin(page(0), PAGE);
+    assert!(!pins.covers(page(0), PAGE));
+    for index in 1..SLOTS as usize {
+        assert_eq!(pins.pin(page(index), PAGE), Ok(()), "page {index}");
+    }
+    assert_eq!(pins.pin(page(0), PAGE), Err(libc::ENOSPC));
+}
+
 /// In no-IOMMU mode the registration pins the arena's range ahead of its
 /// read of the arena's frames, and its undo, which stands behind every
 /// leased device's stop proof, ends that pin. A pin that fails ends the
