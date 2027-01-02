@@ -1,28 +1,35 @@
 //! ENI resolution from metadata to one network device and function on `ena`, its network state, and next hops.
 
+use std::cell::Cell;
+use std::collections::VecDeque;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::binder::{BindError, mappings_path};
+use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, untouched};
-use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
-use super::eni_classes_tests::{ROOT6, set};
+use super::eni::{
+    Eni, EniClass, EniClasses, EniError, LISTING_LIMIT, NetState, Sighting, next_hop,
+};
+use super::eni_classes_tests::{ROOT6, ROUTES as OWN_ROUTES, set};
+use super::entering_task_tests;
 use super::fake_links::{self, Address};
 use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fake_routes::{self, Hop, READ6, Route, Rule};
 use super::fixture::{
-    ENI, ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
-    NET_DEV_HEADER, OpenWatch, hold_readers, make_fifo, mountinfo, neighbor_entry, net_dev_line,
-    rename_listed, tmpfs_or_temp_dir,
+    BDF, ENI, ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
+    NET_DEV_HEADER, OpenWatch, VOLUME, hold_readers, make_fifo, mountinfo, neighbor_entry,
+    net_dev_line, rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
 use super::tool::{self, Act, By, Found, Running};
 use super::tool_tests::spawn_sh;
+use super::unused_again_tests::{Step, send_uevents, under};
 
 /// Every kernel file and listing the ENI's resolution and the capture of its
 /// network state take as evidence is the kernel's own only where no mount
@@ -4250,6 +4257,15 @@ fn an_eni_that_keeps_its_name_before_the_route_read_refuses_its_default_route() 
     );
 }
 
+/// `if_inet6` of a device that holds a global IPv6 address beside its link-local one, as the kernel lists it while
+/// the device's name is `name`.
+fn a_global_address_under(name: &str) -> String {
+    format!(
+        "fe800000000000000000000000000005 03 40 20 80     {name}\n\
+         26001f18000000000000000000000005 03 80 00 80     {name}\n"
+    )
+}
+
 /// Reads the ENI's network state, the device holding a global IPv6 address beside its link-local one, once while the read of `proc/net/if_inet6` waits in a FIFO, and returns the result with what a read of the tree as the first one left it finds.
 /// The read settles the table by two listings that agree, so each of its first two listings is its own FIFO and the wait is in the second.
 /// With `renamed`, the device takes the name `ens9` during the first listing and takes `ens6` back before the second ends, as `ip link set ens6 name ens9` and its reverse make it, and both listings show its addresses under `ens9`, as the kernel prints them while the device holds that name. The fake `ip` prints the device's address listing and no IPv6 route, so the address table alone shows the global address.
@@ -4257,12 +4273,7 @@ fn net_state_beside_a_rename_during_the_address_read(renamed: bool) -> [Result<(
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     let class = fixture.host.sys.join("class/net");
-    let table = |name: &str| {
-        format!(
-            "fe800000000000000000000000000005 03 40 20 80     {name}\n\
-             26001f18000000000000000000000005 03 80 00 80     {name}\n"
-        )
-    };
+    let table = a_global_address_under;
     let addresses = fixture.root.join("proc/thread-self/net/if_inet6");
     fs::write(&addresses, table("ens6")).unwrap();
     assert_eq!(
@@ -4319,7 +4330,7 @@ fn net_state_beside_a_rename_during_the_address_read(renamed: bool) -> [Result<(
     [first, fixture.host.net_state(&kernel, "ens6").map(drop)]
 }
 
-/// `net_state` refuses while the device holds an IPv6 address other than one link-local address, so a device that holds a global address throughout refuses although it is renamed away and back while its addresses are read. The address table lists the device under the name it has when the table is read, so the read cannot name the address; it refuses `Unverifiable("name")` because the host's uevent counter moved across it. The read of the tree after the rename is the premise that the device still holds the address.
+/// `net_state` refuses while the device holds an IPv6 address other than one link-local address, so a device that holds a global address throughout refuses although it is renamed away and back while its addresses are read. The address table lists the device under the name it has when the table is read, so the pass beside the rename cannot name the address; the host's uevent counter moved across it, so it counts for nothing, and the pass behind it finds the address under the device's own name and refuses `Unverifiable("ipv6")`. A capture that hands out the first pass's state gives one that lacks the address. The read of the tree after the rename is the premise that the device still holds the address.
 #[test]
 fn a_device_renamed_away_and_back_during_the_address_read_refuses_its_global_address() {
     let [first, after] = net_state_beside_a_rename_during_the_address_read(true);
@@ -4330,8 +4341,46 @@ fn a_device_renamed_away_and_back_during_the_address_read_refuses_its_global_add
     );
     assert_eq!(
         first,
-        Err(EniError::Unverifiable("name")),
+        Err(EniError::Unverifiable("ipv6")),
         "the read matched the address table by the name the device had left"
+    );
+}
+
+/// A device that leaves its name and takes it back inside every pass refuses `Unverifiable("name")`, over the tables
+/// of the case above. Each pass lists the address table twice, both times under the name the device then held, so no
+/// pass finds the global address, and the eighth is the last. A capture that hands out a pass whose count of uevents
+/// moved gives a state without the address.
+#[test]
+fn a_device_renamed_away_and_back_during_every_pass_is_refused_by_its_name() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let class = fixture.host.sys.join("class/net");
+    let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+    let addresses = fixture.root.join("proc/thread-self/net/if_inet6");
+    // The route table of a host with IPv6, which the capture reads behind its programs.
+    fixture.routed6(&addresses);
+    let renamed = |from: &str, to: &str, count: u64| {
+        let (from, to, counter) = (class.join(from), class.join(to), counter.clone());
+        let change = move || {
+            fs::rename(from, to).unwrap();
+            fs::write(counter, format!("{count}\n")).unwrap();
+        };
+        entering_task_tests::Step::at(&addresses, &a_global_address_under("ens9"), change)
+    };
+    let steps = (0..10)
+        .flat_map(|pass| {
+            let count = 7065 + 2 * pass;
+            [
+                renamed("ens6", "ens9", count + 1),
+                renamed("ens9", "ens6", count + 2),
+            ]
+        })
+        .collect();
+    let read = || fixture.host.net_state(&kernel, "ens6");
+    assert_eq!(
+        entering_task_tests::played(steps, read),
+        (Err(EniError::Unverifiable("name")), 16),
+        "(the state, the listings of the address table, two a pass)"
     );
 }
 
@@ -4367,6 +4416,280 @@ fn a_device_that_keeps_its_name_during_the_address_read_refuses_its_global_addre
             Err(EniError::Unverifiable("ipv6"))
         ]
     );
+}
+
+/// The steps of one read of the ENI's network state that may make up to 40 passes, and the count of the passes it
+/// began. Inside each of the first `moved` passes the host sends three uevents, as `unshare -Urn true` makes it,
+/// while the pass's listing of the interface's IPv4 routes runs: behind the pass's first reading of the count of
+/// uevents and ahead of its second one. A read with no bound on its passes ends at the first pass behind the 40.
+fn uevents_inside(
+    fixture: &Rc<Fixture>,
+    binder: &Rc<Binder<FakeKernel>>,
+    moved: u32,
+) -> (VecDeque<Step>, Rc<Cell<u32>>) {
+    let begun = Rc::new(Cell::new(0));
+    let steps = (0..40).map(|_| {
+        let (fixture, binder) = (Rc::clone(fixture), Rc::clone(binder));
+        let begun = Rc::clone(&begun);
+        let act = move || {
+            begun.set(begun.get() + 1);
+            if begun.get() <= moved {
+                let sent = Box::new(move || send_uevents(&fixture, 3));
+                (binder.kernel.during_run).replace(Some((OWN_ROUTES.to_owned(), sent)));
+            }
+        };
+        ("captureRead", Box::new(act) as Box<dyn FnOnce()>)
+    });
+    (steps.collect(), begun)
+}
+
+/// Makes `change` ahead of the second pass of a read under `steps`, the steps of [`uevents_inside`].
+fn ahead_of_the_second_pass(steps: &mut VecDeque<Step>, change: impl FnOnce() + 'static) {
+    let (phase, act) = steps.remove(1).expect("a step for the second pass");
+    let both = move || {
+        act();
+        change();
+    };
+    steps.insert(1, (phase, Box::new(both)));
+}
+
+/// The fixture's count of uevents, 7065 until a case sends one.
+fn uevents(fixture: &Fixture) -> u64 {
+    let count = fs::read_to_string(fixture.host.sys.join("kernel/uevent_seqnum")).unwrap();
+    count.trim().parse().unwrap()
+}
+
+/// The host's count of uevents moves with an event of any device of the host, so a pass it moved across says
+/// nothing of the interface, and the whole read is made again. The state is the one a host that sends no uevent
+/// gives, whether one pass or seven passes met an event: the eighth pass is the last, and its state counts. A
+/// capture of one pass refuses the second row, and one of seven passes the third.
+#[test]
+fn an_event_of_another_device_costs_the_capture_a_further_pass_and_no_refusal() {
+    let still = NetState {
+        mtu: NonZeroU32::new(9001).unwrap(),
+        up: true,
+        addresses: vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".into()],
+        routes: vec!["10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003".into()],
+    };
+    for moved in [0, 1, 7] {
+        let fixture = Rc::new(Fixture::new(512));
+        let binder = Rc::new(new_binder(&fixture));
+        let (steps, begun) = uevents_inside(&fixture, &binder, moved);
+        let state = under(steps, || binder.host.net_state(&binder.kernel, "ens6"));
+        assert_eq!(
+            (state, begun.get(), uevents(&fixture)),
+            (Ok(still.clone()), moved + 1, 7065 + 3 * u64::from(moved)),
+            "(the state, the passes begun, the count of uevents), {moved} passes met an event"
+        );
+    }
+}
+
+/// A capture hands out a state only from a pass across which the host's count of uevents stood still, so a count
+/// that moves in every pass refuses `Unverifiable("name")` behind the eighth pass, with no state and no listing of
+/// any pass. A capture with no bound begins more passes than eight, and one that hands out its last pass's state
+/// gives a state here.
+#[test]
+fn a_count_of_uevents_that_moves_in_every_pass_refuses_the_capture_behind_its_last_pass() {
+    let fixture = Rc::new(Fixture::new(512));
+    let binder = Rc::new(new_binder(&fixture));
+    let (steps, begun) = uevents_inside(&fixture, &binder, u32::MAX);
+    let (state, kept) = under(steps, || {
+        (binder.host).net_state_listed(&binder.kernel, None, "ens6", None)
+    });
+    assert_eq!(
+        (state, kept.classes(), begun.get(), uevents(&fixture)),
+        (
+            Err(EniError::Unverifiable("name")),
+            EniClasses::default(),
+            8,
+            7065 + 3 * 8
+        ),
+        "(the state, the classes, the passes begun, the count of uevents)"
+    );
+}
+
+/// A count of uevents that cannot be read behind a pass is a refusal and no moved count, so the capture refuses
+/// `Unverifiable("name")` at once, also where the next reading would find a number again. A capture that takes the
+/// two for one begins a second pass here and gives its state.
+#[test]
+fn a_count_of_uevents_that_cannot_be_read_behind_a_pass_begins_no_further_pass() {
+    for unread in [Some("no number\n"), None] {
+        let fixture = Rc::new(Fixture::new(512));
+        let binder = Rc::new(new_binder(&fixture));
+        let (mut steps, begun) = uevents_inside(&fixture, &binder, 0);
+        let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+        let again = counter.clone();
+        ahead_of_the_second_pass(&mut steps, move || fs::write(&again, "7066\n").unwrap());
+        let lost = Box::new(move || match unread {
+            Some(text) => fs::write(&counter, text).unwrap(),
+            None => fs::remove_file(&counter).unwrap(),
+        });
+        (binder.kernel.during_run).replace(Some((OWN_ROUTES.to_owned(), lost)));
+        let state = under(steps, || binder.host.net_state(&binder.kernel, "ens6"));
+        assert_eq!(
+            (state, begun.get()),
+            (Err(EniError::Unverifiable("name")), 1),
+            "(the state, the passes begun) behind {unread:?}"
+        );
+    }
+}
+
+/// What a bind of the volume and the ENI left: its answer, the passes the read under test began, the writes that
+/// name the ENI's function, the drivers of the controller and of the ENI, and whether the record stands.
+type Left = (Result<(), String>, u32, usize, [Option<String>; 2], bool);
+
+/// Binds the volume and the ENI, and has the host send uevents inside each of the first `moved` passes of one of
+/// the bind's two reads of the interface: the second one where `second` is set, which stands behind the move of
+/// the volume's controller to `vfio-pci`.
+fn bound_beside_uevents(second: bool, moved: u32) -> Left {
+    let fixture = Rc::new(Fixture::new(4096));
+    let binder = Rc::new(new_binder(&fixture));
+    let (passes, begun) = uevents_inside(&fixture, &binder, moved);
+    let mut steps: VecDeque<Step> = VecDeque::new();
+    if second {
+        // The controller's second check and, behind its move, the ENI's.
+        for _ in 0..2 {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+        }
+    }
+    steps.extend(passes);
+    let bound = under(steps, || {
+        bind_eni(&binder, Some(VOLUME), &FakeMetadata::new())
+    });
+    let writes = binder.kernel.writes.borrow();
+    let to_the_eni = (writes.iter())
+        .filter(|(file, value)| value == ENI_BDF || file.contains(ENI_BDF))
+        .count();
+    (
+        bound.map(drop).map_err(|refusal| refusal.to_string()),
+        begun.get(),
+        to_the_eni,
+        [BDF, ENI_BDF].map(|bdf| fixture.host.driver(bdf)),
+        mappings_path(&fixture.state_dir()).exists(),
+    )
+}
+
+/// The second read of a bind stands where the volume's controller has left its kernel driver. An event of another
+/// device inside that read costs it one more pass: the controller stays on `vfio-pci`, the ENI follows it, and the
+/// record stands. A read of one pass refuses there and takes the volume back.
+#[test]
+fn an_event_inside_the_second_read_of_a_bind_leaves_the_volume_bound_and_the_bind_ends_well() {
+    let vfio = || Some("vfio-pci".to_owned());
+    assert_eq!(
+        bound_beside_uevents(true, 1),
+        (Ok(()), 2, 3, [vfio(), vfio()], true),
+        "(the bind, the passes of its second read, the writes that name the ENI, the drivers of the controller and \
+         of the ENI, the record)"
+    );
+}
+
+/// A count of uevents that moves in every pass refuses a bind at either of its two reads with no driver written
+/// for the ENI and no record left. At the second read the controller stands on `nvme` again, as behind every
+/// refusal of that read. A bind that takes the last pass's state moves the ENI.
+#[test]
+fn a_count_of_uevents_that_moves_in_every_pass_refuses_a_bind_with_no_driver_written_for_the_eni() {
+    for second in [false, true] {
+        assert_eq!(
+            bound_beside_uevents(second, u32::MAX),
+            (
+                Err("Eni(Unverifiable(\"name\"))".to_owned()),
+                8,
+                0,
+                [Some("nvme".to_owned()), Some("ena".to_owned())],
+                false
+            ),
+            "at the bind's second read: {second}"
+        );
+    }
+}
+
+/// A capture's state is the state of its last pass, whole. Ahead of the second pass the interface comes up: its
+/// MTU, its link state, its address's metric and its routes are others than those the first pass read, and the
+/// class of its default routes is no longer empty. A capture that keeps any one of these from its first pass gives
+/// a state the interface never had.
+#[test]
+fn an_interface_that_changed_between_two_passes_is_captured_as_the_last_pass_read_it() {
+    const ENTRIES: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0.1.5\n\
+                           broadcast 10.0.1.255 table local proto kernel scope link src 10.0.1.5\n";
+    const SUBNET: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 513";
+    const DEFAULT: &str = "default via 10.0.1.1 proto dhcp src 10.0.1.5 metric 513";
+    let class = |listed: &[&str]| EniClass {
+        listed: listed.iter().map(|entry| (*entry).to_owned()).collect(),
+        whole: true,
+    };
+    let classes = |defaults: &[&str]| EniClasses {
+        defaults: class(defaults),
+        tables: class(&[]),
+        rules: class(&[]),
+    };
+    let fixture = Rc::new(Fixture::new(512));
+    let binder = Rc::new(new_binder(&fixture));
+    let net = fixture.host.sys.join("class/net/ens6");
+    fs::write(net.join("flags"), "0x1002\n").unwrap();
+    set(&binder.kernel, OWN_ROUTES, Some(ENTRIES.to_owned()));
+    let read = || {
+        let (state, kept) = (binder.host).net_state_listed(&binder.kernel, None, "ens6", None);
+        (state, kept.classes())
+    };
+    let down = NetState {
+        mtu: NonZeroU32::new(9001).unwrap(),
+        up: false,
+        addresses: vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".into()],
+        routes: Vec::new(),
+    };
+    assert_eq!(
+        read(),
+        (Ok(down), classes(&[])),
+        "premise: the link is down"
+    );
+    let (mut steps, begun) = uevents_inside(&fixture, &binder, 1);
+    let changing = Rc::clone(&binder);
+    ahead_of_the_second_pass(&mut steps, move || {
+        fs::write(net.join("mtu"), "1500\n").unwrap();
+        fs::write(net.join("flags"), "0x1003\n").unwrap();
+        let address = fake_links::ens6_address().metric(513);
+        fake_links::script_addresses(&changing.kernel, &fake_links::ens6(), &[address]);
+        let routes = format!("{SUBNET}\n{DEFAULT}\n{ENTRIES}");
+        set(&changing.kernel, OWN_ROUTES, Some(routes));
+    });
+    let up = NetState {
+        mtu: NonZeroU32::new(1500).unwrap(),
+        up: true,
+        addresses: vec!["10.0.1.5/24 brd 10.0.1.255 metric 513".into()],
+        routes: vec![SUBNET.into(), DEFAULT.into()],
+    };
+    assert_eq!(under(steps, read), (Ok(up), classes(&[DEFAULT])));
+    assert_eq!(begun.get(), 2, "the passes begun");
+}
+
+/// All passes of a capture share the 30 seconds its first programs have. On the fake clock a pass takes two runs of
+/// each of its three settled listings. Where the first pass ends as those 30 seconds end and the count of uevents
+/// moved across it, the capture refuses with no further pass begun and no further listing started; where a second
+/// pass fits, it serves. A capture bounded by its count of passes alone begins eight in the first row.
+#[test]
+fn no_further_pass_of_a_capture_begins_once_the_time_of_its_first_programs_has_passed() {
+    let refused = Err(EniError::Unverifiable("name"));
+    for (run, moved, expected) in [
+        (5, u32::MAX, (refused, 1, 3, 30)),
+        (2, 1, (Ok(()), 2, 6, 24)),
+    ] {
+        let fixture = Rc::new(Fixture::new(512));
+        let binder = Rc::new(new_binder(&fixture));
+        let kernel = Deadlined {
+            kernel: &binder.kernel,
+            run: Rc::new(Cell::new(Duration::from_secs(run))),
+            started: Cell::new(0),
+        };
+        let (steps, begun) = uevents_inside(&fixture, &binder, moved);
+        let ahead = kernel.now();
+        let state = under(steps, || binder.host.net_state(&kernel, "ens6").map(drop));
+        let took = (kernel.now() - ahead).as_secs();
+        assert_eq!(
+            (state, begun.get(), kernel.started.get(), took),
+            expected,
+            "(the state, the passes begun, the settled listings started, the seconds taken), runs of {run} s"
+        );
+    }
 }
 
 /// Resolves the ENI once while `during`, the work the resolution runs on the located device before it reads that

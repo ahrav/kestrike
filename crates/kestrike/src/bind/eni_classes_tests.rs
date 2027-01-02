@@ -708,8 +708,17 @@ fn a_failed_ipv4_run_keeps_the_ipv6_entries_and_leaves_every_class_short() {
     );
 }
 
+/// A pass whose closing reading of the count of uevents moved or cannot be read hands out no class. A refusal of
+/// the pass itself stands beside each closing reading, and no further pass is made behind it. Behind a pass that
+/// succeeded, a count that moved asks for one more pass, whose state and whose classes are handed out, and a count
+/// that cannot be read refuses at once.
 #[test]
 fn a_capture_whose_closing_counter_moved_hands_out_no_class() {
+    let whole = EniClasses {
+        defaults: listed(&[]),
+        tables: listed(&[]),
+        rules: listed(&[]),
+    };
     let rows = [
         (
             format!("{MAIN}{POLICY}{LOCAL}"),
@@ -717,8 +726,14 @@ fn a_capture_whose_closing_counter_moved_hands_out_no_class() {
         ),
         (format!("{OWN}{LOCAL}"), Err(EniError::Unverifiable("name"))),
     ];
-    for (routes, expected) in rows {
+    for (routes, refused) in rows {
         for closing in [Some("7066\n"), Some("no number\n"), None] {
+            let moved_alone =
+                refused == Err(EniError::Unverifiable("name")) && closing == Some("7066\n");
+            let (expected, handed_out, passes) = match moved_alone {
+                true => (Ok(()), whole.clone(), 2),
+                false => (refused.clone(), EniClasses::default(), 1),
+            };
             let fixture = Fixture::new(512);
             let kernel = FakeKernel::new(&fixture.host);
             set(&kernel, ROUTES, Some(routes.clone()));
@@ -731,7 +746,10 @@ fn a_capture_whose_closing_counter_moved_hands_out_no_class() {
             let (state, classes) = read(&fixture, &kernel);
             assert_eq!(state, expected, "{closing:?}");
             assert!(kernel.during_run.borrow().is_none(), "premise: {closing:?}");
-            assert_eq!(classes, EniClasses::default(), "{expected:?} {closing:?}");
+            assert_eq!(classes, handed_out, "{expected:?} {closing:?}");
+            let runs = kernel.runs.borrow();
+            let made = runs.iter().filter(|line| *line == ROUTES).count();
+            assert_eq!(made, passes, "the passes: {expected:?} {closing:?}");
         }
     }
 }

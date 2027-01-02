@@ -62,7 +62,7 @@ fn scripted(slot: &Slot, mut steps: VecDeque<Step>) {
     *slot.borrow_mut() = Some(ahead);
 }
 
-fn send_uevents(fixture: &Fixture, sent: u64) {
+pub(super) fn send_uevents(fixture: &Fixture, sent: u64) {
     let counter = fixture.host.sys.join("kernel/uevent_seqnum");
     let text = fs::read_to_string(&counter).unwrap();
     let read: u64 = text.trim().parse().unwrap();
