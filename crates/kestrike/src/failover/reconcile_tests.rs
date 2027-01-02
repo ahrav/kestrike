@@ -17504,9 +17504,9 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
     let released = release(&store, &clean, Ok(Vec::new()));
     let row = "the named shard names another volume active, its standby omitted last";
     assert_eq!(released, (Ok(()), 1, 1, true), "{row}");
-    // The asking shard's stored record is read where the write can complete the fence, whichever record gives
-    // the roles: under the named shard's roles too, one that names another volume active by then refuses, and
-    // a failed read of its key ends the call, each ahead of the last listing and with no write.
+    // The asking shard's stored record is read where the write can complete the fence, on a volume whose record
+    // names another shard that names it active as on every other: one that names another volume active by then
+    // refuses, and a failed read of its key ends the call, each ahead of the last listing and with no write.
     elsewhere.set(active);
     let flipped = Err(ReconcileError::Conflict);
     let unread = Err(ReconcileError::Store(StoreError::Unavailable));

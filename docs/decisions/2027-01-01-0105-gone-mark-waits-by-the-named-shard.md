@@ -36,11 +36,12 @@ standby binds (`standby_awaited`).
   the asking shard the release stayed among its steps, where the wait
   for the standby's row answers ahead of the writer.
 
-On such a volume the mark waits as well for the row of each other host
-whose live entry holds its enrolled pair and binds an instance
-(`takers` in `reconcile.rs`), whether or not the named shard's record
-names that host. The call reads the named shard's record at no version
-that its write stands on: a designation of that shard that commits
+On such a volume, while the named shard's fence waits, the mark waits
+as well for the row of each other host whose live entry holds its
+enrolled pair and binds an instance (`takers` in `reconcile.rs`),
+whether or not the named shard's record names that host. The call
+reads the named shard's record at no version that its write stands on:
+a designation of that shard that commits
 behind the read names a standby whose row the call never asked a
 listing for, and the write on the volume's record is not turned down by
 it. A designation names no host whose live attach holds no enrolled
