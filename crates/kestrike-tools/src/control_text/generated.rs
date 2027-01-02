@@ -247,7 +247,8 @@ const IMPORTS: [&str; 2] = ["macro_use", "macro_escape"];
 
 #[cfg(test)]
 thread_local! {
-    /// How often [`rebound`] has held a place of a name against a call's span on this thread.
+    /// How often [`rebound`] has held a place of a name against a call's span on this
+    /// thread, a step of its cursor past a span among them.
     pub(super) static PROBED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -275,16 +276,23 @@ fn rebound(
             && !head.ends_with('\'')
             && !code[at + word.len()..].starts_with(is_xid_continue)
     };
-    let called = |at: usize| {
-        calls.iter().any(|call| {
-            #[cfg(test)]
-            PROBED.with(|probed| probed.set(probed.get() + 1));
-            call.contains(&at)
-        })
-    };
     let names = bare.iter().map(|word| (*word, true));
     let words = names.chain(IMPORTS.iter().map(|word| (*word, false)));
     let first = words.filter_map(|(word, name)| {
+        // The places of one word ascend, as the spans do, so one cursor steps through the
+        // spans for every place of the word: a span that ends at or ahead of a place ends
+        // ahead of each later place.
+        let mut next = 0;
+        let mut called = |at: usize| {
+            while calls.get(next).is_some_and(|call| call.end <= at) {
+                #[cfg(test)]
+                PROBED.with(|probed| probed.set(probed.get() + 1));
+                next += 1;
+            }
+            #[cfg(test)]
+            PROBED.with(|probed| probed.set(probed.get() + 1));
+            calls.get(next).is_some_and(|call| call.contains(&at))
+        };
         let mut places = code.match_indices(word).map(|(at, _)| at);
         let at = places.find(|&at| identifier(at, word) && !(name && called(at)))?;
         Some((word, at))
