@@ -19,6 +19,9 @@
 //!   or puts nothing there and answers an error. No write takes a part of a line.
 //! - NO-WAIT: a write to a [`Handoff`], and a read of its tally, wait for no reader of the descriptor and for
 //!   no write of the drain thread: the queue is bounded, and a line that finds it full is refused.
+//! - A LINE THAT GETS NO MEMORY IS REFUSED: the queue's copy of a line is asked of the allocator by a call
+//!   that can fail, and a line whose copy is refused is refused and counted as any refused line is. No write
+//!   to a [`Handoff`] ends the process for want of memory.
 //! - ONE-WRITER: the drain thread alone writes to the descriptor, one taken line at a time, in the order the
 //!   lines were taken. Behind a line the sink may hold a part of, one it refused behind its first byte or
 //!   one whose flush failed, it writes no later line: each is counted as failed, so a reader of lines finds
@@ -49,7 +52,7 @@ pub struct Tally {
     /// Lines the handoff took whole.
     pub taken: u64,
     /// Lines the handoff refused: the queue was full, the line was empty or longer than the handoff's bound,
-    /// or the drain thread had ended.
+    /// the queue's copy of the line got no memory, or the drain thread had ended.
     pub refused: u64,
     /// Taken lines whose write and flush the sink answered `Ok`. The count is the sink's own answer, and no
     /// proof of a reader.
@@ -220,7 +223,22 @@ impl Handoff {
 
     /// Takes `line` whole or refuses it, and counts it either way.
     fn offer(&self, line: &[u8]) -> io::Result<usize> {
-        self.queue(line.len(), || line.to_vec())
+        self.offer_behind(&[], line)
+    }
+
+    /// Takes `ahead` and `line` behind it as one line, whole, or refuses both, and counts the one line
+    /// either way: the native log's count of dropped lines rides so with the line behind it. The queue's
+    /// copy is one allocation of the line's length, asked by a call that can fail (A LINE THAT GETS NO
+    /// MEMORY IS REFUSED).
+    pub(super) fn offer_behind(&self, ahead: &[u8], line: &[u8]) -> io::Result<usize> {
+        let bytes = ahead.len() + line.len();
+        self.queue(bytes, || {
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(bytes).ok()?;
+            copy.extend_from_slice(ahead);
+            copy.extend_from_slice(line);
+            Some(copy)
+        })
     }
 
     /// Storage for one line, which a caller makes ahead of the moment it wants the line: room for the
@@ -237,12 +255,13 @@ impl Handoff {
     /// storage the line stands in and copies nothing, so a line that was written into [`room`](Self::room)
     /// is taken or refused with no call of the allocator.
     pub(crate) fn offer_made(&self, line: Vec<u8>) -> io::Result<usize> {
-        self.queue(line.len(), || line)
+        self.queue(line.len(), || Some(line))
     }
 
-    /// Queues the line of `bytes` bytes that `line` gives, or refuses it ahead of that call, and counts it
-    /// either way.
-    fn queue(&self, bytes: usize, line: impl FnOnce() -> Vec<u8>) -> io::Result<usize> {
+    /// Queues the line of `bytes` bytes that `line` gives, or refuses it, and counts it either way. `line`
+    /// is called for a line the handoff would take, and gives `None` where the line's storage cannot be
+    /// had.
+    fn queue(&self, bytes: usize, line: impl FnOnce() -> Option<Vec<u8>>) -> io::Result<usize> {
         let refused = |kind: io::ErrorKind| {
             self.counts.refused.fetch_add(1, Ordering::AcqRel);
             Err(kind.into())
@@ -253,9 +272,12 @@ impl Handoff {
         let Some(lines) = &self.lines else {
             return refused(io::ErrorKind::BrokenPipe);
         };
+        let Some(line) = line() else {
+            return refused(io::ErrorKind::OutOfMemory);
+        };
         // The count rises ahead of the send, so the drain thread's count of a line follows its `taken`.
         self.counts.taken.fetch_add(1, Ordering::AcqRel);
-        let kind = match lines.try_send(line()) {
+        let kind = match lines.try_send(line) {
             Ok(()) => return Ok(bytes),
             Err(TrySendError::Full(_)) => io::ErrorKind::WouldBlock,
             Err(TrySendError::Disconnected(_)) => io::ErrorKind::BrokenPipe,
@@ -340,8 +362,8 @@ impl Write for &Handoff {
     /// # Errors
     ///
     /// `WouldBlock` for a line that found the queue full, `InvalidInput` for an empty line and for one
-    /// longer than the handoff's bound, and `BrokenPipe` once the drain thread has ended. Nothing of a
-    /// refused line was taken.
+    /// longer than the handoff's bound, `OutOfMemory` for a line whose copy for the queue got no memory,
+    /// and `BrokenPipe` once the drain thread has ended. Nothing of a refused line was taken.
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
         self.offer(line)
     }
@@ -359,8 +381,8 @@ impl Write for Handoff {
     /// # Errors
     ///
     /// `WouldBlock` for a line that found the queue full, `InvalidInput` for an empty line and for one
-    /// longer than the handoff's bound, and `BrokenPipe` once the drain thread has ended. Nothing of a
-    /// refused line was taken.
+    /// longer than the handoff's bound, `OutOfMemory` for a line whose copy for the queue got no memory,
+    /// and `BrokenPipe` once the drain thread has ended. Nothing of a refused line was taken.
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
         self.offer(line)
     }
