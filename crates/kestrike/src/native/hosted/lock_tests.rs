@@ -1333,6 +1333,48 @@ fn a_wait_woken_with_its_condition_unchanged_waits_again() {
     );
 }
 
+/// A START THE TABLE REFUSES TO TAKE BACK LEAVES ITS REQUEST'S DEADLINE. A queued get is handed out, and its start comes back under the key of an earlier request of its entry, which the table refuses. A wait entered behind that refusal is asked to the request's own deadline at each park, which the timer holds it to: it reads the request pending one microsecond short of that deadline, parks again, and returns the expiry stamped at its clock read behind it. A refused return that moved the request's deadline, to its attempt among others, has the wait ask for another time or return an expiry stamped ahead of the deadline; a take alone does not tell the two apart where it answers `Pending` from the entry's mark.
+#[test]
+fn a_wait_behind_a_start_the_table_refused_to_take_back_ends_at_the_request_s_own_deadline() {
+    let hand = Arc::new(Hand::default());
+    let timer = Unsignalled {
+        hand: Arc::clone(&hand),
+        reads: AtomicUsize::new(0),
+    };
+    let (lock, tickets) = queued_gets(1, timer, DUE_US);
+    let mut work = Vec::with_capacity(1);
+    lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the request starts");
+    };
+    let mut earlier = started;
+    earlier.generation -= 1;
+    let kept = lock.unstarted(earlier, submit);
+    assert!(
+        kept.is_err(),
+        "the table takes back no start under the key of another request"
+    );
+    let expired = done(lock.wait(tickets[0]));
+    assert_eq!(
+        hand.parked.load(Ordering::SeqCst),
+        2,
+        "the wait parked to the request's deadline, short of it and then past it"
+    );
+    assert_eq!(
+        (
+            expired.terminal().outcome,
+            expired.terminal().decided_us,
+            expired.end_us()
+        ),
+        (
+            Outcome::Expired,
+            DUE_US + OVERSLEPT_US,
+            DUE_US + OVERSLEPT_US
+        ),
+        "the expiry at the clock read behind the request's own deadline"
+    );
+}
+
 /// [`Signalled`] behind one return with neither a signal nor a deadline on each thread: a thread's first wait returns at once, the table held throughout, and each later one blocks until a signal. Each is counted where it begins.
 struct OnceUnsignalled(Signalled);
 

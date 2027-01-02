@@ -97,7 +97,7 @@ fn held_over(staged: bringup_tests::Plant) -> (Arc<Scripted>, LetGo) {
 }
 
 /// Runs `then` over `runtime` on a thread of its own. The runtime reaches that thread's closure inside a `ManuallyDrop` and leaves it on that thread alone. Where the system refuses the thread, `thread::spawn` drops the closure on the thread that called it and panics; a contained runtime dropped there would park that thread, so a refused thread leaks the runtime and the spawn's panic fails the case.
-fn handed<T: Send + 'static>(
+pub(super) fn handed<T: Send + 'static>(
     runtime: Runtime,
     then: impl FnOnce(Runtime) -> T + Send + 'static,
 ) -> thread::JoinHandle<T> {
