@@ -6064,7 +6064,9 @@ and `verify_receipts::row_` of the library. The command-line fixture starts
 Git, a stand-in of the lane, and the reproducer over a Cargo stand-in, and
 its cases send signals; the four `row_selection` cases use the host's Cargo.
 A process that SIGKILL ends during the receipt's write can also leave a
-`.receipt-*` directory in the receipt's directory.
+`.receipt-*` directory in the receipt's directory, with a file at the
+receipt's name or with none: neither name shows by itself how the run ended
+or that it credited its row.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
