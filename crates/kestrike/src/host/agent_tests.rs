@@ -9953,6 +9953,110 @@ fn a_latch_carried_by_a_later_starting_status_ends_past_the_restart_grace_of_the
     }
 }
 
+/// HELD-RESTART-LATCH: a notice of a later incarnation whose statuses are not read starts a count of its own,
+/// and the first `Starting` status labelled `held` of a later incarnation that the agent takes while the latch
+/// stands starts the restart grace, once. Each history latches a final held status of run 7 at time 0, under the
+/// product's grace of 60 s, and gives what its row lists, a notice or such a status of a run at a time in
+/// seconds; the row's last number is the time through which the latch stands. The latch is read in a turn with
+/// no status at that time and in a turn one microsecond behind it, which ends it. A notice at 2 s and such a
+/// status at 30 s leave the latch through 90 s. The notice alone leaves it through 62 s. Behind that status, a
+/// further one at 50 s and a further notice at 55 s renew nothing. A further notice at 40 s renews nothing of the
+/// notice's count. A status taken in the turn one microsecond past the notice's count finds no latch. A status at
+/// 2 s and a notice at 30 s leave the latch through 62 s. An agent that counted the grace from the notice alone
+/// would end the first history's latch behind 62 s, one that let each such status start it again would hold the
+/// third history's past 90 s, and one that let a notice start it again would hold the last history's past 62 s.
+#[test]
+fn a_starting_status_labelled_held_behind_a_notice_starts_the_restart_grace_of_the_latch_once() {
+    const S: u64 = 1_000_000;
+    assert_eq!(
+        RESTART_GRACE_US,
+        60 * S,
+        "the times below are counted under this grace"
+    );
+    #[derive(Clone, Copy)]
+    enum Heard {
+        Notice(u64, u32),
+        Started(u64, u32),
+    }
+    use Heard::{Notice, Started};
+    let histories: [(&str, &[Heard], u64); 6] = [
+        (
+            "a status behind a notice",
+            &[Notice(2 * S, 8), Started(30 * S, 9)],
+            90 * S,
+        ),
+        ("a notice alone", &[Notice(2 * S, 8)], 62 * S),
+        (
+            "a later status and a later notice behind the status",
+            &[
+                Notice(2 * S, 8),
+                Started(30 * S, 9),
+                Started(50 * S, 10),
+                Notice(55 * S, 11),
+            ],
+            90 * S,
+        ),
+        (
+            "a later notice",
+            &[Notice(2 * S, 8), Notice(40 * S, 9)],
+            62 * S,
+        ),
+        (
+            "a status past the notice's count",
+            &[Notice(2 * S, 8), Started(62 * S + 1, 9)],
+            62 * S,
+        ),
+        (
+            "a notice behind a status",
+            &[Started(2 * S, 8), Notice(30 * S, 9)],
+            62 * S,
+        ),
+    ];
+    let records = [record(1, OWN, Some(11))];
+    let volume = records[0].active;
+    for (name, heard, stands) in histories {
+        let mut agent = synced(&records, &[held_final(&records[0], run(7))]);
+        assert_eq!(
+            agent.latched.len(),
+            1,
+            "{name}: the final held status latches"
+        );
+        let mut turn = |now: u64, statuses: &[Status], unread: &[(VolumeId, Incarnation)]| {
+            let inputs = Inputs {
+                statuses,
+                unread,
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            let out = agent.turn(now, inputs);
+            assert!(out.refused.is_empty(), "{name}: {:?}", out.refused);
+            agent.latched.len()
+        };
+        let mut given = heard.iter().copied().peekable();
+        let at = |heard: &Heard| match *heard {
+            Notice(at, _) | Started(at, _) => at,
+        };
+        // The times the latch is read at, each behind what the history gives up to it.
+        for (now, latched) in [(62 * S, 1), (stands, 1), (stands + 1, 0)] {
+            while let Some(next) = given.next_if(|next| at(next) <= now) {
+                match next {
+                    Notice(at, pid) => turn(at, &[], &[(volume, incarnation(pid))]),
+                    Started(at, pid) => {
+                        let status = starting_behind(&records[0], pid, Some(Ended::Held));
+                        turn(at, &[status], &[])
+                    }
+                };
+            }
+            assert_eq!(
+                turn(now, &[], &[]),
+                latched,
+                "{name}: the latch at {now} us"
+            );
+        }
+        assert!(given.next().is_none(), "{name}: each event was given");
+    }
+}
+
 #[test]
 fn a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_entry() {
     use crate::failover::restart::{Check, Failed, Lineage};

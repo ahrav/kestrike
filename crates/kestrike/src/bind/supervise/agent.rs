@@ -73,13 +73,16 @@
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not
-//!   read emptied (ERASED-ON-RESET), and for up to the
-//!   restart grace behind the first such evidence where a later child leaves the latch. That evidence is a
+//!   read emptied (ERASED-ON-RESET), and, where a later child leaves the latch, for up to the
+//!   restart grace behind the first `Starting` status labelled `held` that the agent takes of a later child,
+//!   or behind the first such evidence where it takes no such status inside one grace of it. That evidence is a
 //!   successor's `Starting` status labelled `held`, or the first frame of a successor that the shell refused
 //!   for its link version: the shell counts and drops each such frame (COUNT-ONCE), builds no status of it,
 //!   and tells the agent of the first one of each child by the volume and the running incarnation
-//!   ([`Sealer::unread`]). Neither a later `Starting` status labelled `held` nor a later frame starts the
-//!   grace again. So a child whose every frame is refused leaves its predecessor's held entry in the reports
+//!   ([`Sealer::unread`]). The first refused frame starts a count of its own, which no later frame starts
+//!   again; the first `Starting` status labelled `held` of a later child starts the restart grace in its
+//!   place, and neither a later such status nor a later frame starts that grace again.
+//!   So a child whose every frame is refused leaves its predecessor's held entry in the reports
 //!   for the grace at most, beside a count of refused statuses that rises, and each report behind it carries
 //!   no entry of the volume until the agent takes a status with one. A refused seal and a failed install are
 //!   returned as an [`Unsealed`] for the shell to say, once: for the first such turn behind the agent's

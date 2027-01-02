@@ -6011,6 +6011,7 @@
             "host::agent::tests::a_starting_status_whose_label_is_not_held_ends_a_latch_whose_successor_the_cell_lost",
             "host::agent::tests::a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latch_and_no_row",
             "host::agent::tests::a_latch_carried_by_a_later_starting_status_ends_past_the_restart_grace_of_the_first_and_moves_no_health",
+            "host::agent::tests::a_starting_status_labelled_held_behind_a_notice_starts_the_restart_grace_of_the_latch_once",
             "host::agent::tests::a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_entry",
             "host::agent::tests::a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_status",
             "host::agent::tests::a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agent_behind_it",

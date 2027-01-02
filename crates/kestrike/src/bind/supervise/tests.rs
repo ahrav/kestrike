@@ -5068,22 +5068,29 @@ fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_ent
     );
 }
 
-/// The restart grace of a held entry runs from the agent's first evidence of a later child and is started
-/// once. A sealer is given the final status of a held restart of run 1 in its first turn, and one turn a
+/// The restart grace of a held entry runs from the first readable `Starting` status labelled `held` of a
+/// later child and is started once, and the first refused frame of a later child starts a count of its own.
+/// A sealer is given the final status of a held restart of run 1 in its first turn, and one turn a
 /// report period behind it, at times the case sets, under the product's grace of 60 s. Each row gives what
 /// else the sealer hears and the last turn whose report carries the entry; every later turn's report
 /// carries none, and the case reads four turns behind the grace of the latest row. Heard at turn 2, the
 /// first refused frame of run 2 leaves the entry in the report of turn 62, 60 s behind it, and in no later
-/// one. The first refused frame of a run 3 at turn 30, and a readable `Starting` status labelled `held` of
-/// that run there, start no second grace. A `Starting` status of run 2 labelled `held` starts it as the
-/// frame does, and a refused frame of run 3 behind that status starts none. A frame refused half a period
+/// one. The first refused frame of a run 3 at turn 30 starts no second count. A readable `Starting` status
+/// labelled `held` of that run there starts the restart grace: the entry stands in the report of turn 90,
+/// 60 s behind that status, and in no later one, and neither such a status of a run 4 nor a refused frame
+/// of it, at turn 50, starts the grace again. Such a status at turn 63, past the first frame's count, finds
+/// no entry to keep. A `Starting` status of run 2 labelled `held` at turn 2 starts the grace, and a refused
+/// frame of run 3 behind that status starts no count. A frame refused half a period
 /// ahead of turn 3, where no seal is due, is heard then and not at turn 3: 60.5 s have passed at turn 63. A
-/// frame heard in the turn that takes the final status itself starts the grace at that turn. With no
+/// frame heard in the turn that takes the final status itself starts its count at that turn. With no
 /// notice the entry stands in every report, where the cell counted no refused frame and where it counted
 /// two, and a notice of the held run itself starts nothing. A sealer that held a notice back until a seal
-/// is due would carry the entry in turn 63 of that row, an agent that started the grace again at each
-/// notice would carry it up to turn 90, and a sealer that started the grace at a count of the cell's would
-/// end the entry of the row with two counted frames at turn 62.
+/// is due would carry the entry in turn 63 of that row, an agent that started a count again at each
+/// notice would carry the entry of the second row up to turn 90, an agent that ended the entry one grace
+/// behind the first frame, whatever followed, would end the third row's at turn 62, an agent that started
+/// the grace again at each such status would carry the fourth row's up to turn 110, and a sealer that
+/// started a count at a count of the cell's would end the entry of the row with two counted frames at
+/// turn 62.
 #[test]
 fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_child() {
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
@@ -5097,10 +5104,25 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
         Counted(u64),
     }
     use Heard::{Counted, Started, Unread};
-    let rows: [(&str, &[Heard], u64); 9] = [
+    let rows: [(&str, &[Heard], u64); 12] = [
         ("one later child", &[Unread(4, 2)], 62),
         ("two later children", &[Unread(4, 2), Unread(60, 3)], 62),
-        ("a start behind", &[Unread(4, 2), Started(60, 3)], 62),
+        ("a start behind", &[Unread(4, 2), Started(60, 3)], 90),
+        (
+            "two starts behind",
+            &[Unread(4, 2), Started(60, 3), Started(100, 4)],
+            90,
+        ),
+        (
+            "a later child behind a start behind",
+            &[Unread(4, 2), Started(60, 3), Unread(100, 4)],
+            90,
+        ),
+        (
+            "a start past the first child's grace",
+            &[Unread(4, 2), Started(126, 3)],
+            62,
+        ),
         ("a start ahead", &[Started(4, 2), Unread(60, 3)], 62),
         ("between two seals", &[Unread(5, 2)], 62),
         ("in the final status's turn", &[Unread(2, 2)], 61),

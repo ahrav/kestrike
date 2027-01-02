@@ -85,12 +85,15 @@
 //!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the
 //!   volume that passes INCARNATION-ORDER and the replay checks, with one exception: a `Starting` status with no
 //!   entry that carries the exit label `held` and a later incarnation than the latch's keeps the latch
-//!   (STARTING-ORDER in [`super`]). A caller that refused a frame of a later incarnation's process for its link
+//!   (STARTING-ORDER in [`super`]). [`Agent::expire`] clears a latch kept this way once the first such status the
+//!   agent took since the latch was set is more than the restart grace old. The count starts once: a later
+//!   `Starting` status labelled `held` leaves it running, and a final held status that replaces the latch ends it.
+//!   A caller that refused a frame of a later incarnation's process for its link
 //!   version has no status of that process to give: it gives a notice of the incarnation ([`Inputs::unread`]), which
-//!   leaves the latch as such a `Starting` status does. [`Agent::expire`] clears a latch once the first status or
-//!   notice of either kind the agent took since the latch was set is more than the restart grace old. The count
-//!   starts once: a later one of either kind leaves it running, and a final held status that replaces the latch
-//!   ends it.
+//!   leaves the latch as such a `Starting` status does. The first notice the agent takes while neither count runs
+//!   on the latch starts a count of its own, and no later notice renews it: [`Agent::expire`] clears the latch once
+//!   that notice is more than the restart grace old, where the agent took no such `Starting` status in that time.
+//!   The first such status starts the count above in the place of the notice's, and no notice renews that count.
 //!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
 //!   the agent, which keeps it in memory only. It clears as well where the agent's caller states that the volume's
@@ -276,8 +279,9 @@ pub struct Inputs<'a> {
     /// A volume with the incarnation of its running process, once the caller refused a frame of that process
     /// for its link version: the process stands and its statuses are not read. The turn reads the notice
     /// behind `statuses`: a predecessor's final held status that the same turn takes latches first, and the
-    /// notice then starts its restart grace (HELD-RESTART-LATCH), as a `Starting` status labelled `held` of
-    /// that incarnation does. It says no phase, and it changes no row, no order of incarnations and nothing
+    /// notice then starts a count of its own on that latch (HELD-RESTART-LATCH), which ends the latch one
+    /// restart grace behind the notice unless the agent takes a `Starting` status labelled `held` of a later
+    /// incarnation in that time. It says no phase, and it changes no row, no order of incarnations and nothing
     /// of the host's health. A final held status that arrives in a turn behind its successor's notice latches
     /// with no time running: the caller gives a volume's statuses ahead of its successor's notice, as the
     /// supervisor's shell does, which takes the cell ahead of each start. An agent with a sync reads the
@@ -671,11 +675,16 @@ pub struct Agent {
     /// volume. The latch of a hold on a `collided` or `metadata-failed` load stands with no row of its own in
     /// `statuses`.
     latched: Vec<Status>,
-    /// The time the agent took the first evidence of a later incarnation behind which a volume's latch stood,
-    /// since that latch was set: a `Starting` status labelled `held`, or a notice of a process whose statuses
-    /// are not read ([`Inputs::unread`]). One entry a volume, each for a volume in `latched`.
-    /// [`Agent::expire`] ends the latch once that time is more than the restart grace old.
+    /// The time the agent took the first `Starting` status labelled `held` that kept a volume's latch since that
+    /// latch was set, one entry a volume, each for a volume in `latched`. [`Agent::expire`] ends the latch once
+    /// that time is more than the restart grace old.
     carried: Vec<(VolumeId, u64)>,
+    /// The time the agent took the first notice of a later incarnation whose statuses are not read
+    /// ([`Inputs::unread`]) behind a volume's latch, while neither this count nor the one of `carried` ran on it:
+    /// one entry a volume, each for a volume in `latched` that has no entry in `carried`. [`Agent::expire`] ends
+    /// the latch once that time is more than the restart grace old, and the first `Starting` status labelled
+    /// `held` that keeps the latch takes the entry out ([`Agent::carry`]).
+    noticed: Vec<(VolumeId, u64)>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
     newest: Vec<Newest>,
@@ -793,6 +802,7 @@ impl Agent {
             instance,
             latched: Vec::new(),
             carried: Vec::new(),
+            noticed: Vec::new(),
             newest: Vec::new(),
             left: Vec::new(),
             unserved: Vec::new(),
@@ -1498,8 +1508,8 @@ impl Agent {
     /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
     /// status latches, replacing its volume's latch, and every other status of the volume clears the volume's
     /// latch but one: a `Starting` status with no entry that carries the exit label `held` and a later incarnation
-    /// than the latch's leaves the latch and starts its restart grace at `now`, where it does not run
-    /// ([`Agent::carry`]). A final held status that no record of the last sync supports
+    /// than the latch's leaves the latch, and [`Agent::expire`] clears it once the first such status, taken at
+    /// `now`, is more than the restart grace old. A final held status that no record of the last sync supports
     /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
     /// sync every final held status the agent takes latches. `receive` calls this for a status that names no tenure
     /// and [`Agent::unlatch`] for a status that names one, which is no final held status.
@@ -1515,6 +1525,7 @@ impl Agent {
             (true, Some(at)) => {
                 self.latched[at] = *status;
                 self.carried.retain(|&(volume, _)| volume != status.volume);
+                self.noticed.retain(|&(volume, _)| volume != status.volume);
             }
             (true, None) => self.latched.push(*status),
             (false, Some(at)) if carries(&self.latched[at]) => {
@@ -1525,21 +1536,26 @@ impl Agent {
         }
     }
 
-    /// Starts the restart grace of the latch of `volume` at `now`, where it does not run: the first evidence of
-    /// a later incarnation starts it and no later one renews it.
+    /// Starts the restart grace of the latch of `volume` at `now`, where it does not run: the first `Starting`
+    /// status labelled `held` of a later incarnation starts it, in the place of a notice's count where one runs,
+    /// and no later such status and no notice renews it.
     fn carry(&mut self, volume: VolumeId, now: u64) {
         if !(self.carried.iter()).any(|&(of, _)| of == volume) {
             self.carried.push((volume, now));
+            self.noticed.retain(|&(of, _)| of != volume);
         }
     }
 
     /// HELD-RESTART-LATCH for a process of `volume` that runs as `incarnation` and whose statuses the caller
-    /// cannot read ([`Inputs::unread`]): a latch of a lower incarnation of the volume stands for the restart
-    /// grace from the first such notice, or from the `Starting` status that carried it before.
+    /// cannot read ([`Inputs::unread`]): where a latch of a lower incarnation of the volume stands and neither
+    /// count runs on it, the notice starts a count of its own at `now`, which no later notice renews.
+    /// [`Agent::expire`] ends the latch once that count is more than the restart grace old, where the agent
+    /// took no `Starting` status labelled `held` of a later incarnation in that time ([`Agent::carry`]).
     fn succeeded(&mut self, volume: VolumeId, incarnation: Incarnation, now: u64) {
         let older = |held: &Status| held.volume == volume && held.incarnation < incarnation;
-        if self.latched.iter().any(older) {
-            self.carry(volume, now);
+        let counts = |counts: &[(VolumeId, u64)]| counts.iter().any(|&(of, _)| of == volume);
+        if self.latched.iter().any(older) && !counts(&self.carried) && !counts(&self.noticed) {
+            self.noticed.push((volume, now));
         }
     }
 
@@ -1549,7 +1565,7 @@ impl Agent {
             Stays::Exit(_) => true,
             Stays::Final(_, taken) | Stays::Last(_, taken) => now.saturating_sub(*taken) <= grace,
         });
-        let expired: Vec<VolumeId> = (self.carried.iter())
+        let expired: Vec<VolumeId> = (self.carried.iter().chain(&self.noticed))
             .filter(|&&(_, at)| now.saturating_sub(at) > grace)
             .map(|&(volume, _)| volume)
             .collect();
@@ -1558,12 +1574,14 @@ impl Agent {
         }
     }
 
-    /// Clears the latch of `volume` where one stands, and the time its restart grace counts from.
+    /// Clears the latch of `volume` where one stands, and the time its restart grace counts from, with the time
+    /// of a notice's count.
     fn unlatch(&mut self, volume: VolumeId) {
         if let Some(at) = (self.latched.iter()).position(|held| held.volume == volume) {
             self.latched.swap_remove(at);
         }
         self.carried.retain(|&(of, _)| of != volume);
+        self.noticed.retain(|&(of, _)| of != volume);
     }
 
     /// Drops what the agent holds of `volume` from the statuses it took: the volume's row, its latch with the
@@ -2121,6 +2139,7 @@ impl Agent {
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
         let latched = &self.latched;
         (self.carried).retain(|&(volume, _)| latched.iter().any(|held| held.volume == volume));
+        (self.noticed).retain(|&(volume, _)| latched.iter().any(|held| held.volume == volume));
         self.synced = Some(view);
         let mut owned = self.owned.take().unwrap_or_default();
         let gained: Vec<(Shard, VolumeId)> = (sync.records.iter())
@@ -2336,8 +2355,10 @@ impl Agent {
     /// Sets the restart grace. `sync` keeps a status
     /// whose role the records no longer list, and whose volume holds no latch that keeps it, while its receipt is at
     /// most the grace
-    /// old. [`Agent::expire`] ends a latch once the first evidence of a later incarnation that left it
-    /// ([`Agent::carry`]) is more than the grace old. [`Agent::healthy`] classifies a process as silent when its
+    /// old. [`Agent::expire`] ends a latch once the first `Starting` status labelled `held` that kept it is more than
+    /// the grace old. It ends a latch as well once the first notice that started a count of its own on it
+    /// ([`Agent::succeeded`]) is more than the grace old, where the agent took no such status in that time.
+    /// [`Agent::healthy`] classifies a process as silent when its
     /// row's silence, counted from
     /// [`Received::since`], exceeds the grace, with a `Parked` or `Closing` row exempt while its own receipt is
     /// fresh, and counts a standby-named role with no status once the first sync in the
