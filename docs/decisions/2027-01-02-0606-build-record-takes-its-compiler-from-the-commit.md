@@ -27,7 +27,8 @@ Four choices, each with its reason:
 3. **What Cargo said of a build that it ended with an error is kept** in
    `cargo-PACKAGE.txt` of the run's directory. The run attempts an exclusive
    0600-at-most save; the diagnostic distinguishes saved, existing entry
-   untouched, creation failure, and possibly partial write. Reason: the run
+   untouched, creation failure, possibly partial write, and a close whose
+   error leaves it open whether the file is whole. Reason: the run
    dropped both of Cargo's
    streams, and a second build in another directory, which the line advised,
    passes where the run's own directory was the cause. The output goes into a
@@ -41,6 +42,14 @@ Four choices, each with its reason:
    the checkout, and in a layout that read the checkout at the start and behind
    the builds alone, a tracked file that changed there and was put back by a
    build would pass both.
+
+   One refusal changes its place with this. A checkout that differs, beside a
+   key of Cargo's configuration that shapes a build, ends the run at status 1
+   with the file's name and starts no Cargo. Before this change it ended at
+   status 2 with the key and started no Git. The run is refused both ways.
+   Reason: the configuration is read under the commit's pin, so Git has to
+   answer ahead of it. A shaping variable, which needs no program to be read,
+   is still refused ahead of Git.
 
 Choice (3) of the amended entry says that the two reads of the revision are
 made "ahead of the builds and again behind them". They are made ahead of

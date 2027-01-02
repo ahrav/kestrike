@@ -42,15 +42,19 @@ write runs these steps in the checkout the tool is started for:
   1. It refuses a DIRECTORY that is no absolute UTF-8 path, holds a . or a .. component or a
      brace, which Cargo reads as a template, or at which an entry stands.
   2. It refuses an ignored SIGCHLD, and a variable of the environment that shapes a build: a
-     compiler or its wrapper, flags, a target or a profile. CARGO_TARGET_DIR and
-     CARGO_BUILD_BUILD_DIR pass, since the run assigns both itself. Behind both it starts Git: it
+     compiler or its wrapper, flags, a target, a profile or a source override.
+     CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass, since the run assigns both itself. Behind
+     both it starts Git: it
      reads the checkout's commit and whether a tracked file
      differs from it, by the two reads the help of kestrike-bind gives for a build command, in
-     the checkout's top with GIT_DIR=.git and no other variable whose name opens with GIT_.
+     the checkout's top with GIT_DIR=.git and no other variable whose name opens with GIT_. So a
+     changed file is told ahead of a forbidden entry of the Cargo configuration, which step 3
+     reads.
   3. It refuses a commit that holds no file .github/workflows/agent-checks.yml or whose file
      pins no single STABLE toolchain. It takes the file out of the commit that the record will
      name, and not from the disk, and finds the pin by the rule of scripts/tool.sh: a line ends
-     at a line feed or a carriage return, one line alone pins, and the value is printable ASCII.
+     at a line feed or a carriage return, one line alone pins, and the value is ASCII from 0x21
+     to 0x7e up to the closing quote.
      It refuses a RUSTUP_TOOLCHAIN of another value than that pin, and an entry of the Cargo
      configuration that shapes a build, a source override among them. Each start of Cargo by
      this tool gets the pin as
@@ -128,7 +132,8 @@ messages, in which the compiler's errors stand as JSON. The line names that file
 entry stood at that name the line says so, and nothing of the entry was touched; where the
 file could not be made for another reason, this run saved nothing there, and the line gives
 the error; where a write failed, as on a full disk, the line gives the error, and the file
-can hold a part. What a build script printed can stand in the file, so read it ahead of
+can hold a part; where the file's close failed the line gives that error and says that the
+file is not known to be kept whole. What a build script printed can stand in the file, so read it ahead of
 handing it on. A run that ends at status 1, or at status 2 ahead of step 8, leaves
 DIRECTORY, where it was made, with what Cargo built and no record. The name build-record
 stands only behind a whole write: step 8 syncs build-record.writing ahead of the link and

@@ -6971,18 +6971,20 @@ record will name, which the tool gives it as `RUSTUP_TOOLCHAIN`. The tool takes 
 commit, with replacement refs off and with no filter, and not from the disk: it refuses a commit that
 holds no such file, or a link or a directory there. It finds the pin by the launcher's rule
 (`scripts/tool.sh`): a line ends at a line feed or a carriage return, one line alone pins, and the value
-is printable ASCII. The tool refuses a file that pins no single toolchain and a
+is ASCII from 0x21 to 0x7e up to the closing quote. The tool refuses a file that pins no single toolchain and a
 `RUSTUP_TOOLCHAIN` of another value than the pin, and that line names the variable and the workflow's
 path. A `cargo` on `PATH` that is not
 rustup's need not honor the variable. The launcher reads the pin from the disk ahead of the tool, builds
 the tool under it, and ends with a status of its own where the workflow holds none or two. Start the tool
 with no profile
 value and no other variable that shapes a build in the environment, as the tool `end-to-end-inputs` is
-started: it refuses them through the same check, ahead of any start of Cargo and of Git, and it refuses an ignored
-SIGCHLD. So of two causes at once the variable's line is the one that the run ends with, at exit 2, also
-beside a tracked file that differs. Behind it come the checkout, the commit's pin and the caller's
-`RUSTUP_TOOLCHAIN`. A key of Cargo's configuration that shapes a build, which the tool reads by one start of Cargo,
-stops the run behind those and ahead of the first build. The build is a release build of every crate of the three packages
+started: it refuses them through the same check, ahead of any start of Cargo and of Git. It refuses a wrong
+command line, a refused directory and an ignored SIGCHLD ahead of them. Behind those guards a shaping
+variable wins over the checkout, over the commit's pin with its selector, the caller's `RUSTUP_TOOLCHAIN`, and
+over the configuration: the run ends with the variable's line, at exit 2. A key of Cargo's configuration that
+shapes a build, which the tool reads by one start of Cargo,
+stops the run behind those and ahead of the first build: that start runs under the commit's pin, so a
+changed file is told first, at exit 1, and the key is not read. The build is a release build of every crate of the three packages
 under link-time optimization
 and takes the time and the memory of one.
 
@@ -7026,7 +7028,8 @@ its standard error and then its messages. Look for the cause there: a second bui
 pass where the directory's own file system was the cause. Where an entry stood at that name the line says
 so, and nothing of the entry was touched; where the file could not be made for another reason, the run
 saved nothing there, and the line gives the error; where a write failed the line gives the error, and the
-file can hold a part.
+file can hold a part; and where the file's close failed, as a network file system can answer there first,
+the line gives the error and says that the file is not known to be kept whole.
 
 `kestrike-inspect formats built --record FILE [--laid FILE]... [--printed FILE]...` reads the record.
 It refuses a record that is not of the form whole, one that gives `because=it-prints-none` to another
@@ -7056,7 +7059,8 @@ syncs: it gives the write a value of the host stop layer's `Files` that notes wh
 record's directory at each sync. The tool drives Cargo through `unshaped` and `ran` of
 `crates/kestrike-tools/src/tools/end_to_end_inputs/fresh.rs` and reads Cargo's messages through
 `compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. It finds the pin through
-`stables` of `crates/kestrike-tools/src/tools/mutants_diff/config.rs`. The cases of
+`build_record::command::pin`, which takes the line that `Input::Pin` of
+`crates/kestrike-tools/src/chaos_contract/projection.rs` reads. The cases of
 `crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository, which
 starts at one fixed commit in most of them, and the case of the packages' names starts no writer. They run
 under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's

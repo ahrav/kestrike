@@ -60,7 +60,8 @@ const COMMIT: &str = "c740a83d1f4e1feaced5b91bd93fbac0d80d970d";
 
 /// The stand-in for Cargo. It notes the words of each start, the toolchain that rustup would take
 /// from its environment and the revision that each build is given, runs the case's one step
-/// `reading` at the configuration read and answers that read with an empty table. For a build it
+/// `reading` at the configuration read and answers that read with the state's `config`, or with an
+/// empty table where the case lays none. For a build it
 /// ends 101 where the revision is another text than the state's `revision`, or the build
 /// directory is another than the target
 /// directory; else it lays the programs that `--bin` names as the case's state directory holds
@@ -75,7 +76,11 @@ if [ "$1" = -Zunstable-options ]; then
         mv "$state/reading" "$state/read"
         . "$state/read"
     fi
-    printf '{}\n'
+    if [ -e "$state/config" ]; then
+        cat "$state/config"
+    else
+        printf '{}\n'
+    fi
     exit 0
 fi
 names=() directory=
@@ -508,13 +513,13 @@ fn the_commit_s_pin_is_read_by_the_launcher_s_line_rule() {
     for (row, workflow, pin) in pin_rows() {
         let case = Case::new("rule");
         case.repinned(&workflow);
-        let (status, _, err) = case.written();
+        let (status, out, err) = case.written();
         let read = match pin {
             Pin::Read => "1.99.0",
             Pin::NotInstalled(read) => read,
             Pin::NoneSingle => {
                 let line = format!("the workflow {WORKFLOW_PATH} pins no single STABLE toolchain");
-                assert_eq!((status, err), (Some(2), fault(&line).2), "{row}");
+                assert_eq!((status, out, err), fault(&line), "{row}");
                 assert_eq!(case.words(), None, "{row}: Cargo did not start");
                 continue;
             }
@@ -739,6 +744,7 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         refused(&[&format!("{differs}: source")])
     );
     let renamed = Case::new("renamed");
+    renamed.git(&["config", "status.renames", "true"]);
     renamed.git(&["mv", "source", "another-source"]);
     assert_eq!(
         renamed.written(),
@@ -914,7 +920,7 @@ fn the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_object() {
     }
 }
 
-/// A checkout that differs from its commit in two tracked files is refused with the path of the
+/// A checkout that differs from its commit in two or three tracked files is refused with the path of the
 /// first and the count of the others. The first is an install record of the native layer, to
 /// which the install's own last step adds two lines: a line that named no file would leave the
 /// person to guess at a change that he did not make. Its name holds a letter outside ASCII and a
@@ -926,19 +932,24 @@ fn a_checkout_refused_for_tracked_files_that_differ_names_the_first_and_counts_t
     let record = "installs/a r\u{e9}cord\nof a host.txt";
     fs::create_dir(case.path("top/installs")).expect("the directory is made");
     case.write(&format!("top/{record}"), "Target: a host\n");
-    case.git(&["add", "installs"]);
+    case.write("top/third", "a third file\n");
+    case.git(&["add", "installs", "third"]);
     case.git(&["commit", "-q", "-m", "an install record"]);
     let commit = case.git(&["rev-parse", "--verify", "HEAD"]);
     let lines = "Target: a host\nSource: a commit\nPatches: a digest\n";
     case.write(&format!("top/{record}"), lines);
     case.write("top/source", "another source\n");
     case.git(&["config", "core.quotePath", "false"]);
-    let line = format!(
-        "refused: a tracked file of the checkout differs from the commit {}: \
-         \"installs/a r\\303\\251cord\\nof a host.txt\" and 1 more",
-        commit.trim_end()
-    );
-    assert_eq!(case.written(), refused(&[&line]));
+    let line = |others: usize| {
+        format!(
+            "refused: a tracked file of the checkout differs from the commit {}: \
+             \"installs/a r\\303\\251cord\\nof a host.txt\" and {others} more",
+            commit.trim_end()
+        )
+    };
+    assert_eq!(case.written(), refused(&[&line(1)]));
+    case.write("top/third", "another third file\n");
+    assert_eq!(case.written(), refused(&[&line(2)]));
     assert_eq!(case.words(), None, "Cargo did not start");
     assert!(!case.path("built").exists(), "no directory is made");
 }
@@ -1003,6 +1014,29 @@ fn an_output_that_is_not_this_build_s_one_file_of_its_program_is_refused() {
             "{state}"
         );
     }
+}
+
+/// A key of Cargo's configuration that shapes a build ends the run at 2 behind its one start of
+/// Cargo, with no directory made. Beside a tracked file that differs the checkout's refusal comes
+/// first, at 1 and with no start: the configuration is read under the pin of a commit that the
+/// checkout has to hold.
+#[test]
+fn a_shaping_key_of_the_configuration_is_refused_behind_the_checkout_and_ahead_of_the_builds() {
+    let case = Case::new("configured");
+    let shaped = r#"{"build":{"rustflags":["-C","debuginfo=0"]}}"#;
+    case.write("state/config", shaped);
+    let line = "the cargo configuration sets build.rustflags, which shapes a build";
+    assert_eq!(case.written(), fault(line));
+    assert_eq!(case.words().map(|starts| starts.len()), Some(1));
+    assert!(!case.path("built").exists(), "no directory is made");
+    let differing = Case::new("configured-differing");
+    differing.write("state/config", shaped);
+    differing.write("top/source", "another source\n");
+    let line =
+        format!("refused: a tracked file of the checkout differs from the commit {COMMIT}: source");
+    assert_eq!(differing.written(), refused(&[&line]));
+    assert_eq!(differing.words(), None, "Cargo did not start");
+    assert!(!differing.path("built").exists(), "no directory is made");
 }
 
 /// A run whose command line, directory or environment is refused ends 2 with nothing on

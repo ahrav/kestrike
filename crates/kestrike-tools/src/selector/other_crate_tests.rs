@@ -701,6 +701,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "build_record::a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_build_and_behind_it",
     "build_record::an_output_that_is_not_this_build_s_one_file_of_its_program_is_refused",
     "build_record::a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_start",
+    "build_record::a_shaping_key_of_the_configuration_is_refused_behind_the_checkout_and_ahead_of_the_builds",
     "build_record::each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins",
     "build_record::the_pin_is_the_root_s_where_the_work_tree_begins_above_the_checkout",
     "build_record::the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_object",
