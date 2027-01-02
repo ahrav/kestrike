@@ -140,6 +140,56 @@ fn after_an_abort_ahead_of_the_stop_request_an_older_launch_dates_the_restoratio
     );
 }
 
+/// A run that aborted ahead of its stop request stopped nothing, so the exit-0 line of its `restore` names a start
+/// only where the record dates a launch more than 5 s after the abort.
+#[test]
+fn the_exit_0_line_behind_an_unsent_stop_request_names_a_start_only_where_the_record_dates_one() {
+    let rows = [
+        ("the launch ahead of the run", None, false),
+        ("a launch the skew behind the abort", Some(SKEW), false),
+        (
+            "a launch more than the skew behind the abort",
+            Some(SKEW + 0.25),
+            true,
+        ),
+    ];
+    for (name, later, started) in rows {
+        let mut case = Case::new("restore-unsent-line");
+        case.plane.borrow_mut().call_seconds = 0.25;
+        case.plant(Box::new(|state, step| {
+            if links(step, "stop.json") {
+                state.flip("gd2-guardrail-2", "ALARM");
+            }
+            None
+        }));
+        assert_eq!(case.run(), 1, "{name}: {}", case.output());
+        assert!(case.stops().is_empty(), "{name}");
+        let aborted = time(&case.marks()["abort"]);
+        if let Some(later) = later {
+            launch(&case, aborted + later);
+        }
+        case.plane.borrow_mut().t += 2.0 * SKEW;
+        let path = case.scratch.0.join("reviewed.json");
+        write_json(&path, &case.review());
+        assert_eq!(case.restore(Some(&path)), 0, "{name}: {}", case.output());
+        let line = if started {
+            format!(
+                "host-stop-controller: {TARGET} runs again with both status checks ok; a new run \
+                 takes a new export of the snapshot, cut after this start\n"
+            )
+        } else {
+            format!(
+                "host-stop-controller: {TARGET} runs with both status checks ok; no stop request \
+                 was sent and its record dates its last launch not more than 5 s after the abort at \
+                 {}, so the restoration holds the abort's time and dates no start; a new run takes \
+                 a new export of the snapshot, cut after that abort\n",
+                repr_float(aborted)
+            )
+        };
+        assert!(case.stdout().ends_with(&line), "{name}: {}", case.stdout());
+    }
+}
+
 #[test]
 fn a_wall_clock_set_back_behind_the_stop_mark_dates_an_unsent_abort_behind_that_mark() {
     let mut case = Case::new("restore-unsent-stepped");

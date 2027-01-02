@@ -5442,7 +5442,12 @@ both checks `ok`, and its exit-0 line ends with
 target's roles may have changed since the export a run read, and none of
 `run`'s reads
 ahead of its stop yields the target's launch time, so the line names the slip
-of a second run over the earlier export and `run` leaves it unrefused.
+of a second run over the earlier export and `run` leaves it unrefused. Where no
+stop request was sent and the record dates the last launch not more than
+`SKEW_SECONDS` after the abort, the controller stopped nothing and the record
+shows no start behind the abort: that line then says
+that the restoration holds the abort's time and dates no start, and ends with
+`cut after that abort`.
 `restore` dates the mark from the target's `describe-instances` record:
 the record's `LaunchTime` less the clock difference the controller admits
 (`SKEW_SECONDS`), and at least the latest time among the stop request, the

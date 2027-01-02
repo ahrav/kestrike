@@ -179,6 +179,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             open_stop: open.filter(|_| stopped_at.is_none()),
             later_abort: aborted_at.filter(|at| stopped_at.is_some_and(|stopped| *at > stopped)),
         };
+        let unsent = aborted_at.filter(|_| stopped_at.is_none() && open.is_none());
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
         let polled = self.armed(|c| c.poll(&instance, times, &mut seen));
@@ -241,10 +242,20 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         let mut line = Text::from(TOOL);
         line.push_text(&instance);
-        line.push_str(
-            " runs again with both status checks ok; a new run takes a new export of the \
-             snapshot, cut after this start",
-        );
+        // Behind an unsent request a time past the abort's comes from the record's launch alone.
+        if let Some(aborted) = unsent.filter(|aborted| ready <= *aborted) {
+            line.push_str(&format!(
+                " runs with both status checks ok; no stop request was sent and its record dates \
+                 its last launch not more than {SKEW_SECONDS} s after the abort at {aborted}, so \
+                 the restoration holds the abort's time and dates no start; a new run takes a new \
+                 export of the snapshot, cut after that abort"
+            ));
+        } else {
+            line.push_str(
+                " runs again with both status checks ok; a new run takes a new export of the \
+                 snapshot, cut after this start",
+            );
+        }
         self.cx.say(Stream::Out, &line);
         Ok(0)
     }

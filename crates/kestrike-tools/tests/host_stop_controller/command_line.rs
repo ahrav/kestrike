@@ -585,3 +585,26 @@ fn each_value_lands_in_its_field_of_the_command() {
         assert_eq!(read(&given), Parsed::Run(expected), "{given:?}");
     }
 }
+
+/// Behind an abort that sent no stop request the controller stopped nothing, so a restoration holds the abort's time
+/// and its line names no start. The help says so beside its sentences on the time of a restoration behind a seal and on
+/// the exit-0 line.
+#[test]
+fn the_help_states_what_a_restoration_dates_where_no_stop_request_was_sent() {
+    let help = kestrike_tools::tools::host_stop_controller::HELP
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for stated in [
+        "`restore` writes the restoration with its true time behind that poll",
+        "that is the `time` above, which behind an abort with no stop request sent is the abort's \
+         own, and dates no start, unless the record dates a launch more than SKEW_SECONDS after \
+         that abort",
+        "The exit-0 line ends with `; a new run takes a new export of the snapshot, cut after this \
+         start`",
+        "Where the restoration dates no start, that line says so and ends with `cut after that \
+         abort`",
+    ] {
+        assert!(help.contains(stated), "the help states `{stated}`");
+    }
+}

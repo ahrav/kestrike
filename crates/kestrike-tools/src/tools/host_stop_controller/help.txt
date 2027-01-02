@@ -319,6 +319,8 @@ the instance's last launch on AWS's clock, so on this clock the launch lies with
 which the target may have run again, and the latest time among the stop request, the stopped report and the abort mark,
 which the judge requires it to reach; `reviewed_sha256` the SHA-256 of the reviewed record's bytes after an abort and
 null otherwise. Where `collected.json` stands, `restore` writes the restoration with its true time behind that poll
+(that is the `time` above, which behind an abort with no stop request sent is the abort's own, and dates no start,
+unless the record dates a launch more than SKEW_SECONDS after that abort)
 and then exits 1 when that time less the package's `clock_error_seconds` is before the run window's end (the judge's
 `must_be_sealed`, the condition under which its seal check refuses an unsealed restoration), since the judge refuses
 the evidence while the unsealed mark stands. A record dates no return when it is unread, reads a state other than
@@ -375,7 +377,8 @@ locked, keeping that directory under that name until `restore` ends is the opera
 stands in the directory so named when the mark was linked. The exit-0 line ends with `; a new run takes a new export of
 the snapshot, cut after this start`: the target's roles may have changed since the export a run read, and none of
 `run`'s reads ahead of its stop yields the target's launch time, so the line names the slip of a second run over the
-earlier export and `run` leaves it unrefused.
+earlier export and `run` leaves it unrefused. Where the restoration dates no start, that line says so and ends with `cut
+after that abort`.
 
 `seal`, run by the operator once the run window has ended, every collection named in `DIR/coverage.json` is in DIR
 and, behind a run that ended at exit 0, `watch` has written `watch.json` or can no longer write it (a standing seal
