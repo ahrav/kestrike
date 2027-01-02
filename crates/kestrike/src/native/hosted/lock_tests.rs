@@ -1692,7 +1692,7 @@ fn contained(sleeper: Sleeper) {
     assert_eq!(refused.cause, Refusal::Contained);
 }
 
-/// A SIGNAL GOES WHERE A THREAD IS PARKED, the marks' side, over a clock the case moves by hand. With nobody parked the lock marks no polling thread and counts no waiter. Three waiters parked on one ticket are counted three, and behind the take that wakes them the count is zero again. A polling thread parked in its idle is marked, over a second lock under the wake fixture and in each order of [`Sleeper`]; the close that wakes it signals the polling condition, which the case reads from the lock's probe on the closing thread, and behind that close the mark is down. A wait or an idle that parked unmarked would be signalled by no later call, which the lock's model shows in two controls.
+/// A SIGNAL GOES WHERE A THREAD IS PARKED, the marks' side, over a clock the case moves by hand. With nobody parked the lock marks no polling thread and counts no waiter. Three waiters parked on one ticket are counted three, and behind the take that wakes them the count is zero again. A polling thread parked in its idle is marked, over the same lock behind the return of its completion, and over a second lock under the wake fixture and in each order of [`Sleeper`]; the close that wakes it signals the polling condition, which the case reads from the lock's probe on the closing thread, and behind that close the mark is down. A wait or an idle that parked unmarked would be signalled by no later call, which the lock's model shows in two controls.
 #[test]
 fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_each_wakes() {
     let (lock, hand, ticket) = signalled();
@@ -1709,6 +1709,21 @@ fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_
         "each left the count"
     );
     lock.release(expired).unwrap();
+    // The lock whose waiters left and whose completion went back: an idle parked on it is marked, and its entry counts nobody while the idle stands and behind the close.
+    let began = hand.parked.load(Ordering::SeqCst);
+    let polling = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || lock.idle(DUE_US + 1))
+    };
+    let clock = Instant::now();
+    while hand.parked.load(Ordering::SeqCst) == began {
+        assert!(clock.elapsed() < PROMPT, "the idle reaches its wait");
+        thread::yield_now();
+    }
+    assert_eq!(lock.sleepers(ticket.entry), (true, 0), "the idle is marked");
+    lock.close();
+    ended(polling, clock, "the close wakes the marked idle");
+    assert_eq!(lock.sleepers(ticket.entry), (false, 0), "the mark is down");
     for sleeper in SLEEPERS {
         let clock = Instant::now();
         let timer = Signalled(Arc::clone(&hand));
