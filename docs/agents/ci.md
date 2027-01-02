@@ -762,9 +762,9 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 435 minutes. With 16 Git reads of the
+   `same_features` among them, sum to 435 minutes. With 13 Git reads of the
    lane's commit, each of up to 60 seconds, and 5 minutes of margin, they
-   fill the workflow's 456-minute step. The job holds 476. The sum counts the
+   fill the workflow's 453-minute step. The job holds 473. The sum counts the
    steps' own deadlines alone. A step's clock starts behind the launcher's
    build and its wait for a lock, and the lane's work between its steps has no
    deadline, so where these take more than the margin, the workflow's
@@ -6322,7 +6322,7 @@ separately listed `.cargo`, `.gitattributes` or `.gitignore` counts, and a folde
 what stands in it. The
 lane asks Git for the inputs by their paths in the last of its listings, which walks no ordinary
 build cache beside them, but for that of a package with a stale `.git`, or of each where
-`crates` holds one; the other listings follow the ignore rules. It
+`crates` holds one; Git's status ahead of it follows the ignore rules. It
 tells their names apart by case, as the row judge does. It reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace`, the `long-run`, the `search-nightly` and the `loom` lane, ahead of its judge

@@ -102,8 +102,8 @@ fn a_lane_in_a_checkout_at_one_commit_records_that_commit_and_passes_its_check()
     assert_eq!(record(&root), Some(format!("{head}\n")));
 }
 
-/// The listings that go by the repository's ignore rules take its own say of case, so a rule written in another
-/// case keeps a build cache out of them. A stale `.git` in a tracked package has Git list each file below the
+/// The status that goes by the repository's ignore rules takes its own say of case, so a rule written in another
+/// case keeps a build cache out of it. A stale `.git` in a tracked package has Git list each file below the
 /// package, and the cache among them is no input.
 #[test]
 fn an_ignored_cache_passes_by_the_repository_s_own_case_and_beside_a_stale_mark_of_git() {
@@ -252,7 +252,7 @@ fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
     assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
     assert_eq!(record(&held), Some(format!("{head}\n")));
     let limits = fs::read_to_string(held.join("evidence/held")).expect("the reads are noted");
-    assert_eq!(limits, "60s\n".repeat(11));
+    assert_eq!(limits, "60s\n".repeat(9));
 
     let stalled = checkout(&lane, "stalled-start");
     let step = started(
@@ -507,8 +507,9 @@ fn a_trace_or_a_path_mode_of_git_from_the_caller_fails_no_check_of_an_unchanged_
     }
 }
 
-/// The row `raw-byte` shows that a quoted name comes through the filter of the metadata files, and no more. The row
-/// `another-case` needs a file system that tells names apart by case, and holds nothing on another.
+/// Each of these is a change that Git's status of the tracked files leaves out. The row `raw-byte` shows that a quoted
+/// name comes through the filter of the metadata files, and no more. The row `another-case` needs a file system that
+/// tells names apart by case, and holds nothing on another.
 #[test]
 fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check() {
     let lane = Lane::new();
@@ -531,22 +532,22 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
         (
             "cargo",
             "mkdir -p part/.cargo && echo '[build]' > part/.cargo/config",
-            "git ls-files marks an entry as other than a plain tracked file, ? part/.cargo/config",
+            "git status shows ?? part/.cargo/config",
         ),
         (
             "attributes",
             "echo '* text eol=crlf' > .gitattributes",
-            "git ls-files marks an entry as other than a plain tracked file, ? .gitattributes",
+            "git status shows ?? .gitattributes",
         ),
         (
             "source",
             "mkdir -p crates/part/tests && echo > crates/part/tests/extra.rs",
-            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/tests/extra.rs",
+            "git status shows ?? crates/part/tests/extra.rs",
         ),
         (
             "beside-the-inputs",
             "mkdir -p crates/part && echo > crates/part/notes.rs",
-            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/notes.rs",
+            "git status shows ?? crates/part/notes.rs",
         ),
         (
             "linked-package",
@@ -574,7 +575,7 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
             "raw-byte",
             "export LC_ALL=C.UTF-8 && git config core.quotePath false && mkdir -p part$'\\xff'/.cargo \
              && echo > part$'\\xff'/.cargo/config",
-            "git ls-files marks an entry as other than a plain tracked file, ? \"part\\377/.cargo/config\"",
+            "git status shows ?? \"part\\377/.cargo/config\"",
         ),
         (
             "ignored-source",
@@ -599,12 +600,12 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
         (
             "ignore",
             "mkdir part && echo target > part/.gitignore",
-            "git ls-files marks an entry as other than a plain tracked file, ? part/.gitignore",
+            "git status shows ?? part/.gitignore",
         ),
         (
             "hidden",
             "mkdir -p part/.cargo && echo '*' > part/.gitignore && echo '[build]' > part/.cargo/config",
-            "git ls-files marks an entry as other than a plain tracked file, ? part/.cargo/",
+            "git status shows !! part/.cargo/",
         ),
     ] {
         let fresh = |root: &str| match name {

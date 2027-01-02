@@ -846,9 +846,11 @@ unmounted() {
 # `package_inputs` holds the names of a package's directory that Cargo builds it from by default, as INPUTS of
 # crates/kestrike-tools/src/verify_receipts/row.rs does. A path there that Git does not track counts also where a rule
 # has Git ignore it: the build reads it and no commit holds it. The last listing asks for those paths by name, so it
-# walks no ordinary build cache beside them, and tells names apart by case, as the row command does. The two listings
-# ahead of it go by the repository's own ignore rules and take its own say of case. Git names a link, a file and a
-# repository of its own at a package's name or at `crates` by that name alone, so such an entry is asked for itself.
+# walks no ordinary build cache beside them, and tells names apart by case, as the row command does. The status ahead
+# of it goes by the repository's own ignore rules and takes its own say of case. It names each untracked file, and of the
+# ignored entries each that a rule matches, so a directory that a rule ignores stands by its own name alone. Git names a
+# link, a file and a repository of its own at a package's name or at `crates` by that name alone, so such an entry is
+# asked for itself.
 # Where that is `crates`, no path below it is asked beside it, since Git then lists neither. A stale `.git` in a tracked
 # directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
 # The filter for them starts empty and is built without a change of `IFS`, which a startup file can hold readonly.
@@ -862,7 +864,7 @@ unmounted() {
 commit_changes() {
   shopt -u localvar_inherit
   {
-    local status marks hidden others named entry name input asked=(crates) \
+    local status marks others named entry name input asked=(crates) \
       && local -x LC_ALL=C \
       && local own=(-C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
         -c core.untrackedCache=false --no-optional-locks) \
@@ -888,12 +890,11 @@ commit_changes() {
   for input in "${package_inputs[@]}"; do named+="${named:+|}${input//./[.]}"; done
   [[ -n $named ]] || exit 1
   named="^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$"
-  status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s git "${own[@]}" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
-    && hidden=$(deadline 60s git "${own[@]}" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
+  status=$(deadline 60s git "${own[@]}" -c core.fileMode=true status --porcelain --untracked-files=all --ignored=matching 2> /dev/null) \
+    && marks=$(deadline 60s git "${own[@]}" ls-files -v --cached 2> /dev/null) \
     && others=$(deadline 60s git "${own[@]}" -c core.ignoreCase=false ls-files -v --others -- "${asked[@]}" 2> /dev/null) \
-    && marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' || [ $? -eq 1 ]; } <<< "$marks" \
-      && { grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' || [ $? -eq 1 ]; } <<< "$marks"$'\n'"$hidden" \
+    && status=$({ grep -E -e '^[^?!]' -e '^\?\? "?crates/' -e '^(\?\?|!!) "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' || [ $? -eq 1 ]; } <<< "$status") \
+    && marks=$({ grep -E '^[^H]' || [ $? -eq 1 ]; } <<< "$marks" \
       && { grep -E "$named" || [ $? -eq 1 ]; } <<< "$others") \
     || exit 1
   if [ -n "$status" ]; then
