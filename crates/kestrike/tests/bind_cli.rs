@@ -974,7 +974,9 @@ mod format_set {
     /// would work on that directory and on no other. The word `build` is an unknown argument as well, with
     /// status 2 and no set: a binder that answered it with its set would print one.
     /// The help's table of statuses holds the word in its row of status 0 and, in its row of status 2, the
-    /// sentence that tells a set that did not print from a usage error. A state directory named
+    /// sentence that tells a set that did not print from a usage error, and its paragraph on the word tells
+    /// a line on standard error that its stream took in part, whose first bytes stay as the shared helper
+    /// reads them, from a line of no byte. A state directory named
     /// `format-set` is a value behind `--state-dir` and no word: `--state-dir format-set --move-kept`
     /// reaches the move, which ends 0 with its own line and no set.
     /// One proof needs an effective user that is not root, since root passes the privilege check: that the
@@ -1040,6 +1042,15 @@ mod format_set {
                 "A valid `format-set` that did not print a complete set also exits 2. This is not a usage error; its diagnostic, if any, is its own, never the usage line."
             ),
             "the help's row of status 2 tells a set that did not print from a usage error"
+        );
+        let sentences = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            sentences.contains(
+                "a process that cannot prepare the writer of its line prints none, and one whose standard \
+                 error does not take the line whole prints no whole line: the bytes that the stream took \
+                 ahead of its refusal stay."
+            ),
+            "the help tells a line that its stream took in part from a line of no byte"
         );
         let named = move_scratch("format-set-named");
         state_dir(&named.join("format-set"));

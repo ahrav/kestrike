@@ -121,7 +121,9 @@ fn formats() -> [String; 9] {
 /// same set and exits 0 with an empty standard error. Ahead of that run the first run's text is held to
 /// [`declared_set`], whose digest the case computes over the executable's bytes, so both runs are held to the
 /// one executable's digest by a hash made outside the program and outside the helper. `build` ends 2 with an
-/// empty standard output and, on standard error, the line that quotes it.
+/// empty standard output and, on standard error, the line that quotes it. The help tells a line of the word
+/// on standard error that its stream took in part, whose first bytes stay as the shared helper reads them,
+/// from a line of no byte.
 #[test]
 fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     let soak: &Path = env!("CARGO_BIN_EXE_kestrike-soak").as_ref();
@@ -144,6 +146,15 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
         set,
         declared_set(),
         "the first run's set states the digest of the executable's bytes as the case hashes them"
+    );
+    let sentences = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        sentences.contains(
+            "where the program cannot prepare the writer of the line it prints none, and where standard \
+             error does not take the line whole it prints no whole line, the bytes that the stream took \
+             ahead of its refusal staying; the status stands."
+        ),
+        "the help tells a line that its stream took in part from a line of no byte"
     );
     let selected = Command::new(soak)
         .env_clear()

@@ -16,6 +16,10 @@ use std::process::{Command, Output, Stdio};
 /// program of this workspace, which [`at_the_file_size_limit`] starts as well.
 const CALLED: &str = "/bin/sh";
 
+/// The file size limit under which [`printed_set`] reads the first bytes of the word's line on standard
+/// error: fewer bytes than the line of any program holds.
+const CUT: u64 = 16;
+
 /// The family rows of the set this build declares, written here from the set's own ranges: one row
 /// for each family in the set's order, the family by its variant's name, the read range ahead of the write
 /// range.
@@ -171,7 +175,10 @@ fn closed_pipe() -> File {
 /// first bytes up to the limit and nothing else: a word that took the count of one `write` for the whole set
 /// would end 0 there, behind a set that is cut short. One more run starts with standard output closed: the
 /// runtime opens the null device in its place, which takes the set, so the run ends 0 with nothing on
-/// standard error. The runs with a working directory start in
+/// standard error. The run on the descriptor opened for reading alone is made once more with a standard
+/// error that is a regular file whose size limit, [`CUT`] bytes, lies inside the word's line: it ends 2 and
+/// the file holds the line's first [`CUT`] bytes and no other, so a line that its stream takes in part
+/// leaves that part and is no line of no byte. The runs with a working directory start in
 /// [`working_directory`], which holds no entry behind them: a word that made a file beside its set fails
 /// there. Returns the set's text.
 pub fn printed_set(program: &Path, name: &str) -> String {
@@ -210,6 +217,15 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     let closed = closed.output().unwrap();
     let (limited, taken, _) = at_the_file_size_limit(&dir, program, 0, "echo line");
     let (short, prefix, room) = at_the_file_size_limit(&dir, program, 512, "printf '%02000d' 0");
+    let mut part = nameless(&dir);
+    let mut cut = Command::new(program);
+    cut.arg("format-set")
+        .stdout(File::open(program).unwrap())
+        .stderr(part.try_clone().unwrap());
+    let cut = run_limited(&mut cut, &dir, CUT);
+    let mut kept = Vec::new();
+    part.seek(SeekFrom::Start(0)).unwrap();
+    part.read_to_end(&mut kept).unwrap();
     let output = run(None);
     let left: Vec<_> = (fs::read_dir(&dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
@@ -290,6 +306,13 @@ pub fn printed_set(program: &Path, name: &str) -> String {
         String::from_utf8_lossy(&prefix),
         &expected[..room],
         "{program:?}: the file under the limit of {room} bytes holds the set's first bytes and no other"
+    );
+    let line =
+        format!("{name}: format-set: writing the answer: Bad file descriptor (os error 9)\n");
+    assert_eq!(
+        (cut.status.code(), String::from_utf8_lossy(&kept).as_ref()),
+        (Some(2), &line[..CUT as usize]),
+        "{program:?}: a standard error whose limit lies inside the word's line keeps the line's first bytes"
     );
     let declared = kestrike::version::Declared::read(&set).unwrap_or_else(|refusal| {
         panic!("{program:?}: the set's reader refuses the set: {refusal}")

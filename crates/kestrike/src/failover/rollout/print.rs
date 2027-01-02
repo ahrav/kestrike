@@ -195,8 +195,9 @@ pub fn entries(text: &str) -> Result<Vec<Entry>, RowRefusal> {
 /// where the set could not be written. The status stands in each case. A line on standard error,
 /// `<program>: format-set: ` and the cause, says which where it goes out, as the inspector's own word says
 /// it, and it is attempted, not owed: it goes through [`complain`](crate::soak::complain), whose writer is a
-/// thread of its own under a bound, so a process that cannot prepare that writer, or whose standard error
-/// does not take the line within the bound, prints none. The inspector writes its own line directly.
+/// thread of its own under a bound, so a process that cannot prepare that writer prints none, and one whose
+/// standard error does not take the line whole within the bound prints no whole line: the bytes that the
+/// stream took ahead of its refusal stay. The inspector writes its own line directly.
 ///
 /// The set goes out through a duplicate of the descriptor, whose write returns the error that the process's
 /// own handle hides for a descriptor open for reading alone, and behind

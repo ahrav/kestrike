@@ -118,8 +118,9 @@ its own, and exits 0. Where the executable could not be read it prints no set an
 exits 2, and where the set could not be written it exits 2; one line on
 standard error, `kestrike-bind: format-set: ` and the cause, says which. The
 status stands whether or not that line went out, and the line is a best
-effort: a process that cannot prepare the writer of its line, or whose
-standard error does not take it, prints none. It
+effort: a process that cannot prepare the writer of its line prints none,
+and one whose standard error does not take the line whole prints no whole
+line: the bytes that the stream took ahead of its refusal stay. It
 is read ahead of the parser and of the privilege check, opens no state
 directory and changes nothing. A word behind `format-set`, `--help` and `-h`
 among them, is refused with the usage line and exit 2, and no set,
