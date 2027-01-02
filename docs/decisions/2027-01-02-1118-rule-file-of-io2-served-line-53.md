@@ -67,9 +67,7 @@ Reason: the rule file is read by its words, and by line 3 a sentence
 that differs from the program stops the seal. The former clause stopped
 it for the readings that line 99 requires.
 
-This takes up the limit that the entry
-[of 09:13 of this day](2027-01-02-0913-rule-file-of-io2-served-says-what-stands.md)
-left for three judges; that entry keeps its bytes. Three judges, each
+Three judges, each
 of another maker than the author's, allowed the words on 2 January 2027,
 three of three, each with conditions. The nine rules above are those
 conditions.
