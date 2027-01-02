@@ -4793,7 +4793,7 @@ fn a_get_submitted_behind_its_keys_ready_reads_the_exact_bytes_with_one_join_and
     );
 }
 
-/// A get through the request driver that joined its key's put and whose read of the published version finds the owner's one read seat taken, on an owner that counts its gets by bytes under a limit of one byte: it waits for the seat, a second put of the key replaces the version it joined, and when the seat comes its completion reads `Missing`, with no status, the owner's endpoint, no object and no byte. A get of the key submitted behind it reads the replacement whole, so the `Missing` proved no absence. An owner that ended the waiting get with the status of a declined read would complete it `Pressure` with status 7, and one that read it by its key when the seat came would complete it with the replacement's bytes.
+/// A get through the request driver that joined its key's put and whose read of the published version finds the owner's one read seat taken, on an owner that counts its gets by bytes under a limit of one byte: it waits for the seat, a second put of the key replaces the version it joined, and when the seat comes its completion reads `Missing`, with no status, the owner's endpoint, no object and no byte, and the engine's counters, which a handle's snapshot carries, count it among the gets answered `Missing` and none under pressure. A get of the key submitted behind it reads the replacement whole, so the `Missing` proved no absence. An owner that ended the waiting get with the status of a declined read would complete it `Pressure` with status 7, and one that read it by its key when the seat came would complete it with the replacement's bytes.
 #[test]
 fn a_joined_get_whose_version_a_put_replaces_while_it_waits_for_a_read_seat_completes_missing_under_its_owner_s_endpoint()
  {
@@ -4879,6 +4879,12 @@ fn a_joined_get_whose_version_a_put_replaces_while_it_waits_for_a_read_seat_comp
                 ),
                 (Outcome::Missing, None, Some(0), None, &[][..]),
                 "the get that joined the first put's fill completes Missing by its owner's reply, with no byte"
+            );
+            let counted = scene.driver.counters().fetch.outcomes;
+            assert_eq!(
+                (counted.missing, counted.pressure),
+                (1, 0),
+                "the engine counts the get among those its owner answered Missing, and none under pressure"
             );
             let read = scene.end(standing, 2_000);
             assert!(
