@@ -1162,11 +1162,11 @@
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "crates/kestrike-tools/tests/rust_lane_text.rs holds KESTRIKE_LAB_SETTER in a line TEXT_CASES does not list"
+          "violation": "form T1, clause 6: crates/kestrike-tools/tests/rust_lane_text.rs:3: holds KESTRIKE_LAB_SETTER in a line TEXT_CASES does not list"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "crates/kestrike-tools/tests/rust_lane_text.rs holds 2 times a line TEXT_CASES lists 1 times for KESTRIKE_LAB_SETTER"
+          "violation": "holds 2 times a line TEXT_CASES lists 1 times for KESTRIKE_LAB_SETTER"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
@@ -1361,11 +1361,11 @@
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "crates/kestrike-tools/tests/rust_lane_text.rs holds kestrike_lab in a line TEXT_CASES does not list"
+          "violation": "form T1, clause 4: crates/kestrike-tools/tests/rust_lane_text.rs:3: holds kestrike_lab in a line TEXT_CASES does not list"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "crates/kestrike-tools/tests/rust_lane_text.rs holds 0 times a line TEXT_CASES lists 1 times for kestrike_lab"
+          "violation": "form T1, clause 4: crates/kestrike-tools/tests/rust_lane_text.rs: holds 0 times a line TEXT_CASES lists 1 times for kestrike_lab"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
@@ -1392,7 +1392,7 @@
           "violation": "crates/kestrike/build.rs emits a cfg whose name its text does not spell"
         }
       ],
-      "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-aws, in which the four compile_fail blocks that name a lab constructor fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated code E0599; the lab step of the workspace lane, whose three commands and the commands of the lane case behind them alone carry the cfg, in the step's one flags variable, which the third command, the kernel crate's documentation cases, takes in RUSTDOCFLAGS beside RUSTFLAGS: the rule holds the lane script to one occurrence of the name, the tools crate's cases of the lab step hold the step's text and the lane case's, and no record cites a lab case; a pass judges names in the files the rule reads, and of the listed test of crates/kestrike-tools it holds which lines hold the cfg's name and how often, and neither where a line stands or runs nor what a case does with a value that it got by the test's closure `named`; it leaves a setter outside those files, and one in the listed test that takes the name from a line the rule lists there, unjudged; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
+      "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-aws, in which the four compile_fail blocks that name a lab constructor fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated code E0599; the lab step of the workspace lane, whose two commands and the commands of the lane case behind them alone carry the cfg, in the step's one flags variable: the rule holds the lane script to one occurrence of the name, the tools crate's cases of the lab step hold the step's text and the lane case's, and no record cites a lab case; a pass judges names in the files the rule reads, and of the listed test of crates/kestrike-tools it holds which lines hold the cfg's name and how often, and neither where a line stands or runs nor what a case does with a value that it got by the test's closure `named`; it leaves a setter outside those files, and one in the listed test that takes the name from a line the rule lists there, unjudged; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
     },
     {
       "id": "a-latched-coverage-withdrawal-issues-no-further-store-request",
