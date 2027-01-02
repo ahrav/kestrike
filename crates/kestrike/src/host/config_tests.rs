@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use super::{
     AGREED, CLIENTS_MAX, Client, ClockSource, Config, ConfigError, DEVICE_REPORT_PERIOD_FLOOR_US,
-    FIELDS, FILE_BYTES, FileError, Key, admit, agreed, lines_of, mapped, read, user,
+    FIELDS, FILE_BYTES, FileError, Key, ZONE, admit, agreed, lines_of, mapped, read, user,
 };
 use crate::bind::fixture::StandInOverflow;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
+use crate::failover::records::Host;
 use crate::host::duties::{PeriodRefusal, Periods};
+use crate::host::zone_link::{LinkRule, Stated, ZoneLink};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
 /// A directory of one test, removed when the test ends. It stands under the root the owner lock's cases use,
@@ -609,6 +611,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         volume_bytes_per_sec: None,
         owners: 1,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+        zone: None,
     };
     assert_eq!(Config::load(&path), Ok(expected.clone()));
     assert!(limits.agrees_with(&bounds));
@@ -1758,4 +1761,150 @@ fn the_file_rules_admit_a_private_bounded_file_of_root_or_of_the_process() {
         admit(USER, PRIVATE, FILE_BYTES + 1, USER),
         Err(FileError::Size)
     );
+}
+
+/// The values of a zone link that a file could state for each of [`ZONE`]'s keys, in their order.
+const ZONE_VALUES: [&str; 8] = [
+    "7",
+    "7400",
+    "/var/lib/kestrike/zone",
+    "1000000",
+    "500000",
+    "3",
+    "1000000",
+    "30000000",
+];
+
+/// A build without the lab cfg runs no supervisor, so it refuses each key of the zone link by its name
+/// (LINK-WHOLE): one key alone, and the first of the eight where a file holds them all. A file with none of
+/// them loads with no zone. A loader that took the keys here would let a file of a lab host start a shipped
+/// owner under a setting that no shipped build runs.
+#[test]
+fn each_key_of_the_zone_link_is_refused_by_name_outside_a_lab_build() {
+    for (key, value) in ZONE.into_iter().zip(ZONE_VALUES) {
+        assert_eq!(
+            parse(&and(&format!("{key}={value}"))).map(|_| ()),
+            Err(ConfigError::Value(Key::Field(key))),
+            "{key}"
+        );
+    }
+    let all: String = (ZONE.into_iter().zip(ZONE_VALUES))
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect();
+    assert_eq!(
+        parse(&format!("{VALID}{all}")).map(|_| ()),
+        Err(ConfigError::Value(Key::Field(ZONE[0])))
+    );
+    assert_eq!(
+        parse(VALID).expect("the file with no key of the link").zone,
+        None
+    );
+}
+
+/// The setting [`ZONE_VALUES`] states under a clock-error bound of 1 ms: a window of 1 s with a jitter of
+/// 0.5 s, a count of 3, a sync each second and a silent window of 30 s.
+fn stated() -> Stated {
+    Stated {
+        host: Host::new(7).unwrap(),
+        port: 7_400,
+        store: PathBuf::from("/var/lib/kestrike/zone"),
+        window_us: 1_000_000,
+        jitter_us: 500_000,
+        suspicion: 3,
+        sync_us: 1_000_000,
+        silent_us: 30_000_000,
+        clock_error_us: 1_000,
+    }
+}
+
+/// RULES-AT-LOAD of the zone link: a setting that breaks a rule is refused with that rule's name, and the
+/// value beside it that keeps the rule is taken. Each pair is worked by hand from the setting of
+/// [`stated`]. Timing: a count of 2 gives 2,000,000, which a clock error of 1,000, a jitter of 999,000 and a
+/// window of 1,000,000 reach and a jitter of 998,999 does not. The window and the jitter: 1,500,001 and
+/// 500,000 pass 2,000,000 by one. The link's turn: a jitter of 99,999 is below two turns of 50,000. The
+/// sync: a period of 59,500,000 and the jitter reach the restart grace of 60,000,000. The silent window:
+/// two windows and twice the status staleness bound of 3,000,000 are 8,000,000. A window of one
+/// microsecond passes each of these with a count of 100,002 and halves to a holder grace of zero.
+#[test]
+fn a_zone_link_setting_that_breaks_a_rule_is_refused_with_the_rule_s_name() {
+    let refused = |change: fn(&mut Stated)| {
+        let mut stated = stated();
+        change(&mut stated);
+        ZoneLink::new(stated).err()
+    };
+    assert_eq!(refused(|_| ()), None);
+    assert_eq!(
+        refused(|stated| stated.window_us = 0),
+        Some(LinkRule::Window)
+    );
+    assert_eq!(
+        refused(|stated| stated.suspicion = 1),
+        Some(LinkRule::Threshold)
+    );
+    let timing = |stated: &mut Stated| (stated.suspicion, stated.jitter_us) = (2, 999_000);
+    assert_eq!(refused(timing), Some(LinkRule::Timing));
+    let timed = |stated: &mut Stated| (stated.suspicion, stated.jitter_us) = (2, 998_999);
+    assert_eq!(refused(timed), None);
+    let long = Some(LinkRule::WindowAndJitter);
+    assert_eq!(refused(|stated| stated.window_us = 1_500_001), long);
+    assert_eq!(refused(|stated| stated.window_us = 1_500_000), None);
+    assert_eq!(
+        refused(|stated| stated.jitter_us = 99_999),
+        Some(LinkRule::LinkTurn)
+    );
+    assert_eq!(refused(|stated| stated.jitter_us = 100_000), None);
+    assert_eq!(refused(|stated| stated.sync_us = 0), Some(LinkRule::Sync));
+    assert_eq!(
+        refused(|stated| stated.sync_us = 59_500_000),
+        Some(LinkRule::Sync)
+    );
+    assert_eq!(refused(|stated| stated.sync_us = 59_499_999), None);
+    let silent = Some(LinkRule::SilentWindow);
+    assert_eq!(refused(|stated| stated.silent_us = 8_000_000), silent);
+    assert_eq!(refused(|stated| stated.silent_us = 8_000_001), None);
+    let halved = |stated: &mut Stated| {
+        (stated.window_us, stated.suspicion) = (1, 100_002);
+        (stated.jitter_us, stated.clock_error_us) = (100_000, 0);
+    };
+    assert_eq!(refused(halved), Some(LinkRule::Bounds));
+}
+
+/// RATIOS-FIXED of the zone link: under a window of 1 s every bound the setting does not state is the
+/// window's fixed multiple, and the quorum is two, which no value of a setting moves.
+#[test]
+fn a_zone_link_derives_each_unstated_bound_from_its_window_and_keeps_the_quorum_of_two() {
+    let link = ZoneLink::new(stated()).unwrap();
+    let watch = link.watch();
+    let (detect, arbiter) = (watch.detect, watch.arbiter);
+    assert_eq!(
+        (detect.h, detect.d, detect.tau, detect.jitter),
+        (1_000_000, 3, 1_000, 500_000)
+    );
+    assert_eq!(
+        (
+            detect.peer_grace,
+            detect.exit_windows,
+            detect.dwell,
+            detect.hosts
+        ),
+        (2_000_000, 2, 3_000_000, 256)
+    );
+    assert_eq!(
+        (arbiter.h, arbiter.holder_grace, arbiter.k, arbiter.rounds),
+        (1_000_000, 500_000, 2, 3)
+    );
+    assert_eq!((arbiter.clock_age, arbiter.dwell), (1_000_000, 2_000_000));
+    assert_eq!(
+        (watch.shards, watch.per_tick, watch.self_suspect),
+        (128, 4, 3)
+    );
+    let sync = watch.sync.expect("a linked agent's sync bound");
+    assert_eq!((sync.period, sync.late), (1_000_000, 500_000));
+    let short = Stated {
+        window_us: 200_000,
+        jitter_us: 100_000,
+        silent_us: 7_000_000,
+        ..stated()
+    };
+    assert_eq!(ZoneLink::new(short).unwrap().watch().arbiter.k, 2);
 }

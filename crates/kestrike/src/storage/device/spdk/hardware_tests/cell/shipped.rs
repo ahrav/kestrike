@@ -369,6 +369,7 @@ impl Plan {
             clock: ClockSource::Fixture,
             store_call_us: 0,
             attachment: instance,
+            zone: None,
         };
         let facts = AttachShape::facts(drive.kind);
         let refused = match seats.prepares {

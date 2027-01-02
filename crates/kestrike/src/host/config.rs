@@ -34,6 +34,11 @@
 //!   lab cfg opens no such store and refuses the key by its name.
 //! - PERIOD-ABOVE-SERVICE: `report_period_us` is at least [`DEVICE_REPORT_PERIOD_FLOOR_US`], twice the service of
 //!   one Report ([`REPORT_SERVICE_US`]).
+//! - LINK-WHOLE: the eight keys of the zone link ([`ZONE`]) are absent together or present together. A file
+//!   without them states no zone, and its supervisor's agent hears no other host. A file with all eight states
+//!   one setting, which its constructor holds to its rules ([`ZoneLink::new`]); a file with some of them is
+//!   refused by all eight. A build without the lab cfg runs no supervisor and refuses each of the keys by its
+//!   name.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -46,6 +51,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
+use super::zone_link::{LinkRule, Stated, ZoneLink};
 use crate::bind::{
     HeldDirectory, Mappings, named_volatile, opened_path, overflow_uid, private_state_dir,
 };
@@ -53,6 +59,7 @@ use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::{Bounds, BoundsError, PAIR_CAP_MIN};
+use crate::failover::records::Host;
 #[cfg(kestrike_lab)]
 use crate::failover::records::VolumeId;
 use crate::failover::zone_loop::config::{DETACH_SETTLE_FLOOR_US, window_reaches};
@@ -152,7 +159,7 @@ pub enum FileError {
 /// flag as without it. Each of the loader's two opens still waits for the file system's own work, the look-up
 /// of the path's directories among it, and neither that wait nor the read of the file's bytes has a bound in
 /// time.
-pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
@@ -243,7 +250,7 @@ fn mapped(user: u32, overflow: u32) -> Result<u32, FileError> {
 /// The lines of `bytes`, as `str::lines` cuts a text: at each line feed, without the carriage return ahead of
 /// that line feed, and with no empty line behind a final line feed. A carriage return that no line feed follows
 /// stays in its line, the file's last line among them.
-pub(super) fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     bytes
         .split_inclusive(|byte| *byte == b'\n')
         .map(|line| match line.strip_suffix(b"\n") {
@@ -315,6 +322,11 @@ pub enum ConfigError {
     Rates([Key; 2]),
     /// `endpoint + (owners - 1)` exceeds `u32::MAX`. The keys are `endpoint` and `owners`, in that order.
     Endpoints([Key; 2]),
+    /// The file states some of these eight keys of the zone link and not all of them (LINK-WHOLE).
+    Partial(&'static [Key]),
+    /// [`ZoneLink::new`] refused the values of these keys: the eight of the zone link and the clock-error
+    /// bound. The rule is the one the values break.
+    Link(&'static [Key], LinkRule),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -390,6 +402,9 @@ pub struct Config {
     /// does, where the listing is read. A run under a configured listing is no evidence that a control plane
     /// reports the loss of an attachment.
     pub attachment: InstanceId,
+    /// The zone link, from the eight keys of [`ZONE`]; `None` for a file without them, and in every build
+    /// without the lab cfg (LINK-WHOLE).
+    pub zone: Option<ZoneLink>,
 }
 
 /// The keys of the format in the order [`Config::parse`] reads them, `client.<n>` apart.
@@ -432,6 +447,47 @@ const OPTIONAL: [&str; 2] = ["volume_iops", "volume_bytes_per_sec"];
 
 /// The two keys of the volume's rate, which a file states together.
 const RATES: [Key; 2] = [Key::Field(OPTIONAL[0]), Key::Field(OPTIONAL[1])];
+
+/// The keys of the zone link in the order [`Config::parse`] reads them, which a file states together
+/// (LINK-WHOLE): this host's number in its zone's directory, the port of its agent, the directory of the
+/// zone's store, the detector's window, its jitter and its suspicion's count, the period of the agent's record
+/// syncs and the zone's silent window.
+pub const ZONE: [&str; 8] = [
+    "zone_host",
+    "zone_port",
+    "zone_store",
+    "zone_window_us",
+    "zone_jitter_us",
+    "zone_suspicion",
+    "zone_sync_us",
+    "zone_silent_us",
+];
+
+/// The eight keys of the zone link, which [`ConfigError::Partial`] names.
+const PARTIAL: [Key; 8] = [
+    Key::Field(ZONE[0]),
+    Key::Field(ZONE[1]),
+    Key::Field(ZONE[2]),
+    Key::Field(ZONE[3]),
+    Key::Field(ZONE[4]),
+    Key::Field(ZONE[5]),
+    Key::Field(ZONE[6]),
+    Key::Field(ZONE[7]),
+];
+
+/// The keys whose values the loader hands [`ZoneLink::new`]: the eight of the zone link, then the clock-error
+/// bound.
+const LINK: [Key; 9] = [
+    PARTIAL[0],
+    PARTIAL[1],
+    PARTIAL[2],
+    PARTIAL[3],
+    PARTIAL[4],
+    PARTIAL[5],
+    PARTIAL[6],
+    PARTIAL[7],
+    Key::Field("clock_error_us"),
+];
 
 /// The two keys [`ReservationLimits::agrees_with`] compares between the limits and the bounds.
 const AGREED: [Key; 2] = [
@@ -533,22 +589,24 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
     }
 }
 
-/// The value of each field of [`FIELDS`], of each field of [`DEFAULTED`], of each field of [`OPTIONAL`] and of
-/// each `client.<n>` the file holds.
+/// The value of each field of [`FIELDS`], of each field of [`DEFAULTED`], of each field of [`OPTIONAL`], of
+/// each field of [`ZONE`] and of each `client.<n>` the file holds.
 type Lines<'t> = (
     [Option<&'t str>; FIELDS.len()],
     [Option<&'t str>; DEFAULTED.len()],
     [Option<&'t str>; OPTIONAL.len()],
+    [Option<&'t str>; ZONE.len()],
     BTreeMap<u32, &'t str>,
 );
 
-/// Where a key's value is kept: the place of a field in [`FIELDS`], in [`DEFAULTED`] or in [`OPTIONAL`], or
-/// a client's number.
+/// Where a key's value is kept: the place of a field in [`FIELDS`], in [`DEFAULTED`], in [`OPTIONAL`] or in
+/// [`ZONE`], or a client's number.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
     Defaulted(usize),
     Optional(usize),
+    Zone(usize),
     Client(u32),
 }
 
@@ -564,7 +622,9 @@ fn slot(key: &[u8]) -> Option<Slot> {
             let field = field.or_else(|| {
                 (DEFAULTED.iter().position(|field| *field == key)).map(Slot::Defaulted)
             });
-            field.or_else(|| (OPTIONAL.iter().position(|field| *field == key)).map(Slot::Optional))
+            let field = field
+                .or_else(|| (OPTIONAL.iter().position(|field| *field == key)).map(Slot::Optional));
+            field.or_else(|| (ZONE.iter().position(|field| *field == key)).map(Slot::Zone))
         }
     }
 }
@@ -586,6 +646,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
     fields[0] = Some(FORMAT);
     let mut defaulted = [None; DEFAULTED.len()];
     let mut optional = [None; OPTIONAL.len()];
+    let mut zone = [None; ZONE.len()];
     let mut clients = BTreeMap::new();
     for (at, line) in lines {
         let cut = line.iter().position(|byte| *byte == b'=');
@@ -595,6 +656,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
             Slot::Field(index) => Key::Field(FIELDS[index]),
             Slot::Defaulted(index) => Key::Field(DEFAULTED[index]),
             Slot::Optional(index) => Key::Field(OPTIONAL[index]),
+            Slot::Zone(index) => Key::Field(ZONE[index]),
             // The key is judged ahead of its value, so a client past the ceiling is refused at its own line.
             Slot::Client(peer) if peer >= u32::from(CLIENTS_MAX) => {
                 return Err(ConfigError::Clients(Key::Client(peer)));
@@ -606,13 +668,53 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
             Slot::Field(index) => fields[index].replace(value).is_some(),
             Slot::Defaulted(index) => defaulted[index].replace(value).is_some(),
             Slot::Optional(index) => optional[index].replace(value).is_some(),
+            Slot::Zone(index) => zone[index].replace(value).is_some(),
             Slot::Client(peer) => clients.insert(peer, value).is_some(),
         };
         if repeated {
             return Err(ConfigError::Repeated(key));
         }
     }
-    Ok((fields, defaulted, optional, clients))
+    Ok((fields, defaulted, optional, zone, clients))
+}
+
+/// The zone link the eight values of [`ZONE`] state under the file's clock-error bound (LINK-WHOLE): `None`
+/// where the file holds none of the keys.
+///
+/// # Errors
+///
+/// In a build without the lab cfg, `Value` for the first of the keys the file holds. In a lab build,
+/// `Partial` for a file that holds some of the keys and not all, `Value` for the first of them that is
+/// outside its type, a host number or a port of zero and a store path that is not absolute or holds `..`
+/// among them, and `Link` with the rule the values break.
+fn zone_link(
+    stated: [Option<&str>; ZONE.len()],
+    clock_error_us: u64,
+) -> Result<Option<ZoneLink>, ConfigError> {
+    let Some(first) = stated.iter().position(Option::is_some) else {
+        return Ok(None);
+    };
+    if !cfg!(kestrike_lab) {
+        return Err(ConfigError::Value(Key::Field(ZONE[first])));
+    }
+    if stated.iter().any(Option::is_none) {
+        return Err(ConfigError::Partial(&PARTIAL));
+    }
+    let [host, port, store, window, jitter, suspicion, sync, silent] =
+        std::array::from_fn(|index| (ZONE[index], stated[index]));
+    let stated = Stated {
+        host: typed(host, |text| text.parse().ok().and_then(Host::new))?,
+        port: typed(port, |text| text.parse().ok().filter(|port| *port != 0))?,
+        store: typed(store, |text| absolute(text).filter(|path| !climbs(path)))?,
+        window_us: number(window)?,
+        jitter_us: number(jitter)?,
+        suspicion: number(suspicion)?,
+        sync_us: number(sync)?,
+        silent_us: number(silent)?,
+        clock_error_us,
+    };
+    let link = ZoneLink::new(stated).map_err(|rule| ConfigError::Link(&LINK, rule))?;
+    Ok(Some(link))
 }
 
 /// The clients in peer order: `client.0` and each next number with no gap.
@@ -653,7 +755,7 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, [engine_bytes, owners, clock, store_call_us], optional, clients) =
+        let (fields, [engine_bytes, owners, clock, store_call_us], optional, zone, clients) =
             lines(bytes)?;
         let [
             _,
@@ -746,6 +848,7 @@ impl Config {
         if volume_iops.is_some() != volume_bytes_per_sec.is_some() {
             return Err(ConfigError::Rates(RATES));
         }
+        let zone = zone_link(zone, clock_error_us)?;
         let limits = ReservationLimits::new(
             registrant_max,
             RESERVATION_COMMANDS,
@@ -802,6 +905,7 @@ impl Config {
             volume_bytes_per_sec,
             owners,
             attachment,
+            zone,
         })
     }
 

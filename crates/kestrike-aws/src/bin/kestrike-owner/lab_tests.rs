@@ -171,6 +171,7 @@ fn configured(attachment: &str) -> Config {
         volume_bytes_per_sec: None,
         owners: 1,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
+        zone: None,
     }
 }
 

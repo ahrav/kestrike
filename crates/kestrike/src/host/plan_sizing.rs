@@ -232,6 +232,7 @@ fn configured(
         volume_bytes_per_sec: None,
         owners: crate::host::config::OWNERS,
         attachment,
+        zone: None,
     })
 }
 

@@ -165,6 +165,7 @@ mod supervise_kani;
 mod supervise_rules;
 pub mod time_namespace;
 pub mod turns;
+pub mod zone_link;
 
 pub use crate::net::serving::StopWord;
 pub use agent::Agent;
