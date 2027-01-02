@@ -8468,17 +8468,52 @@ fn object_key_on(n: u8, pages: NonZeroU16) -> [u8; 32] {
     key
 }
 
-fn changed_each(
-    config: Config,
+/// The sixteen objects that [`changed_under`] fills and changes in turn.
+#[derive(Clone, Copy, Debug)]
+enum Sixteen {
+    /// [`object_key_on`]: objects in a row lie on pages in a row.
+    PagesInTurn,
+    /// [`object_key`]: the keys count up and nothing chooses their pages, so the page function alone places them,
+    /// and changes in a row fall on one page.
+    Counted,
+}
+
+impl Sixteen {
+    fn keys(self, pages: NonZeroU16) -> Vec<[u8; 32]> {
+        match self {
+            Self::PagesInTurn => (1..=16).map(|n| object_key_on(n, pages)).collect(),
+            Self::Counted => {
+                let keys: Vec<[u8; 32]> = (1..=16).map(object_key).collect();
+                let in_a_row = (keys.windows(2))
+                    .filter(|pair| page_of(&pair[0], pages) == page_of(&pair[1], pages))
+                    .count();
+                assert!(
+                    in_a_row > 0,
+                    "premise: of the counted keys some two in a row lie on one page of {pages}"
+                );
+                keys
+            }
+        }
+    }
+}
+
+fn changed_each(config: Config, span: (u64, u64), paced: (u64, Stepping)) -> Changed {
+    let plan = planned(&config).expect("the configuration plans");
+    let replayed = (config.volume_bytes, Sixteen::PagesInTurn);
+    changed_under(&plan, replayed, span, paced)
+}
+
+/// [`changed_each`] under `plan` on a volume of `volume_bytes`, over the sixteen objects of `named`.
+fn changed_under(
+    plan: &Plan,
+    (volume_bytes, named): (u64, Sixteen),
     (tenures, seconds): (u64, u64),
     (pace, stepping): (u64, Stepping),
 ) -> Changed {
-    let plan = planned(&config).expect("the configuration plans");
-    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let mut volume = Volume::fresh(plan, volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let changes = seconds * 10_000 / pace;
-    let pages = volume.shard().pages;
-    let keys: Vec<[u8; 32]> = (1..=16).map(|n| object_key_on(n, pages)).collect();
+    let keys = named.keys(volume.shard().pages);
     let named = |change: u64| (keys[(change % 16) as usize], 1 + change / 16);
     let (mut put_next, mut refused, mut acknowledged) = (0_u64, 0_u64, 0_u64);
     let (mut published, mut late) = (0_u64, 0_u64);
@@ -8547,7 +8582,7 @@ fn changed_each(
             _ => Role::Restart,
         };
         let serving = (1, Some(stepping));
-        let (exit, _) = tenure_under(&plan, config.volume_bytes, (role, &volume), serving, script);
+        let (exit, _) = tenure_under(plan, volume_bytes, (role, &volume), serving, script);
         assert!(
             exit == Exit::Stopped || cut.is_some(),
             "tenure {tenure}: {exit:?}"

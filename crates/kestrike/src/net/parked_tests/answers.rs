@@ -1314,8 +1314,9 @@ fn an_end_beside_a_queued_answer(order: &str, others_turn: u64) {
 /// duplicates and a GET of another key arrive in one receive step: the
 /// duplicates share one answer, which takes the pacer's token. The other
 /// GET's DATA takes the next pacing token, 25 turns after the PARKED answer
-/// takes its token. No further answer leaves in the window's tokens behind
-/// those: they carry the other GET's frames alone. Then the fill
+/// takes its token: the first 30 turns behind the receive step hold those
+/// two frames and no third. No further answer leaves in the tokens of the
+/// 50 turns behind those: they carry the other GET's frames alone. Then the fill
 /// publishes while a duplicate arrives in every turn, so an answer stands
 /// queued in the turn of the wake. The wake drains the queued PARKED answer,
 /// and DATA leaves for the reader next.
@@ -1339,7 +1340,14 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
         }
         let other = scene.get(1, hit, 1);
         scene.inject(1, &other);
-        let sent = sent_in(&mut scene, 80);
+        let mut sent = sent_in(&mut scene, 30);
+        assert!(
+            sent.len() == 2
+                && answers(&sent[0], at)
+                && (sent[1].kind, sent[1].request) == (Kind::Data, hit),
+            "the first 30 turns behind the round hold two frames: the duplicates' one answer, and then the first DATA of the peer's other GET on the pacer's next token: {sent:?}"
+        );
+        sent.extend(sent_in(&mut scene, 50));
         assert!(
             sent.len() >= 2
                 && answers(&sent[0], at)

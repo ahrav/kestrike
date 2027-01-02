@@ -1817,7 +1817,7 @@ enum Load {
     },
     InFlight(u64),
     /// `Scattered(n)` counts held and queued INVALIDATEs toward `n`. The odd multiplier permutes the `u64` arrival
-    /// numbers before `numbered_on` encodes them.
+    /// numbers before [`Keys::entry`] encodes them.
     Scattered(u64),
     ByPage {
         on_page: u64,
@@ -1962,8 +1962,32 @@ fn numbered_on(n: u64, pages: NonZeroU16) -> Entry {
     entry(key)
 }
 
+/// The key that the paced load gives an arrival's number.
+#[derive(Clone, Copy, Debug)]
+enum Keys {
+    /// [`numbered_on`]: arrivals in a row take pages in a row.
+    PagesInTurn,
+    /// [`numbered`]: the number counts up in the key's first eight bytes and nothing chooses the page, so the page
+    /// function alone places arrivals in a row, some of them on one page.
+    Counted,
+}
+
+impl Keys {
+    const BOTH: [Self; 2] = [Self::PagesInTurn, Self::Counted];
+
+    fn entry(self, n: u64, pages: NonZeroU16) -> Entry {
+        match self {
+            Self::PagesInTurn => numbered_on(n, pages),
+            Self::Counted => numbered(n),
+        }
+    }
+}
+
 struct Paced {
     waits: Vec<u64>,
+    /// The entries sent whose acknowledgment had not come when the run ended: those the owner held, then those
+    /// that waited for it to take them.
+    left: Vec<Entry>,
     arrivals: u64,
     calls: Vec<(u64, usize)>,
     throttled: u64,
@@ -1972,11 +1996,18 @@ struct Paced {
     walked: usize,
 }
 
-fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
-    paced_on(PACED_PAGE_CAP, pages, answers, load, run_us)
+fn paced(keys: Keys, pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
+    paced_on(keys, PACED_PAGE_CAP, pages, answers, load, run_us)
 }
 
-fn paced_on(page_cap: u32, pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
+fn paced_on(
+    keys: Keys,
+    page_cap: u32,
+    pages: u16,
+    answers: Answers,
+    load: Load,
+    run_us: u64,
+) -> Paced {
     use crate::host::serve::loop_tests::ROUND_CAP;
     use crate::net::owner_drain_tests::ROWS_ENDED;
     use crate::storage::gate_fixture::{bounds_of, limits};
@@ -2053,7 +2084,7 @@ fn paced_on(page_cap: u32, pages: u16, answers: Answers, load: Load, run_us: u64
                             }
                             _ => arrivals,
                         };
-                        backlog.push_back((numbered_on(key, count), now));
+                        backlog.push_back((keys.entry(key, count), now));
                         arrivals += 1;
                     }
                 }
@@ -2094,6 +2125,7 @@ fn paced_on(page_cap: u32, pages: u16, answers: Answers, load: Load, run_us: u64
         assert_eq!(served.exit, Exit::Stopped);
         Paced {
             waits,
+            left: (held.iter().chain(&backlog).map(|(entry, _)| *entry)).collect(),
             arrivals,
             calls: store.calls.borrow().clone(),
             throttled: store.throttled.get(),
@@ -2111,32 +2143,47 @@ fn a_hundred_invalidates_a_second_over_64_pages_wait_under_100_ms_at_the_median_
         us: 10_000,
         most: 3_000,
     };
-    let mut paced = paced(64, Answers::Each, every, 40_000_000);
-    assert_eq!(paced.arrivals, 3_000);
-    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
-    paced.waits.sort_unstable();
-    let median = paced.waits[paced.waits.len() / 2];
-    assert!(
-        median < 100_000,
-        "the median wait is {median} us, and the largest {} us",
-        paced.waits[paced.waits.len() - 1]
-    );
+    for keys in Keys::BOTH {
+        let mut paced = paced(keys, 64, Answers::Each, every, 40_000_000);
+        assert_eq!(paced.arrivals, 3_000, "{keys:?}");
+        assert_eq!(
+            paced.waits.len(),
+            3_000,
+            "{keys:?}: every INVALIDATE is acknowledged"
+        );
+        paced.waits.sort_unstable();
+        let median = paced.waits[paced.waits.len() / 2];
+        assert!(
+            median < 100_000,
+            "{keys:?}: the median wait is {median} us, and the largest {} us",
+            paced.waits[paced.waits.len() - 1]
+        );
+    }
 }
 
 #[test]
 fn a_store_that_answers_no_page_write_takes_sixteen_requests_and_then_one_a_view_period() {
     let at_once = Load::Every { us: 0, most: 64 };
-    let paced = paced(64, Answers::NoPageWrite, at_once, 5_000_000);
-    assert!(
-        paced.waits.is_empty(),
-        "an unknown write acknowledges nothing"
-    );
-    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
-    assert_eq!(sizes, [16, 1, 1, 1, 1], "the page writes of five seconds");
-    let times: Vec<u64> = paced.calls.iter().map(|&(at, _)| at).collect();
-    assert!(times[0] < paced.opened + 10 * ROUND_US, "{times:?}");
-    for pair in times.windows(2) {
-        assert!(pair[1] - pair[0] >= SLOW_VIEW_US, "{times:?}");
+    for keys in Keys::BOTH {
+        let paced = paced(keys, 64, Answers::NoPageWrite, at_once, 5_000_000);
+        assert!(
+            paced.waits.is_empty(),
+            "{keys:?}: an unknown write acknowledges nothing"
+        );
+        let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+        assert_eq!(
+            sizes,
+            [16, 1, 1, 1, 1],
+            "{keys:?}: the page writes of five seconds"
+        );
+        let times: Vec<u64> = paced.calls.iter().map(|&(at, _)| at).collect();
+        assert!(
+            times[0] < paced.opened + 10 * ROUND_US,
+            "{keys:?}: {times:?}"
+        );
+        for pair in times.windows(2) {
+            assert!(pair[1] - pair[0] >= SLOW_VIEW_US, "{keys:?}: {times:?}");
+        }
     }
 }
 
@@ -2154,26 +2201,41 @@ fn a_purge_of_4096_pairs_at_a_store_that_throttles_every_page_write_keeps_its_wi
 
 fn throttled_whole(pairs: u64) {
     let at_once = Load::Every { us: 0, most: pairs };
-    let paced = paced(64, Answers::Throttled { share: 1_000 }, at_once, 5_000_000);
-    assert!(paced.waits.is_empty(), "{:?}", paced.waits);
-    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
-    assert_eq!(sizes, [16, 1, 1, 1, 1, 1, 1, 1, 1], "five seconds");
-    let times: Vec<u64> = paced.calls.iter().map(|&(at, _)| at).collect();
-    assert!(times[0] < paced.opened + 10 * ROUND_US, "{times:?}");
-    let holds = [31_250, 62_500, 125_000, 250_000, 500_000];
-    let holds = holds.into_iter().chain(std::iter::repeat(SLOW_VIEW_US));
-    for (pair, hold) in times.windows(2).zip(holds) {
-        let gap = pair[1] - pair[0];
-        let bounds = CALL_US + hold..=CALL_US + hold + 10 * ROUND_US;
-        assert!(bounds.contains(&gap), "{gap} us for {hold} us: {times:?}");
+    for keys in Keys::BOTH {
+        let throttled = Answers::Throttled { share: 1_000 };
+        let paced = paced(keys, 64, throttled, at_once, 5_000_000);
+        assert!(paced.waits.is_empty(), "{keys:?}: {:?}", paced.waits);
+        let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+        assert_eq!(
+            sizes,
+            [16, 1, 1, 1, 1, 1, 1, 1, 1],
+            "{keys:?}: five seconds"
+        );
+        let times: Vec<u64> = paced.calls.iter().map(|&(at, _)| at).collect();
+        assert!(
+            times[0] < paced.opened + 10 * ROUND_US,
+            "{keys:?}: {times:?}"
+        );
+        let holds = [31_250, 62_500, 125_000, 250_000, 500_000];
+        let holds = holds.into_iter().chain(std::iter::repeat(SLOW_VIEW_US));
+        for (pair, hold) in times.windows(2).zip(holds) {
+            let gap = pair[1] - pair[0];
+            let bounds = CALL_US + hold..=CALL_US + hold + 10 * ROUND_US;
+            assert!(
+                bounds.contains(&gap),
+                "{keys:?}: {gap} us for {hold} us: {times:?}"
+            );
+        }
     }
 }
 
-#[test]
-fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalidates_a_second() {
+/// Sixteen INVALIDATEs in flight over 64 pages for 30 s, with one page write in a hundred throttled: a thousand
+/// a second are acknowledged.
+fn a_thousand_a_second_of_sixteen_in_flight(keys: Keys) {
     let _memory = crate::host::plan::tests::holding_mib(670);
     let run_us = 30_000_000;
     let paced = paced(
+        keys,
         64,
         Answers::Throttled { share: 10 },
         Load::InFlight(16),
@@ -2182,9 +2244,24 @@ fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalida
     let acknowledged = paced.waits.len() as u64;
     assert!(
         acknowledged >= 1_000 * run_us / 1_000_000,
-        "{acknowledged} acknowledged in 30 s over {} page write calls",
+        "{keys:?}: {acknowledged} acknowledged in 30 s over {} page write calls",
         paced.calls.len()
     );
+}
+
+#[test]
+fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalidates_a_second() {
+    a_thousand_a_second_of_sixteen_in_flight(Keys::PagesInTurn);
+}
+
+/// The floor of the case above under keys that count up, which the page function scatters over the 64 pages. The
+/// owner does not meet it: a page job takes the waiting pages above the page its predecessor ended on and leaves
+/// those below to the next job, so two jobs in a row share what one carries where the pages come in turn.
+#[test]
+#[ignore = "a page job leaves the waiting pages below its predecessor's last page to the next job, so of sixteen in flight on scattered pages fewer than a thousand a second are acknowledged"]
+fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalidates_a_second_of_keys_that_count_up()
+ {
+    a_thousand_a_second_of_sixteen_in_flight(Keys::Counted);
 }
 
 #[test]
@@ -2194,16 +2271,23 @@ fn a_hundred_invalidates_a_second_with_one_page_write_in_ten_throttled_wait_unde
         us: 10_000,
         most: 3_000,
     };
-    let mut paced = paced(64, Answers::Throttled { share: 100 }, every, 40_000_000);
-    assert_eq!(paced.arrivals, 3_000);
-    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
-    paced.waits.sort_unstable();
-    let median = paced.waits[paced.waits.len() / 2];
-    assert!(
-        median < 100_000,
-        "the median wait is {median} us, and the largest {} us",
-        paced.waits[paced.waits.len() - 1]
-    );
+    for keys in Keys::BOTH {
+        let throttled = Answers::Throttled { share: 100 };
+        let mut paced = paced(keys, 64, throttled, every, 40_000_000);
+        assert_eq!(paced.arrivals, 3_000, "{keys:?}");
+        assert_eq!(
+            paced.waits.len(),
+            3_000,
+            "{keys:?}: every INVALIDATE is acknowledged"
+        );
+        paced.waits.sort_unstable();
+        let median = paced.waits[paced.waits.len() / 2];
+        assert!(
+            median < 100_000,
+            "{keys:?}: the median wait is {median} us, and the largest {} us",
+            paced.waits[paced.waits.len() - 1]
+        );
+    }
 }
 
 #[test]
@@ -2213,16 +2297,23 @@ fn a_hundred_invalidates_a_second_with_one_page_write_in_a_hundred_of_unknown_ou
         us: 10_000,
         most: 3_000,
     };
-    let mut paced = paced(64, Answers::Unknown { share: 10 }, every, 40_000_000);
-    assert_eq!(paced.arrivals, 3_000);
-    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
-    paced.waits.sort_unstable();
-    let median = paced.waits[paced.waits.len() / 2];
-    assert!(
-        median < 100_000,
-        "the median wait is {median} us, and the largest {} us",
-        paced.waits[paced.waits.len() - 1]
-    );
+    for keys in Keys::BOTH {
+        let unknown = Answers::Unknown { share: 10 };
+        let mut paced = paced(keys, 64, unknown, every, 40_000_000);
+        assert_eq!(paced.arrivals, 3_000, "{keys:?}");
+        assert_eq!(
+            paced.waits.len(),
+            3_000,
+            "{keys:?}: every INVALIDATE is acknowledged"
+        );
+        paced.waits.sort_unstable();
+        let median = paced.waits[paced.waits.len() / 2];
+        assert!(
+            median < 100_000,
+            "{keys:?}: the median wait is {median} us, and the largest {} us",
+            paced.waits[paced.waits.len() - 1]
+        );
+    }
 }
 
 #[test]
@@ -2230,16 +2321,18 @@ fn sixty_four_invalidates_in_flight_over_1024_pages_keep_1400_a_second_at_one_pa
  {
     let run_us = 30_000_000;
     let rows = [(10, 1_400), (100, 1_200)];
-    crate::storage::warm_sim::on_case_threads(rows.len(), |at| {
-        let (share, floor) = rows[at];
-        let throttled = Answers::Throttled { share };
-        let paced = paced(1024, throttled, Load::Scattered(64), run_us);
-        let acknowledged = paced.waits.len() as u64;
-        assert!(
-            acknowledged >= floor * run_us / 1_000_000,
-            "{acknowledged} acknowledged in 30 s with {share} page writes in 1,000 throttled"
-        );
-    });
+    for keys in Keys::BOTH {
+        crate::storage::warm_sim::on_case_threads(rows.len(), |at| {
+            let (share, floor) = rows[at];
+            let throttled = Answers::Throttled { share };
+            let paced = paced(keys, 1024, throttled, Load::Scattered(64), run_us);
+            let acknowledged = paced.waits.len() as u64;
+            assert!(
+                acknowledged >= floor * run_us / 1_000_000,
+                "{keys:?}: {acknowledged} acknowledged in 30 s with {share} page writes in 1,000 throttled"
+            );
+        });
+    }
 }
 
 #[test]
@@ -2247,29 +2340,41 @@ fn two_pages_throttled_without_end_leave_1000_acknowledged_invalidates_a_second_
  {
     let run_us = 10_000_000;
     let below = Answers::Below { page: 2 };
-    let paced = paced(1024, below, Load::Scattered(64), run_us);
-    let acknowledged = paced.waits.len() as u64;
-    assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
-    assert!(
-        acknowledged >= 1_000 * run_us / 1_000_000,
-        "{acknowledged} acknowledged in 10 s over {} page write calls",
-        paced.calls.len()
-    );
+    for keys in Keys::BOTH {
+        let paced = paced(keys, 1024, below, Load::Scattered(64), run_us);
+        let acknowledged = paced.waits.len() as u64;
+        assert!(
+            paced.throttled >= 100,
+            "{keys:?}: {} throttled",
+            paced.throttled
+        );
+        assert!(
+            acknowledged >= 1_000 * run_us / 1_000_000,
+            "{keys:?}: {acknowledged} acknowledged in 10 s over {} page write calls",
+            paced.calls.len()
+        );
+    }
 }
 
 #[test]
 fn four_and_eight_pages_throttled_without_end_leave_11000_and_7000_acknowledged_invalidates_in_10_s_of_64_in_flight_over_1024_pages()
  {
     for (page, floor) in [(4, 11_000), (8, 7_000)] {
-        let below = Answers::Below { page };
-        let paced = paced(1024, below, Load::Scattered(64), 10_000_000);
-        let acknowledged = paced.waits.len();
-        assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
-        assert!(
-            acknowledged >= floor,
-            "{acknowledged} acknowledged in 10 s with {page} pages throttled, over {} page write calls",
-            paced.calls.len()
-        );
+        for keys in Keys::BOTH {
+            let below = Answers::Below { page };
+            let paced = paced(keys, 1024, below, Load::Scattered(64), 10_000_000);
+            let acknowledged = paced.waits.len();
+            assert!(
+                paced.throttled >= 100,
+                "{keys:?}: {} throttled",
+                paced.throttled
+            );
+            assert!(
+                acknowledged >= floor,
+                "{keys:?}: {acknowledged} acknowledged in 10 s with {page} pages throttled, over {} page write calls",
+                paced.calls.len()
+            );
+        }
     }
 }
 
@@ -2280,26 +2385,28 @@ fn a_table_of_40000_write_units_throttles_under_200_page_writes_of_400_kb_a_seco
         units: 40_000,
         page: 400,
     };
-    let paced = paced(1024, figure, Load::Scattered(64), seconds * 1_000_000);
-    let sent: u64 = paced.calls.iter().map(|&(_, pages)| pages as u64).sum();
-    let committed = sent - paced.throttled;
-    assert!(
-        paced.throttled < 200 * seconds,
-        "the store throttled {} page writes of {sent} in {seconds} s",
-        paced.throttled
-    );
-    assert!(
-        committed >= 90 * seconds,
-        "{committed} page writes committed in {seconds} s of the 100 a second the table admits"
-    );
+    for keys in Keys::BOTH {
+        let paced = paced(keys, 1024, figure, Load::Scattered(64), seconds * 1_000_000);
+        let sent: u64 = paced.calls.iter().map(|&(_, pages)| pages as u64).sum();
+        let committed = sent - paced.throttled;
+        assert!(
+            paced.throttled < 200 * seconds,
+            "{keys:?}: the store throttled {} page writes of {sent} in {seconds} s",
+            paced.throttled
+        );
+        assert!(
+            committed >= 90 * seconds,
+            "{keys:?}: {committed} page writes committed in {seconds} s of the 100 a second the table admits"
+        );
+    }
 }
 
-fn offered(answers: Answers, a_second: u64, seconds: u64) -> (Paced, u64) {
+fn offered(keys: Keys, answers: Answers, a_second: u64, seconds: u64) -> (Paced, u64) {
     let every = Load::Every {
         us: 1_000_000 / a_second,
         most: u64::MAX,
     };
-    let mut paced = paced(430, answers, every, seconds * 1_000_000);
+    let mut paced = paced(keys, 430, answers, every, seconds * 1_000_000);
     paced.waits.sort_unstable();
     let sent: u64 = paced.calls.iter().map(|&(_, pages)| pages as u64).sum();
     let committed = sent - paced.throttled;
@@ -2313,47 +2420,87 @@ fn an_owner_offered_89_invalidates_a_second_on_a_table_of_1429_write_units_commi
         units: 1_429,
         page: 301,
     };
-    let (paced, committed) = offered(figure, 89, 240);
-    let acknowledged = paced.waits.len() as u64;
-    let admitted = 1_429 * (240 + 1) / 301;
-    assert_eq!(admitted, 1_144);
-    assert!(
-        (admitted - 8..=admitted).contains(&committed),
-        "{committed} page writes committed"
-    );
-    assert!(
-        acknowledged * 430 > committed * crate::net::INVALIDATIONS as u64,
-        "{acknowledged} acknowledged of {} over {committed} page writes",
-        paced.arrivals
-    );
+    for keys in Keys::BOTH {
+        let (paced, committed) = offered(keys, figure, 89, 240);
+        let acknowledged = paced.waits.len() as u64;
+        let admitted = 1_429 * (240 + 1) / 301;
+        assert_eq!(admitted, 1_144);
+        assert!(
+            (admitted - 8..=admitted).contains(&committed),
+            "{keys:?}: {committed} page writes committed"
+        );
+        assert!(
+            acknowledged * 430 > committed * crate::net::INVALIDATIONS as u64,
+            "{keys:?}: {acknowledged} acknowledged of {} over {committed} page writes",
+            paced.arrivals
+        );
+    }
 }
 
 #[test]
 fn three_hundred_invalidates_a_second_over_430_pages_with_one_page_write_in_a_hundred_throttled_wait_under_100_ms_at_the_99th()
  {
-    let (paced, _) = offered(Answers::Throttled { share: 10 }, 300, 30);
-    let acknowledged = paced.waits.len();
-    assert_eq!(paced.arrivals, 9_001);
-    assert!(paced.throttled >= 50, "{} throttled", paced.throttled);
-    assert!(acknowledged >= 8_990, "{acknowledged} acknowledged");
-    let at_99th = paced.waits[acknowledged * 99 / 100];
-    assert!(at_99th < 100_000, "{at_99th} us at the 99th");
+    for keys in Keys::BOTH {
+        let (paced, _) = offered(keys, Answers::Throttled { share: 10 }, 300, 30);
+        let acknowledged = paced.waits.len();
+        assert_eq!(paced.arrivals, 9_001, "{keys:?}");
+        assert!(
+            paced.throttled >= 50,
+            "{keys:?}: {} throttled",
+            paced.throttled
+        );
+        assert!(
+            acknowledged >= 8_990,
+            "{keys:?}: {acknowledged} acknowledged"
+        );
+        let at_99th = paced.waits[acknowledged * 99 / 100];
+        assert!(at_99th < 100_000, "{keys:?}: {at_99th} us at the 99th");
+    }
 }
 
+/// Fifteen INVALIDATEs a second arrive for 60 s over 430 pages, and the store throttles every write of page 0. At
+/// the end of the 60 s an INVALIDATE of another page lacks its acknowledgment only where it is one of the last two
+/// that arrived, which the end finds in flight. The same load then runs once more with its arrivals ended at the
+/// 901st and one view period of the slow store longer, and each INVALIDATE of another page is acknowledged.
 #[test]
 fn one_page_throttled_without_end_leaves_the_invalidates_of_the_other_429_pages_acknowledged() {
-    let (paced, _) = offered(Answers::Below { page: 1 }, 15, 60);
     let pages = NonZeroU16::new(430).unwrap();
-    let on_page_0 = (0..paced.arrivals)
-        .filter(|&arrival| page_of(&numbered_on(arrival, pages).0, pages) == 0)
-        .count();
-    let acknowledged = paced.waits.len();
-    assert_eq!(paced.arrivals, 901);
-    assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
-    assert!(
-        acknowledged + on_page_0 + 2 >= 901,
-        "{acknowledged} acknowledged, {on_page_0} on page 0"
-    );
+    let healthy = |entry: &&Entry| page_of(&entry.0, pages) != 0;
+    for keys in Keys::BOTH {
+        let (paced, _) = offered(keys, Answers::Below { page: 1 }, 15, 60);
+        let on_page_0 = (0..paced.arrivals)
+            .filter(|&arrival| page_of(&keys.entry(arrival, pages).0, pages) == 0)
+            .count();
+        let acknowledged = paced.waits.len();
+        assert_eq!(paced.arrivals, 901, "{keys:?}");
+        assert!(
+            paced.throttled >= 100,
+            "{keys:?}: {} throttled",
+            paced.throttled
+        );
+        assert!(
+            acknowledged + on_page_0 + 2 >= 901,
+            "{keys:?}: {acknowledged} acknowledged, {on_page_0} on page 0"
+        );
+        let arrival = |entry: &Entry| u64::from_le_bytes(*entry.0.first_chunk().unwrap());
+        let stranded: Vec<u64> = (paced.left.iter().filter(healthy).map(arrival))
+            .filter(|arrival| arrival + 2 < paced.arrivals)
+            .collect();
+        let every = Load::Every {
+            us: 1_000_000 / 15,
+            most: 901,
+        };
+        let below = Answers::Below { page: 1 };
+        let drained = self::paced(keys, 430, below, every, 60_000_000 + SLOW_VIEW_US);
+        let undrained: Vec<u64> = (drained.left.iter().filter(healthy).map(arrival)).collect();
+        assert_eq!(drained.arrivals, 901, "{keys:?}");
+        assert!(
+            stranded.is_empty() && undrained.is_empty(),
+            "{keys:?}: at the end of the 60 s these arrivals for a page that is not throttled lack their \
+             acknowledgment and are none of the last two: {stranded:?}; a view period behind the last arrival \
+             these still lack it: {undrained:?}"
+        );
+    }
 }
 
 #[test]
@@ -2363,21 +2510,40 @@ fn a_store_that_commits_one_page_write_a_call_takes_sixteen_requests_and_then_on
         most: 1,
         calls: usize::MAX,
     };
-    let paced = paced(64, first, at_once, 5_000_000);
-    assert_eq!(paced.waits.len(), 64, "every INVALIDATE is acknowledged");
-    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
-    assert_eq!(sizes[..7], [16, 1, 2, 1, 2, 1, 2], "{sizes:?}");
-    assert!(sizes.iter().skip(1).all(|&pages| pages <= 2), "{sizes:?}");
+    for keys in Keys::BOTH {
+        let paced = paced(keys, 64, first, at_once, 5_000_000);
+        assert_eq!(
+            paced.waits.len(),
+            64,
+            "{keys:?}: every INVALIDATE is acknowledged"
+        );
+        let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+        assert_eq!(sizes[..7], [16, 1, 2, 1, 2, 1, 2], "{keys:?}: {sizes:?}");
+        assert!(
+            sizes.iter().skip(1).all(|&pages| pages <= 2),
+            "{keys:?}: {sizes:?}"
+        );
+    }
 }
 
 #[test]
 fn four_page_jobs_with_no_throttled_reply_bring_a_job_of_one_request_back_to_sixteen() {
     let at_once = Load::Every { us: 0, most: 64 };
     let first = Answers::First { most: 1, calls: 5 };
-    let paced = paced(1024, first, at_once, 5_000_000);
-    assert_eq!(paced.waits.len(), 64, "every INVALIDATE is acknowledged");
-    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
-    assert_eq!(sizes[..10], [16, 1, 2, 1, 2, 1, 2, 4, 8, 16], "{sizes:?}");
+    for keys in Keys::BOTH {
+        let paced = paced(keys, 1024, first, at_once, 5_000_000);
+        assert_eq!(
+            paced.waits.len(),
+            64,
+            "{keys:?}: every INVALIDATE is acknowledged"
+        );
+        let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+        assert_eq!(
+            sizes[..10],
+            [16, 1, 2, 1, 2, 1, 2, 4, 8, 16],
+            "{keys:?}: {sizes:?}"
+        );
+    }
 }
 
 #[test]
@@ -2387,23 +2553,33 @@ fn a_hundred_invalidates_a_second_over_1024_pages_with_one_page_write_in_ten_thr
         us: 10_000,
         most: 3_000,
     };
-    let mut paced = paced(1024, Answers::Throttled { share: 100 }, every, 40_000_000);
-    assert_eq!(paced.arrivals, 3_000);
-    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
-    paced.waits.sort_unstable();
-    let longest = paced.waits[paced.waits.len() - 1];
-    assert!(
-        longest < 1_000_000,
-        "the longest wait is {longest} us, and the median {} us",
-        paced.waits[paced.waits.len() / 2]
-    );
+    for keys in Keys::BOTH {
+        let throttled = Answers::Throttled { share: 100 };
+        let mut paced = paced(keys, 1024, throttled, every, 40_000_000);
+        assert_eq!(paced.arrivals, 3_000, "{keys:?}");
+        assert_eq!(
+            paced.waits.len(),
+            3_000,
+            "{keys:?}: every INVALIDATE is acknowledged"
+        );
+        paced.waits.sort_unstable();
+        let longest = paced.waits[paced.waits.len() - 1];
+        assert!(
+            longest < 1_000_000,
+            "{keys:?}: the longest wait is {longest} us, and the median {} us",
+            paced.waits[paced.waits.len() / 2]
+        );
+    }
 }
 
+/// The purge names each entry's page by its number, so it runs with the keys that take the pages in turn alone: a
+/// key that only counts up names no page.
 #[test]
 fn a_purge_sent_page_by_page_writes_at_most_ten_times_what_its_entries_take_once() {
     let on_page = 4_153;
     let flying = crate::net::INVALIDATIONS as u64;
     let paced = paced_on(
+        Keys::PagesInTurn,
         WHOLE_PAGE_CAP,
         8,
         Answers::Each,
@@ -2428,19 +2604,22 @@ fn a_purge_sent_page_by_page_writes_at_most_ten_times_what_its_entries_take_once
 
 #[test]
 fn no_turn_reads_more_than_256_held_rows_behind_its_page_writes() {
-    let walked = [1, 430].map(|pages| {
-        let at_once = Load::Every {
-            us: 0,
-            most: crate::net::INVALIDATIONS as u64,
-        };
-        let paced = paced_on(WHOLE_PAGE_CAP, pages, Answers::Each, at_once, 10_000_000);
-        assert_eq!(paced.waits.len(), 4_096, "each is acknowledged");
-        paced.walked
-    });
-    assert!(
-        walked.iter().all(|&rows| rows <= 256),
-        "the held rows the longest turn read, with 4,096 held on one page and on 430: {walked:?}"
-    );
+    for keys in Keys::BOTH {
+        let walked = [1, 430].map(|pages| {
+            let at_once = Load::Every {
+                us: 0,
+                most: crate::net::INVALIDATIONS as u64,
+            };
+            let each = Answers::Each;
+            let paced = paced_on(keys, WHOLE_PAGE_CAP, pages, each, at_once, 10_000_000);
+            assert_eq!(paced.waits.len(), 4_096, "{keys:?}: each is acknowledged");
+            paced.walked
+        });
+        assert!(
+            walked.iter().all(|&rows| rows <= 256),
+            "{keys:?}: the held rows the longest turn read, with 4,096 held on one page and on 430: {walked:?}"
+        );
+    }
 }
 
 fn answered_to_one_peer(pairs: u64) -> (usize, u64, usize) {

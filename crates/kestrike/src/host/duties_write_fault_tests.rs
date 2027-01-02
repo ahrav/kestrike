@@ -1440,52 +1440,58 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         periodic: true,
         ..Plan::of(1_000, true, 3_000)
     };
-    let mut passes = BTreeMap::<&str, u64>::new();
-    let (mut covered, mut given_up) = (0_usize, 0_usize);
     const LAST: u64 = 29;
-    let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
-    let behind = World::seeded(11).run(Identity::owner(), behind);
-    assert_eq!(
-        (behind.failed, behind.exit),
-        (0, Exit::Stopped),
-        "premise: the tenure submits its last journal write at turn {LAST}"
-    );
-    for from in 1..=LAST {
-        let mut world = World::seeded(11);
-        let warm = world.held.clone();
-        let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
-        let ran = world.run(Identity::owner(), plan);
-        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{from}");
-        assert_eq!((ran.behind_end, ran.marks.len()), (0, 0), "{from}");
-        let pass = ran.pass_at_end.expect("the pass at the end");
-        *passes.entry(pass).or_default() += 1;
-        let (named, published) = ran.named_at_end.expect("the record at the end");
-        assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
-        let adopted = u64::from(pass == "publishing");
+    // Which pass a turn's failure finds depends on the coverage pages' writes, so the sweep runs under two seeds
+    // and asks each of the end that it gives: under seed 1 three turns end in a finishing pass and none in a
+    // publishing one, and under seed 11 one turn ends in a publishing pass and none in a finishing one.
+    for (seed, end) in [(1, "finishing"), (11, "publishing")] {
+        let mut passes = BTreeMap::<&str, u64>::new();
+        let (mut covered, mut given_up) = (0_usize, 0_usize);
+        let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
+        let behind = World::seeded(seed).run(Identity::owner(), behind);
         assert_eq!(
-            ran.publications,
-            published + adopted,
-            "{from}: {pass}: the Publish in flight at the end is counted once adopted"
+            (behind.failed, behind.exit),
+            (0, Exit::Stopped),
+            "seed {seed}: premise: the tenure submits its last journal write at turn {LAST}"
         );
-        let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
-        let (again, [durable, prefix, applied]) = restarted.unwrap();
-        assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
-        assert_eq!(durable, prefix, "{from}: {pass}");
-        covered += ran.covers_acked;
-        given_up += applied - prefix;
+        for from in 1..=LAST {
+            let mut world = World::seeded(seed);
+            let warm = world.held.clone();
+            let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
+            let ran = world.run(Identity::owner(), plan);
+            let row = format!("seed {seed}, from {from}");
+            assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{row}");
+            assert_eq!((ran.behind_end, ran.marks.len()), (0, 0), "{row}");
+            let pass = ran.pass_at_end.expect("the pass at the end");
+            *passes.entry(pass).or_default() += 1;
+            let (named, published) = ran.named_at_end.expect("the record at the end");
+            assert_eq!(ran.after.checkpoint, named.checkpoint, "{row}: {pass}");
+            let adopted = u64::from(pass == "publishing");
+            assert_eq!(
+                ran.publications,
+                published + adopted,
+                "{row}: {pass}: the Publish in flight at the end is counted once adopted"
+            );
+            let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
+            let (again, [durable, prefix, applied]) = restarted.unwrap();
+            assert_eq!(again.before.checkpoint, named.checkpoint, "{row}: {pass}");
+            assert_eq!(durable, prefix, "{row}: {pass}");
+            covered += ran.covers_acked;
+            given_up += applied - prefix;
+        }
+        assert!(
+            passes.get("writing").is_some_and(|runs| *runs >= 9),
+            "seed {seed}: {passes:?}"
+        );
+        assert!(
+            passes.get(end).is_some_and(|runs| *runs >= 1),
+            "seed {seed}: premise: a turn ends in a {end} pass: {passes:?}"
+        );
+        assert!(
+            covered >= 50 && given_up >= 50,
+            "seed {seed}: {covered} covered, {given_up} given up"
+        );
     }
-    assert!(
-        passes.get("writing").is_some_and(|runs| *runs >= 9),
-        "{passes:?}"
-    );
-    assert!(
-        passes.get("publishing").is_some_and(|runs| *runs >= 1),
-        "{passes:?}"
-    );
-    assert!(
-        covered >= 50 && given_up >= 50,
-        "{covered} covered, {given_up} given up"
-    );
 }
 
 #[test]

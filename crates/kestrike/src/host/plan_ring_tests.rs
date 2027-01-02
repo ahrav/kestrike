@@ -5,10 +5,10 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    CACHED_ROUNDS, DeviceKind, LAB, LIMITS, Plan, ROUND_US, Round, Stepping, Volume, changed_each,
-    configured, created, first_generation, fresh_tests, laid, media, nvme_facts, opened, planned,
-    planned_on, recorded_on, shared_table, single, single_reach_served, single_reach_serving,
-    tenure_under, volume_record,
+    CACHED_ROUNDS, DeviceKind, LAB, LIMITS, Plan, ROUND_US, Round, Sixteen, Stepping, Volume,
+    changed_under, configured, created, first_generation, fresh_tests, laid, media, nvme_facts,
+    opened, planned, planned_on, recorded_on, shared_table, single, single_reach_served,
+    single_reach_serving, tenure_under, volume_record,
 };
 use crate::failover::records::{Namespace, Reach, Record, ShardRecord, VolumeRecord, delta_blocks};
 use crate::failover::takeover::tests::{d_host, designate};
@@ -18,10 +18,10 @@ use crate::host::lane::Lane;
 use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
-use crate::storage::SuffixRefusal;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client as StoreClient, Item, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::{Rest, SuffixRefusal};
 
 fn single_reach(keys: u64) -> (Config, Plan, Volume) {
     let config = Config {
@@ -318,16 +318,22 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
     a_tenure_of_shared_reach_turns(false);
 }
 
-/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For 60 s, one
-/// client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after publication. In one
-/// tenure, the owner publishes every fill. The owner's settled cut passes `3 * region` blocks, more than tenures record in
-/// that time where each takes its `region` delta blocks once and rolls 50 seconds or more after its open.
-fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
-    keys: u64,
-    region: u64,
-    late: u64,
-) {
-    const SECONDS: u64 = 60;
+/// The span of a ring case, the sixteen keys it changes, and whether it makes its own reference.
+#[derive(Clone, Copy)]
+struct Replay {
+    seconds: u64,
+    named: Sixteen,
+    /// Whether the case replays the trace once more under the plan with its rest taken out, and holds the late
+    /// changes to a tenth above that run's.
+    referenced: bool,
+}
+
+/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For the
+/// replay's seconds, one client fills one of its 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms
+/// after publication. In one tenure, the owner publishes every fill. The owner's settled cut passes `3 * region`
+/// blocks, more than tenures record in that time where each takes its `region` delta blocks once and rolls 50 seconds
+/// or more after its open.
+fn replayed(keys: u64, region: u64, late: u64, replay: Replay) {
     const PACE: u64 = 50;
     let stepping = Stepping {
         view_us: 1_000_000,
@@ -346,8 +352,9 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
         "premise: the region of {keys} keys"
     );
     roll_tests::reset();
-    let left = changed_each(config, (1, SECONDS), (PACE, stepping));
-    let fills = SECONDS * 10_000 / PACE;
+    let trace = (config.volume_bytes, replay.named);
+    let left = changed_under(&plan, trace, (1, replay.seconds), (PACE, stepping));
+    let fills = replay.seconds * 10_000 / PACE;
     assert_eq!(
         (left.published, left.refused, roll_tests::starts()),
         (fills, 0, 0),
@@ -367,6 +374,26 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
         "{late} of the {fills} changes wait past 20 ms where the plan rests no slot, and the room's steps add a \
          tenth at the most: {left:?}"
     );
+    if replay.referenced {
+        // The same plan with its rest taken out: its storage keeps no unit and no slot of a removed object back
+        // for a certified end, so it asks the store for no step on their account.
+        let mut bare = planned(&config).expect("the sizing plans");
+        assert_ne!(bare.rest, Rest::NONE, "premise: the plan rests slots");
+        (bare.rest, bare.slots_most) = (Rest::NONE, 0);
+        let reference = changed_under(&bare, trace, (1, replay.seconds), (PACE, stepping));
+        assert!(
+            (reference.published, reference.refused) == (fills, 0)
+                && reference.acknowledged + unanswered >= fills,
+            "premise: the reference is the same replay, whole: with no slot rested each of the {fills} fills is \
+             published, none is refused and each change is acknowledged but the last {unanswered}: {reference:?}"
+        );
+        assert!(
+            10 * left.late <= 11 * reference.late,
+            "{} of the {fills} changes wait past 20 ms on this trace where the plan rests no slot, and the room's \
+             steps add a tenth at the most: {left:?}",
+            reference.late
+        );
+    }
     let record = &left.record;
     assert_eq!(
         (record.reach, record.standby),
@@ -387,6 +414,20 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
     );
 }
 
+/// [`replayed`] for 60 s over the sixteen keys that take the shard's pages in turn.
+fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
+    keys: u64,
+    region: u64,
+    late: u64,
+) {
+    let replay = Replay {
+        seconds: 60,
+        named: Sixteen::PagesInTurn,
+        referenced: false,
+    };
+    replayed(keys, region, late, replay);
+}
+
 #[test]
 fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
@@ -397,6 +438,20 @@ fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_s
 fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
     an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 1_200);
+}
+
+/// The replay of 120 s over the sixteen keys that count up, which the page function places with no choice by page:
+/// changes in a row fall on one page. The late changes stay within a tenth of the 2,153 that bound this row, and
+/// within a tenth of the late changes of the same trace under the plan with its rest taken out.
+#[test]
+fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_of_sixteen_counted_keys_for_120_seconds()
+ {
+    let replay = Replay {
+        seconds: 120,
+        named: Sixteen::Counted,
+        referenced: true,
+    };
+    replayed(1_024, 4_099, 2_153, replay);
 }
 
 #[test]
