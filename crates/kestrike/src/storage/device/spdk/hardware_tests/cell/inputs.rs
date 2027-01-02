@@ -379,10 +379,9 @@ neither member.
 Optional: KESTRIKE_CELL_OWNER, the owner that the run turns: product, its one word. Another word, an empty one
 included, is refused at the input check, and so is product in a build that is neither a test build nor one with
 the lab cfg, and beside a workload of another kind than ebs, nvme and hdd. Unset, the command turns the cell's own
-owner, and in the head form every word of the table below is refused by its name. The kinds' prepare command
-holds the words to the same rules.
-The start form of the cell starts no owner of the product's: it refuses product in every build, and with the
-variable unset it reads no word of the table below.
+owner, and every word of the table below is refused by its name. The kinds' prepare command holds the words to
+the same rules.
+The start form of the cell starts no owner of the product's: it refuses product in every build.
 Under product the command starts the product's owner over the bound device by the product's plan and start, with
 its record store in memory and rings in memory in the network card's place. The first life opens fresh, lays the
 tape's load section and runs the phases that the words name. It stops, and a second life opens warm and sends hits.
@@ -471,8 +470,7 @@ The compare of a get reads, for every get, the first 64 bytes and the last 64 by
 against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
 and for about one get in 64, each drawn from the seed and the get's number in its phase's loop, every byte. The key, the
 split and the length that the read completes with are held to the asked ones, and the version to the one of
-the read's first chunk and to the get's own, under either word; the capture arm of the io2 measure holds it
-to the first chunk's alone;
+the read's first chunk and to the get's own, under either word;
 and the product verifies each byte it hands off against its own checksums under either word. The edges
 compare does not read the bytes between a get's first and last 64 on the other gets: a read that hands off
 other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
@@ -1025,6 +1023,34 @@ pub(crate) struct Inputs {
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
 
+/// The words that stand beside `KESTRIKE_CELL_OWNER=product` alone, each behind `KESTRIKE_CELL_`: the rows of the usage's table of a run under `product`, with `LAID` and `PREPARES`, which no row of that table states. Where no owner is named, [`Reader::unowned`] refuses the first set one by its name, in this order, in both forms of the cell. The words of the product's own readers stand here as the words themselves, since the start tree compiles none of `cell/counted.rs`; that file holds its constants to them.
+pub(crate) const BESIDE_PRODUCT: [&str; 24] = [
+    "STORE_MS",
+    "LISTING_MS",
+    "SENDS",
+    super::loads::Ask::VARIABLE,
+    "PLAYS",
+    "YOUNG_KEYS",
+    "KEYS_ABOVE",
+    "ENGINE_BYTES",
+    "ANSWERS",
+    "ZEROED",
+    "SINCE_TRIM_BYTES",
+    "BESIDE_RELEASE",
+    "PEER",
+    "WATCH",
+    "LAID",
+    "CHANGED_BYTE",
+    "PREPARES",
+    "TTL_S",
+    "CAPACITY_BYTES",
+    "ATTACHED_HOSTS",
+    "OWNERS",
+    "OWNERS_STATE",
+    "OWNERS_SEATS",
+    "OWNERS_RECORD",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Base {
     pub(crate) run: String,
@@ -1185,6 +1211,20 @@ impl Reader<'_> {
 
     pub(crate) fn name(short: &str) -> String {
         format!("KESTRIKE_CELL_{short}")
+    }
+
+    /// Judges the words of a run that names no owner, which turns the cell's own and reads no word of [`BESIDE_PRODUCT`]: a set one is refused whatever it holds.
+    ///
+    /// # Errors
+    ///
+    /// `unowned` names the first set word of the list: `<name>: a word beside KESTRIKE_CELL_OWNER=product alone`.
+    pub(crate) fn unowned(&self) -> Result<(), String> {
+        let set = |short: &&str| (self.0)(&Self::name(short)).is_some();
+        let Some(short) = BESIDE_PRODUCT.iter().copied().find(set) else {
+            return Ok(());
+        };
+        let (name, owner) = (Self::name(short), Self::name("OWNER"));
+        Err(format!("{name}: a word beside {owner}=product alone"))
     }
 
     /// `refused` formats a refusal as `KESTRIKE_CELL_{short}: {shown(value)}: {rule}`.

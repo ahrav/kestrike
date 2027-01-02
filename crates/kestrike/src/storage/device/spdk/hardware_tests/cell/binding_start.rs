@@ -2392,22 +2392,23 @@ pub(crate) fn composed(
     Ok(None)
 }
 
-/// Refuses a set `KESTRIKE_CELL_OWNER` at the input check, in the usage's place of the variable: the start commit's crate holds no owner of the product's for a run to turn. A word other than `product` is refused by the rule of the one word, and `product` because the start form starts no such owner. Unset, the run turns the cell's own owner.
+/// Judges `KESTRIKE_CELL_OWNER` at the input check, in the usage's place of the variable: the start commit's crate holds no owner of the product's for a run to turn. A word other than `product` is refused by the rule of the one word, and `product` because the start form starts no such owner. Unset, the run turns the cell's own owner, and a word that stands beside `product` alone is refused by its name, in the head form's words.
 ///
 /// # Errors
 ///
-/// Each names the variable and its word: a value that is not UTF-8, a word other than `product`, and `product`.
+/// Each names the variable and its word: a value that is not UTF-8, a word other than `product`, and `product`. With the owner unset, the refusal of `Reader::unowned` of `cell/inputs.rs`.
 pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<(), String> {
     use super::inputs::Reader;
-    let Some(word) = Reader(var).set("OWNER")? else {
-        return Ok(());
+    let reader = Reader(var);
+    let Some(word) = reader.set("OWNER")? else {
+        return reader.unowned();
     };
     Reader::held("OWNER", &word, "the one word is product", word == "product")?;
     let unserved = "the start form of the cell starts no owner of the product's";
     Err(Reader::refused("OWNER", &word, unserved))
 }
 
-/// A start form whose input check reads no word of the owner admits `product`.
+/// A start form whose input check reads no word of the owner admits `product`, and one that reads no word of the product's table where no owner is named admits each row of that table in the usage, which four spaces and the variable's name open. `LAID` and `PREPARES` stand in the list of those words and in no row of the table, and the check refuses them alike.
 #[test]
 fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_is_admitted() {
     use super::inputs_tests::{admitted, refusal};
@@ -2422,9 +2423,18 @@ fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_is_admitted() {
     let unserved = "the start form of the cell starts no owner of the product's";
     let product = refusal(&whole, &[("OWNER", "product")]);
     assert_eq!(product, refused("product", unserved));
+    let rows = super::inputs::USAGE.lines();
+    let rows = rows.filter_map(|row| row.strip_prefix("    KESTRIKE_CELL_"));
+    let table: Vec<&str> = rows.filter_map(|row| row.split(' ').next()).collect();
+    assert_eq!(table.len(), 22, "the rows of the usage's table");
+    for word in table.into_iter().chain(["LAID", "PREPARES"]) {
+        let alone = "a word beside KESTRIKE_CELL_OWNER=product alone";
+        let named = format!("KESTRIKE_CELL_{word}: {alone}");
+        assert_eq!(refusal(&whole, &[(word, "20")]), Some(named));
+    }
 }
 
-/// [`owner_worded`] at the composed measure's input check, in the usage's place of the variable: the start form refuses a set `KESTRIKE_CELL_OWNER` there as at the measure command's.
+/// [`owner_worded`] at the composed measure's input check, in the usage's place of the variable: the start form refuses a set `KESTRIKE_CELL_OWNER` there as at the measure command's, and with the owner unset a word that stands beside `product` alone.
 ///
 /// # Errors
 ///
@@ -3023,7 +3033,7 @@ pub(crate) fn cut_keyed(
 ) {
 }
 
-/// Nothing: the start commit's test platform holds no such word, so a storage that an input check builds for a figure keeps its ranges mapped as that platform's drop leaves them.
+/// Nothing: the start commit's test platform holds no such word. The start form builds the storage of an input check over a heap platform ([`platform_on`]), whose drop drains the reservations that are still live and unmaps each.
 pub(crate) fn returning(_storage: &Storage<TestPlatform>) {}
 
 /// Nothing, as [`returning`]: the start commit's arena names no platform.

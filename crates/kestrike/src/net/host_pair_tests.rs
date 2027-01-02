@@ -1263,7 +1263,7 @@ fn until_closed<'m, D: Datagrams<'m>>(
 const PUT_KEY: u8 = 9;
 const PUT_METADATA: usize = 9_000;
 const PUT_BODY: usize = 30_000;
-const PUT_TTL_MS: u32 = 3_600_000;
+const PUT_TTL_MS: u32 = 21_600_000;
 /// Source slots the PUT client takes from its registered read-response pool, one per fragment of the owner's window.
 const SOURCES: u32 = 4;
 

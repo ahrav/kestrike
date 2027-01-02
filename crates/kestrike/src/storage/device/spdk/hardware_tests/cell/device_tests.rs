@@ -6509,15 +6509,15 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         },
     ];
     let calls = Cell::new(0u32);
-    // One start under the allowance: the refusal's words, where it is refused, and the calls of the environment's start.
-    let begun = || {
+    // One start, under the allowance or under a clear one: the refusal's words, where it is refused, and the calls of the environment's start.
+    let begun = |allowed: bool| {
         let before = calls.get();
         let start = |nvme: &Recorded| {
             calls.set(calls.get() + 1);
             Ok(nvme.clone())
         };
         let began = freed(|| {
-            pooled(&host, true, start)(&held)
+            pooled(&host, allowed, start)(&held)
                 .map(drop)
                 .map_err(|refused| refused.code)
         });
@@ -6565,7 +6565,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
             set(path, stood)?;
         }
         classed(class)?;
-        std::io::Result::Ok(begun())
+        std::io::Result::Ok(begun(true))
     };
     // The head form refuses a posture that the crate's rule does not admit, ahead of the roads, in words that open `registration: Mode:`.
     let unadmitted = |(words, starts): (Option<String>, u32), stood: &str| {
@@ -6714,16 +6714,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
     for (path, stood) in open_roads {
         set(path, stood).unwrap();
     }
-    let before = calls.get();
-    let start = |nvme: &Recorded| {
-        calls.set(calls.get() + 1);
-        Ok(nvme.clone())
-    };
-    let began = pooled(&host, false, start)(&held);
-    let unallowed = (
-        began.err().map(|refused| refused.code),
-        calls.get() - before,
-    );
+    let unallowed = begun(false);
     let stood = "both roads open under a clear allowance";
     match head_form {
         true => unadmitted(unallowed, stood),

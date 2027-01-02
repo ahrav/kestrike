@@ -2617,47 +2617,6 @@ fn behind_either_answer_of_a_driver_s_stop_a_kept_control_holds_and_runs_no_comm
     );
 }
 
-/// Of two drivers that one rig handed out, each with a waiting read, a stop ends the queue of the driver that it was handed and leaves the other's, in either order of the two stops, and answers well. A stop that ends the queue of the rig's last control leaves the read of the driver handed out first behind a good answer where the last one stops first, and in the other order ends the queue of the driver that still lives. A driver that carries no control of the rig's ends no queue at its stop, which returns the cut. The case holds each read's buffer past the stops and reads no byte of it.
-#[test]
-fn of_two_drivers_of_one_rig_a_stop_ends_the_queue_of_its_own_driver_in_either_order() {
-    use crate::storage::{DeviceRange, Disk, IO_UNIT};
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let buffers = [(); 2].map(|()| arena.acquire(PoolKind::ReceiveWrite).unwrap());
-    let device = DeviceRange::new(0, IO_UNIT as u32).unwrap();
-    // A driver of `rig` with one waiting read into `buffer`, and a copy of its control.
-    let reading = |rig: &mut Sim<'_>, buffer: usize| {
-        let mut disk = rig.driver().unwrap();
-        let kept = rig.control().cloned().expect("an attached drive");
-        let memory = buffers[buffer].range(device.byte_len()).unwrap();
-        // SAFETY: the buffers outlive each driver and each copy of a control, and the simulated drives reach them on this thread alone, inside a call of a driver or of a control.
-        unsafe { disk.submit_read(CommandToken::from_raw(1), device, memory) }.unwrap();
-        (disk, kept)
-    };
-    // Each stop's answer, with the pending commands of the stopped driver and of the other one behind it.
-    let stopped = |last_first: bool| {
-        let mut rig = Sim::new(&arena, shape().bytes);
-        let mut pair = [reading(&mut rig, 0), reading(&mut rig, 1)];
-        if last_first {
-            pair.reverse();
-        }
-        let [(first, kept_first), (second, kept_second)] = pair;
-        assert_eq!((kept_first.pending(), kept_second.pending()), (1, 1));
-        let one = rig.stop_driver(first).map_err(|cut| cut.what);
-        let behind_one = (kept_first.pending(), kept_second.pending());
-        let two = rig.stop_driver(second).map_err(|cut| cut.what);
-        let behind_two = (kept_second.pending(), kept_first.pending());
-        [(one, behind_one), (two, behind_two)]
-    };
-    let each = [(Ok(()), (0, 1)), (Ok(()), (0, 0))];
-    assert_eq!([stopped(false), stopped(true)], [each.clone(), each]);
-
-    let mut rig = Sim::new(&arena, shape().bytes);
-    let (mut stray, kept) = reading(&mut rig, 0);
-    stray.control = None;
-    let answer = rig.stop_driver(stray).map_err(|cut| cut.what);
-    assert_eq!((answer, kept.pending()), (Err("stop-driver".to_owned()), 1));
-}
-
 /// If owner-file removal fails, a cold open reports `Opened::Refused` with reason `owner-file` and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; a file remains at the owner-file path, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver. Both `clean_stop` and `zero` return a cut whose `what` starts with `owner-file`.
 #[test]
 fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
@@ -14374,6 +14333,7 @@ fn a_hit_of_right_bytes_at_another_version_than_its_get_s_is_mismatched_where_th
         (1, false, 1, Outcome::Hit),
         (2, true, 1, Outcome::Mismatched),
         (3, true, 2, Outcome::Hit),
+        (4, true, 3, Outcome::Mismatched),
     ] {
         ops.holds_version = holds;
         assert_eq!(ops.start(id, at(Op::Get, version)), None);

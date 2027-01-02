@@ -109,7 +109,7 @@ fn the_input_check_takes_a_composed_file_and_a_step_gate_and_refuses_a_plain_fil
     );
 }
 
-/// A start form whose composed check calls no reader of the owner takes `product`, one that reads the owner behind the compare refuses an empty compare first, and one that reads the owner where the end's word is unset alone takes each row beside `ENDS=saturation`, where no reader of the end asks for the owner. In both forms the check refuses an owner's word that is no UTF-8 beside that set end, in the reader's words; a form that reads the word lossily states the rule of the one word there. The head form's composed check refuses a set owner in words of its own, which the case below holds, so there this case ends behind that word.
+/// A start form whose composed check calls no reader of the owner takes `product`, one that reads the owner behind the compare refuses an empty compare first, and one that reads the owner where the end's word is unset alone takes each row beside `ENDS=saturation`, where no reader of the end asks for the owner. In both forms the check refuses an owner's word that is no UTF-8 beside that set end, in the reader's words; a form that reads the word lossily states the rule of the one word there. In both forms it refuses, with no owner named, a word that stands beside `product` alone, by the word's name and whether the end's word is unset or set; a form that reads no word of the product's table where the owner is unset takes both rows. The head form's composed check refuses a set owner in words of its own, which the case below holds, so there this case ends behind those rows.
 #[test]
 fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_ahead_of_the_compare()
  {
@@ -128,6 +128,9 @@ fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_a
         on_low_cpus(|| checked(&torn)).map(drop),
         Err("KESTRIKE_CELL_OWNER: \u{fffd}: a value in UTF-8".to_owned())
     );
+    let beside = "KESTRIKE_CELL_STORE_MS: a word beside KESTRIKE_CELL_OWNER=product alone";
+    assert_eq!(refusal(&whole, &[("STORE_MS", "20")]), beside);
+    assert_eq!(refusal(&whole, &[class, end, ("STORE_MS", "20")]), beside);
     if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
         return;
     }
@@ -152,7 +155,7 @@ fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_a
 }
 
 super::cell::binding::head_form! {
-/// The head form's composed check refuses each set owner, and with the owner unset a word that stands beside `product` alone, whether the end's word is unset or set; an unset owner with no such word passes beside a set end. A head form whose check reads nothing of the owner takes every row beside `ENDS=saturation`, where no reader of the end asks for the owner, and answers `product` with the refusal of a word of the product's run; one that reads the owner behind the compare and the end refuses the empty compare first. The start form refuses a set owner in its own words, which the case above holds, and reads no word of the product's table, so the start tree compiles no line of this case.
+/// The head form's composed check refuses each set owner, and with the owner unset a word that stands beside `product` alone, whether the end's word is unset or set; an unset owner with no such word passes beside a set end. A head form whose check reads nothing of the owner takes every row beside `ENDS=saturation`, where no reader of the end asks for the owner, and answers `product` with the refusal of a word of the product's run; one that reads the owner behind the compare and the end refuses the empty compare first. The start form refuses a set owner in its own words, which the case above holds with the two rows of a word beside `product` that both forms refuse alike, so the start tree compiles no line of this case.
 #[test]
 fn the_head_form_s_composed_check_refuses_a_set_owner_and_a_word_beside_product_whatever_the_end_holds()
  {
