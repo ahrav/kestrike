@@ -1144,6 +1144,34 @@ fn a_hastened_log_seals_the_open_block_that_holds_the_removal_and_no_block_behin
     assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(1));
 }
 
+/// The log keeps a block for a write from its first record until the write completes, and a close ends that for
+/// the open block alone. The wrong forms keep an empty open block, a durable block, or the block that a close
+/// dropped.
+#[test]
+fn a_log_keeps_its_open_block_with_a_record_and_each_sealed_block_above_the_durable_end() {
+    let mut log = open(0, 10, 10);
+    assert!(!log.keeps(0), "the open block holds no record");
+    log.append(5, &insert(0, 0)).unwrap();
+    assert!(log.keeps(0), "the open block holds a record");
+    assert!(!log.keeps(1), "no record reached block 1");
+    log.flush_due(5 + u64::from(LIMITS.flush_ns));
+    assert_eq!(log.head(), 1, "premise: block 0 is sealed");
+    assert!(log.keeps(0), "the sealed block awaits its write");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+    assert!(log.keeps(0), "the write is outstanding");
+    log.failed(0);
+    assert!(log.keeps(0), "a failed write stays queued");
+    log.append(6, &insert(1, 8)).unwrap();
+    log.close();
+    assert!(log.keeps(0), "the sealed block drains behind the close");
+    assert!(!log.keeps(1), "the close dropped the open block");
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+    log.written(0);
+    assert_eq!(log.durable(), 1, "premise: block 0 is durable");
+    assert!(!log.keeps(0), "a durable block awaits no write");
+    assert!(!log.keeps(1), "block 1 never becomes durable");
+}
+
 #[test]
 fn a_hastened_block_waits_for_the_sealed_block_ahead_of_it_and_takes_the_next_lsn() {
     let mut log = open(0, 10, 10);

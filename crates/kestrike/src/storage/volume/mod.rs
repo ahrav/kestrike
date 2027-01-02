@@ -232,6 +232,8 @@ mod ready;
 #[cfg(kani)]
 mod ready_kani;
 #[cfg(test)]
+mod record_position_tests;
+#[cfg(test)]
 test_module! { mod release_driver_tests; }
 #[cfg(test)]
 mod removed_slot_tests;

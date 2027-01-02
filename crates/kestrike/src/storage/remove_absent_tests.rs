@@ -151,6 +151,7 @@ fn an_invalidation_of_an_absent_key_commits_one_sequence_step() {
             sequence: seen.before.shard.sequence + STEP,
             removed: None,
             revoked: None,
+            recorded: None,
         }),
         "in a serving shard an invalidation commits one sequence step either way; the shard stood at {}",
         seen.before.shard.sequence
@@ -174,6 +175,7 @@ fn a_repeated_invalidation_commits_again_and_a_later_publication_follows_both() 
             sequence: seen.before.shard.sequence + 2 * STEP,
             removed: None,
             revoked: None,
+            recorded: None,
         }),
         "the repeated invalidation commits one more sequence step; the shard stood at {}",
         seen.before.shard.sequence

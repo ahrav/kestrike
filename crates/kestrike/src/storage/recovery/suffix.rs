@@ -612,10 +612,17 @@ impl SuffixLog {
     /// command. A durable block changes nothing, and neither does the open block while it holds no record. The call
     /// moves no end of the log.
     pub fn hasten(&mut self, block: u64) {
-        let holds = block < self.head || (block == self.head && self.opened.is_some());
-        if holds && block >= self.durable {
+        if self.keeps(block) {
             self.urged = self.urged.max(block + 1);
         }
+    }
+
+    /// Whether the log keeps `block` for a write that has not completed: a sealed block above the durable end, or the
+    /// open block while it holds a record. A [`close`](Self::close) drops the open block with every record in it,
+    /// so that block reads `false` from then on and never becomes durable.
+    pub fn keeps(&self, block: u64) -> bool {
+        let kept = block < self.head || (block == self.head && self.opened.is_some());
+        kept && block >= self.durable
     }
 
     pub fn ready(&self, now: u64) -> bool {

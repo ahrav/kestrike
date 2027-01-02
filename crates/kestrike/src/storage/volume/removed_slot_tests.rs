@@ -38,6 +38,7 @@ use super::super::publish_tests::{TRIES, budget, key};
 use super::super::record::Crc32c;
 use super::super::recovery::LSN_SHIFT;
 use super::super::recovery::delta::Record;
+use super::super::recovery::suffix::SuffixLimits;
 use super::super::seeded::SplitMix64;
 use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
@@ -60,13 +61,18 @@ const CHUNK: usize = 8192;
 
 /// Opens `storage`'s suffix log under the tenure's session over `[0, 16)`, and returns whether admission opened.
 pub(super) fn open(storage: &Storage<TestPlatform>) -> bool {
+    open_under(storage, SUFFIX_LIMITS)
+}
+
+/// [`open`] under `limits` in the place of [`SUFFIX_LIMITS`].
+pub(super) fn open_under(storage: &Storage<TestPlatform>, limits: SuffixLimits) -> bool {
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
         certified: 0,
         end: 16,
     };
-    let limits = (SUFFIX_LIMITS, &layout());
+    let limits = (limits, &layout());
     let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), limits, own, 0));
     matches!(opened, Ok(true))
 }

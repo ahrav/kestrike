@@ -165,6 +165,18 @@ pub enum InvalidateError {
     History,
 }
 
+/// The object that a recorded removal ended, as its REMOVE record names it, with the record's place in the tenure's
+/// journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recorded {
+    /// The stored key, which differs from the invalidated key where the two share a fingerprint.
+    pub key: Key,
+    pub version: CacheVersion,
+    /// The position of the record's last block, as [`SuffixLog::record`](super::recovery::suffix::SuffixLog::record)
+    /// returned it.
+    pub position: u64,
+}
+
 /// An acknowledged invalidation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalidation {
@@ -181,6 +193,10 @@ pub struct Invalidation {
     /// the shard associated no record with the key. The record stays
     /// occupied until its owner departs and service frees it.
     pub revoked: Option<u64>,
+    /// The removed object with the place of its REMOVE record. `None` where no mapping ended and where the removal
+    /// appended no record: the tenure's log is not required, or the object's own INSERT had no record yet, so no
+    /// start can read the object from a checkpoint or a suffix.
+    pub recorded: Option<Recorded>,
 }
 
 /// How one gate hold ended without ending a mapping: the shared refusals,
@@ -270,6 +286,8 @@ enum Step<'k> {
     Always {
         key: &'k Key,
         spares: &'k dyn Fn(CacheVersion) -> bool,
+        /// Takes what the removal's record names, once the suffix appended it.
+        recorded: &'k std::cell::Cell<Option<Recorded>>,
     },
     /// The pair must be found: the caller read it under this same hold, so
     /// a walk that misses it found a malformed table, and the hold fails
@@ -564,6 +582,7 @@ impl<P: Platform> Storage<P> {
         if let Some(pool) = self.live_pool() {
             pool.prefetch_window(route.fingerprint());
         }
+        let recorded = std::cell::Cell::new(None);
         let ended = self.end_mapping(
             &route,
             tries,
@@ -571,6 +590,7 @@ impl<P: Platform> Storage<P> {
             Step::Always {
                 key,
                 spares: &spares,
+                recorded: &recorded,
             },
             |candidate, budget| {
                 if !fingerprint_matches(self, candidate, route.fingerprint(), budget)? {
@@ -592,6 +612,7 @@ impl<P: Platform> Storage<P> {
                 sequence,
                 removed: retirement.map(|retirement| (retirement.id(), retirement.record())),
                 revoked: revoked.map(FillSerial::get),
+                recorded: recorded.take(),
             }),
             Err(ending) => Err(ending.into()),
         }
@@ -675,7 +696,7 @@ impl<P: Platform> Storage<P> {
                 let joint = match (step, &found) {
                     // SAFETY: the caller holds `route.shard()`'s gate for
                     // this whole call.
-                    (Step::Always { key, spares }, _) => {
+                    (Step::Always { key, spares, .. }, _) => {
                         unsafe { self.joint(route, (key, spares), budget) }
                             .map(Some)
                             .map_err(Ending::from)
@@ -838,7 +859,7 @@ fn settle<P: Platform>(guard: GateGuard<'_>, ended: &Result<Ended<'_, P>, Ending
     }
 }
 
-/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry, or a required suffix an identity that the step does not carry; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended at a sample of `now` inside the bracket, after every check and before any store, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK).
+/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry, or a required suffix an identity that the step does not carry; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended at a sample of `now` inside the bracket, after every check and before any store, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK). An invalidation's step takes the appended record's key, version and position for its caller (`Step::Always`).
 #[inline(always)]
 fn clear_member(
     (pool, now): (&Pool, impl FnOnce() -> Option<u64>),
@@ -889,7 +910,17 @@ fn clear_member(
         let Some(now) = now() else {
             return Err(Ending::History);
         };
-        (pool.capture_record(&mut *walk.0, now, Some(removal), None)).map_err(|_| Ending::History)
+        let position = (pool.capture_record(&mut *walk.0, now, Some(removal), None))
+            .map_err(|_| Ending::History)?;
+        if let Step::Always { recorded, .. } = step {
+            let (identity, _) = removal;
+            recorded.set(Some(Recorded {
+                key: identity.key,
+                version: CacheVersion(identity.version),
+                position,
+            }));
+        }
+        Ok(())
     });
     let removed = match &cleared {
         Ok(cleared) => cleared.removed,

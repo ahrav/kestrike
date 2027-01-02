@@ -54,6 +54,18 @@ pub(crate) struct MembersVisited {
     pub(crate) slots: usize,
 }
 
+/// How the block of a removal's record stands against the durable end of the tenure's journal
+/// ([`Storage::recording`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recording {
+    /// The block lies below the durable end.
+    Durable,
+    /// The block awaits its write.
+    Pending,
+    /// The block never becomes durable in this tenure.
+    Lost,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MembersUnread {
     Busy,
@@ -364,7 +376,7 @@ impl Pool {
     /// INSERT and `removed` alone a REMOVE. A record
     /// that removes raises `suffix_tail` to one past
     /// its last block's position, zero meaning no recorded removal, so the retirement of the slot it removes, which
-    /// subtracts one, waits for that block's durability.
+    /// subtracts one, waits for that block's durability. Returns the position of the record's last block.
     ///
     /// # Errors
     ///
@@ -375,7 +387,7 @@ impl Pool {
         now: u64,
         removed: Option<(&Identity, Cause)>,
         inserted: Option<Framed>,
-    ) -> Result<(), SuffixRefusal> {
+    ) -> Result<u64, SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
         } = &mut **capture;
@@ -404,7 +416,7 @@ impl Pool {
                 "a record that changes a published word publishes it"
             );
         }
-        Ok(())
+        Ok(position)
     }
     pub(super) fn record_pending(
         &self,
@@ -1309,6 +1321,47 @@ impl<P: Platform> Storage<P> {
         {
             Err(CaptureError::Unavailable) => None,
             short => Some(short.ok().flatten()),
+        }
+    }
+
+    /// How the block that holds the last byte of the record at `position` stands in the tenure's journal, for a
+    /// position that [`SuffixLog::record`](super::recovery::suffix::SuffixLog::record) returned in this tenure. A
+    /// block that is not yet durable goes ahead of its flush interval from this call on
+    /// ([`SuffixLog::hasten`](super::recovery::suffix::SuffixLog::hasten)).
+    ///
+    /// `Durable` reads the durable end of the tenure's journal, first as the volume's tick publishes it and then in
+    /// the log itself: the block lies strictly below that end, so every block of the tenure up to and including the
+    /// record's last one is written. `Lost` means that the block never becomes durable in this tenure: the storage
+    /// closed, the volume's metadata halted, the capture mutex is poisoned, or the log no longer keeps the block
+    /// for a write, as behind a close that dropped its open block. `Pending` is every other reading, a try that
+    /// found the capture mutex held among them.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the callers that wait for a record's block come with the changes behind this one"
+        )
+    )]
+    pub(crate) fn recording(&self, position: u64) -> Recording {
+        let block = position >> super::recovery::LSN_SHIFT;
+        let Some(pool) = self.live_pool() else {
+            return Recording::Lost;
+        };
+        let words = pool.journal_words();
+        if block < words.prefix.load(Ordering::Acquire) {
+            return Recording::Durable;
+        }
+        if self.is_closed() || words.halted.load(Ordering::Relaxed) {
+            return Recording::Lost;
+        }
+        let read = self.with_suffix_counted(|log| {
+            log.hasten(block);
+            (block < log.durable(), log.keeps(block))
+        });
+        match read {
+            Ok((true, _)) => Recording::Durable,
+            Ok((false, true)) | Err(CaptureError::Unavailable) => Recording::Pending,
+            Ok((false, false)) | Err(_) => Recording::Lost,
         }
     }
 

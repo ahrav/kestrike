@@ -1442,7 +1442,7 @@ pub use release::{
     certify_minimum,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use remove::{InvalidateError, Invalidation};
+pub use remove::{InvalidateError, Invalidation, Recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use reserve::ReserveError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
