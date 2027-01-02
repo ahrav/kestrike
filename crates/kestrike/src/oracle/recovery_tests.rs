@@ -397,9 +397,10 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// Host loss keeps every retained entry of the named cut outside the damage
 /// set: a lost entry fails even when every lookup misses. An earlier
 /// tenure's acknowledged invalidation covering the entry, at any ordinal,
-/// its recorded expiry, a slot release or eviction recorded after the
-/// capture and before the activation, or the recovering tenure's own
-/// invalidation before it restores the entry each exclude it; an eviction
+/// its recorded expiry, or a slot release or eviction recorded after the
+/// capture and before the activation each exclude it. An INVALIDATE that the
+/// recovering tenure acknowledged accounts for an entry that it never
+/// restored only where it was sent ahead of that tenure's `Activate` row. An eviction
 /// recorded after the activation, or before a recapture, excludes nothing.
 /// A replacement or invalidation that may still land or take effect last
 /// leaves the entry unrequired, unless a close leaves it refused, its
@@ -2439,8 +2440,9 @@ enum Step {
 /// capture: with no fact, with a binding, with an exclusion of another hypothesis, and
 /// with the exclusion where a lookup finds the entry, a hit or an expired one, or where
 /// the entry ends in the tenure. Each is a loss but an eviction, which is a stale
-/// refusal. Beside a binding of the same fence the exclusion is in dispute, so `check`
-/// passes and the entry is unknown.
+/// refusal. Beside a binding that was read behind the invalidation the
+/// exclusion is in dispute, so `check` passes and the entry is unknown. A binding that was
+/// read ahead of the invalidation disputes nothing.
 ///
 /// Another entry is captured ahead in every case, under a cancelled
 /// invalidation. An exclusion takes it out beside a timed-out publication of
@@ -2451,7 +2453,8 @@ enum Step {
 /// [`an_exclusion_by_an_unknown_outcome_is_inconclusive`].
 ///
 /// Where a later tenure activates the cut again, each activation reads the facts
-/// ahead of it alone, and two rows hold that by what each activation can observe.
+/// ahead of it alone, and of the exclusions with a frozen identity those behind the earlier
+/// activation alone. Two rows hold the first by what each activation can observe.
 /// Damage that the later tenure records excuses nothing of the earlier one, so a
 /// binding of the later fence read for the earlier activation leaves a member with
 /// no service and no excuse. A label that the earlier tenure published takes the
@@ -2474,7 +2477,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     // The tenure of each account with its members, its served and its excused, or the violated rule, or `None` for an
     // unknown exclusion.
     type Expected = Result<&'static [(Tenure, u32, u32, usize)], Option<&'static str>>;
-    let cases: [(&[Step], Expected); 58] = [
+    let cases: [(&[Step], Expected); 63] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok(&[(T1, 0, 0, 0)]),
@@ -2754,8 +2757,8 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             ],
             Err(None),
         ),
-        // The latest exclusion stands behind the fence of the binding, which disputes the
-        // earlier one alone. The first load is from another cut, so it owes nothing.
+        // The binding disputes each exclusion of the entry, the latest one too, which was read
+        // behind a later fence. The first load is from another cut, so it owes nothing.
         (
             &[
                 InvalidatedAt(7),
@@ -2766,7 +2769,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 ActivatedAbove,
                 Missed,
             ],
-            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+            Err(None),
         ),
         (
             &[
@@ -2778,6 +2781,11 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 Missed,
             ],
             Err(None),
+        ),
+        // A binding of the same fence that was read ahead of the invalidation.
+        (
+            &[Bound, InvalidatedAt(7), ExcludedFrozen, Activated, Missed],
+            Ok(&[(T1, 0, 0, 0)]),
         ),
         // The acknowledged one takes the entry out in every order, whatever the facts say.
         (
@@ -2828,6 +2836,55 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (
             &[InvalidatedAt(7), ExcludedFrozen, Activated, Missed],
             Ok(&[(T1, 0, 0, 0)]),
+        ),
+        // A removal that was read from the media speaks of the next load alone, so the second
+        // load of the cut needs a reading of its own. The reading of a page speaks of both.
+        (
+            &[
+                InvalidatedAt(7),
+                ExcludedFrozen,
+                Activated,
+                Missed,
+                ActivatedAbove,
+                Missed,
+            ],
+            Err(Some(lost)),
+        ),
+        (
+            &[
+                InvalidatedAt(7),
+                ExcludedFrozen,
+                Activated,
+                Missed,
+                ExcludedFrozen,
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+        ),
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                Activated,
+                Missed,
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+        ),
+        // So it does where a removal was read behind it, which says nothing of the second load.
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                ExcludedFrozen,
+                Activated,
+                Missed,
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
         ),
     ];
     for (steps, expected) in cases {
@@ -3185,21 +3242,29 @@ fn a_binding_that_the_ledger_refuses_to_count_settles_nothing() {
 }
 
 /// An exclusion that the recovery ledger refuses to count certifies no omission, and it
-/// still forbids the entry, as the ledger has it forbid a readmission.
+/// still forbids the entry, as the ledger has it forbid a readmission. Where the interval of
+/// the unanswered invalidation spares the entry's version, no order takes the entry out: it
+/// is lost at its capture under the refused exclusion, and under a counted one the account
+/// holds no member.
 #[test]
 fn an_exclusion_that_the_ledger_refuses_to_count_forbids_the_entry_and_certifies_no_omission() {
     let revived = "a recovery-safe exclusion was revived after restart";
+    let lost = "a retained entry outside every damage set was lost on host loss";
     let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
-    for (boundary, restored, due) in [
-        (BOUNDARY, false, Ok(vec![(0, 0)])),
-        ("submission", false, Err(None)),
-        (BOUNDARY, true, Err(Some(revived))),
-        ("submission", true, Err(Some(revived))),
-    ] {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let recorded = |boundary, spared, restored| {
         let mut s = Script::new();
-        s.publish(K, A, BODY);
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        if spared {
+            publication.set_version(3);
+        }
+        s.close(publication, Some(ACK));
         let op = s.captured(qualified(1, None, 0), (K, A), cut, (0, 1));
-        s.invalidate(K, Outcome::NoInformation(NoInformation::TimedOut));
+        if spared {
+            invalidate_version(&mut s, 7, timed_out);
+        } else {
+            s.invalidate(K, timed_out);
+        }
         let evidence = Qualified {
             boundary,
             ..qualified(2, None, 0)
@@ -3213,17 +3278,74 @@ fn an_exclusion_that_the_ledger_refuses_to_count_forbids_the_entry_and_certifies
         } else {
             s.lookup(K, MISSING, None);
         }
-        assert_eq!(accounts(&s.finish(), op), due, "{boundary}, {restored}");
+        (s.finish(), op)
+    };
+    for (boundary, spared, restored, due) in [
+        (BOUNDARY, false, false, Ok(vec![(0, 0)])),
+        ("submission", false, false, Err(None)),
+        (BOUNDARY, false, true, Err(Some(revived))),
+        ("submission", false, true, Err(Some(revived))),
+        (BOUNDARY, true, false, Ok(vec![(0, 0)])),
+    ] {
+        let (history, op) = recorded(boundary, spared, restored);
+        let of = (boundary, spared, restored);
+        assert_eq!(accounts(&history, op), due, "{of:?}");
+    }
+    let (history, op) = recorded("submission", true, false);
+    let Verdict::Violation(violation) = check(&history) else {
+        panic!("a refused exclusion accounts for an entry that no interval holds");
+    };
+    assert_eq!((violation.op, violation.rule.text()), (op, lost));
+}
+
+/// The tenure that a recorded removal had leave an entry out captures it again, and the next
+/// tenure loads that capture and misses. An exclusion with a frozen identity speaks of the first
+/// load alone, so the second one owes the entry, and it is lost at the second capture. One with
+/// none is the reading of a page that covers the entry for good, and neither account has a
+/// member. Nothing weighs the second capture against the first omission.
+#[test]
+fn a_capture_behind_a_removal_read_from_the_media_is_owed_to_the_load_of_it() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let (t1, t2) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+    for frozen in [true, false] {
+        let mut s = Script::new();
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(3);
+        s.close(publication, Some(ACK));
+        s.captured(RECOVERED, (K, A), CutId(1), (0, 1));
+        let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+        invalidate_version(&mut s, 7, timed_out);
+        if frozen {
+            s.exclusion(RECOVERED, K, A, 1);
+        } else {
+            s.fact(RECOVERED, K, A, DurableFact::RecoveryExclusion);
+        }
+        s.activate(RECOVERED, Some(t1), Some(CutId(1)));
+        let op = s.captured(RECOVERED, (K, A), CutId(2), (0, 1));
+        s.activate(RECOVERED, Some(t2), Some(CutId(2)));
+        s.in_tenure(Some(t2));
+        s.lookup(K, MISSING, None);
+        let history = s.finish();
+        if !frozen {
+            assert_eq!(accounts(&history, op), Ok(vec![(0, 0), (0, 0)]));
+            continue;
+        }
+        let Verdict::Violation(violation) = check(&history) else {
+            panic!("the second load leaves out what its cut captured");
+        };
+        assert_eq!((violation.op, violation.rule.text()), (op, lost));
     }
 }
 
-/// Each fact is read behind the fence of the first tenure activated behind its row. A
-/// binding of the first load says nothing of a removal that landed behind that fence, so
-/// it disputes no exclusion of the second load. Two facts of one fence dispute each
-/// other in either order of their rows, and a binding of a later fence disputes an
-/// earlier exclusion, since what removed an entry stays.
+/// A binding says that no cover and no removal of the entry stood when it was read, and an
+/// exclusion says that one did. With both facts nobody knows which of them speaks of the
+/// judged load, so the entry is unknown, in either order of their rows and of their fences.
+/// That holds as well where the product did right: the first load serves the entry, the
+/// INVALIDATE comes again with no answer and its page write commits, and the second load
+/// leaves the entry out. No row shows that the exclusion is the later truth, and a load that
+/// lost the entry by itself beside a false exclusion would give the same rows.
 #[test]
-fn a_binding_disputes_an_exclusion_of_its_own_fence_or_of_an_earlier_one() {
+fn a_binding_disputes_an_exclusion_whichever_of_the_two_was_read_first() {
     use super::evidence::DurableFact::{Binding, RecoveryExclusion};
     let (cut, t1, t2) = (CutId(1), Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
@@ -3231,7 +3353,7 @@ fn a_binding_disputes_an_exclusion_of_its_own_fence_or_of_an_earlier_one() {
     let cases: [(Loads<'_>, _); 5] = [
         (
             [(&[Binding], true), (&[RecoveryExclusion], false)],
-            Ok(vec![(1, 1), (0, 0)]),
+            Err(None),
         ),
         (
             [(&[Binding], true), (&[Binding], true)],
