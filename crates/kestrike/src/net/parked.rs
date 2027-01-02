@@ -247,9 +247,12 @@
 //!   An ended request drains once the ERROR it ends with, if any, has left
 //!   and a visit has detached its follower. The request's deadline bounds
 //!   its parked wait alone. Parking promises no publication.
-//! - At the fill's end the GET reads the version the producer published, or
-//!   ends with the producer's recorded failure under its status, or ends
-//!   `Missing` when the fill left neither.
+//! - At the fill's end the GET reads the version that the fill's producer
+//!   published. The acquisition takes its right on the allocation that the
+//!   fill names and looks no key up, so a GET that parked ahead of the
+//!   publication reads that version also where a later upload has replaced
+//!   it. Without a version the GET ends with the producer's recorded failure
+//!   under its status, or `Missing` when the fill left neither.
 //! - A GET whose read of that version finds no read seat, on an owner that
 //!   counts its GETs by bytes, leaves the parked table and waits for a seat
 //!   in the owner's seat lists under its deadline. It holds no right on the

@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -145,6 +147,50 @@ pub const FRAME: [&str; 86] = [
 pub fn root() -> PathBuf {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     kestrike_tools::paths::resolve(&top).expect("the repository's top directory resolves")
+}
+
+/// `regular` returns the bytes of the regular file at `path`. It follows no link at that path, so a
+/// file that a run or a checkout put elsewhere behind a link is no file here.
+///
+/// # Errors
+///
+/// No entry stands at `path`, a link does, with a target or without, or another entry that is no
+/// regular file, or a read fails.
+pub fn regular(path: &Path) -> io::Result<Vec<u8>> {
+    let mut open = fs::OpenOptions::new();
+    // A FIFO at the path would hold an open that waits for its writer.
+    open.read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// `regular_below` returns the bytes of the file at `path` as [`regular`] does, once no component of
+/// `path` behind `root` is a link. Git records a linked directory as a link and no file below it, so
+/// a file that stands behind one is none of the tree at `root`. `root` is a directory whose own path
+/// the caller has resolved. The walk looks at each component once, ahead of the open, and the open
+/// follows no link at the last one.
+///
+/// # Errors
+///
+/// A component of `path` behind `root` is a link, which the error names by its path, or has no
+/// entry, `path` does not stand under `root`, or [`regular`] fails.
+pub fn regular_below(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    let below = path.strip_prefix(root).map_err(io::Error::other)?;
+    let mut at = root.to_path_buf();
+    for name in below {
+        at.push(name);
+        if fs::symlink_metadata(&at)?.is_symlink() {
+            let linked = format!("{} is a link", at.display());
+            return Err(io::Error::other(linked));
+        }
+    }
+    regular(path)
 }
 
 /// # Panics
@@ -307,10 +353,24 @@ pub struct Workflow {
 impl Workflow {
     /// # Panics
     ///
-    /// The workflow cannot be read, or [`Self::of`] panics on its text.
+    /// [`Self::under`] panics on the repository's top directory.
     pub fn read() -> Self {
-        Self::of(read(
-            &root().join(".github/workflows/claude-code-review.yml"),
+        Self::under(&root())
+    }
+
+    /// `under` reads the workflow of the tree at `root`, at the one path where the code host looks for it.
+    ///
+    /// # Panics
+    ///
+    /// The workflow cannot be read as [`regular_below`] reads it, is no UTF-8, or [`Self::of`] panics on
+    /// its text.
+    pub fn under(root: &Path) -> Self {
+        let path = root.join(".github/workflows/claude-code-review.yml");
+        let bytes = regular_below(root, &path);
+        let bytes = bytes.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let text = String::from_utf8(bytes);
+        Self::of(newlines(
+            text.unwrap_or_else(|error| panic!("{}: {error}", path.display())),
         ))
     }
 
@@ -365,6 +425,12 @@ impl Workflow {
     /// line behind such a comment stands outside the scalar. A line indented ten spaces or more
     /// enters the frame unless it stands in such a scalar: an entry of a step's `env` or `with`, or
     /// a line that YAML joins to the plain value of the key above it.
+    ///
+    /// # Panics
+    ///
+    /// `frame` panics unless exactly one line is `jobs:`, and where [`scalar`] panics on a block that a
+    /// line of the frame opens, as on a blank line ahead of the block's first content that is indented
+    /// deeper than it. The comparison with [`FRAME`] is [`Self::job`]'s.
     pub fn frame(&self) -> Vec<&str> {
         let jobs = only(&self.lines, "jobs:");
         let mut job_key = "";
@@ -424,7 +490,12 @@ impl Workflow {
     }
 
     /// `condition` returns the job's condition with each run of white space as one space: the lines
-    /// of the [`scalar`] under the job's line `    if: >-`.
+    /// of the [`scalar`] under the job's line `    if: >-`. It judges no expression.
+    ///
+    /// # Panics
+    ///
+    /// `condition` panics where [`Self::job`] panics, unless exactly one line of the job is `    if: >-`,
+    /// and where [`scalar`] panics on the block under it.
     pub fn condition(&self) -> String {
         let job = self.job();
         let folded = &job[scalar(job, only(job, "    if: >-"))];
@@ -489,16 +560,49 @@ impl Workflow {
         step
     }
 
-    /// `counted` returns the `N` steps whose first line `is` selects, in the job's order.
+    /// `step_source` returns the step that [`Self::step_named`] finds as [`Self::source`] gives it.
     ///
     /// # Panics
     ///
-    /// `counted` panics unless `is` selects exactly `N` steps.
+    /// `step_source` panics where [`Self::step_named`] does.
+    #[cfg(target_os = "linux")]
+    pub fn step_source(&self, name: &str) -> String {
+        let first = format!("      - name: {name}");
+        let [step] = self.found(&first, |line| rstrip(line) == first);
+        self.source(step)
+    }
+
+    /// `source` returns `lines`, a run of [`Self::lines`], as the workflow's text holds it: each line with
+    /// its line feed, which the text's last line can lack.
+    #[cfg(target_os = "linux")]
+    pub fn source(&self, lines: &[String]) -> String {
+        let ended = lines.iter().flat_map(|line| [line.as_str(), "\n"]);
+        let mut source: String = ended.collect();
+        let last = lines.as_ptr_range().end == self.lines.as_ptr_range().end;
+        if last && !self.text.ends_with('\n') {
+            source.pop();
+        }
+        source
+    }
+
+    /// `counted` returns the text of each step that [`Self::found`] selects, its lines joined with `\n`.
+    ///
+    /// # Panics
+    ///
+    /// `counted` panics where [`Self::found`] does.
     fn counted<const N: usize>(&self, first: &str, is: impl Fn(&str) -> bool) -> [String; N] {
-        let steps = self.steps();
-        let found = steps.iter().filter(|step| is(&step[0]));
-        let found: Vec<String> = found.map(|step| step.join("\n")).collect();
-        found.try_into().unwrap_or_else(|found: Vec<String>| {
+        self.found(first, is).map(|step| step.join("\n"))
+    }
+
+    /// `found` returns the `N` steps whose first line `is` selects, in the job's order.
+    ///
+    /// # Panics
+    ///
+    /// `found` panics unless `is` selects exactly `N` steps.
+    fn found<const N: usize>(&self, first: &str, is: impl Fn(&str) -> bool) -> [&[String]; N] {
+        let steps = self.steps().into_iter();
+        let found: Vec<&[String]> = steps.filter(|step| is(&step[0])).collect();
+        found.try_into().unwrap_or_else(|found: Vec<_>| {
             panic!("{} steps of the job start with {first:?}", found.len())
         })
     }
@@ -706,17 +810,19 @@ fn mapping_end(lines: &[String], start: usize, depth: usize) -> usize {
         .unwrap_or(lines.len())
 }
 
-/// `content_depth` returns the indentation of the first nonblank line of `lines`, or 0 where each
-/// line is blank.
-pub fn content_depth(lines: &[String]) -> usize {
-    let first = lines.iter().find(|line| !lstrip(line).is_empty());
-    first.map_or(0, |line| indent(line))
+/// `content_depth` returns the count of spaces ahead of the first line of `lines` that holds more than
+/// white space, and `None` where no line does. YAML indents by spaces alone, so a tab ends the count.
+/// [`scalar`] and the cut of a step's body read a block's depth from it.
+pub fn content_depth(lines: &[String]) -> Option<usize> {
+    let first = lines.iter().find(|line| !lstrip(line).is_empty())?;
+    Some(first.len() - first.trim_start_matches(' ').len())
 }
 
 /// `scalar` returns the indices of the lines of the block scalar under the key line
 /// `lines[header]`, a line that ends `: |` or `: >-`, trailing white space ignored. The scalar's
-/// content depth is the [`content_depth`] of the lines behind the header, and at least one space more
-/// than the header's indentation. The scalar holds each line behind the header up to the first
+/// content depth is the [`content_depth`] of the lines behind the header where one holds content, and at
+/// least one space more than the header's indentation. The scalar holds each line behind the header up
+/// to the first
 /// nonblank line indented by fewer spaces than that depth, a comment as any other line, or up to the
 /// end of `lines`; a blank line ends no scalar. Where the first nonblank line behind the header is
 /// indented no deeper than the header, the scalar holds the blank lines ahead of it and no content.
@@ -728,7 +834,8 @@ pub fn content_depth(lines: &[String]) -> usize {
 pub fn scalar(lines: &[String], header: usize) -> std::ops::Range<usize> {
     let start = header + 1;
     let filled = |at: &usize| !lstrip(&lines[*at]).is_empty();
-    let depth = content_depth(&lines[start..]).max(indent(&lines[header]) + 1);
+    let least = indent(&lines[header]) + 1;
+    let depth = content_depth(&lines[start..]).map_or(least, |depth| depth.max(least));
     let end = (start..lines.len()).find(|at| filled(at) && indent(&lines[*at]) < depth);
     let end = end.unwrap_or(lines.len());
     let content = (start..end).find(filled).unwrap_or(start);

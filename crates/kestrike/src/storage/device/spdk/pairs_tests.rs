@@ -522,6 +522,46 @@ fn a_read_that_has_ended_is_no_neighbour() {
 }
 
 #[test]
+fn a_read_that_no_read_out_touches_is_placed_with_no_look_at_the_reads_that_are_out() {
+    let mut pages = vec![0u8; 7 * PAGE];
+    let mut disk = driver("scripted:pairs-apart", limits_of(8, 10, 2), 2, &mut pages);
+    let before = LOOKED.get();
+    for (token, unit) in [(0, 0), (1, 8), (2, 16), (3, 24)] {
+        let read = submit_at(&mut disk, Kind::Read, (token, unit), &mut pages);
+        assert_eq!(read, Ok(()), "read {token}");
+    }
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([1, 0]));
+    assert_eq!(pick(&mut disk, 8), [0], "the read of unit 0 ends");
+    assert_eq!(submit_at(&mut disk, Kind::Read, (4, 1), &mut pages), Ok(()));
+    assert_eq!(
+        LOOKED.get(),
+        before,
+        "four reads eight units apart, and one that begins where an ended read ended"
+    );
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 1]));
+    assert_eq!(pick(&mut disk, 8), [2], "the read of unit 16 ends");
+    assert_eq!(
+        submit_at(&mut disk, Kind::Read, (5, 15), &mut pages),
+        Ok(())
+    );
+    assert_eq!(
+        LOOKED.get(),
+        before,
+        "unit 15 ends where an ended read began"
+    );
+    assert_eq!(submit_at(&mut disk, Kind::Read, (6, 9), &mut pages), Ok(()));
+    assert!(
+        LOOKED.get() > before,
+        "unit 9 begins where the read of unit 8 ends"
+    );
+    assert_eq!(
+        placed(),
+        [0, 1, 0, 1, 0, 0, 1],
+        "the first six go by the count, and the last beside the read of unit 8 with 2 out on each pair"
+    );
+}
+
+#[test]
 fn a_driver_of_one_pair_places_a_read_with_no_look_at_the_reads_that_are_out() {
     for (kind, pairs) in [
         (DeviceKind::Ebs, 1),
@@ -668,8 +708,12 @@ fn a_pick_with_room_for_one_polls_one_pair_and_the_next_pick_starts_at_the_other
 /// A ring behind a reaping pick polls each pair that holds an entry written since its last ordinary poll and
 /// counts those entries. Three writes go to the first pair and a read to the second, and an ordinary pick that
 /// takes nothing rings all four. Three more writes go to the first pair and wait for their doorbell. A reaping
-/// pick then takes two of the first pair's rung commands and rings nothing, so that pair holds four commands:
-/// one rung, three not. The ring polls the first pair alone and answers 3, the writes behind the ordinary pick.
+/// pick then polls the second pair and then the first, and the three writes keep waiting. The second pair's
+/// poll takes one entry while its read stays out, so the read still counts as rung. The first pair's poll takes
+/// two of its rung commands, so that pair holds four commands: one rung, three unrung. The pick counts three
+/// entries and delivers the two writes. The ring polls the first pair alone and answers 3, the writes behind
+/// the ordinary pick: a pair's count of rung entries falls by the commands a reaping poll ended, so the second
+/// pair's count stays at 1 behind the entry its poll took.
 /// A reaping poll that counted every command it left on the pair as rung would make the ring answer 0 with no
 /// poll, and one that left the pair's count of rung entries alone would make it answer 1, the three less the
 /// two terminals the reaping pick took.
@@ -703,12 +747,16 @@ fn a_ring_behind_a_reaping_pick_polls_the_pair_it_left_entries_unrung_on_and_cou
             [0; 3],
             "{kind}: three writes more wait unrung"
         );
-        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 2]));
+        // The reaping pick polls the second pair first: that poll takes one entry while the pair's read stays out.
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.extend([0, 2]);
+            script.children = 1;
+        });
         let mark = calls().len();
         assert_eq!(
             (take(&mut disk, 8), named_from(Call::Reap, mark)),
-            ((2, vec![0, 1]), vec![1, 0]),
-            "{kind}: the reaping pick takes the two oldest writes, which the ordinary pick rang"
+            ((3, vec![0, 1]), vec![1, 0]),
+            "{kind}: the reaping pick takes the second pair's entry, with its read still out, and the two oldest writes, which the ordinary pick rang"
         );
         assert!(
             polled_from(mark).is_empty(),
@@ -719,7 +767,7 @@ fn a_ring_behind_a_reaping_pick_polls_the_pair_it_left_entries_unrung_on_and_cou
         assert_eq!(
             (disk.ring(), polled_from(mark)),
             (3, vec![0]),
-            "{kind}: the ring polls the first pair once, for the three writes behind the ordinary pick"
+            "{kind}: the ring polls the first pair once, for the three writes behind the ordinary pick, and the second pair's read stays rung behind the entry its reap took"
         );
         let mark = calls().len();
         assert_eq!(

@@ -9,7 +9,8 @@
 //! (the last accepted count reported when the first later tenure fenced) and
 //! the accepted count at withdrawal. The harness asserts that a tenure it keeps
 //! stepping holds no waiting command at the fence, so its last reported count
-//! equals its device's count then. The one exception is the takeover history
+//! equals its device's count then. Among the histories this monitor judges, the
+//! one exception is the takeover history
 //! `deposed_commands`: its deposed tenure holds one write that it submitted
 //! ahead of the fence and the device has not executed, so its last reported
 //! count is one below its device's count then, and the monitor reads that write

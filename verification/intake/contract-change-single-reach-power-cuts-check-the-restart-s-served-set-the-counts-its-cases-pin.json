@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-power-cuts-check-the-restart-s-served-set-the-counts-its-cases-pin",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-power-cuts-check-the-restart-s-served-set states six other counts for seed 1 of the two bases. On Instance reach under the sealed verdict the cuts whose served prefix is short of the ledger read 32 where they read 28, those over a durable floor above zero 55 where they read 42, and those behind an acknowledged cover 76 where they read 73. On Attached reach under the atomic verdict the same counts read 15, 38 and 48 where they read 14, 31 and 47. The record's two sweep cases pinned these counts before this change, and no line of a case changes. No other clause of the invariant changed.",
+  "property_action": {
+    "action": "none",
+    "reason": "The recovery requirement, the judgment and the test list are unchanged. The record's two sweep cases, host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger and a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts_on_a_durable_prefix_of_the_ledger, assert the counts and the one identity into which each base's printed lines fold: crates/kestrike/src/host/duties_power_cut_tests.rs, lines 4117 to 4121 and 4142 to 4146 of the tree this change starts from."
+  }
+}

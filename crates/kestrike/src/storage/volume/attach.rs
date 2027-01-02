@@ -422,7 +422,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_fine: Option<(u64, u32)>,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
-    /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists).
+    /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists) and leaves in parts.
     pub(super) write_part: u32,
     /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, long, io.bulk_room()) / UNIT_LEN)` units, where `long` is
@@ -1159,7 +1159,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A read of several extents holds commands of more than one record, and each fills its buffers.
         let fine = row.fine_cut(composed.read_ahead, read_windows * chunk_len, read_windows);
         let read_fine = fine.filter(|_| largest.extents() == 1);
-        let few = row.few_cut(composed.read_ahead, write_max, write_part);
+        let few = row
+            .few_cut(composed.read_ahead, write_max, write_part)
+            .filter(|_| largest.extents() == 1);
         let lends_large = row.lends_large;
         let pages_out = row.pages_out;
         let pages_part = match (pages_out, composed.pages_out) {
@@ -2768,6 +2770,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub fn table_report(&self) -> TableReport {
         self.table.report()
+    }
+
+    /// The commands the volume's device owes an answer; see [`CommandTable::owed`].
+    pub(crate) fn owed(&self) -> impl ExactSizeIterator<Item = Option<CommandToken>> + '_ {
+        self.table.owed()
+    }
+
+    /// Whether the last tick's pick proved the device's completion queue empty: it ran with room, returned no
+    /// completion and its driver stated its queue empty. A command the table still holds behind such a pick has
+    /// no answer at the device.
+    pub(crate) fn queue_empty(&self) -> bool {
+        self.pick_drained.get()
     }
 
     pub(crate) fn report_timeout(&self) -> Option<u64> {

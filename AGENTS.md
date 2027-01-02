@@ -70,7 +70,7 @@ A run or a step that a safety classifier stops is blocked on purpose: it stays s
 
 Beside the section, three rules hold:
 
-- The section says who decides. It lifts no narrower rule: a rule of this file, a guide under `docs/agents/` or a contract such as `chaos/approval-policy.md` that names an approval, a stop or an act of the owner binds for the work it covers: the act it gates is blocked on purpose, so leave it, note it in the run's report and go on. Where such a rule is outdated, stands outside a frozen path and gates no credential, account or stored evidence, rewrite it in a change of its own that says why and lands before the act; do not read past it.
+- The section lifts no narrower rule: those of this file, `docs/agents/` and contracts like `chaos/approval-policy.md` bind. A role decides only what its rule assigns; nobody approves their own change. While a stop binds, approval is missing or only the owner may act, keep the act blocked, note it in the run report, go on. The lead whose ticket needs it has an outdated rule rewritten in its own change that says who decides and why, is read outside its author's model family and lands before the act. This covers no rule under a frozen path and no gate on one, credentials, accounts or stored evidence.
 - Where what broke is a commit, the section's "Revert first" is a `git revert` of your own commit, never a reset or a restore over edits you do not own.
 - A route around something blocked on purpose stays outside what was withheld. Do not create or widen a credential, a role or a permission to pass a deliberate block.
 
@@ -121,7 +121,7 @@ Beside the section, three rules hold:
   the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
-  debugging needs full symbols.
+  debugging needs full symbols. On Linux the tests need a C++ toolchain.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
@@ -357,11 +357,12 @@ Apply these rules to every commit and PR.
   recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
   dispatch over a reference path is one mechanism.
 - This system chooses performance over simplicity. A change made for
-  performance records the figure, its baseline, the host and the workload in
-  the pull request or a commit message. A gain recorded that way outranks a
-  simpler form, a hand-written or CPU-specific kernel included. A claimed gain
-  without that record is unverified. A warm-recovery change also needs the
-  measurement frame's PASS receipt; see
+  performance keeps its figure, baseline, host and workload in a private
+  record; pull request, commit and document say "measured" with its SHA-256
+  ([rule](docs/decisions/2026-12-31-0915-run-figures.md)). A recorded gain
+  outranks a simpler form, a CPU-specific kernel included; one with no record is
+  unverified. A warm-recovery change also
+  needs the measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
   While `measurement-frame check` lists an open item, or the frame's judge
   derives no control's outcome from evidence on the platform row a change is
@@ -373,8 +374,8 @@ Apply these rules to every commit and PR.
   and a change that claims a gain the frame has not read waits.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
-  keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a `.sh` file, a script with a `#!` line, a YAML file under `.github/`, a Makefile or an entry of `scripts/`, or in a string literal's text or the code of a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
+  keep it with the reason recorded in `docs/DECISIONS.md`.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a place that its guide names, as a `.sh` file, a YAML file under `.github/`, a Makefile or a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
 
 ## Documentation
 

@@ -13,17 +13,21 @@
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
 //! kestrike-inspect owners [--locks <dir>]
 //! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
-//!     [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
-//! kestrike-inspect plan --config <file>
+//!     [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>] [--layout <words>]
+//! kestrike-inspect plan --config <file> [--layout <words> | --owner <k>]
 //! kestrike-inspect --version
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
-//! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! status. On a scan's command line, one whose first argument is no command word, that answer stands behind the
+//! check that holds the standard streams apart from each image the line names (`images`, `apart`), and a stream
+//! that check refuses ends the program at 2 with no answer. With neither option the first argument selects the
+//! command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, or the bounds that
-//! the plan of one configuration file asks of its volume, and exits 1 with the plan's refusal.
+//! the plan of one configuration file asks of its volume, over a new volume or over the one whose recorded layout it
+//! is given, and exits 1 with the plan's refusal.
 //! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
 //! and each ended owner whose start's files stand.
 //! `formats` reads files of the sets `format-set` prints, and a build record that holds such sets, as the
@@ -35,6 +39,16 @@
 //! a volume's objects stand under the volume's configured chunk length, and
 //! the checkpoint units and delta blocks of its metadata area under one I/O
 //! unit.
+//!
+//! A first scan needs no volume. From the repository's top,
+//! `kestrike-inspect --image crates/kestrike/src/storage/record/fixtures/body.rec`
+//! scans the one-record fixture, exits 0, and prints the line to look for,
+//! `scanned [0, 3116) read-only: 1 units, 1 records found, 1 valid, 0 failed`;
+//! with `--range 0:0` behind it the scan reads no unit, prints
+//! `scanned [0, 0) read-only: 0 units, 0 records found, 0 valid, 0 failed`
+//! and exits 1. The run shows one record's bytes verified under the chunk
+//! length its header states, and nothing of a volume: its `roots:` line says
+//! that the root slots were not read.
 //!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
@@ -825,11 +839,22 @@ mod formats {
     use std::process::ExitCode;
 
     use kestrike::failover::rollout::Family;
-    use kestrike::failover::rollout::print::{self, Entry};
+    use kestrike::failover::rollout::print::{self, Entry, RowRefusal};
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
-    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...";
+    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...
+  each file of listed and compare and each --printed file of built holds sets as format-set prints them, none, one or several
+  listed prints each entry of its file
+  compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first unequal listed entry of that digest, its first differing family, taken over the families of this inspector's build in the build's order, then each further name in the listed rows and then in the printed rows, the side that holds it, listed, printed, both or neither, and the row on each side that holds it; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
+  compare says nothing of whether two builds' sets are compatible, which format-compare answers
+  built reads a build record, the file that the tool build-record writes of one build, and computes the SHA-256 of each --laid file; each --laid path has a last name, and no two --laid paths share one
+  built prints the record's SHA-256 and revision; each output's line of the record with one verdict, by the --laid file whose last name is the output's: equal where the SHA-256 of that file is the line's executable-sha256, differs with the digest computed, unread where the file cannot be opened as a regular file or is not read whole, each with the file's path, and missing where no --laid file has that name; unrecorded for each --laid file of no output's name; for each --printed file the lines that compare prints for it, with the record's sets as the listed entries; and the counts laid=, the outputs that read equal of all outputs, and printed=, the record's sets that an equal set of a --printed file states of all its sets
+  built says nothing of the record's source: a record carries no signature
+  with formats as the first argument, --version or -V at any later place, a file's place among them, is answered as a version request: no input of formats is opened, and the three statuses below are not its own
+  exit 0: listed printed its file, or compare printed equal for each set of a printed file that holds one or more; built printed equal for each output, unrecorded for no --laid file, and equal for each set of every --printed file, each of which holds one or more
+  exit 1: compare printed another verdict, or its printed file holds no set; built printed another verdict, the unread of a --laid file that it cannot read among them, which is no refusal at exit 2, or a --printed file holds no set
+  exit 2: an argument, a file of sets or a build record that cannot be read as text or that its reader refuses, or a report that cannot be written";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
     /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
@@ -874,9 +899,35 @@ mod formats {
         }
     }
 
-    /// The entries of the file of sets at `path`.
+    /// The most bytes of a refused line that a refusal quotes whole. A line that `format-set` prints holds
+    /// fewer: its digest line holds 82, and a row holds the name of a family of its build and four numbers of
+    /// at most ten digits. A file's row may name any family, at any length.
+    const QUOTED: usize = 128;
+
+    /// The entries of the file of sets at `path`. A refusal names the file, states the reader's refusal as its
+    /// sentence and quotes the refused line as `Debug` escapes it, so a byte that a terminal does not show,
+    /// as a carriage return, stands in the sentence. A line of more than [`QUOTED`] bytes is quoted up to the
+    /// last character that ends within them, behind its length.
     fn entries(path: &Path) -> Result<Vec<Entry>, String> {
-        print::entries(&file(path)?).map_err(|refusal| format!("{path:?}: {refusal:?}"))
+        let text = file(path)?;
+        print::entries(&text).map_err(|refusal| {
+            let (RowRefusal::Line(number)
+            | RowRefusal::Range(number)
+            | RowRefusal::Repeated(number)) = refusal;
+            // The reader counts the lines of the same split from 1, and refuses a form line that ends the
+            // text at the line behind it, where no line stands.
+            match text.split_terminator('\n').nth(number - 1) {
+                None => format!("{path:?}: {refusal}; the text ends ahead of that line"),
+                Some(line) if line.len() <= QUOTED => {
+                    format!("{path:?}: {refusal}; the line reads {line:?}")
+                }
+                Some(line) => format!(
+                    "{path:?}: {refusal}; the line holds {} bytes and opens {:?}",
+                    line.len(),
+                    &line[..line.floor_char_boundary(QUOTED)]
+                ),
+            }
+        })
     }
 
     fn listed(path: &Path) -> Verdict {
@@ -991,8 +1042,9 @@ mod formats {
         //! output other than `kestrike-owner` that states a `because=`; a line of `kestrike-owner` that
         //! states none, or that names another digest than that of the output `kestrike-inspect`; a set
         //! with no row, a second set of one digest, and a set that is the print of no output, which is one
-        //! whose digest is no output's own with that output naming it as its print; and an output whose set
-        //! the record does not hold. The sets are read by `print::entries`, with its three refusals.
+        //! whose digest is no output's own with that output naming it as its print; an output whose set
+        //! the record does not hold; and a last line that no line feed ends. The sets are read by
+        //! `print::entries`, with its three refusals.
         //!
         //! BOUND-BY-DIGEST: the word computes the SHA-256 of each laid file itself and calls the file
         //! `equal` only where that digest is the record's for the output whose name is the last name of the
@@ -1077,10 +1129,18 @@ mod formats {
         ///
         /// # Errors
         ///
-        /// The sentence of the first fault of the record's form, with its line counted from 1.
+        /// The sentence of the first fault of the record's form, with its line counted from 1. A last line
+        /// that no line feed ends is that fault ahead of each line's own.
         fn record(text: &str) -> Result<(&str, Vec<Output<'_>>, Vec<Entry>), String> {
             let place =
                 |line: usize| format!("line {line} is no line of a build record in its place");
+            // The form ends each line by a line feed, and `print::entries` takes a last row that has
+            // none, so the text is held to its last line feed here, ahead of the sets. A text of no
+            // byte has no line: it is refused below as one that lacks its first.
+            if !text.is_empty() && !text.ends_with('\n') {
+                let last = text.lines().count();
+                return Err(format!("line {last} is not ended by a line feed"));
+            }
             let mut lines = text.split_terminator('\n');
             if lines.next() != Some("build-record=1") {
                 return Err(place(1));
@@ -1615,18 +1675,21 @@ mod plan_word {
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    const PLAN: &str = "give plan --config <file> [--layout <words> | --owner <k>], or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>] [--layout <words>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
+  --layout is the layout of a volume that stands, in the words of the line layout: that kestrike-record prints of its volume record, as one quoted argument, units <n> slots <n> slot_units <n> entries <n>; the plan is then the one that a start with these values makes over that volume, by its record, and values under which no start lays that volume out are refused as the start refuses them; the start also holds the volume's name and the shard's reach to its device, which the option does not see; without it the plan is of a start over a new volume and says nothing of one that stands
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
-  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs with no --layout is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another, and beside --layout with the count of the recorded volume alone; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
-  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  --config stands with one of --layout and --owner or by itself and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates, and holds each key of the file, its clients among them; a file that names several owners is refused without --owner, and that refusal is no verdict on their starts; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  --owner is the number of one owner of a configuration that states several, from 0, the number in the name of its state directory, owner.<k>; the plan is then of a start of that owner over a new range of the device, and range=, base_bytes= and length_bytes= end the line, the range's name, by which the owner's start names what it serves, and its bytes of the device; a configuration of one owner is refused with it
+  exit 0 with --config and no --layout is the word of a plan over a new volume or a new range; with --layout the plan is held to the layout that the option states and to no other record of the volume; it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, and it reads no key file, so a client or a PUT grant whose principal has no key or is no client is not seen; each of them can refuse the start
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
-  exit 2: an argument, or an answer that cannot be written";
+  exit 2: an argument, a configuration that cannot be read, a mappings file that cannot be read or names no volume, or an answer that cannot be written; standard error names the cause where it can be written";
 
     fn count(name: &str, value: &OsString, least: u64) -> Result<u64, String> {
         let given = text(name, value)?;
@@ -1634,6 +1697,38 @@ mod plan_word {
         parsed
             .filter(|count| *count >= least && count.to_string() == given)
             .ok_or_else(|| format!("{name} needs a decimal count from {least} to {}", u64::MAX))
+    }
+
+    fn recorded(value: &OsString) -> Result<Layout, String> {
+        let words: Vec<&str> = text("--layout", value)?.split(' ').collect();
+        let number = |word: &str| {
+            let parsed = word.parse::<u64>().ok();
+            parsed.filter(|count| count.to_string() == word)
+        };
+        let short = |word: &str| number(word).and_then(|count| u32::try_from(count).ok());
+        let read = match words[..] {
+            [
+                "units",
+                units,
+                "slots",
+                slots,
+                "slot_units",
+                slot_units,
+                "entries",
+                entries,
+            ] => (number(units).zip(short(slots))).zip(short(slot_units).zip(short(entries))),
+            _ => None,
+        };
+        read.map(|((units, slots), (slot_units, entries))| Layout {
+            units,
+            slots,
+            slot_units,
+            entries,
+        })
+        .ok_or_else(|| {
+            "--layout needs the words of a record's line, units <n> slots <n> slot_units <n> entries <n>"
+                .to_owned()
+        })
     }
 
     fn lacks(tails: Option<u64>) -> String {
@@ -1660,6 +1755,7 @@ mod plan_word {
             rest,
             fills,
             journal,
+            standing,
             arena_bytes,
             arena_page,
             open_writes,
@@ -1669,26 +1765,37 @@ mod plan_word {
         let queue = short_open_writes.map_or_else(String::new, |short| {
             format!("queue open_writes={open_writes} open_writes_at_64_entries={short}\n")
         });
-        let journal = journal.map(|(kind, blocks)| format!(" {kind}_blocks_a_second={blocks}"));
+        let journal: String = (journal.iter())
+            .filter(|(kind, _)| standing.is_none_or(|own| own == *kind))
+            .map(|(kind, blocks)| format!(" {kind}_blocks_a_second={blocks}"))
+            .collect();
         let pages = arena_bytes / arena_page;
         format!(
             "layout units={units} slots={slots} slot_units={slot_units} entries={entries} delta_blocks={delta_blocks}\n\
              engine charge_bytes={engine_charge} budget_bytes={engine_budget} kept_places={kept_places} tails_lack_bytes={}\n\
              budgets start_bytes={allowance} headroom_bytes={headroom} sum_bytes={budgets}\n\
              rest objects={rest} placed_bytes={placed_bytes} fills_a_second={fills}\n\
-             journal{}\n\
+             journal{journal}\n\
              arena pages={pages} page_bytes={arena_page} bytes={arena_bytes}\n{queue}",
-            lacks(tails_lack),
-            journal.concat()
+            lacks(tails_lack)
         )
     }
 
-    /// The line of the plan that an owner's start makes of the configuration at `path`: `Err` holds the refusal's
-    /// words and whether the plan is what refused.
-    fn started(path: &OsString) -> Result<String, (bool, String)> {
+    /// The line of the plan that an owner's start makes of the configuration at `path`, over the volume whose record
+    /// holds `recorded` where it is given, or of its owner `owner` where that is given: `Err` holds the refusal's words
+    /// and whether the plan is what refused.
+    fn started(
+        path: &OsString,
+        recorded: Option<&Layout>,
+        owner: Option<u8>,
+    ) -> Result<String, (bool, String)> {
         let path = Path::new(path);
         let config = Config::load(path)
             .map_err(|refused| (false, format!("--config {path:?}: {refused:?}")))?;
+        if owner.is_some() && config.owners == 1 {
+            let one = "the configuration states one owner, whose plan takes no --owner".to_owned();
+            return Err((true, one));
+        }
         let mappings = Mappings::ruled_at(&config.state).map_err(|refused| {
             (
                 false,
@@ -1701,13 +1808,40 @@ mod plan_word {
                 format!("the mappings of {:?} record no volume", config.state),
             )
         })?;
-        let plan = Plan::starting(&config, CpuSet::empty(), Some(&mapped))
-            .map_err(|refused| (true, refused.to_string()))?;
+        let plan = match (owner, recorded) {
+            (Some(index), _) => Plan::of_owner(&config, CpuSet::empty(), Some(&mapped), index),
+            (None, Some(recorded)) => {
+                Plan::recorded(&config, CpuSet::empty(), Some(&mapped), recorded)
+            }
+            (None, None) => Plan::starting(&config, CpuSet::empty(), Some(&mapped)),
+        };
+        let plan = plan.map_err(|refused| {
+            let of_several = owner.is_none()
+                && config.owners > 1
+                && Plan::of_owner(&config, CpuSet::empty(), Some(&mapped), 0).is_ok();
+            let named = match of_several {
+                true => format!(
+                    "; --owner <k> gives the plan of one owner, 0 to {}",
+                    config.owners - 1
+                ),
+                false => String::new(),
+            };
+            (true, format!("{refused}{named}"))
+        })?;
         let short = plan.short_open_writes().map_or_else(String::new, |short| {
             format!(" open_writes_at_64_entries={short}")
         });
+        let ranged = match (plan.range(), plan.spdk().slice) {
+            (Some(split), Some(slice)) => format!(
+                " range={} base_bytes={} length_bytes={}",
+                split.name(&mapped.volume).unwrap_or_default(),
+                slice.base,
+                slice.length
+            ),
+            _ => String::new(),
+        };
         Ok(format!(
-            "shape={} kind={} body_check_threads={} tails_lack_bytes={}{short}\n",
+            "shape={} kind={} body_check_threads={} tails_lack_bytes={}{short}{ranged}\n",
             plan.run_bounds(),
             mapped.kind,
             plan.body_checkers(),
@@ -1729,13 +1863,45 @@ mod plan_word {
             "--volume-bytes-per-sec",
             "--kind",
             "--config",
+            "--layout",
+            "--owner",
         ];
         let values = match options(names, args) {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        if let [None, None, None, None, None, None, None, Some(path)] = &values {
-            return match started(path) {
+        let layout = match values[8].as_ref().map(recorded).transpose() {
+            Ok(layout) => layout,
+            Err(message) => return refused(format!("{message}; {PLAN}")),
+        };
+        if let [
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(path),
+            _,
+            owner,
+        ] = &values
+        {
+            let numbered = |given: &OsString| {
+                const LAST: u8 = u8::MAX - 1;
+                let number = u8::try_from(count(names[9], given, 0)?).ok();
+                let number = number.filter(|number| *number <= LAST);
+                number.ok_or_else(|| format!("{} needs an owner's number, 0 to {LAST}", names[9]))
+            };
+            let owner = owner.as_ref().map(numbered);
+            let owner = match owner.transpose() {
+                Ok(owner) => owner,
+                Err(message) => return refused(format!("{message}; {PLAN}")),
+            };
+            if owner.is_some() && layout.is_some() {
+                return refused(format!("give one of --layout and --owner; {PLAN}"));
+            }
+            return match started(path, layout.as_ref(), owner) {
                 Ok(line) => put("plan", &line, 0),
                 Err((true, refusal)) => put("plan", &format!("{refusal}\n"), 1),
                 Err((false, sentence)) => refused(sentence),
@@ -1750,10 +1916,12 @@ mod plan_word {
             bytes,
             kind,
             None,
+            _,
+            None,
         ] = values
         else {
             return refused(format!(
-                "--volume-bytes, --keys-max and --object-bytes are required, or --config alone; {PLAN}"
+                "--volume-bytes, --keys-max and --object-bytes are required with no --owner, or --config without them; {PLAN}"
             ));
         };
         let rates = match (iops, bytes) {
@@ -1792,7 +1960,8 @@ mod plan_word {
             "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={}{stated}{planned}\n",
             engine.unwrap_or(ENGINE_BYTES)
         );
-        match Sizing::on_kind(volume, keys, object, engine, rates, kind) {
+        let volume_of = (kind, layout.as_ref());
+        match Sizing::over(volume, keys, object, engine, rates, volume_of) {
             Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),
             Err(refusal) => put("plan", &format!("{asked}{refusal}\n"), 1),
         }

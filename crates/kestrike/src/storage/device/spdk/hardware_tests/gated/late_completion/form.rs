@@ -6,16 +6,22 @@
 //!
 //! Invariants:
 //!
-//! - FORM-STATED: a judgment of a cycle behind `late` reads the owner's record only where a `settle` stated the
-//!   cycle's form and that record is the one that `settle` took: it answers the ask and has the digest that the
-//!   settle record states, and it names no command outstanding where that record states the form `settled`. A
-//!   hit with other bytes needs no record and fails the cycle without one.
+//! - FORM-STATED: a judgment of a cycle behind `late` reads the owner's record only where a settle record states
+//!   the cycle's form and that record is the one that the settle record's writer took: it answers the ask and
+//!   has the digest that the settle record states, and it names no command outstanding where that record states
+//!   the form `settled`. The command `settle` writes the settle record in the form it is given. In the cycle of
+//!   the form `killed` on a device no `settle` runs: the first tenure's `reuse` takes the owner's record inside
+//!   its pass, with a refill in flight, and writes the settle record at the pass's end, only where a call of
+//!   that pass ended with an error of the channel, which the kill leaves and which does not show that the kill
+//!   was its cause. A hit with other bytes needs no record and fails the cycle without one.
 //! - REACHED: a cycle of the form `settled` passes only where its owner counted a late write or a late read
 //!   and its serving window stayed open; one of the form `killed` only where the owner's record counts a payload
 //!   write or a metadata command outstanding. A cycle that fails prints its `RESULT` also where its form's
 //!   precondition is unmet, so a failing `RESULT` does not show that the cycle reached its event. The record is
-//!   the one `settle` took at its ask: the kill is a
-//!   later command, and no record shows that the counted write was still outstanding at the signal.
+//!   the one taken at the ask that the settle record names. Behind `settle` the kill is a later command. Behind
+//!   the first tenure's `reuse` a later call of the pass that took the record ended with an error of the
+//!   channel, a read or a refill. In neither does a record show that the counted write was still outstanding
+//!   at the signal.
 
 use std::path::Path;
 
@@ -26,12 +32,16 @@ use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::tools::sha256_of;
 use super::super::instants::{Record, line, recorded};
 
-/// The short name of the variable that gives `settle` its form.
+/// The short name of the variable that gives `settle` its form, and that `reuse` reads for the word `killed`.
 pub(crate) const SETTLE: &str = "SETTLE";
 
-/// The form of one cycle of the exercise, which `settle` is given. In `Settled` the late terminals are counted
-/// inside the tenure and the kill lands behind them; in `Killed` the exercise sends the kill inside the delay,
-/// behind the one ask of `settle`, and no record of the cycle shows where the signal landed.
+/// The form of one cycle of the exercise, which `settle` is given and `reuse` reads. In `Settled` the late
+/// terminals are counted inside the tenure and the kill lands behind them. In `Killed` the exercise sends the
+/// kill inside the delay, behind the ask whose record was taken: the one ask of `settle`, or, in the cycle on a
+/// device, the ask of the first tenure's `reuse`, which goes on refilling until a call of its pass ends with
+/// an error of the channel, as the kill leaves one. Behind
+/// `settle` no record of the cycle shows where the signal landed; the reuse record of a pass that ended so
+/// lists last the key at whose call the channel ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Form {
@@ -61,10 +71,25 @@ impl Form {
             .ok_or_else(|| Reader::name(SETTLE))
     }
 
+    /// `given` takes the form's word for a command that reads it only where it is set: `None` for an unset
+    /// variable, and [`Form::read`]'s answer for every text.
+    ///
+    /// # Errors
+    ///
+    /// `given` returns [`Reader::set`]'s error for a value that is no UTF-8 text, and the variable's name
+    /// for another word than the two.
+    pub(crate) fn given(var: Var<'_>) -> Result<Option<Self>, String> {
+        match Reader(var).set(SETTLE)? {
+            None => Ok(None),
+            Some(_) => Self::read(var).map(Some),
+        }
+    }
+
     /// Whether a `settle` of this form states its form over `record`: in `Settled` only over a record that
     /// names no command outstanding, the one its wait ends at, and in `Killed` over the record of its one ask,
     /// whatever it names outstanding. `settle` holds the record it takes to it and [`unstated`] the record it
-    /// reads, so a record that the writer leaves is one the reader refuses.
+    /// reads, so a record that the writer leaves is one the reader refuses. A `reuse` that states the form
+    /// `killed` takes less: only a record that names a payload write or a metadata command outstanding.
     pub(crate) fn takes(self, record: &Record) -> bool {
         match self {
             Self::Settled => record.outstanding.total() == 0,
@@ -73,7 +98,8 @@ impl Form {
     }
 }
 
-/// The record `cell-settle.<ordinal>` of a `settle` behind start `ordinal`: the cycle's form, the number of
+/// The record `cell-settle.<ordinal>` that states the form of the cycle behind start `ordinal`, which `settle`
+/// writes behind that start or, in the form `killed`, that start's own `reuse`: the cycle's form, the number of
 /// the ask whose answer the command took as the owner's record, and [`digest`] of that record. `form` is the
 /// layout number every record of the cell states, and `settle` is the cycle's form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +115,8 @@ pub(crate) struct Settled {
 }
 
 impl Settled {
-    /// The settle record of start `ordinal`, as [`recorded`] reads it; `None` where no `settle` ran behind it.
+    /// The settle record of start `ordinal`, as [`recorded`] reads it; `None` where no command stated a form
+    /// behind it.
     ///
     /// # Errors
     ///
@@ -100,17 +127,18 @@ impl Settled {
 }
 
 /// The digest of an owner's record: the SHA-256, in the hexadecimal text the cell's records state digests in, of
-/// the record's line, its members in the order of the type. `settle` states it of the record it took and
-/// `check` holds the record it reads to it, so two records of one ask that differ in a member differ in it.
+/// the record's line, its members in the order of the type. The command that takes a record states it of that
+/// record and `check` holds the record it reads to it, so two records of one ask that differ in a member differ
+/// in it.
 pub(crate) fn digest(record: &Record) -> String {
     sha256_of(line(record).as_bytes())
 }
 
 /// `unstated` names why the owner's record of start `start`, which was armed with `late`, carries no judgment
-/// of the cycle, where it carries none: no `settle` stated the cycle's form, `record` is another than the one
-/// that `settle` took, by its ask or by its digest, the settle record states a form that no `settle` states
-/// over `record` ([`Form::takes`]: the form `settled` over a record that names a command outstanding), or the
-/// owner kept no counts.
+/// of the cycle, where it carries none: no settle record states the cycle's form, `record` is another than the
+/// one that the settle record's writer took, by its ask or by its digest, the settle record states a form that
+/// no `settle` states over `record` ([`Form::takes`]: the form `settled` over a record that names a command
+/// outstanding), or the owner kept no counts.
 pub(crate) fn unstated(start: u64, record: &Record, settled: Option<&Settled>) -> Option<String> {
     let Some(settled) = settled else {
         return Some(format!(

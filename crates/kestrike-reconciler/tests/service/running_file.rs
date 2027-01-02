@@ -8,10 +8,11 @@
 //! write to a standard output that refuses it reaches a real process.
 //!
 //! An expected text is written out whole in its case. A digest in it is the one `sha256sum` prints for the
-//! file, and the running process is this test binary, a copy of the built program or the built program itself.
-//! A file that a case starts is one `/bin/cp` made, or a program of the host: a child that another case forks
-//! holds a copy of each descriptor this process has open for writing until its exec, and the kernel starts no
-//! file that is open for writing.
+//! file, and a path in it is spelled by [`spelled`], which states the rule of the word's lines and calls no
+//! function of the program. The running process is this test binary, a copy of the built program or the built
+//! program itself. A file that a case starts is one `/bin/cp` made, or a program of the host: a child that
+//! another case forks holds a copy of each descriptor this process has open for writing until its exec, and
+//! the kernel starts no file that is open for writing.
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
@@ -95,15 +96,35 @@ fn running(pid: u32, digest: &str) -> String {
     format!("running invocation={INVOCATION} pid={pid} executable-sha256={digest}\n")
 }
 
+/// A path as the word's lines spell it, byte by byte, by the rule of `escape_ascii`: a backslash stands ahead of
+/// a backslash, a single quote and a double quote; a tab, a carriage return and a line feed read `\t`, `\r` and
+/// `\n`; every other byte from a blank to `~` stands as itself; and any other byte reads `\x` and its two
+/// lowercase hexadecimal digits.
+fn spelled(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut spelled = String::new();
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'\\' | b'\'' | b'"' => spelled.extend(['\\', char::from(byte)]),
+            b'\t' => spelled.push_str("\\t"),
+            b'\r' => spelled.push_str("\\r"),
+            b'\n' => spelled.push_str("\\n"),
+            b' '..=b'~' => spelled.push(char::from(byte)),
+            _ => spelled.push_str(&format!("\\x{byte:02x}")),
+        }
+    }
+    spelled
+}
+
 /// The line of a file whose digest was read: `from` is `unit` or `kept`.
 fn can_start(from: &str, digest: &str, path: &Path) -> String {
-    let path = path.display();
+    let path = spelled(path);
     format!("can-start from={from} executable-sha256={digest} path={path}\n")
 }
 
 /// The line of a file whose digest was not read, with the `cause`.
 fn unread(from: &str, cause: &str, path: &Path) -> String {
-    let path = path.display();
+    let path = spelled(path);
     format!("can-start from={from} executable-sha256=unread cause={cause} path={path}\n")
 }
 
@@ -234,10 +255,13 @@ fn a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line() 
 
 /// RUNNING-BOUND: for a unit that is not active the word establishes no running digest, also where the reply
 /// names a process that lives, and the cause names the unit's state. The reply of a unit that the manager does
-/// not hold reads `inactive` with `MainPID=0`, and a second pair of replies reads `deactivating` with the
-/// process ID of a child that runs the built program: each `running` line reads `unread` with the reply's
-/// `ActiveState` line as its cause, and every file the word can name is still read. A word for which any
-/// process that lives counted would print the child's digest.
+/// not hold reads `inactive` with `MainPID=0`, and two further pairs of replies read `deactivating` and
+/// `activating` with the process ID of a child that runs the built program: each `running` line reads `unread`
+/// with the reply's `ActiveState` line as its cause, and every file the word can name is still read. A unit of
+/// `Type=exec`, as the shipped unit is, reads `activating` until its main process's `execve` of the program
+/// has succeeded (`systemd.service(5)`). A word for which any process that lives counted would print the
+/// child's digest for both states, and one that took `activating` for a unit that runs would print it for that
+/// state and end 0.
 #[test]
 fn a_unit_that_is_not_active_binds_no_running_file_also_where_its_process_lives() {
     let scratch = Scratch::new("running-file-inactive");
@@ -249,14 +273,55 @@ fn a_unit_that_is_not_active_binds_no_running_file_also_where_its_process_lives(
         + &can_start("kept", &held, &kept);
     assert_eq!(unheld, (expected, 1));
     let (child, stream) = alive(env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref());
-    let stopping = reply("deactivating", child.id(), INVOCATION, &unit);
-    let ended = lines(std::slice::from_ref(&kept), twice(stopping));
+    let [stopping, starting] = ["deactivating", "activating"].map(|state| {
+        let replies = twice(reply(state, child.id(), INVOCATION, &unit));
+        lines(std::slice::from_ref(&kept), replies)
+    });
     let (output, _) = released(child, stream);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let expected = "running executable-sha256=unread cause=ActiveState=deactivating\n".to_owned()
-        + &can_start("unit", &installed, &unit)
-        + &can_start("kept", &held, &kept);
+    let listed = can_start("unit", &installed, &unit) + &can_start("kept", &held, &kept);
+    let expected =
+        "running executable-sha256=unread cause=ActiveState=deactivating\n".to_owned() + &listed;
+    assert_eq!(stopping, (expected, 1));
+    let expected =
+        "running executable-sha256=unread cause=ActiveState=activating\n".to_owned() + &listed;
+    assert_eq!(starting, (expected, 1));
+}
+
+/// RUNNING-BOUND: two equal replies that read an active unit bind no running file where they state no process
+/// ID above 0, or no invocation of 32 lowercase hexadecimal digits, and the cause is that line of the reply.
+/// With `MainPID=0` the `running` line reads `cause=MainPID=0`. With the process ID of this test, whose file
+/// this user reads, and an invocation that is empty, one of 31 digits, one of 32 digits whose last is an
+/// upper-case letter, one of 33 digits and one of 32 characters whose last is the letter `g`, it reads
+/// `cause=InvocationID=` and that value. Each run still reads the unit's file and ends 1. A word that took the
+/// process ID as the reply states it would read the link of process 0 and print the system's error beside the
+/// invocation, and one that took any invocation would print this test binary's digest and end 0. So would a
+/// word that admitted an invocation of 33 digits, for the fourth value, and one that took every lowercase
+/// letter as a digit, for the fifth.
+#[test]
+fn an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file() {
+    let scratch = Scratch::new("running-file-unbound");
+    let (unit, installed) = written(&scratch, "unit", "the file at the unit's path\n");
+    let unit_line = can_start("unit", &installed, &unit);
+    let ended = lines(&[], twice(reply("active", 0, INVOCATION, &unit)));
+    let expected = format!("running executable-sha256=unread cause=MainPID=0\n{unit_line}");
     assert_eq!(ended, (expected, 1));
+    let invocations = [
+        "",
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdeF",
+        "0123456789abcdef0123456789abcdef0",
+        "0123456789abcdef0123456789abcdeg",
+    ];
+    assert_eq!(invocations.map(str::len), [0, 31, 32, 33, 32], "premise");
+    for invocation in invocations {
+        let replies = twice(reply("active", std::process::id(), invocation, &unit));
+        let ended = lines(&[], replies);
+        let expected = format!(
+            "running executable-sha256=unread cause=InvocationID={invocation}\n{unit_line}"
+        );
+        assert_eq!(ended, (expected, 1), "{invocation:?}");
+    }
 }
 
 /// A read of the running file that the system refuses reads `unread` with the system's error, and behind it
@@ -331,10 +396,11 @@ fn a_manager_that_fails_or_names_no_one_path_leaves_its_lines_unread_and_the_kep
 /// entry, a link to a file that reads, a directory and that file itself; in two further runs the unit's path
 /// is the link, and a relative path at which a file stands in this process's working directory. An open that
 /// followed the link would print the digest of the link's file, and one that took a relative path the digest
-/// of that file.
+/// of that file. The scratch directory's name holds a quote, so the path on the line of a file that reads, and
+/// on the line of one that does not, holds an escape.
 #[test]
 fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_other_lines_stand() {
-    let scratch = Scratch::new("running-file-unread");
+    let scratch = Scratch::new("running-file-unread's");
     let (unit, installed) = written(&scratch, "unit", "the file at the unit's path\n");
     let (good, held) = written(&scratch, "good", "a kept file\n");
     let [absent, link, directory] =
@@ -379,12 +445,15 @@ fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_ot
 /// STARTS-NOTHING-IT-NAMES: the word starts no file that it names. A script that writes a mark when it is
 /// started is the file at the unit's path and a kept file. The case starts it once itself and reads the mark,
 /// so the mark shows a start, and takes the mark away: the word then prints the script's digest twice, ends 0
-/// and leaves no mark.
+/// and leaves no mark. The script names its mark between single quotes, with each quote of the path as
+/// `'\''`, and the scratch directory's name holds one: a script that held the path as it is would end at the
+/// shell's refusal of it, in the case's own start.
 #[test]
 fn the_word_starts_no_file_that_it_names() {
-    let scratch = Scratch::new("running-file-starts-none");
+    let scratch = Scratch::new("running-file-starts-none's");
     let mark = scratch.path().join("mark");
-    let text = scratch.write("script.text", "#!/bin/sh\n: > '@DIR@/mark'\n");
+    let quoted = mark.to_str().unwrap().replace('\'', "'\\''");
+    let text = scratch.write("script.text", &format!("#!/bin/sh\n: > '{quoted}'\n"));
     let script = scratch.path().join("script");
     let digest = copied(&text, &script);
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
@@ -407,12 +476,13 @@ fn the_word_starts_no_file_that_it_names() {
 /// Two runs over one invocation and unchanged files print equal bytes, each file's line holds that file's own
 /// digest, the kept files stand in the command line's order, a path is spelled in the escapes of
 /// `escape_ascii`, and the word writes nothing. The two kept files are named against the order of their names,
-/// and the name of the first holds a quote. The scratch directory is held to its entries, their modes, times
-/// and bytes across both runs. A word that printed one digest for all, a time in a line or the kept files in
-/// sorted order would print another text, and each reply holds the time of the unit's start.
+/// and the name of the first holds a quote, as the scratch directory's does, so each line's path holds an
+/// escape in its directory's part. The scratch directory is held to its entries, their modes, times and bytes
+/// across both runs. A word that printed one digest for all, a time in a line or the kept files in sorted
+/// order would print another text, and each reply holds the time of the unit's start.
 #[test]
 fn two_runs_print_equal_lines_in_the_command_line_s_order_and_write_nothing() {
-    let scratch = Scratch::new("running-file-twice");
+    let scratch = Scratch::new("running-file-twice's");
     let (unit, installed) = written(&scratch, "unit", "the file at the unit's path\n");
     let (later, first) = written(&scratch, "kept-b's", "the kept file named first\n");
     let (earlier, second) = written(&scratch, "kept-a", "the kept file named second\n");
@@ -423,7 +493,7 @@ fn two_runs_print_equal_lines_in_the_command_line_s_order_and_write_nothing() {
     );
     assert!(installed != first && first != second && second != installed);
     let pid = std::process::id();
-    let dir = scratch.path().display();
+    let dir = spelled(scratch.path());
     let expected = format!(
         "running invocation={INVOCATION} pid={pid} executable-sha256={}\n\
          can-start from=unit executable-sha256={installed} path={dir}/unit\n\

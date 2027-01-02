@@ -7,7 +7,7 @@ use std::os::unix::fs::symlink;
 
 use super::super::fixture::Fixture;
 use super::refused_attributes_tests::walked;
-use super::{Directory, Node, Os, Procfs, read_count};
+use super::{Directory, Node, Os, Procfs, Unanswered, read_count};
 
 fn procfs(fixture: &Fixture) -> Procfs<'_> {
     let path = CString::new(fixture.host.proc.as_os_str().as_encoded_bytes()).unwrap();
@@ -96,8 +96,9 @@ fn a_listing_reads_the_start_tick_of_an_exited_leader_and_of_a_name_outside_utf8
 }
 
 /// A `task` directory that is a link to itself answers `stat` with `ELOOP`,
-/// and the walker returns `None` for process 62. The leader's `stat` entry
-/// lies under `62/task`, so a listing reads no start tick for the process.
+/// and the walk of process 62 has no answer: [`Unanswered::Unread`]. The
+/// leader's `stat` entry lies under `62/task`, so a listing reads no start
+/// tick for the process.
 #[test]
 fn a_thread_table_that_cannot_be_stat_ed_fails_the_walk() {
     const DEVICE: Node = Node::Device {
@@ -112,10 +113,10 @@ fn a_thread_table_that_cannot_be_stat_ed_fails_the_walk() {
     fs::create_dir_all(task.join("62")).unwrap();
     assert_eq!(
         walked(&os, 62, DEVICE),
-        Some(Vec::new()),
+        Ok(Vec::new()),
         "premise: the walker reads a process whose `task` directory answers `stat`"
     );
     fs::remove_dir_all(&task).unwrap();
     symlink("task", &task).unwrap();
-    assert_eq!(walked(&os, 62, DEVICE), None);
+    assert_eq!(walked(&os, 62, DEVICE), Err(Unanswered::Unread));
 }

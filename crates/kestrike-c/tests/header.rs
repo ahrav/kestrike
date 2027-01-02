@@ -52,7 +52,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 33] = [
+const LINES: [&str; 34] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -86,6 +86,7 @@ const LINES: [&str; 33] = [
     "count",
     "ended",
     "start-few-fetch-boxes",
+    "start-many-fetch-boxes",
 ];
 
 /// The name of the one line the first program prints where its start is
@@ -551,7 +552,9 @@ mod interface {
     /// empty list of nodes returns that field's number, and no refused
     /// start wrote its result's token. A record that passes every check
     /// ahead of its client's fetch boxes, which are one below the fetch
-    /// window, returns the boxes' number. A caller's
+    /// window, returns the boxes' number, and so does the record whose
+    /// client's boxes hold that window and are one more than the receive
+    /// buffers the reserve leaves. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`. That number is
@@ -576,8 +579,10 @@ mod interface {
                 agreed(&first, &FIRST),
                 Ok(()),
                 "{compiler}: the first program printed {first:?}; its start answers the thread's stage, \
-                 and not the mappings' number, on a host that allows its polling thread no CPU below \
-                 the native environment's limit on a core's number, and this case needs such a CPU"
+                 and not the mappings' number, where the operating system refuses its polling thread, \
+                 or refuses that thread the block of its three write signals, or that thread cannot be \
+                 held to a CPU below the native environment's limit on a core's number, and this case \
+                 needs a host where none of the three holds"
             );
             let unbudgeted = copied(library, compiler, &language, &unbudgeted(&self::first()));
             assert_eq!(

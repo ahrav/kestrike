@@ -1,8 +1,9 @@
 //! Emitter tests: for each row whose deciding code this tree holds, one injected history through that code produces
 //! the row's shared control value and its matched clean history the clean value. The rows read through the owner's
 //! entry assert their values in `net::owner_entry_tests`, which compares the entry's values with the rows' control
-//! pairs. The rows the owner's duties decide assert theirs beside the duties' tests: `handoff-due` and
-//! `publication-stuck` in `host::duties::status_tests`, `enumeration-unlisted` in `host::duties::observed_tests`, and
+//! pairs. The rows the owner's duties decide assert theirs beside the duties' tests: `handoff-due`,
+//! `publication-stuck` and `command-unanswered` in `host::duties::status_tests`, `enumeration-unlisted` in
+//! `host::duties::observed_tests`, and
 //! the planned-exit labels of `exit-restarting` in `host::duties::transfer_tests`. `attach-failed` asserts its count
 //! in `zone_loop::tests::actuate`. The duties' tests and `attach-failed` judge what the deciding code published with
 //! [`super::fired_on_entries`] or [`super::fired_on_parts`].

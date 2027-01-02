@@ -549,7 +549,14 @@ impl Fixture {
             .filter(|(name, _)| {
                 let name = name.to_string_lossy();
                 !name.starts_with("GIT_")
-                    && !["PATH", "RUSTC", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"].contains(&&*name)
+                    && ![
+                        "PATH",
+                        "RUSTC",
+                        "GITHUB_RUN_ID",
+                        "GITHUB_RUN_ATTEMPT",
+                        "CARGO_PROFILE_DEV_OPT_LEVEL",
+                    ]
+                    .contains(&&*name)
                     && name != super::standins::ROLE
                     && name != super::standins::STARTS
             })

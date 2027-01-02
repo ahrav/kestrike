@@ -32,8 +32,8 @@ pub(crate) const THIRD_SERIAL: &str = "vol0123456789abcdef2";
 pub(crate) const BDF: &str = "0000:00:1f.0";
 const OTHER_BDF: &str = "0000:00:1e.0";
 const HANDOFF: &str = "cell-release";
-const AMPLE: Left<'static> = &|| std::time::Duration::from_secs(10);
-const BRIEF: Left<'static> = &|| std::time::Duration::from_millis(100);
+pub(crate) const AMPLE: Left<'static> = &|| std::time::Duration::from_secs(10);
+pub(crate) const BRIEF: Left<'static> = &|| std::time::Duration::from_millis(100);
 pub(crate) const EBS: (&str, &str) = ("Amazon Elastic Block Store", "0x8061");
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
 
@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full` and `payload_parts`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full`, `payload_parts` and `short_removals`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -561,6 +561,10 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "volume.payload_parts = parts;\n".to_owned(),
             "volume.payload_parts",
         ),
+        (
+            "volume.short_removals = short;\n".to_owned(),
+            "volume.short_removals",
+        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -645,7 +649,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
 }
 
-const HEAD_ONLY: [&str; 37] = [
+const HEAD_ONLY: [&str; 38] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -683,6 +687,7 @@ const HEAD_ONLY: [&str; 37] = [
     "service_waits",
     "statistics_handle",
     "volume.payload_parts",
+    "volume.short_removals",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -902,6 +907,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
+        ("owner.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("owners.rs".to_owned(), 1),
@@ -3802,6 +3808,10 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "    Ok(planned(kind, rated)?.shares_tails())\n",
             "}\n",
             "\n",
+            "pub(crate) fn shortens(kind: &str) -> bool {\n",
+            "    DeviceKind::parse(kind).is_some_and(crate::storage::AttachShape::shortens_removals)\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -4321,6 +4331,10 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "\n",
             "pub(crate) fn shares(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
             "    Ok(false)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn shortens(_kind: &str) -> bool {\n",
+            "    false\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
@@ -6056,6 +6070,7 @@ fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
 
 #[test]
 fn the_planned_record_and_session_are_the_store_and_recovery_fixtures() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(4_096));
     assert_eq!(
         super::binding::planned_record(),
         crate::storage::store_tests::record()
@@ -10336,16 +10351,19 @@ fn the_run_form_names_the_block_s_environment_and_an_absolute_scratch_directory(
     }
 }
 
+/// The child has one base it can take, the directory `relative`, which is private under every umask: its environment
+/// holds no `HOME`, so a selection that refuses that directory ends the child in its refusal and fails the case.
 #[test]
 fn a_relative_temporary_directory_gives_a_bash_row_s_scratch_paths_one_meaning_in_its_child() {
     let scratch = Scratch::new();
     let outer = scratch.path();
-    std::fs::create_dir(outer.join("relative")).unwrap();
+    super::owner_tests::private(&outer.join("relative"));
     let module = module_path!().split_once("::").expect("a module").1;
     let case = format!("{module}::undo_rolls_the_measure_copy_back_between_the_two_renames_alone");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", &case, "--test-threads=1"]);
     child.current_dir(outer).env("TMPDIR", "relative");
+    child.env_remove("HOME");
     let ran = super::commands_tests::ran_as_a_child(&case, child, true, super::measure::clock_us);
     let (status, text) = ran.unwrap_or_else(|ran| {
         panic!(
@@ -10660,6 +10678,78 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         ((Some(0), false, true), Some(6)),
         "a seventh crate under a location the caller's shell holds for grep, the table's line taken out: {output}"
     );
+}
+
+/// The stand-in `mv` of a gate's directory `bin`. A rename whose source's name opens with `$GATE_AT` and a dot
+/// makes `waiting` in the gate and waits up to 120 seconds for `go` there; where none comes it makes `ran-out` and
+/// fails. A released rename and every other one run the next `mv` of the path on the same words.
+const GATED_MV: &str = concat!(
+    "#!/bin/bash\ncase \"${3##*/}\" in \"$GATE_AT\".*)\n  : > \"$GATE/waiting\"\n",
+    "  for _ in {1..12000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done\n",
+    "  test -e \"$GATE/go\" || { echo \"the wait for the gate's release\" > \"$GATE/ran-out\"; exit 1; } ;;\n",
+    "esac\nPATH=\"${PATH#*:}\" exec mv \"$@\"\n",
+);
+
+/// The lines that hold the renames of `at` at a gate. They name no path: the caller hands Bash the gate's directory
+/// as the value of `GATE`, so Bash reads no character of the path as source, and a Bash that the script starts and
+/// the stand-in [`GATED_MV`] inherit the value.
+fn gated(at: &str) -> String {
+    format!(
+        concat!(
+            "export GATE_AT={at}\n",
+            "rm -f \"$GATE/waiting\" \"$GATE/go\" \"$GATE/ran-out\"\n",
+            "PATH=\"$GATE/bin:$PATH\"\n",
+        ),
+        at = at
+    )
+}
+
+/// A gate whose directory's name holds a dollar sequence, and one whose name holds double quotes, each hold a
+/// rename in that exact directory and release it there, in the Bash that the case starts and in one that Bash
+/// starts in turn. Lines that wrote the path between double quotes into the script would have Bash expand the one
+/// name and end its string at the other: the stand-in would stand on no path, and the rename would pass unheld.
+#[test]
+fn a_gate_whose_name_holds_a_dollar_sequence_or_double_quotes_holds_a_rename_on_a_direct_and_a_nested_launch()
+ {
+    let scratch = Scratch::new();
+    let script = [&gated("bind"), "mv -T -- bind.staged bind.final\n"].concat();
+    for (launch, source) in [
+        ("direct", script.as_str()),
+        ("nested", "exec setsid bash -c \"$INNER\"\n"),
+    ] {
+        for name in ["gate $HOME", "gate \"quoted\""] {
+            let dir = scratch.path().join(launch);
+            let gate = dir.join(name);
+            std::fs::create_dir_all(gate.join("bin")).unwrap();
+            let named = ahead_on_path(&[&gate.join("bin")]).is_some();
+            assert!(
+                named,
+                "premise: PATH can name a directory below the scratch base"
+            );
+            executable(&gate.join("bin/mv"), GATED_MV);
+            std::fs::write(dir.join("bind.staged"), name).unwrap();
+            let set = [("GATE", gate.as_os_str()), ("INNER", os(&script))];
+            let (ended, held) = std::thread::scope(|scope| {
+                let renaming = scope.spawn(|| ran(&dir, source, &set));
+                let waiting = || gate.join("waiting").exists();
+                while !waiting() && !renaming.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let held = (waiting(), dir.join("bind.staged").exists());
+                std::fs::write(gate.join("go"), "").unwrap();
+                (renaming.join().unwrap(), held)
+            });
+            let row = format!("{launch}, {name}: {}", ended.1);
+            assert_eq!(held, (true, true), "the rename waits in this gate: {row}");
+            let renamed = std::fs::read_to_string(dir.join("bind.final")).ok();
+            assert_eq!(
+                (ended.0, renamed.as_deref()),
+                (Some(0), Some(name)),
+                "{row}"
+            );
+            assert!(!gate.join("ran-out").exists(), "{row}");
+        }
+    }
 }
 
 #[test]
@@ -11180,10 +11270,12 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         }
         launched(&renames);
     };
+    let gate = dir.join("gate");
     let published = |build: &str, setup: &str, tail: &str| {
         let helpers = helpers_of(tail);
         let script = [strict, &helpers, locking, staging, setup, "\n", tail, "\n"].concat();
-        ran(&renames, &script, &[("BUILD", os(build))])
+        let set = [("BUILD", os(build)), ("GATE", gate.as_os_str())];
+        ran(&renames, &script, &set)
     };
     let copies = |kind: &std::path::Path| {
         let of = |name: &str| {
@@ -11242,26 +11334,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ]
     };
     let killed = "mv() { case \"${3##*/}\" in bind.*) kill -KILL $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }";
-    let gate = dir.join("gate");
     std::fs::create_dir_all(gate.join("bin")).unwrap();
-    let waits = concat!(
-        "#!/bin/bash\ncase \"${3##*/}\" in \"$GATE_AT\".*)\n  : > \"$GATE/waiting\"\n",
-        "  for _ in {1..12000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done\n",
-        "  test -e \"$GATE/go\" || { echo \"the wait for the gate's release\" > \"$GATE/ran-out\"; exit 1; } ;;\n",
-        "esac\nPATH=\"${PATH#*:}\" exec mv \"$@\"\n",
-    );
-    executable(&gate.join("bin/mv"), waits);
-    let gated = |at: &str| {
-        format!(
-            concat!(
-                "export GATE=\"{gate}\" GATE_AT={at}\n",
-                "rm -f \"$GATE/waiting\" \"$GATE/go\" \"$GATE/ran-out\"\n",
-                "PATH=\"$GATE/bin:$PATH\"\n",
-            ),
-            gate = gate.display(),
-            at = at
-        )
-    };
+    executable(&gate.join("bin/mv"), GATED_MV);
     let signaled = |signal: &str, at: &str| {
         format!(
             concat!(
@@ -12559,7 +12633,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "\n",
         ]
         .concat();
-        let set = [("BUILD", os(build)), ("INNER", os(&inner))];
+        let set = [
+            ("BUILD", os(build)),
+            ("INNER", os(&inner)),
+            ("GATE", gate.as_os_str()),
+        ];
         let (one, sent) = std::thread::scope(|scope| {
             let one = scope.spawn(|| ran(&renames, "exec setsid bash -c \"$INNER\"\n", &set));
             let leader = waited("the binder's gate");
@@ -12596,8 +12674,9 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "\n",
         ]
         .concat();
+        let set = [("BUILD", os(build)), ("GATE", gate.as_os_str())];
         let (one, sent, ended) = std::thread::scope(|scope| {
-            let one = scope.spawn(|| ran(&renames, &script, &[("BUILD", os(build))]));
+            let one = scope.spawn(|| ran(&renames, &script, &set));
             let leader = waited("the held output");
             let sent = ran(&renames, &format!("kill -TERM {leader}\n"), &[]);
             let ended = (0..200).any(|_| {
@@ -16246,7 +16325,7 @@ fn re_pointed_at_a_failed_unlink() {
 }
 
 /// `Reopened` sets its directory to mode 0700 on drop, so the scratch cleanup can list and remove a directory that an unwinding row left at mode 0o000.
-struct Reopened(PathBuf);
+pub(super) struct Reopened(pub(super) PathBuf);
 
 impl Drop for Reopened {
     fn drop(&mut self) {
@@ -16262,7 +16341,7 @@ impl Drop for Reopened {
 }
 
 /// `closed_directories_refuse_lookups` returns whether this process's lookup in a mode-0o000 directory fails with `PermissionDenied`. A process of any UID can bypass the directory's search permission check when its effective `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` covers the directory.
-fn closed_directories_refuse_lookups() -> bool {
+pub(super) fn closed_directories_refuse_lookups() -> bool {
     let scratch = Scratch::new();
     let closed = scratch.path().join("closed");
     super::owner_tests::private(&closed);
@@ -17150,7 +17229,11 @@ fn unbound_by_its_guard<'m, K: Kernel>(
     (guard, link, drivers.join("nvme/bind"))
 }
 
-fn bound_by<'m, K: Kernel>(moved: &'m Bound, kernel: K, left: Left<'m>) -> Restoring<'m, K> {
+pub(crate) fn bound_by<'m, K: Kernel>(
+    moved: &'m Bound,
+    kernel: K,
+    left: Left<'m>,
+) -> Restoring<'m, K> {
     let (guard, link, bind) = unbound_by_its_guard(moved, kernel, left);
     guard.written(&moved.restored, "nvme").unwrap();
     guard.written(&bind, moved.recorded.bdf()).unwrap();
@@ -17396,12 +17479,12 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
 }
 
 /// `UNREAD` supplies a zero-microsecond read offset for `Settled`.
-static UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) struct Settled<'s> {
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
-    settles: std::cell::Cell<u32>,
+    pub(crate) settles: std::cell::Cell<u32>,
     readings: std::cell::Cell<u32>,
     read_us: &'s std::sync::atomic::AtomicU64,
     settled: &'s dyn Fn(u32),
@@ -17620,50 +17703,6 @@ fn opened_or_ended(bind: &std::path::Path) -> std::fs::File {
     }
 }
 
-fn writer_of(path: &std::path::Path) -> std::fs::File {
-    writer_within(path, std::time::Duration::from_secs(10))
-}
-
-fn writer_within(path: &std::path::Path, bound: std::time::Duration) -> std::fs::File {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::time::Instant;
-    let began = Instant::now();
-    loop {
-        let mut open = std::fs::OpenOptions::new();
-        match open.write(true).custom_flags(libc::O_NONBLOCK).open(path) {
-            Ok(writer) => {
-                use std::os::unix::fs::FileTypeExt;
-                let kind = writer.metadata().map(|held| held.file_type().is_fifo());
-                assert!(kind.is_ok_and(|fifo| fifo), "{} is no FIFO", path.display());
-                return writer;
-            }
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && began.elapsed() < bound => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            Err(error) => {
-                use std::io::Write;
-                let path = path.display();
-                let _ = match error.raw_os_error() {
-                    Some(libc::ENXIO) => {
-                        writeln!(io::stderr(), "no reader opened {path} within {bound:?}")
-                    }
-                    _ => writeln!(
-                        io::stderr(),
-                        "the writer of {path} could not open it: {error}"
-                    ),
-                };
-                std::process::abort();
-            }
-        }
-    }
-}
-
-fn replaced(path: &std::path::Path, text: &str) -> io::Result<()> {
-    let staged = path.with_file_name("replaced.staged");
-    super::owner_tests::put(&staged, text.as_bytes())?;
-    std::fs::rename(&staged, path)
-}
-
 #[test]
 fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each_bind_write() {
     const ID: &str = concat!(
@@ -17801,109 +17840,6 @@ fn bind_reader_rows() {
         Some("the driver link to the kernel driver: AlreadyExists"),
         "a driver link left in place fails the helper behind its act"
     );
-}
-
-#[test]
-fn a_writer_of_a_path_that_holds_no_fifo_panics_with_the_path() {
-    let scratch = Scratch::new();
-    let regular = scratch.path().join("regular");
-    super::owner_tests::put(&regular, b"").unwrap();
-    let opened = std::panic::catch_unwind(|| writer_of(&regular));
-    let opened = opened.expect_err("a writer of a regular file");
-    let opened = opened.downcast_ref::<String>().map(String::as_str);
-    let words = format!("{} is no FIFO", regular.display());
-    assert_eq!(opened, Some(words.as_str()), "a writer of a regular file");
-}
-
-pub(crate) const UNREAD_WRITER: &str = concat!(
-    "storage::device::spdk::hardware_tests::cell::binding_tests::",
-    "a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo",
-);
-
-#[test]
-fn a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo() {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    use std::os::unix::process::ExitStatusExt;
-    use std::time::{Duration, Instant};
-    const UNREAD: &str = "KESTRIKE_CELL_CASE_UNREAD_FIFO";
-    const BOUND_MS: &str = "KESTRIKE_CELL_CASE_UNREAD_FIFO_BOUND_MS";
-    const LONG_MS: u64 = 1000 * super::commands_tests::CHILD_LIMIT_S;
-    if let Some(unread) = std::env::var_os(UNREAD) {
-        super::tools_tests::coreless();
-        let bound = std::env::var(BOUND_MS).unwrap().parse().unwrap();
-        writer_within(std::path::Path::new(&unread), Duration::from_millis(bound));
-        return;
-    }
-    assert_eq!(super::tools::children_awaited(), Ok(()));
-    let scratch = Scratch::new();
-    let (unread, missing) = (
-        scratch.path().join("unread"),
-        scratch.path().join("missing"),
-    );
-    let directory = scratch.path().join("directory");
-    fifo(&unread);
-    std::fs::create_dir(&directory).unwrap();
-    let standing = || {
-        let held = std::fs::symlink_metadata(&unread).unwrap();
-        (held.file_type().is_fifo(), held.ino())
-    };
-    let stood = standing();
-    let refused = |code: i32| io::Error::from_raw_os_error(code);
-    let unopened = |path: &std::path::Path, code: i32| {
-        let (path, error) = (path.display(), refused(code));
-        format!("the writer of {path} could not open it: {error}")
-    };
-    let rows = [
-        (
-            &unread,
-            0,
-            format!("no reader opened {} within 0ns", unread.display()),
-        ),
-        (
-            &unread,
-            300,
-            format!("no reader opened {} within 300ms", unread.display()),
-        ),
-        (&missing, LONG_MS, unopened(&missing, libc::ENOENT)),
-        (&directory, LONG_MS, unopened(&directory, libc::EISDIR)),
-    ];
-    for (row, (path, bound_ms, words)) in rows.into_iter().enumerate() {
-        let said = scratch.path().join(format!("stderr.{row}"));
-        let began = Instant::now();
-        let status = super::commands_tests::child_of(UNREAD_WRITER, |child| {
-            let stream = std::fs::File::create_new(&said).unwrap();
-            child.env(UNREAD, path).env(BOUND_MS, bound_ms.to_string());
-            child.stderr(stream);
-        });
-        let spent = began.elapsed();
-        let said = std::fs::read_to_string(&said).unwrap();
-        assert_eq!(status.signal(), Some(libc::SIGABRT), "{status}: {said}");
-        assert!(
-            !status.core_dumped(),
-            "{status}: the child's abort dumped core"
-        );
-        assert!(said.lines().any(|line| line == words), "{words}: {said}");
-        let waited = spent >= Duration::from_millis(bound_ms % LONG_MS);
-        assert!(
-            waited,
-            "{words}: the child ended {spent:?} behind its start"
-        );
-        assert_eq!(standing(), stood, "{words}: the FIFO the case made stands");
-    }
-    let mut left: Vec<_> = std::fs::read_dir(scratch.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    left.sort();
-    let made = [
-        "directory",
-        "stderr.0",
-        "stderr.1",
-        "stderr.2",
-        "stderr.3",
-        "unread",
-    ];
-    assert_eq!(left, made, "the writer makes no file");
 }
 
 #[test]
@@ -18092,7 +18028,7 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
     }
 }
 
-fn guard_refused<K: Kernel>(moved: &Bound, guard: &Restoring<'_, K>) -> String {
+pub(crate) fn guard_refused<K: Kernel>(moved: &Bound, guard: &Restoring<'_, K>) -> String {
     let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
     let why = refused.to_string();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{why}");
@@ -18102,105 +18038,8 @@ fn guard_refused<K: Kernel>(moved: &Bound, guard: &Restoring<'_, K>) -> String {
 
 const UNSHOWN: &str = "the recorded address does not show the admitted volume";
 
-fn unshown_within(ms: u64) -> String {
+pub(crate) fn unshown_within(ms: u64) -> String {
     format!("{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind, in ")
-}
-
-/// After its own bind, the guard retains the `nvme` override if a first read that misses returns after the window's end, a retry's confirming read returns at or after the window's end, or the driver link leaves `nvme` during a read.
-#[test]
-fn behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_lost_inside_a_read()
-{
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Duration;
-    const ID: &str = concat!(
-        "storage::device::spdk::hardware_tests::cell::binding_tests::",
-        "behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_lost_inside_a_read",
-    );
-    super::tools_tests::in_a_child_this_process_reaps(ID, || {
-        use self::{guard_refused as refused, unshown_within as within};
-        let missed = "the last read answered no controller of the admitted serial";
-        let first_us = AtomicU64::new(0);
-        let counted = Settled::new(&|_| {}, &first_us);
-        let moved = Bound::on("vfio-pci");
-        let guard = bound_by(&moved, &counted, BRIEF);
-        let file = moved.host.sys().join("class/nvme/nvme1/serial");
-        std::fs::remove_file(&file).unwrap();
-        fifo(&file);
-        let why = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let mut writer = writer_of(&file);
-                first_us.store(150_000, Ordering::SeqCst);
-                let read = format!("{THIRD_SERIAL:<20}\n");
-                let staged = replaced(&file, &read);
-                writer.write_all(read.as_bytes()).unwrap();
-                staged.unwrap();
-            });
-            refused(&moved, &guard)
-        });
-        assert_eq!(why, format!("{}150 ms of waiting: {missed}", within(100)));
-        assert_eq!(counted.settles.get(), 0, "{why}");
-
-        let unlinked = "the driver link of the recorded address shows no kernel driver behind the identity's read";
-        let read_us = AtomicU64::new(0);
-        let moved = Bound::on("vfio-pci");
-        let serial = moved.host.sys().join("class/nvme/nvme1/serial");
-        stated(&moved.host, "nvme1", THIRD_SERIAL);
-        let (planted_fifo, plant) = std::sync::mpsc::channel();
-        let settled = |settle: u32| {
-            if settle == 1 {
-                std::fs::remove_file(&serial).unwrap();
-                fifo(&serial);
-                planted_fifo.send(()).unwrap();
-            }
-        };
-        let counted = Settled::new(&settled, &read_us);
-        let guard = bound_by(&moved, &counted, BRIEF);
-        let (file, spent) = (&serial, &read_us);
-        let why = std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let planted = plant.recv_timeout(Duration::from_secs(10));
-                assert_eq!(planted, Ok(()), "a first read that misses");
-                let mut writer = writer_of(file);
-                spent.store(100_000, Ordering::SeqCst);
-                let shown = format!("{SERIAL:<20}\n");
-                let staged = replaced(file, &shown);
-                writer.write_all(shown.as_bytes()).unwrap();
-                staged.unwrap();
-            });
-            refused(&moved, &guard)
-        });
-        let late = "the read that showed the admitted volume returned at or past the window's end";
-        assert_eq!(why, format!("{}150 ms of waiting: {late}", within(100)));
-        assert_eq!(counted.settles.get(), 1, "{why}");
-
-        for serial in [SERIAL, THIRD_SERIAL] {
-            let counted = Settled::new(&|_| {}, &UNREAD);
-            let moved = Bound::on("vfio-pci");
-            let guard = bound_by(&moved, &counted, AMPLE);
-            let link = moved.restored.with_file_name("driver");
-            let file = moved.host.sys().join("class/nvme/nvme1/serial");
-            std::fs::remove_file(&file).unwrap();
-            fifo(&file);
-            let why = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let mut writer = writer_of(&file);
-                    let unlinked = std::fs::remove_file(&link);
-                    let read = format!("{serial:<20}\n");
-                    let staged = replaced(&file, &read);
-                    writer.write_all(read.as_bytes()).unwrap();
-                    unlinked.and(staged).unwrap();
-                });
-                refused(&moved, &guard)
-            });
-            assert_eq!(why, unlinked, "{serial}");
-            assert_eq!(
-                counted.settles.get(),
-                0,
-                "{serial}: the read that lost the link"
-            );
-        }
-    });
 }
 
 #[test]
