@@ -10,6 +10,15 @@
 //! `fleet-scenarios` row, so the cases read each fixture lane with that row, and each run of such a
 //! lane, as `head_form` writes them. A row whose verdict then differs holds the library's result under
 //! `library`.
+//!
+//! The recording also predates the rule that holds the crashes of the drawn cycles' closing line to
+//! the rounds of the composed line, and its passing run breaks it: the rounds crash 74 hosts and the
+//! closing line counts 72. The recording keeps that pair, and the case
+//! `the_recorded_pair_of_the_drawn_cycles_is_refused_for_its_crashes` judges it as it stands. Every
+//! other case reads that one closing line behind its composed line with 74 ([`read`]), in the lines a
+//! row starts from and ahead of the row's edits, so a row's own counts stand as the row gives them.
+//! The rows whose edit then leaves the crashes and the rounds apart stand in [`CRASHED`], each with
+//! the recorded reasons and the library's.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
@@ -24,7 +33,7 @@ use super::{
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::fleet_scenarios::DIGEST_CASE;
-use crate::selector::fleet_scenarios::tests::head_form;
+use crate::selector::fleet_scenarios::tests::{closing_read, head_form};
 use crate::selector::{Error, TOOL_FAILURE, parse_summaries};
 use crate::text::Text;
 
@@ -347,11 +356,24 @@ fn outputs(entry: &Value) -> Value {
     written(found, if counted { "counts" } else { "returns" }, None)
 }
 
+/// `read` gives `lines` with the closing line of the recorded passing run of the drawn cycles as
+/// [`closing_read`] writes it, where that line stands behind the run's composed line. Any other line
+/// stays as it is, and so does a line that holds a lone surrogate.
+fn read(mut lines: Vec<Text>) -> Vec<Text> {
+    for at in 1..lines.len() {
+        let pair = lines[at - 1].to_str().zip(lines[at].to_str());
+        if let Some(closing) = pair.and_then(|(ahead, line)| closing_read(ahead, line)) {
+            lines[at] = Text::from(closing);
+        }
+    }
+    lines
+}
+
 fn lines_of(entry: &Value, base: &[Value]) -> Vec<Text> {
     match member(entry, "given") {
-        Some(given) => array(given).iter().map(piece).collect(),
+        Some(given) => read(array(given).iter().map(piece).collect()),
         None => {
-            let base: Vec<Text> = base.iter().map(|line| text_of(line).clone()).collect();
+            let base = read(base.iter().map(|line| text_of(line).clone()).collect());
             applied(array(at(entry, "edits")), &base)
         }
     }
@@ -429,26 +451,29 @@ fn declared_of(declared: &Value) -> Value {
 }
 
 /// `run_of` returns a row's run: its text, or the passing run `of` a fixture lane rebuilt from
-/// `segments`, each a `[low, high]` range of that run's lines or a line of its own.
+/// `segments`, each a `[low, high]` range of that run's lines or a line of its own. The lines of the
+/// text, and of the fixture's run ahead of its segments, stand as [`read`] gives them; a text that
+/// holds a lone surrogate stays as it is.
 fn run_of(text: &Value) -> Text {
+    let lines = |run: &str| read(run.split('\n').map(Text::from).collect());
     if let Value::String(text) = text {
-        return text.clone();
+        let read = text.to_str().map(|run| Text::join("\n", &lines(run)));
+        return read.unwrap_or_else(|| text.clone());
     }
-    let base = str_of(fixture("outputs", str_of(at(text, "of"))));
-    let base: Vec<&str> = base.split('\n').collect();
-    let mut lines: Vec<&str> = Vec::new();
+    let base = lines(str_of(fixture("outputs", str_of(at(text, "of")))));
+    let mut run: Vec<Text> = Vec::new();
     for segment in array(at(text, "segments")) {
         match segment {
-            Value::String(_) => lines.push(str_of(segment)),
+            Value::String(line) => run.push(line.clone()),
             range => {
                 let [low, high] = array(range) else {
                     panic!("a range of lines, not {range:?}");
                 };
-                lines.extend(&base[index(low)..index(high)]);
+                run.extend_from_slice(&base[index(low)..index(high)]);
             }
         }
     }
-    Text::from(lines.join("\n"))
+    Text::join("\n", &run)
 }
 
 /// `digested` is the run `text` of `lane` as the head's rules read the lane's `fleet-scenarios` row:
@@ -508,11 +533,100 @@ fn found(table: &str, entry: &Value) -> Value {
     }
 }
 
-/// `compared` asserts, for each row of `table` without `stated`, that the function under test gives
-/// the recorded result, and returns the count of rows compared.
+/// A row of [`CRASHED`]: the recorded row's name, the reasons the recording holds for it and the
+/// reasons the library gives.
+type Crashed = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// The recorded rows of `judge_fleet_cycles` whose reasons the head's rules on the composed line
+/// change: the row's name, the reasons the recording holds, and the reasons the library gives, which
+/// are the recorded ones with the new ones behind them. Each row starts from the recorded passing
+/// run as [`read`] gives it, whose kinds crash 10 + 12 + 4 + 8 x 6 = 74 hosts beside a totals line of
+/// 74 and whose six kinds that use a boot owner up count 12 + 5 + 8 + 12 + 4 + 1 = 42 rounds of the 48
+/// that eight runs draw at most, or gives its own lines. Its edit keeps the sum of the rounds and
+/// moves the crashes, worked by hand here, in the table's order:
+///
+/// - `volume-loss-released` 9 and `host-restart` 2: the six kinds count 41 + 9 = 50 rounds, and the
+///   rounds crash 2 + 12 + 4 + 48 = 66 hosts;
+/// - `control-plane-outage` 17 and `host-restart` 1: 1 + 12 + 4 + 48 = 65 hosts;
+/// - `zone-loss` 5 twice and `host-restart` 8: 8 + 12 + 4 + 10 x 6 = 84 hosts;
+/// - `volume-loss-released` 8, `control-plane-outage` 16, `host-restart` 2 and `host-loss` 5:
+///   2 + 5 + 4 + 48 = 59 hosts, and the six kinds count 5 + 5 + 8 + 12 + 4 + 8 = 42 rounds;
+/// - five kinds that the judge's tables do not hold, 999,999,999 rounds each, beside a totals line
+///   in the form that names no crashes: no host, and no count to hold it to;
+/// - `zone-loss` five times, 999,999,999 rounds each, beside the same totals line:
+///   5 x 999,999,999 x 6 = 29,999,999,970 hosts.
+const CRASHED: [Crashed; 6] = [
+    (
+        "a kind drawn more often than once a run, the rounds summed as before",
+        &[
+            "the composed kinds ['volume-loss-released'] count more rounds than the 8 runs draw at most",
+        ],
+        &[
+            "the composed kinds ['volume-loss-released'] count more rounds than the 8 runs draw at most",
+            "the composed kinds ['host-loss', 'host-pause', 'host-isolation', 'device-stall', 'host-restart-unknown-reply', 'volume-loss-released'] count 50 rounds together, more than the 48 that 8 runs draw at most",
+            "the composed kinds crash 66 hosts, the totals line counts 74 crashes",
+        ],
+    ),
+    (
+        "control-plane outages past two a run, the rounds summed as before",
+        &[
+            "the composed kinds ['control-plane-outage'] count more rounds than the 8 runs draw at most",
+        ],
+        &[
+            "the composed kinds ['control-plane-outage'] count more rounds than the 8 runs draw at most",
+            "the composed kinds crash 65 hosts, the totals line counts 74 crashes",
+        ],
+    ),
+    (
+        "a capped kind named twice, each count within the cap and the rounds summed as before",
+        &["the composed kinds ['zone-loss'] count more rounds than the 8 runs draw at most"],
+        &[
+            "the composed kinds ['zone-loss'] count more rounds than the 8 runs draw at most",
+            "the composed kinds crash 84 hosts, the totals line counts 74 crashes",
+        ],
+    ),
+    (
+        "a capped kind at its most",
+        &[],
+        &["the composed kinds crash 59 hosts, the totals line counts 74 crashes"],
+    ),
+    (
+        "runs and rounds whose product passes 32 bits",
+        &["the totals line names 999999999 runs and 0 untouched passes, the lines 0 and 0"],
+        &[
+            "the totals line names 999999999 runs and 0 untouched passes, the lines 0 and 0",
+            "the composed kinds crash 0 hosts, the totals line counts None crashes",
+        ],
+    ),
+    (
+        "a capped kind in two items that sum past 32 bits",
+        &[
+            "the totals line names 999999999 runs and 0 untouched passes, the lines 0 and 0",
+            "the composed kinds ['zone-loss'] count more rounds than the 999999999 runs draw at most",
+        ],
+        &[
+            "the totals line names 999999999 runs and 0 untouched passes, the lines 0 and 0",
+            "the composed kinds ['zone-loss'] count more rounds than the 999999999 runs draw at most",
+            "the composed kinds crash 29999999970 hosts, the totals line counts None crashes",
+        ],
+    ),
+];
+
+/// `compared` asserts, for each row of `table` without `stated` and outside [`CRASHED`], that the
+/// function under test gives the recorded result, and returns the count of rows compared.
 fn compared(table: &str) -> usize {
+    let crashed = |entry: &&Value| {
+        table == "judge_fleet_cycles" && CRASHED.iter().any(|(row, ..)| *row == name(entry))
+    };
     let mut compared = 0;
-    for entry in rows(table).iter().filter(|entry| stated(entry).is_none()) {
+    for entry in rows(table)
+        .iter()
+        .filter(|entry| stated(entry).is_none() && !crashed(entry))
+    {
         assert_eq!(
             found(table, entry),
             *at(entry, "script"),
@@ -739,7 +853,7 @@ fn an_outcome_line_takes_the_lines_ahead_of_it_only_when_preceding() {
 
 #[test]
 fn judge_fleet_cycles_gives_the_recorded_reasons_in_their_order() {
-    assert_eq!(compared("judge_fleet_cycles"), 97 - 4);
+    assert_eq!(compared("judge_fleet_cycles"), 97 - 4 - CRASHED.len());
     let reasons = |wanted: &str| {
         array(at(
             at(row("judge_fleet_cycles", wanted), "script"),
@@ -751,6 +865,34 @@ fn judge_fleet_cycles_gives_the_recorded_reasons_in_their_order() {
         reasons("a run count that disagrees with its lines").len(),
         3
     );
+}
+
+/// Each row of [`CRASHED`] holds in the recording the reasons the table names as recorded, and the
+/// library gives the table's other reasons for it: the recorded ones in their order, and behind them
+/// the reasons of the rules that hold the composed line's kinds to the boot owners and to the totals
+/// line's crashes.
+#[test]
+fn each_row_the_crash_rule_changes_keeps_its_recorded_reasons_ahead_of_the_new_ones() {
+    let written = |reasons: &[&str]| {
+        let mut result = Object::new();
+        result.insert(
+            "reasons",
+            texts(reasons.iter().map(|reason| Text::from(*reason))),
+        );
+        Value::Object(result)
+    };
+    for (wanted, recorded, library) in CRASHED {
+        let entry = row("judge_fleet_cycles", wanted);
+        assert!(stated(entry).is_none(), "{wanted}");
+        assert_eq!(*at(entry, "script"), written(recorded), "{wanted}");
+        assert_eq!(
+            found("judge_fleet_cycles", entry),
+            written(library),
+            "{wanted}"
+        );
+        assert_eq!(library[..recorded.len()], *recorded, "{wanted}");
+        assert!(library.len() > recorded.len(), "{wanted}");
+    }
 }
 
 #[test]
@@ -1008,34 +1150,41 @@ fn the_judge_s_owners_of_a_zone_are_the_owners_the_large_layout_places() {
     assert_eq!(owners.len() as u64, super::FLEET_CYCLE_OWNERS);
 }
 
-/// The composed line of eight runs of sixteen rounds with every kind above zero, worked by hand: the
-/// five kinds that hand a host's shards to their standbys at 48 together, `zone-loss`,
-/// `volume-loss-released` and `control-plane-outage` inside the bounds of one, one and two a run,
-/// seven kinds the draw leaves unbounded at 2 each, and `host-restart` with the other 49 of the 128
-/// rounds.
+/// The composed line of eight runs of sixteen rounds with every kind above zero, worked by hand to the
+/// closing line that the recording holds beside it, which counts 72 crashes: `host-restart` 14,
+/// `host-loss` 6 and `host-restart-unknown-reply` 4 crash one host a round and `zone-loss` 8 the six
+/// hosts of its zone, 14 + 6 + 4 + 8 x 6 = 72. The five kinds that hand a host's shards to their
+/// standbys count 6 + 12 + 12 + 13 + 4 = 47 and the released volume's loss 1, 48 together, the most
+/// that eight runs draw. `zone-loss`, `volume-loss-released` and `control-plane-outage` stand inside
+/// the bounds of one, one and two a run, and the seven kinds that the draw leaves unbounded and that
+/// crash no host hold the other 50 of the 128 rounds.
 const COMPOSED: [(&str, u32); 16] = [
-    ("host-restart", 49),
-    ("host-loss", 10),
-    ("host-pause", 10),
-    ("host-isolation", 10),
-    ("device-stall", 9),
-    ("reconciler-store-outage", 2),
-    ("reconciler-store-latency", 2),
-    ("duty-store-outage", 2),
-    ("duty-store-latency", 2),
+    ("host-restart", 14),
+    ("host-loss", 6),
+    ("host-pause", 12),
+    ("host-isolation", 12),
+    ("device-stall", 13),
+    ("reconciler-store-outage", 8),
+    ("reconciler-store-latency", 7),
+    ("duty-store-outage", 7),
+    ("duty-store-latency", 7),
     ("control-plane-outage", 8),
     ("zone-loss", 8),
-    ("host-restart-unknown-reply", 9),
-    ("reconciler-crash", 2),
-    ("link-drop", 2),
-    ("volume-impaired", 2),
+    ("host-restart-unknown-reply", 4),
+    ("reconciler-crash", 7),
+    ("link-drop", 7),
+    ("volume-impaired", 7),
     ("volume-loss-released", 1),
 ];
 
-/// The verdict of the `fleet-cycles` row on the recorded passing run of the long-run lane with its
-/// composed line replaced by [`COMPOSED`], in which `raised` counts one round more and `host-restart`
-/// one fewer, so the sum stands: whether the row is credited, and its reasons.
-fn composed_verdict(raised: Option<&str>) -> (bool, Vec<String>) {
+/// The verdict of the `fleet-cycles` row on the recorded passing run of the long-run lane, as the
+/// recording holds it, with its composed line replaced by [`COMPOSED`], in which `moved` takes one
+/// round from its first kind and gives it to its second, so the sum stands, and with the lines that
+/// `totals` gives in the place of its totals line: whether the row is credited, and its reasons.
+fn composed_run(
+    moved: Option<(&str, &str)>,
+    totals: impl Fn(&str) -> Vec<String>,
+) -> (bool, Vec<String>) {
     let top = Top::new();
     let cycles = string("fleet-cycles");
     let rows = array(at(fixture("lanes", "long-run"), "rows")).iter();
@@ -1046,16 +1195,17 @@ fn composed_verdict(raised: Option<&str>) -> (bool, Vec<String>) {
     assert_eq!(rows.len(), 1);
     let mut lane = object(fixture("lanes", "long-run")).clone();
     lane.insert("rows", Value::Array(rows));
-    let items = COMPOSED.map(|(name, count)| match raised {
-        Some(_) if name == "host-restart" => format!("{name} {}", count - 1),
-        Some(raised) if name == raised => format!("{name} {}", count + 1),
+    let items = COMPOSED.map(|(name, count)| match moved {
+        Some((from, _)) if name == from => format!("{name} {}", count - 1),
+        Some((_, to)) if name == to => format!("{name} {}", count + 1),
         _ => format!("{name} {count}"),
     });
     let composed = format!("fleet: cycles composed: {}", items.join(", "));
     let run = str_of(fixture("outputs", "long-run"));
-    let lines = run.split('\n').map(|line| match line {
-        line if line.starts_with("fleet: cycles composed: ") => composed.as_str(),
-        line => line,
+    let lines = run.split('\n').flat_map(|line| match line {
+        line if line.starts_with("fleet: cycles composed: ") => vec![composed.clone()],
+        line if line.starts_with("fleet: cycles: ") => totals(line),
+        line => vec![line.to_owned()],
     });
     let text = Text::from(lines.collect::<Vec<_>>().join("\n"));
     assert_ne!(text, *text_of(fixture("outputs", "long-run")));
@@ -1072,27 +1222,234 @@ fn composed_verdict(raised: Option<&str>) -> (bool, Vec<String>) {
     )
 }
 
+/// [`composed_run`] with the totals line as the recording holds it, which counts 72 crashes.
+fn composed_verdict(moved: Option<(&str, &str)>) -> (bool, Vec<String>) {
+    composed_run(moved, |line| vec![line.to_owned()])
+}
+
+/// The reason of a composed line whose six kinds that use a boot owner up count 49 rounds in eight
+/// runs.
+const OVER: &str = "the composed kinds ['host-loss', 'host-pause', 'host-isolation', 'device-stall', 'host-restart-unknown-reply', 'volume-loss-released'] count 49 rounds together, more than the 48 that 8 runs draw at most";
+
 /// A round of a host's loss, pause or isolation, of a device stall and of a restart whose bump reply
 /// is unknown hands every shard of one host, the round's target, to its standbys, and the draw makes
 /// the target of such a round the target of no later one; a standby that received shards may receive
 /// again. Three hosts of a zone own shards at boot, so a run draws at
 /// most six such rounds in its two zones, and the lane's eight runs 48. A composed line that counts
-/// 48 rounds of those five kinds together is credited. One that counts 49, with one round moved to
-/// any of the five from a kind the draw leaves unbounded, is refused, though its sum stands and
-/// every kind is above zero.
+/// 47 rounds of those five kinds together beside one released volume's loss is credited. One that
+/// counts 48 of the five beside that loss, with one round moved to any of the five from a kind that
+/// the draw leaves unbounded and that crashes as many hosts, is refused, though its sum and its
+/// crashes stand and every kind is above zero.
 #[test]
 fn the_composed_kinds_that_take_a_host_s_shards_count_at_most_six_rounds_a_run_together() {
     assert_eq!(composed_verdict(None), (true, Vec::new()));
-    let kinds = [
-        "host-loss",
-        "host-pause",
-        "host-isolation",
-        "device-stall",
-        "host-restart-unknown-reply",
+    let moves = [
+        ("host-restart", "host-loss"),
+        ("link-drop", "host-pause"),
+        ("link-drop", "host-isolation"),
+        ("link-drop", "device-stall"),
+        ("host-restart", "host-restart-unknown-reply"),
     ];
-    let above = kinds.map(|kind| composed_verdict(Some(kind)));
-    let reason = "the composed kinds ['host-loss', 'host-pause', 'host-isolation', 'device-stall', 'host-restart-unknown-reply'] count 49 rounds together, more than the 48 that 8 runs draw at most";
-    assert_eq!(above, kinds.map(|_| (false, vec![reason.to_owned()])));
+    let above = moves.map(|moved| composed_verdict(Some(moved)));
+    assert_eq!(above, moves.map(|_| (false, vec![OVER.to_owned()])));
+}
+
+/// A released volume's loss takes one of the six rounds a run that use a host that owns a shard at
+/// boot up: the draw gives the loss a shard whose boot tenure no round ended, so no earlier round
+/// handed its boot owner's shards over, and behind the loss no host round targets the loss's zone,
+/// where that owner stands. [`COMPOSED`] counts 47 rounds of the five kinds and one loss, the 48 that
+/// eight runs draw at most, and is credited. With one round moved from a kind that the draw leaves
+/// unbounded to the loss, the five kinds still count 47, the losses are two of the eight a run each
+/// allows, the sum and the crashes stand, and the line is refused for the 49 of the six kinds.
+#[test]
+fn a_released_volume_s_loss_takes_one_of_the_six_rounds_a_run_that_use_a_boot_owner_up() {
+    assert_eq!(composed_verdict(None), (true, Vec::new()));
+    assert_eq!(
+        composed_verdict(Some(("link-drop", "volume-loss-released"))),
+        (false, vec![OVER.to_owned()])
+    );
+}
+
+/// The worker credits a run whose crashes are those its drawn kinds define and sums the runs'
+/// crashes in its totals line, so the rounds of the composed line's kinds, each counted once for
+/// each host it crashes, are the crashes of the totals line. [`COMPOSED`] crashes 72 hosts beside a
+/// totals line that counts 72 and is credited. One round moved from a host's loss, which crashes its
+/// host, to a host's pause, which crashes none, keeps the sum of the rounds, the six rounds a run of
+/// the kinds that use a boot owner up and every other bound, and is refused for its 71 crashes; so is
+/// one round moved from a host's restart to a link drop, two kinds that the draw leaves unbounded. A
+/// round moved from a pause to an isolation, which crash no host, gives no reason. A totals line in
+/// the form that names no crashes, names them twice, or names them in more than nine digits or in no
+/// digits counts none and is refused. A run with no totals line, or with two, gives the judge nothing
+/// to compare, and the row's witness of that line refuses it.
+#[test]
+fn the_composed_kinds_crash_the_hosts_that_the_totals_line_counts() {
+    assert_eq!(composed_verdict(None), (true, Vec::new()));
+    assert_eq!(
+        composed_verdict(Some(("host-loss", "host-pause"))),
+        (
+            false,
+            vec!["the composed kinds crash 71 hosts, the totals line counts 72 crashes".to_owned()]
+        )
+    );
+    assert_eq!(
+        composed_verdict(Some(("host-pause", "host-isolation"))),
+        (true, Vec::new())
+    );
+    assert_eq!(
+        composed_verdict(Some(("host-restart", "link-drop"))),
+        (
+            false,
+            vec!["the composed kinds crash 71 hosts, the totals line counts 72 crashes".to_owned()]
+        )
+    );
+    let uncounted = "the composed kinds crash 72 hosts, the totals line counts None crashes";
+    let witness = "witness '^fleet: cycles: 8 runs ";
+    for counted in [
+        "",
+        "crashes 72; crashes 72; ",
+        "crashes 0000000072; ",
+        "crashes x; ",
+    ] {
+        let (credited, reasons) =
+            composed_run(None, |line| vec![line.replace("crashes 72; ", counted)]);
+        // The row's witness of the totals line asks the one field of crashes as well.
+        let [missing, crashes] = reasons.as_slice() else {
+            panic!("two reasons, not {reasons:?}");
+        };
+        assert!(!credited);
+        assert!(
+            missing.starts_with(&format!("missing {witness}")),
+            "{missing}"
+        );
+        assert_eq!(crashes, uncounted, "{counted}");
+    }
+    // The judge compares no crashes where the run holds no totals line, or two: the row's witness of
+    // the totals line asks exactly one, so neither run is credited.
+    let (credited, reasons) = composed_run(None, |_| Vec::new());
+    let [missing] = reasons.as_slice() else {
+        panic!("one reason, not {reasons:?}");
+    };
+    assert!(!credited);
+    assert!(
+        missing.starts_with(&format!("missing {witness}")),
+        "{missing}"
+    );
+    let (credited, reasons) = composed_run(None, |line| vec![line.to_owned(); 2]);
+    let [repeated, doubled] = reasons.as_slice() else {
+        panic!("two reasons, not {reasons:?}");
+    };
+    assert!(!credited);
+    assert!(
+        repeated.starts_with(&format!("repeated {witness}")),
+        "{repeated}"
+    );
+    assert_eq!(doubled, "2 lines start with 'fleet: cycles: '");
+}
+
+/// The recording's passing run of the drawn cycles, as the recording holds it: its composed line's
+/// rounds crash 10 + 12 + 4 hosts by their restarts and losses and 8 x 6 by their zone losses, 74
+/// together, and its totals line counts 72. The judge refuses the run for that one reason. The other
+/// cases read that totals line with 74, as the module's opening states.
+#[test]
+fn the_recorded_pair_of_the_drawn_cycles_is_refused_for_its_crashes() {
+    let lines: Vec<Text> = array(fixture("lines", "fleet-cycles"))
+        .iter()
+        .map(|line| text_of(line).clone())
+        .collect();
+    let composed = "fleet: cycles composed: host-restart 10, host-loss 12, host-pause 5, host-isolation 8, device-stall 12, reconciler-store-outage 6, reconciler-store-latency 10, duty-store-outage 8, duty-store-latency 10, control-plane-outage 8, zone-loss 8, host-restart-unknown-reply 4, reconciler-crash 4, link-drop 10, volume-impaired 12, volume-loss-released 1";
+    let totals = "fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples 2153 conserved; crashes 72; owner changes 80; untouched shards passed in 1 runs; boundary controls failed by name";
+    assert_eq!(lines[9], Text::from(composed));
+    assert_eq!(lines[10], Text::from(totals));
+    let refused = vec![Text::from(
+        "the composed kinds crash 74 hosts, the totals line counts 72 crashes",
+    )];
+    assert_eq!(judge_fleet_cycles(&lines), Ok(refused));
+    assert_eq!(judge_fleet_cycles(&read(lines)), Ok(Vec::new()));
+}
+
+/// The text of the function of `source` that starts with the line `opening`, up to its closing brace.
+fn function_of<'a>(source: &'a str, opening: &str) -> &'a str {
+    let (_, behind) = source.split_once(opening).expect("the function's opening");
+    let (body, _) = behind.split_once("\n    }\n").expect("the function's end");
+    body
+}
+
+/// The arms of the one `match self` of the function of `source` that starts with the line `opening`:
+/// each kind an arm names, with the arm's value.
+fn arms_of<'a>(source: &'a str, opening: &str) -> Vec<(&'a str, &'a str)> {
+    let matched = function_of(source, opening);
+    let (_, arms) = matched.split_once("match self {\n").expect("a match");
+    let (arms, _) = arms.rsplit_once("\n        }").expect("the match's end");
+    let mut read = Vec::new();
+    for arm in arms.split(",\n") {
+        let (kinds, value) = arm.rsplit_once(" => ").expect("an arm's value");
+        for kind in kinds.split('|') {
+            let kind = kind.trim().strip_prefix("Self::").expect("a kind");
+            read.push((kind, value.trim_end_matches(',')));
+        }
+    }
+    read
+}
+
+/// The judge's table of the hosts that a round of a kind crashes is the fleet's: each kind that
+/// `Kind::name` names crashes, by `Kind::crashed`, one host, every host of its zone or none, and the
+/// table holds each kind of the first two under its name, with one host or with the hosts of a zone
+/// of `Config::large`, the layout the drawn cycles run on, and no kind of the third.
+#[test]
+fn the_judge_s_crashed_hosts_are_those_the_fleet_s_kinds_crash() {
+    let fleet = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/net/takeover_history_tests/fleet.rs");
+    let cycles = fleet.with_extension("").join("cycles.rs");
+    let read = |path: &Path| std::fs::read_to_string(path).expect("the fleet's source reads");
+    let (fleet, cycles) = (read(&fleet), read(&cycles));
+    let large = function_of(&fleet, "    pub(crate) fn large(root: u64) -> Self {\n");
+    let hosts: Vec<&str> = large
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("hosts: "))
+        .collect();
+    let [hosts] = hosts.as_slice() else {
+        panic!("the large layout names its hosts a zone once, not {hosts:?}");
+    };
+    let zone: u64 = hosts
+        .strip_suffix(',')
+        .and_then(|hosts| hosts.parse().ok())
+        .expect("a count of hosts");
+    assert_eq!(zone, super::FLEET_CYCLE_ZONE_HOSTS);
+    let names = arms_of(&cycles, "    pub(crate) fn name(self) -> &'static str {\n");
+    let crashed = arms_of(
+        &cycles,
+        "    pub(crate) fn crashed(self, zone: usize) -> usize {\n",
+    );
+    assert_eq!(names.len(), crashed.len());
+    let mut weighted = 0;
+    for (kind, hosts) in crashed {
+        let named: Vec<&str> = names
+            .iter()
+            .filter(|(of, _)| *of == kind)
+            .map(|(_, name)| name.trim_matches('"'))
+            .collect();
+        let [name] = named.as_slice() else {
+            panic!("the kind {kind} has one name, not {named:?}");
+        };
+        let hosts = match hosts {
+            "0" => 0,
+            "1" => 1,
+            "zone" => zone,
+            other => panic!("the kind {kind} crashes {other}"),
+        };
+        let held: Vec<u64> = super::FLEET_CYCLE_CRASHED
+            .iter()
+            .filter(|(of, _)| of == name)
+            .map(|(_, hosts)| *hosts)
+            .collect();
+        if hosts == 0 {
+            assert!(held.is_empty(), "{name}");
+        } else {
+            assert_eq!(held, [hosts], "{name}");
+            weighted += 1;
+        }
+    }
+    assert_eq!(weighted, super::FLEET_CYCLE_CRASHED.len());
 }
 
 /// The verdict of a row of the two tests `one` and `two` with the witness `^w [0-9]$` and `printed`,

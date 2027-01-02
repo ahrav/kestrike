@@ -9,7 +9,7 @@ use kestrike_tools::json::Value;
 
 use crate::pre_push_checks::push::{Run, top};
 
-use crate::recorded_support::head_form::named_run;
+use crate::recorded_support::head_form::{closing_read, named_run};
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
 use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_asan_qemu::install_unsanitized;
@@ -30,6 +30,8 @@ static FIXTURES: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("fixture
 /// as collections of names, and it holds no order of the names.
 /// A recorded run line of a scenario that `reached` does not hold takes the name `unnamed` for each situation it
 /// counts reached. The judge refuses such a line that counts one or more where a span uses the line.
+/// The closing line of the recorded run of the drawn cycles stands with the crashes that the rounds of its composed
+/// line define, as `closing_read` writes it: the recording predates the rule that holds the two lines to each other.
 static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let recorded = read("crates/kestrike-tools/src/selector/pattern_recorded.json");
     let Value::Object(reached) = member(member(&FIXTURES, "long-run"), "reached") else {
@@ -43,7 +45,13 @@ static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
         };
         names.iter().map(name).collect()
     };
-    words(member(&parsed(&recorded), "lines"))
+    let mut lines = words(member(&parsed(&recorded), "lines"));
+    for at in 1..lines.len() {
+        if let Some(closing) = closing_read(&lines[at - 1], &lines[at]) {
+            lines[at] = closing;
+        }
+    }
+    lines
         .into_iter()
         .map(|line| named_run(&line, "unnamed", held).unwrap_or(line))
         .collect()

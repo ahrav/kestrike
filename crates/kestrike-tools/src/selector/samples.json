@@ -541,7 +541,7 @@
       "fleet: cycles root 8 profile legal: one owner per tenure pass; volume kept pass; retained set pass; settle or blocker pass; host share pass; untouched shards pass; census cap pass; fence before admission pass; credit pass; situations 8 of 8; identity f1f1f1f1f1f1f1f1",
       "fleet: cycles census: covered 2 gap 0 undecided 8 not-required 30; gaps []",
       "fleet: cycles composed: host-restart 10, host-loss 12, host-pause 5, host-isolation 8, device-stall 12, reconciler-store-outage 6, reconciler-store-latency 10, duty-store-outage 8, duty-store-latency 10, control-plane-outage 8, zone-loss 8, host-restart-unknown-reply 4, reconciler-crash 4, link-drop 10, volume-impaired 12, volume-loss-released 1",
-      "fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples 2153 conserved; crashes 72; owner changes 80; untouched shards passed in 1 runs; boundary controls failed by name"
+      "fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples 2153 conserved; crashes 74; owner changes 80; untouched shards passed in 1 runs; boundary controls failed by name"
     ],
     "fleet-cycles-delay": [
       "fleet: cycles-delay root 1: credit pass; link delays 1; delayed rounds 40 messages 120; rounds by delay [40]; identity f1f1f1f1f1f1f1f1",

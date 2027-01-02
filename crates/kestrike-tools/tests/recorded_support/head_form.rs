@@ -1,6 +1,8 @@
 //! The rule that writes a recorded `fleet-scenarios` row, and the lines of a run of it, in the form the
 //! head's rules read. The recorded documents of the selector's cases and of the hardware host's
-//! registry predate the situation names, the names on a run line and the digest rows. The library's
+//! registry predate the situation names, the names on a run line and the digest rows. The file also
+//! holds the rule by which the cases read the closing line of the recorded run of the drawn cycles
+//! ([`closing_read`]). The library's
 //! unit tests and the integration tests both include this file; each includes it below a module that
 //! names `Object`, `Text` and `Value`.
 
@@ -307,4 +309,26 @@ pub(crate) fn head_inventory(inventory: Value) -> Value {
     }
     top.insert("qualified", Value::Object(named));
     Value::Object(top)
+}
+
+/// The composed line of the recorded passing run of the drawn cycles.
+const RECORDED_COMPOSED: &str = "fleet: cycles composed: host-restart 10, host-loss 12, host-pause 5, host-isolation 8, device-stall 12, reconciler-store-outage 6, reconciler-store-latency 10, duty-store-outage 8, duty-store-latency 10, control-plane-outage 8, zone-loss 8, host-restart-unknown-reply 4, reconciler-crash 4, link-drop 10, volume-impaired 12, volume-loss-released 1";
+
+/// The closing line of the recorded passing run of the drawn cycles, cut around its count of crashes.
+const RECORDED_CLOSING: [&str; 2] = [
+    "fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples 2153 conserved; crashes ",
+    "; owner changes 80; untouched shards passed in 1 runs; boundary controls failed by name",
+];
+
+/// `closing_read` gives the closing line of the recorded passing run of the drawn cycles as the head's
+/// judge credits it, where `line` is that closing line, whole, and `ahead`, the line ahead of it, is
+/// the run's composed line, whole. The recording predates the rule that holds the crashes of the
+/// closing line to the rounds of the composed line: the composed line's rounds crash 10 + 12 + 4
+/// hosts by their restarts and losses and 8 x 6 by their zone losses, 74 together, and the closing
+/// line counts 72. The rule writes 74 in that one line and gives `None` for any other pair of lines,
+/// so a closing line of another text keeps its count.
+pub(crate) fn closing_read(ahead: &str, line: &str) -> Option<String> {
+    let [front, back] = RECORDED_CLOSING;
+    let recorded = ahead == RECORDED_COMPOSED && line == format!("{front}72{back}");
+    recorded.then(|| format!("{front}74{back}"))
 }

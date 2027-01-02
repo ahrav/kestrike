@@ -960,14 +960,18 @@ required sites covered and lists no gap, as the row's census witness states; the
 the drawn kinds are each at least 1 and are
 judged by their sum and by the bounds the draw gives: no zone loss and no
 volume loss more often than the runs, no control-plane outage more often
-than two a run, and a host's loss, pause and isolation, a device stall and a
-restart with an unknown bump reply together no more often than six a run,
-one for each host that owns a shard at boot, on a line whose sum stands. The
-worker adds that line up from each run's drawn kinds and no run line names
-them, so the judge has no second source for a count. It holds each kind at 1
-or more, the sum, the three bounds and the joint bound: the row credits that
-each kind was reached,
-and not how the rounds split among the kinds. The named counts of the situations line are each at
+than two a run, and a host's loss, pause and isolation, a device stall, a
+restart with an unknown bump reply and a released volume's loss together no
+more often than six a run, one for each host that owns a shard at boot, on a
+line whose sum stands. On such a line the kinds that crash hosts, each
+counted once for each host that a round of it crashes, one for a restart or
+a loss of a host and six for a zone's loss, count the crashes of the closing
+line, which the worker sums from the runs it credited; a closing line that
+names no crashes blocks the row there too. The worker adds the composed line
+up from each run's drawn kinds and no run line names them. The judge holds
+each kind at 1 or more, the sum, the three bounds, the joint bound and the
+crashes: the row credits that each kind was reached, and not how the rounds
+split among the kinds inside those bounds. The named counts of the situations line are each at
 least 1 and are judged by name. The root lines of the rows that `FLEET_CYCLE_SETS`
 names hold `credit pass` and their row's counts, with no verdict and no
 count of situations; the next paragraph states the rule of

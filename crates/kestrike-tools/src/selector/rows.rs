@@ -92,8 +92,13 @@ pub const FLEET_CYCLE_ZONES: u64 = 2;
 pub const FLEET_CYCLE_RECONCILERS: u64 = 2;
 
 /// The hosts of one zone that own a shard when a run of the drawn cycles boots, in the layout the
-/// cycles run on. A round of a kind of [`FLEET_CYCLE_HANDED`] uses one such host up, in either zone.
+/// cycles run on. A round of a kind of [`FLEET_CYCLE_HANDED`] uses one such host up, in either zone,
+/// and so does the round of [`FLEET_CYCLE_LOSS`].
 const FLEET_CYCLE_OWNERS: u64 = 3;
+
+/// The hosts of one zone in the layout the drawn cycles run on. A round of a zone's loss crashes each
+/// of them.
+const FLEET_CYCLE_ZONE_HOSTS: u64 = 6;
 
 /// The ids of the rows a fleet judge reads, beside the rules every row holds.
 pub const FLEET_JUDGES: [&str; 5] = [
@@ -121,14 +126,34 @@ const FLEET_CYCLE_MOST: [(&str, u64); 3] = [
 /// isolation, a device stall, and a restart whose bump reply is unknown. The draw gives such a round
 /// a host that owns a shard and whose every shard has a standby, and a shard gets no standby again,
 /// so one run draws at most one such round for each host that owns a shard at boot:
-/// [`FLEET_CYCLE_OWNERS`] in each of [`FLEET_CYCLE_ZONES`] zones. The judge holds the five kinds to
-/// that count together, which holds each of them to it as well.
+/// [`FLEET_CYCLE_OWNERS`] in each of [`FLEET_CYCLE_ZONES`] zones. The judge holds the five kinds and
+/// [`FLEET_CYCLE_LOSS`] to that count together, which holds each of them to it as well.
 const FLEET_CYCLE_HANDED: [&str; 5] = [
     "host-loss",
     "host-pause",
     "host-isolation",
     "device-stall",
     "host-restart-unknown-reply",
+];
+
+/// The kind whose round takes one of the places of [`FLEET_CYCLE_HANDED`]: a released volume's loss.
+/// The draw gives it a shard whose boot tenure no round ended, so no earlier round handed the shards
+/// of that shard's boot owner over, and behind the loss it gives no host round a host of the loss's
+/// zone, where that owner stands. The owner so gives no round of [`FLEET_CYCLE_HANDED`] in its run.
+const FLEET_CYCLE_LOSS: &str = "volume-loss-released";
+
+/// The hosts that a round of a kind crashes, for each kind whose round crashes one: the one host that
+/// a restart or a loss targets, and each host of the zone that a zone's loss targets. A round of any
+/// other kind crashes none. The worker credits a run whose crashes are those its drawn kinds define
+/// and sums the runs' crashes in its totals line, so the kinds of the composed line, each weighted by
+/// this table, count the crashes of the totals line.
+const FLEET_CYCLE_CRASHED: [(&str, u64); 6] = [
+    ("host-restart", 1),
+    ("host-loss", 1),
+    ("host-restart-store-outage", 1),
+    ("host-restart-unknown-reply", 1),
+    ("host-loss-unknown-takeover", 1),
+    ("zone-loss", FLEET_CYCLE_ZONE_HOSTS),
 ];
 
 /// The sites the crash-window census requires, as its gap list names them.
@@ -260,6 +285,20 @@ fn reconcilers_keep(counts: &[u32], _held: &[u32]) -> bool {
     u64::from(ticked) == FLEET_CYCLE_RECONCILERS * FLEET_CYCLE_ZONES && reached == faults
 }
 
+/// `crashes_of` reads the crashes that `totals`, a totals line, counts: the count of the one field
+/// `crashes N` among the fields that `; ` parts, with N of one to nine ASCII digits. A line that
+/// holds no such field, or more than one, counts none.
+fn crashes_of(totals: &str) -> Option<u32> {
+    let mut counts = totals.split("; ").filter_map(|field| {
+        let count = field.strip_prefix("crashes ")?;
+        let read =
+            (1..=9).contains(&count.len()) && count.bytes().all(|byte| byte.is_ascii_digit());
+        read.then(|| digits(count))
+    });
+    let first = counts.next()?;
+    counts.next().is_none().then_some(first)
+}
+
 /// `readable` returns each line as a `str`, in order.
 ///
 /// # Errors
@@ -298,8 +337,10 @@ fn bracketed(items: impl IntoIterator<Item = String>) -> String {
 /// from the count of matching root lines, or whose untouched passes differ from the count of those
 /// lines with the verdict `untouched shards pass`; composed kinds with a missing item count or a
 /// count sum unequal to `runs * rounds`; a [`FLEET_CYCLE_MOST`] kind whose total count exceeds `runs`
-/// times its per-run limit; on a line whose sum stands, the kinds of [`FLEET_CYCLE_HANDED`] whose
-/// counts together exceed `runs` times the hosts that own a shard at boot; a duplicate census line;
+/// times its per-run limit; on a line whose sum stands, the kinds of [`FLEET_CYCLE_HANDED`] and
+/// [`FLEET_CYCLE_LOSS`] whose counts together exceed `runs` times the hosts that own a shard at boot,
+/// and the kinds of [`FLEET_CYCLE_CRASHED`] whose rounds crash another count of hosts than the
+/// crashes the totals line counts ([`crashes_of`]); a duplicate census line;
 /// and a census whose `covered + gap` differs from
 /// `FLEET_CYCLE_SITES.len()`, or whose gap list is unreadable, holds a count of items other than
 /// `gap`, or names a count of required sites other than `gap`. The totals and composed content checks
@@ -335,19 +376,19 @@ pub fn judge_fleet_cycles(lines: &[Text]) -> Result<Vec<Text>, Error> {
         )));
     }
     let totals = closing_line(lines, FLEET_CYCLE_COUNT, &mut reasons).and_then(|line| {
-        FLEET_CYCLE_TOTALS
-            .captures(scalar(line))
-            .map(|found| [1, 2, 3].map(|at| digits(&found[at])))
+        let line = scalar(line);
+        let found = FLEET_CYCLE_TOTALS.captures(line)?;
+        Some(([1, 2, 3].map(|at| digits(&found[at])), crashes_of(line)))
     });
     let composed = closing_line(lines, FLEET_CYCLE_COMPOSED, &mut reasons);
-    if let Some([runs, rounds, passed]) = totals {
+    if let Some(([runs, rounds, passed], crashes)) = totals {
         if (runs as usize, passed as usize) != (judged, untouched) {
             reasons.push(Text::from(format!(
                 "the totals line names {runs} runs and {passed} untouched passes, the lines {judged} and {untouched}"
             )));
         }
         if let Some(composed) = composed {
-            composed_reasons(composed, runs, rounds, &mut reasons);
+            composed_reasons(composed, (runs, rounds, crashes), &mut reasons);
         }
     }
     let census = closing_line(lines, FLEET_CYCLE_CENSUS_LINE, &mut reasons)
@@ -361,16 +402,24 @@ pub fn judge_fleet_cycles(lines: &[Text]) -> Result<Vec<Text>, Error> {
 /// `composed_reasons` appends a reason when the composed counts lack a sum or their sum differs from
 /// `runs * rounds`. For each [`FLEET_CYCLE_MOST`] kind, the limit across all matching items is `runs`
 /// times its per-run limit. On a line whose sum stands, the limit of the kinds of
-/// [`FLEET_CYCLE_HANDED`] together is `runs` times [`FLEET_CYCLE_OWNERS`] times
-/// [`FLEET_CYCLE_ZONES`]; a line of another sum is refused for its sum.
+/// [`FLEET_CYCLE_HANDED`] and of [`FLEET_CYCLE_LOSS`] together is `runs` times [`FLEET_CYCLE_OWNERS`]
+/// times [`FLEET_CYCLE_ZONES`], and the rounds of the kinds of [`FLEET_CYCLE_CRASHED`], each counted
+/// once for each host it crashes, are as many as `crashes`, the crashes the totals line counts; a
+/// totals line that counts none gives that reason too. A line of another sum is refused for its sum.
 ///
-/// The worker adds the line up from each run's drawn kinds, and no run line names them, so the judge
-/// has no second source for a count. It holds what the draw bounds and no more: a round moved
-/// between two kinds of [`FLEET_CYCLE_HANDED`], or between two kinds the draw leaves unbounded, gives
-/// no reason, and neither does any other move that keeps every bound and the sum. With the row's
-/// witness, which asks each kind above zero, the row credits that each kind was reached, and not how
-/// the rounds split among the kinds.
-fn composed_reasons(composed: &Text, runs: u32, rounds: u32, reasons: &mut Vec<Text>) {
+/// The worker adds the line up from each run's drawn kinds, and no run line names them. The totals
+/// line's crashes are the one other count the judge holds the kinds to, and they weigh the kinds of
+/// [`FLEET_CYCLE_CRASHED`] alone. A round moved between two kinds of one weight that stand on the
+/// same side of each bound gives no reason: between two kinds of [`FLEET_CYCLE_HANDED`] that crash
+/// the same count of hosts, or between two kinds the draw leaves unbounded that crash none. With the
+/// row's witness, which asks each kind above zero, the row credits that each kind was reached and
+/// that the kinds keep those bounds and that sum of crashes, and not how the rounds split among the
+/// kinds inside them.
+fn composed_reasons(
+    composed: &Text,
+    (runs, rounds, crashes): (u32, u32, Option<u32>),
+    reasons: &mut Vec<Text>,
+) {
     let counted = counts_of(composed, FLEET_CYCLE_COMPOSED)
         .map(|counts| counts.into_iter().map(u128::from).sum::<u128>());
     let stands = counted == Some(u128::from(runs) * u128::from(rounds));
@@ -403,12 +452,27 @@ fn composed_reasons(composed: &Text, runs: u32, rounds: u32, reasons: &mut Vec<T
             "the composed kinds {over} count more rounds than the {runs} runs draw at most"
         )));
     }
-    let handed: u128 = FLEET_CYCLE_HANDED.iter().map(|kind| drawn(kind)).sum();
+    let placed = FLEET_CYCLE_HANDED
+        .iter()
+        .map(|kind| drawn(kind))
+        .sum::<u128>()
+        + drawn(FLEET_CYCLE_LOSS);
     let most = u128::from(FLEET_CYCLE_OWNERS * FLEET_CYCLE_ZONES) * u128::from(runs);
-    if stands && handed > most {
-        let kinds = bracketed(FLEET_CYCLE_HANDED.map(|kind| Text::from(kind).repr()));
+    if stands && placed > most {
+        let kinds = FLEET_CYCLE_HANDED.iter().chain([&FLEET_CYCLE_LOSS]);
+        let kinds = bracketed(kinds.map(|kind| Text::from(*kind).repr()));
         reasons.push(Text::from(format!(
-            "the composed kinds {kinds} count {handed} rounds together, more than the {most} that {runs} runs draw at most"
+            "the composed kinds {kinds} count {placed} rounds together, more than the {most} that {runs} runs draw at most"
+        )));
+    }
+    let crashed: u128 = FLEET_CYCLE_CRASHED
+        .iter()
+        .map(|(kind, hosts)| drawn(kind) * u128::from(*hosts))
+        .sum();
+    if stands && crashes.map(u128::from) != Some(crashed) {
+        let counted = crashes.map_or_else(|| "None".to_owned(), |count| count.to_string());
+        reasons.push(Text::from(format!(
+            "the composed kinds crash {crashed} hosts, the totals line counts {counted} crashes"
         )));
     }
 }

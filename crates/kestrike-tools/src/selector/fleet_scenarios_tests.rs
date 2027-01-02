@@ -38,7 +38,7 @@ static ROW: LazyLock<Value> = LazyLock::new(|| head_form(at(&RECORDED, "row"), &
 #[path = "../../tests/recorded_support/head_form.rs"]
 mod head;
 
-pub(crate) use head::{head_form, head_inventory};
+pub(crate) use head::{closing_read, head_form, head_inventory};
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
     let Value::Object(object) = value else {
