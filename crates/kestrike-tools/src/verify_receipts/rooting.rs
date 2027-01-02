@@ -1156,6 +1156,11 @@ fn candidates(
 /// says the manifest roots no library: [`plain_binary`] is not asked, and the binary it
 /// resolves is never the answer. Every other refusal that the declarations of another kind
 /// raise stands for each kind.
+/// A [`Kind::Test`] command names its package, `-p <krate>`, and Cargo selects the package
+/// of that name in whatever directory it stands, so for that kind a manifest whose
+/// `package.name` is not `krate` yields [`Rooting::Unread`] with a clause that names both:
+/// the directory's manifest declares no target of the command. A command that names no
+/// package builds each package, and the library's lookup keeps the rule of its own name.
 ///
 /// # Errors
 ///
@@ -1207,6 +1212,16 @@ pub(super) fn rooting_and_harness(
     if let Some(words) = &declared.untyped {
         let words = text!("unreadable input ", manifest, ": ", words);
         return Err(Fault::new("Refusal", words));
+    }
+    // A `--test` command names its package, and Cargo selects the package of that name in
+    // whatever directory it stands: this manifest roots the command's target only where it
+    // names that package.
+    if kind == Kind::Test && declared.package != krate {
+        let named = &declared.package;
+        let clause = format!(
+            "names its package {named}, which a command on the package {krate} does not build"
+        );
+        return Ok((Rooting::Unread(clause), false));
     }
     if let Some(clause) = &declared.gated {
         return Ok((Rooting::Unread(clause.clone()), false));

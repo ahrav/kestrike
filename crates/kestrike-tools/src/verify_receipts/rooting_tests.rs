@@ -2258,3 +2258,41 @@ fn an_edition_that_cargo_takes_for_no_package_is_a_fault_of_the_manifest() {
         assert_eq!(rooted(&manifest, FLAT), Ok(Rooting::Tests), "{manifest:?}");
     }
 }
+
+/// The command of a lane's entry names its package, `-p <crate>`, and Cargo selects the
+/// package of that name, whatever directory holds it. Two packages whose directories and
+/// names are swapped so give a `--test` command of one directory's name the test target
+/// of the other directory, and the rooting of the directory's own manifest is refused
+/// unless that manifest names the command's package. A command that names no package
+/// builds each package's targets and is rooted as before, and a library that its `[lib]`
+/// table names keeps the rule of that table.
+#[test]
+fn a_test_target_of_a_lane_s_command_is_rooted_in_the_package_the_command_names() {
+    let scratch = Scratch::new("rooting-swapped");
+    let top = &scratch.0;
+    for (directory, name) in [("left", "right"), ("right", "left"), ("own", "own")] {
+        let manifest = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
+        let path = format!("crates/{directory}/Cargo.toml");
+        written(top, &[(path.as_str(), manifest.as_bytes())]);
+        let path = format!("crates/{directory}/tests/probe.rs");
+        written(top, &[(path.as_str(), b"#[test]\nfn runs() {}\n")]);
+    }
+    let swapped = |directory: &str, name: &str| {
+        unread(&format!(
+            "names its package {name}, which a command on the package {directory} does not \
+             build"
+        ))
+    };
+    let found = rooting(top, "left", "probe", Kind::Test);
+    assert_eq!(found, Ok(swapped("left", "right")));
+    let found = rooting(top, "right", "probe", Kind::Test);
+    assert_eq!(found, Ok(swapped("right", "left")));
+    assert_eq!(rooting(top, "own", "probe", Kind::Test), Ok(Rooting::Tests));
+    for directory in ["left", "right", "own"] {
+        let found = rooting(top, directory, "probe", Kind::Every);
+        assert_eq!(found, Ok(Rooting::Tests), "{directory}");
+    }
+    let titled = "[package]\nname = \"near\"\n\n[lib]\nname = \"far\"\n";
+    let found = selected(titled, &["src/lib.rs"], "far", Kind::Library);
+    assert_eq!(found, Ok(Rooting::First));
+}
