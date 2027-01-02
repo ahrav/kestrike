@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::{Mutex, PoisonError};
 
 use super::super::dma::DmaPort;
-use super::super::ena_reset::tests::Act;
+use super::super::ena_reset::tests::{Act, Look, QUEUES, read_back};
 use super::super::ena_reset::{Register, reset_shown};
 use super::super::named::Check;
 use super::super::named_tests::listing;
@@ -160,16 +160,6 @@ impl Trace {
 /// The card's status as it reads while its reset is in progress, ready and resetting, and as it reads behind the reset's end, ready alone.
 const RESETTING: u32 = 0x9;
 const READY: u32 = 0x1;
-
-/// The six queue address registers of the card, by name: the admin queue's, the admin completion queue's and the event queue's, each by its low and its high half.
-const QUEUES: [Register; 6] = [
-    Register::AqBaseLo,
-    Register::AqBaseHi,
-    Register::AcqBaseLo,
-    Register::AcqBaseHi,
-    Register::AenqBaseLo,
-    Register::AenqBaseHi,
-];
 
 /// The status reads of one wait of the reset that runs to its end. The fixture's card states a reset timeout of 100 ms, and a wait pauses 1, 2, 4 and 8 ms and then 10 ms at a time, with one read behind each pause: nine pauses of 10 ms behind the first four bring the sum to 105 ms, the first at or above the timeout.
 const WAIT_READS: usize = 13;
@@ -827,7 +817,7 @@ impl Failed {
         entries.iter().filter_map(read).collect()
     }
 
-    /// Asserts that the function's reset stands in the trace ahead of the entry at `first`, the first `what` given back, behind the card's last activation and, for a start that attached its port, behind the driver's stop, which such a start owes: the write that asks the reset, a status that shows it in progress, the zero write, and behind that write a last status of ready alone and each of the six queue addresses, by name, read and read zero. The card's last activation and the driver's last stop are found in the whole trace, and both stand ahead of that first `what`: an activation or a stop of the driver behind it fails the case. Those two writes are the card's only ones behind the later of that activation and that stop, and the card takes none behind the first `what` given back. Ahead of that place the card took the two writes of the case's own reset where the case made one (`older`), and none else. Where the start was refused at its port's start itself, the case's own reset stands behind the card's one activation, the probe's, and ahead of the driver's stop: the stage refuses ahead of the activation of the receive queue, so that row holds a reset older than the driver's stop and no activation behind a reset.
+    /// Asserts that the function's reset stands in the trace ahead of the entry at `first`, the first `what` given back, behind the card's last activation and, for a start that attached its port, behind the driver's stop, which such a start owes: the write that asks the reset, a status that shows it in progress, the zero write, and behind that write the read-back in its phases, as [`read_back`] holds them over a card that ends its reset late: the card's word that the reset is over, and behind that word the status ready alone and each of the six queue addresses, by name, read and read zero. The card's last activation and the driver's last stop are found in the whole trace, and both stand ahead of that first `what`: an activation or a stop of the driver behind it fails the case. Those two writes are the card's only ones behind the later of that activation and that stop, and the card takes none behind the first `what` given back. Ahead of that place the card took the two writes of the case's own reset where the case made one (`older`), and none else. Where the start was refused at its port's start itself, the case's own reset stands behind the card's one activation, the probe's, and ahead of the driver's stop: the stage refuses ahead of the activation of the receive queue, so that row holds a reset older than the driver's stop and no activation behind a reset.
     fn reset_stands(&self, stage: Stage, what: &str, first: Option<usize>, older: bool) {
         let order = &self.order;
         let first = first.unwrap_or_else(|| panic!("{stage:?}: no {what} was given back"));
@@ -877,16 +867,43 @@ impl Failed {
             begun,
             "{stage:?}: the reset's begin is read ahead of the zero write: {order:?}"
         );
-        let ended = &behind[zero..];
-        let ready = Self::reads(ended, Register::DevSts).last() == Some(&READY);
-        let quiet = QUEUES.map(|queue| {
-            let read = Self::reads(ended, queue);
-            !read.is_empty() && read.iter().all(|address| *address == 0)
+        let looks = behind.iter().filter_map(|entry| match entry {
+            Entry::Card(act) => Some(Look::Card(*act)),
+            _ => None,
         });
-        assert!(
-            ready && quiet == [true; 6],
-            "{stage:?}: the reset's end is read ahead of the first {what} given back, the last status ready alone and each of the six queue addresses zero: {order:?}"
+        let looks: Vec<Look> = looks.collect();
+        assert_eq!(
+            read_back(&looks, &[]),
+            Ok(()),
+            "{stage:?}: the reset's end is read ahead of the first {what} given back: behind the zero write the card's word that the reset is over, and behind that word the status ready alone and each of the six queue addresses zero: {order:?}"
         );
+    }
+
+    /// Asserts of the card of a start whose release ran to its end, in the form with ranges and in the form with files alike: no release stage gave memory back while the card could write, by the card's own record of the stages it was told; each release stage behind the port's stop, a pool's among them, stands in the trace behind the card's last read, which [`reset_stands`](Self::reset_stands) holds to be the read-back's; and the card writes no more.
+    fn card_quiet_first(&self, stage: Stage) {
+        let card = &self.process.script.card;
+        assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");
+        let order = &self.order;
+        let read = order
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::Card(Act::Read(..))));
+        let read = read.unwrap_or_else(|| panic!("{stage:?}: the card was read"));
+        let ahead = [
+            ReleaseStage::PortBack,
+            ReleaseStage::CallerStop,
+            ReleaseStage::PortStop,
+        ];
+        let early = order[..read].iter().filter_map(|entry| match entry {
+            Entry::Step(Step::Down(down), _) if !ahead.contains(down) => Some(*down),
+            _ => None,
+        });
+        let early: Vec<ReleaseStage> = early.collect();
+        assert_eq!(
+            early,
+            [],
+            "{stage:?}: a release stage behind the port's stop was entered ahead of the read-back's end: {order:?}"
+        );
+        assert!(!card.writes(), "{stage:?}: the function still writes");
     }
 
     /// Asserts the premise of a start over a card whose reset is `unshown`: the trace holds the write that asks the reset and, behind it, what keeps that reset from being shown. Where the reset never begins, each status read of one whole wait behind the asking shows ready alone. Where it begins and never ends, the zero is written and each status read of one whole wait behind it shows ready with the reset in progress. Where it ends and the card reads ready clear, each status read behind the zero write shows neither. Where it ends with a queue address left, that register reads an address behind the zero write.
@@ -981,7 +998,7 @@ fn each_given_back_once<T: PartialEq + fmt::Debug>(stage: Stage, taken: &[T], gi
     );
 }
 
-/// Asserts of the one start of `process` that the script fails at `stage` under `plant`: it entered the acquisition stages up to `stage` and no other, and its release the stages of what it acquired, to their end or to the stage that `plant` refuses, in one list of the start's own log; it took the `count` ranges written out by hand; its release gave each of them back once, by address and length, and nothing else, with the arena's one unmap passed and no range left mapped; the port was given the arena at the fixture's frame and asked for it back, as [`Failed::port_by_hand`] reads it; the card's reset stands ahead of the first range given back, behind the card's last activation and the driver's stop, written and read back, as [`Failed::reset_stands`] reads it; no release stage gave memory back while the card could write, and the card writes no more; the release ran to its end through the port's proven stop, and its report names the stages of that log, as [`Failed::ran_whole`] reads it; and under a lock the start laid its mark ahead of its first stage and lifted it behind its last release stage, as [`Failed::marked`] reads it. With `older`, the start holds a whole reset of the case's own where it enters its port's start.
+/// Asserts of the one start of `process` that the script fails at `stage` under `plant`: it entered the acquisition stages up to `stage` and no other, and its release the stages of what it acquired, to their end or to the stage that `plant` refuses, in one list of the start's own log; it took the `count` ranges written out by hand; its release gave each of them back once, by address and length, and nothing else, with the arena's one unmap passed and no range left mapped; the port was given the arena at the fixture's frame and asked for it back, as [`Failed::port_by_hand`] reads it; the card's reset stands ahead of the first range given back, behind the card's last activation and the driver's stop, written and read back, as [`Failed::reset_stands`] reads it; no release stage gave memory back while the card could write, each release stage behind the port's stop was entered behind the read-back's end, and the card writes no more, as [`Failed::card_quiet_first`] reads it; the release ran to its end through the port's proven stop, and its report names the stages of that log, as [`Failed::ran_whole`] reads it; and under a lock the start laid its mark ahead of its first stage and lifted it behind its last release stage, as [`Failed::marked`] reads it. With `older`, the start holds a whole reset of the case's own where it enters its port's start.
 fn gives_back_whole(
     process: Process,
     stage: Stage,
@@ -989,6 +1006,7 @@ fn gives_back_whole(
     plant: Option<Plant>,
     older: bool,
 ) {
+    process.script.card.late.set(true);
     let failed = Failed::over(process, stage, plant, None, older);
     let release = match plant {
         Some(Plant::Refuse(refused)) => release_through(stage, refused),
@@ -1000,9 +1018,7 @@ fn gives_back_whole(
     failed.unmapped(stage);
     failed.port_by_hand(stage, count == 6, true);
     failed.reset_stands(stage, "range", failed.first_given(), older);
-    let card = &failed.process.script.card;
-    assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");
-    assert!(!card.writes(), "{stage:?}: the function still writes");
+    failed.card_quiet_first(stage);
     failed.ran_whole(stage);
     failed.marked(stage, &release, true);
 }
@@ -1110,12 +1126,13 @@ fn files_by_hand() -> Vec<File> {
     FILES.map(file).to_vec()
 }
 
-/// Asserts of a start that the script fails at `stage` under `plant`, in a directory whose mark the start lays, with three files laid beside it in its directory as [`Failed::over`] lays them: the three files written out by hand came to stand, in their order, each with its length; each of them stood at every listing until the bring-up returned; the clear behind it gave each of them back once, by name and length, and nothing else, answered with the count of the three and the sum of their lengths, and left no directory of the start and no regular file anywhere below the case's pool; the card's reset stands ahead of the first file given back, written and read back, as [`Failed::reset_stands`] reads it; the start took the six ranges written out by hand and its release gave each of them back once and nothing else, with the arena's one unmap passed, the port given the arena and asked for it back, and the card's reset ahead of the first range given back, each as the ranges' cases read it; the card writes no more; the release ran to its end through the port's proven stop, which is what the clear was told, and its report names the stages of the start's log; and the start laid its mark ahead of its first stage and lifted it behind its last release stage.
+/// Asserts of a start that the script fails at `stage` under `plant`, in a directory whose mark the start lays, with three files laid beside it in its directory as [`Failed::over`] lays them: the three files written out by hand came to stand, in their order, each with its length; each of them stood at every listing until the bring-up returned; the clear behind it gave each of them back once, by name and length, and nothing else, answered with the count of the three and the sum of their lengths, and left no directory of the start and no regular file anywhere below the case's pool; the card's reset stands ahead of the first file given back, written and read back, as [`Failed::reset_stands`] reads it; the start took the six ranges written out by hand and its release gave each of them back once and nothing else, with the arena's one unmap passed, the port given the arena and asked for it back, and the card's reset ahead of the first range given back, each as the ranges' cases read it; no release stage gave memory back while the card could write, each release stage behind the port's stop was entered behind the read-back's end, and the card writes no more, as [`Failed::card_quiet_first`] reads it; the release ran to its end through the port's proven stop, which is what the clear was told, and its report names the stages of the start's log; and the start laid its mark ahead of its first stage and lifted it behind its last release stage.
 fn gives_back_each_file(stage: Stage, plant: Option<Plant>) {
     let state = State::new();
     let process = state.process();
     let lock = process.lock.as_ref().expect("the start holds its lock");
     let files = Files::under(lock);
+    process.script.card.late.set(true);
     let failed = Failed::at(process, stage, plant, Some(&files));
     let (taken, given) = (failed.files_taken(), failed.files_given());
     assert_eq!(taken, files_by_hand(), "{stage:?}: the files taken");
@@ -1139,8 +1156,7 @@ fn gives_back_each_file(stage: Stage, plant: Option<Plant>) {
     failed.unmapped(stage);
     failed.port_by_hand(stage, true, true);
     failed.reset_stands(stage, "range", failed.first_given(), false);
-    let card = &failed.process.script.card;
-    assert!(!card.writes(), "{stage:?}: the function still writes");
+    failed.card_quiet_first(stage);
     let cleared = &failed.cleared;
     let whole = matches!(cleared, Some(Ok(Some(took))) if *took == CLEARED);
     assert!(
@@ -1249,7 +1265,7 @@ const WHOLE: &str = concat!(
 
 /// Record `b-failed-start-gives-back-what-it-took`: one owner's start on a host without an IOMMU, failed once at each of the fourteen stages from the registration to the burst, took the ranges written out by hand for that stage, each at its address, and its release gave each of them back once, by address and length, and nothing else, with the card's reset written and read back, its begin and its end, behind the card's last activation and the driver's stop and ahead of the first of them, and the card writing no more, as [`gives_back_whole`] reads it. Each stage runs once with no lock and once under the lock of a directory, whose mark the start lays ahead of its first stage and lifts behind its last release stage. The four stages from the port's start on run once more, with no lock, with a whole reset of the card by the case's own hand where the start enters its port's start. At the three stages behind the port's start the card's receive queue is activated behind that reset. At the port's start itself the stage refuses ahead of that activation: that row holds a reset made ahead of the driver's stop, with no activation behind it.
 ///
-/// The case rejects a release that keeps a range it took, as one that ends its run with the arena mapped; one that gives a range back twice or gives back a range the start never took; one that unregisters, unpins or unmaps ahead of the function's reset; one that rests on a reset older than the card's last activation or than the driver's stop; one whose stop returns behind the zero write with the reset's end unread, or reads one queue address twice and another never; one that skips a stage of its sequence, as an arena unmapped past its stage; a registration at another device address than the frame of the arena's page or at another range than the arena; an undo that registers where it owes an unregistration, or unregisters once more; a start that pins or registers another range than the arena and the library's two pages; an activation of the card or a stop of the driver behind the first range given back; a report of the release that names another list of stages than the start's log holds; a call on the stages that is no stage of that list, as an ask of a function's stop; a map of SPDK that answers for the page behind the arena; and a mark laid behind the first stage or lifted ahead of the last release stage.
+/// The case rejects a release that keeps a range it took, as one that ends its run with the arena mapped; one that gives a range back twice or gives back a range the start never took; one that unregisters, unpins or unmaps ahead of the function's reset; one that rests on a reset older than the card's last activation or than the driver's stop; one whose stop returns behind the zero write with the reset's end unread, reads the six queue addresses ahead of the card's word that the reset is over, or reads one queue address twice and another never; one that enters a release stage behind the port's stop, as a pool's, ahead of the read-back's end; one that skips a stage of its sequence, as an arena unmapped past its stage; a registration at another device address than the frame of the arena's page or at another range than the arena; an undo that registers where it owes an unregistration, or unregisters once more; a start that pins or registers another range than the arena and the library's two pages; an activation of the card or a stop of the driver behind the first range given back; a report of the release that names another list of stages than the start's log holds; a call on the stages that is no stage of that list, as an ask of a function's stop; a map of SPDK that answers for the page behind the arena; and a mark laid behind the first stage or lifted ahead of the last release stage.
 #[cfg_attr(
     miri,
     ignore = "starts the test executable as a child, which Miri's isolation refuses"
@@ -1406,7 +1422,7 @@ const FILES_WHOLE: &str = concat!(
 
 /// Record `b-failed-start-gives-back-what-it-took`: one owner's start on a host without an IOMMU, under a lock, with three files laid beside it in its directory as a start that holds its pages by files takes them, failed once at the first stage behind its registration and once at its last stage: the three files written out by hand came to stand; each of them, by name, length and inode, stands at every listing until the start's release has ended; behind that release, which ran to its end through the port's proven stop, the clear takes the three, answers with their count and their bytes, and leaves no directory of the start and no regular file anywhere below the case's pool; and the six ranges of that same start are taken and each given back once, behind the reset, as the sweep of the ranges reads them, as [`gives_back_each_file`] reads it.
 ///
-/// The case does not show four things: the files are laid by the case and not by a scripted stage, and no range of the start lies in one; the order between the card's reset and the clear is the case's own; the boolean that the clear is given is the case's own reading of the release's end; and the decision of the owner's program over the release's report, with the line that joins it to the clear, is run by no case here. It rejects a stage of the start or of its release that removes a file of the start's directory or lays one anew under its name; a clear that keeps a file of the start or its directory behind a proven stop, that moves the directory aside within the pool, or that answers with another count or sum; a release that reports its end through the port's stop with the card's reset unwritten or unread; a range given back ahead of that reset; and a file in the start's directory that the case did not lay, or one of the three at another length.
+/// The case does not show four things: the files are laid by the case and not by a scripted stage, and no range of the start lies in one; the order between the card's reset and the clear is the case's own; the boolean that the clear is given is the case's own reading of the release's end; and the decision of the owner's program over the release's report, with the line that joins it to the clear, is run by no case here. It rejects a stage of the start or of its release that removes a file of the start's directory or lays one anew under its name; a clear that keeps a file of the start or its directory behind a proven stop, that moves the directory aside within the pool, or that answers with another count or sum; a release that reports its end through the port's stop with the card's reset unwritten or unread; a range given back ahead of that reset; a pool given back while the card could write, or ahead of the read-back's end; and a file in the start's directory that the case did not lay, or one of the three at another length.
 #[cfg_attr(
     miri,
     ignore = "starts the test executable as a child, which Miri's isolation refuses"

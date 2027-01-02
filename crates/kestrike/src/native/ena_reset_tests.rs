@@ -43,6 +43,9 @@ pub(crate) struct Card {
     asked: Cell<bool>,
     ones: Cell<usize>,
     pub(crate) ends: Cell<bool>,
+    /// Whether the card ends its reset late: the zero write leaves the reset in progress, each queue writing and each queue address as it stood, and the reset ends behind the card's next answer for its status, which still reads the reset in progress.
+    pub(crate) late: Cell<bool>,
+    ending: Cell<bool>,
     /// Whether the card reads ready behind a reset that ended: a card that does not reads its status clear once the reset has ended its queues.
     pub(crate) readies: Cell<bool>,
     /// A queue address register that the reset leaves: it reads an address behind the reset's end as ahead of it, while the card's other queue addresses read 0 there.
@@ -64,6 +67,8 @@ impl Default for Card {
             asked: Cell::new(false),
             ones: Cell::new(0),
             ends: Cell::new(true),
+            late: Cell::new(false),
+            ending: Cell::new(false),
             readies: Cell::new(true),
             left: Cell::new(None),
             deletes: Cell::new(true),
@@ -110,6 +115,15 @@ impl Card {
     fn kernel_reset(&self) -> bool {
         let written = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|file| file.len() == 1);
         self.kernel.borrow().as_ref().is_some_and(written)
+    }
+
+    /// Ends the reset that a zero write asked to end: the card's queues write no more.
+    fn ended(&self) {
+        if self.ending.replace(false) {
+            self.resetting.set(false);
+            self.events.set(false);
+            self.receives.set(false);
+        }
     }
 
     pub(crate) fn writes(&self) -> bool {
@@ -167,6 +181,9 @@ impl DeviceRegisters for Card {
     fn read(&self, register: Register) -> io::Result<u32> {
         let value = self.answer(register);
         self.tell(Act::Read(register, value));
+        if register == Register::DevSts {
+            self.ended();
+        }
         Ok(value)
     }
 
@@ -178,9 +195,11 @@ impl DeviceRegisters for Card {
         }
         if value == DEV_RESET {
             self.resetting.set(true);
-        } else if self.ends.get() && self.resetting.replace(false) {
-            self.events.set(false);
-            self.receives.set(false);
+        } else if self.ends.get() && self.resetting.get() {
+            self.ending.set(true);
+            if !self.late.get() {
+                self.ended();
+            }
         }
         Ok(())
     }
@@ -198,6 +217,69 @@ impl DeviceRegisters for Rc<Card> {
 
 const LIVE: u16 = 0x0006;
 const QUIET: u16 = 0x0002;
+
+/// The six queue address registers of the card, by name: the admin queue's, the admin completion queue's and the event queue's, each by its low and its high half. The cases hold a read-back to these names, and not to the list the walk reads.
+pub(crate) const QUEUES: [Register; 6] = [
+    Register::AqBaseLo,
+    Register::AqBaseHi,
+    Register::AcqBaseLo,
+    Register::AcqBaseHi,
+    Register::AenqBaseLo,
+    Register::AenqBaseHi,
+];
+
+/// One look of a reset's walk at its function, as a case lists the looks in the order in which the walk made them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// What the card's observer took: a write, or a read with its value.
+    Card(Act),
+    /// A read of the function's command register.
+    Command,
+    /// The ask whether a request of the function is pending.
+    Pending,
+}
+
+/// Holds `looks`, the looks of one walk in the walk's order, to the phases of a reset's read-back, and names the first thing that stands out of its phase. Behind the walk's last zero write the card says that its reset is over: the first status that reads no reset in progress. From that word on each status reads ready alone, and each of [`QUEUES`] is read and reads zero at each read; a read ahead of the word counts for nothing. The looks that the case claims behind them, `last`, end the walk in their order, so no look stands behind them.
+///
+/// The premise is a card that ends its reset late ([`Card::late`]): a status ahead of the word, behind the zero write, reads the reset in progress, where each queue address still reads as it stood, so a value that a walk took ahead of the word is one the card had then. Over a card that ends its reset inside the zero write the premise fails.
+pub(crate) fn read_back(looks: &[Look], last: &[Look]) -> Result<(), String> {
+    let zero = looks
+        .iter()
+        .rposition(|look| *look == Look::Card(Act::Control(0)));
+    let behind = &looks[zero.ok_or("no zero write")? + 1..];
+    let status = |look: &Look| match look {
+        Look::Card(Act::Read(Register::DevSts, value)) => Some(*value),
+        _ => None,
+    };
+    let over = |look: &Look| status(look).is_some_and(|value| value & RESET_IN_PROGRESS == 0);
+    let word = behind.iter().position(over);
+    let word = word.ok_or("the card does not say that its reset is over")?;
+    let (ahead, read) = behind.split_at(word);
+    let resetting = Some(READY | RESET_IN_PROGRESS);
+    if !ahead.iter().any(|look| status(look) == resetting) {
+        let why = "premise: no status behind the zero write reads the reset in progress";
+        return Err(why.to_owned());
+    }
+    let unready = read.iter().filter_map(status).find(|value| *value != READY);
+    if let Some(value) = unready {
+        return Err(format!("DEV_STS reads {value:#x} behind the card's word"));
+    }
+    for queue in QUEUES {
+        let values = read.iter().filter_map(|look| match look {
+            Look::Card(Act::Read(register, value)) if *register == queue => Some(*value),
+            _ => None,
+        });
+        let values: Vec<u32> = values.collect();
+        if values.is_empty() || values.iter().any(|value| *value != 0) {
+            let name = queue.name();
+            return Err(format!("{name} reads {values:x?} behind the card's word"));
+        }
+    }
+    match read.ends_with(last) {
+        true => Ok(()),
+        false => Err(format!("the walk does not end with {last:?}")),
+    }
+}
 
 #[derive(Default)]
 struct Planted {
@@ -302,52 +384,114 @@ fn a_reset_that_does_not_read_back_is_refused() {
     assert_eq!(shown, Err("bus mastering reads set".to_owned()));
 }
 
-/// A reset whose every register reads back whole is refused where the function still shows a request of its own pending: the walk asks the function once, behind its read-back, and returns that answer's refusal. The case's pending answer is a refusal only from the moment at which, behind the zero write, the last status read shows ready alone and each of the six queue addresses was read zero; ahead of that moment it answers that no request is pending, so a walk that asks early and keeps its answer is shown, and the case fails. The six registers are held as a set, since no contract gives the read-back an order. The premise stands in the case: both writes, and a card that writes no more.
+/// A reset whose every register reads back whole is refused where the function still shows a request of its own pending: the walk asks the function once, as its last look, and returns that answer's refusal. The card ends its reset late. The case's pending answer is a refusal only where the read-back is whole at the ask, as [`read_back`] holds it: behind the zero write the card's word that the reset is over, behind that word a status of ready alone and each of the six queue addresses of [`QUEUES`] read zero, and the command register as the last look ahead of the ask. Ahead of that moment the answer is that no request is pending, so a walk that asks early and keeps its answer is shown, and the case fails. The six registers are held as a set, since no contract gives the read-back an order. The premise stands in the case: both writes, and a card that writes no more.
 ///
-/// The case rejects a read-back that does not ask whether a request is pending, one that asks and drops the answer, and one that asks ahead of its last read of the status or of a queue address.
+/// The case rejects a read-back that does not ask whether a request is pending, one that asks and drops the answer, one that takes a queue address ahead of the card's word, one that asks ahead of its last read of the status, of a queue address or of the command register, and one that reads the card or the command register once more behind the ask.
 #[test]
 fn a_request_still_pending_behind_a_reset_that_reads_back_is_refused() {
     let planted = Planted::default();
-    let acts = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&acts);
-    let observer = move |act| seen.borrow_mut().push(act);
+    planted.card.late.set(true);
+    let looks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&looks);
+    let observer = move |act| seen.borrow_mut().push(Look::Card(act));
     *planted.card.observer.borrow_mut() = Some(Box::new(observer));
-    // Whether the read-back is whole now: behind the zero write, the last value read of the status is ready alone and of each queue address zero.
-    let whole = || {
-        let acts = acts.borrow();
-        let zero = acts.iter().rposition(|act| *act == Act::Control(0));
-        let behind = zero.map_or(&[][..], |zero| &acts[zero..]);
-        let last = |register: Register| {
-            behind.iter().rev().find_map(|act| match act {
-                Act::Read(read, value) if *read == register => Some(*value),
-                _ => None,
-            })
-        };
-        let quiet = QUEUE_ADDRESSES
-            .into_iter()
-            .all(|queue| last(queue) == Some(0));
-        last(Register::DevSts) == Some(READY) && quiet
+    let command = || {
+        looks.borrow_mut().push(Look::Command);
+        Ok(QUIET)
     };
     let asked = RefCell::new(Vec::new());
     let pending = || {
-        let whole = whole();
-        asked.borrow_mut().push(whole);
+        let whole = read_back(&looks.borrow(), &[Look::Command]);
+        looks.borrow_mut().push(Look::Pending);
+        asked.borrow_mut().push(whole.clone());
         match whole {
-            true => Err(io::ErrorKind::TimedOut.into()),
-            false => Ok(()),
+            Ok(()) => Err(io::ErrorKind::TimedOut.into()),
+            Err(_) => Ok(()),
         }
     };
-    let shown = reset_shown(|| Ok(QUIET), pending, &planted, |_| {});
+    let shown = reset_shown(command, pending, &planted, |_| {});
     assert_eq!(
         *asked.borrow(),
-        [true],
-        "the function is asked once whether a request is pending, behind the status and the six queue addresses read back"
+        [Ok(())],
+        "the function is asked once whether a request is pending, behind the card's word, the six queue addresses read back and the command register"
+    );
+    assert_eq!(
+        read_back(&looks.borrow(), &[Look::Command, Look::Pending]),
+        Ok(()),
+        "the ask is the walk's last look"
     );
     let stayed = "Transactions Pending stayed set through its wait".to_owned();
     assert_eq!(shown, Err((At::ReadBack, stayed)));
     let writes = [Act::Control(DEV_RESET), Act::Control(0)];
     assert_eq!(planted.card.acts(), writes, "premise: the reset is written");
     assert!(!planted.card.writes(), "premise: the card writes no more");
+}
+
+/// The control of [`read_back`]: the looks of one walk over a card that ends its reset late, written out by hand, pass. The helper turns away each list that leaves one look out, from the zero write on; each that exchanges a look behind the zero write with the look ahead of it, so that one of the two stands a place early and the other a place late; each that moves one queue address ahead of the card's word or behind the command register; and each that reads the status, a queue address or the command register once more behind the ask for a pending request. Two queue addresses exchanged pass as the walk does, since the six are held as a set.
+#[test]
+fn negative_control_a_look_out_of_its_phase_fails_the_read_back() {
+    let read = |register, value| Look::Card(Act::Read(register, value));
+    let resetting = read(Register::DevSts, READY | RESET_IN_PROGRESS);
+    let zero = Look::Card(Act::Control(0));
+    let mut walk = vec![Look::Command, Look::Card(Act::Control(DEV_RESET))];
+    walk.extend([resetting, zero, resetting, read(Register::DevSts, READY)]);
+    walk.extend(QUEUES.map(|queue| read(queue, 0)));
+    let last = [Look::Command, Look::Pending];
+    walk.extend(last);
+    assert_eq!(read_back(&walk, &last), Ok(()), "premise: the walk");
+    let address = |look: &Look| matches!(look, Look::Card(Act::Read(register, _)) if QUEUES.contains(register));
+    let written = walk.iter().position(|look| *look == zero);
+    let written = written.expect("the zero write");
+    for at in written..walk.len() {
+        let mut out = walk.clone();
+        let look = out.remove(at);
+        let refused = read_back(&out, &last);
+        assert!(
+            refused.is_err(),
+            "a look out of its phase: {look:?} left out"
+        );
+        if at > written {
+            let mut early = walk.clone();
+            early.swap(at - 1, at);
+            let set = address(&walk[at - 1]) && address(&walk[at]);
+            let passed = read_back(&early, &last).is_ok();
+            assert_eq!(
+                passed, set,
+                "a look out of its phase: {look:?} a place early"
+            );
+        }
+    }
+    let word = written + 2;
+    for queue in QUEUES {
+        let at = walk.iter().position(|look| *look == read(queue, 0));
+        let at = at.expect("the address is read");
+        let mut early = walk.clone();
+        let look = early.remove(at);
+        early.insert(word, look);
+        let refused = read_back(&early, &last);
+        assert!(
+            refused.is_err(),
+            "a look out of its phase: {look:?} ahead of the card's word"
+        );
+        let mut late = walk.clone();
+        late.remove(at);
+        late.insert(late.len() - 1, look);
+        let refused = read_back(&late, &last);
+        assert!(
+            refused.is_err(),
+            "a look out of its phase: {look:?} behind the command register"
+        );
+    }
+    let more = QUEUES.map(|queue| read(queue, 0)).into_iter();
+    for look in more.chain([read(Register::DevSts, READY), Look::Command]) {
+        let mut late = walk.clone();
+        late.push(look);
+        let refused = read_back(&late, &last);
+        assert!(
+            refused.is_err(),
+            "a look out of its phase: {look:?} behind the ask"
+        );
+    }
 }
 
 #[test]
