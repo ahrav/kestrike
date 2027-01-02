@@ -24,7 +24,7 @@ pub use layout::{MIN_HEIGHT, MIN_WIDTH};
 use crate::signals::Severity;
 use crate::state::{App, Tab};
 use crate::tui::keymap::Keymap;
-use crate::tui::text::{clip, clip_left};
+use crate::tui::text::{clip, clip_left, sanitize};
 use crate::tui::theme::{Theme, marker};
 use layout::Body;
 
@@ -88,7 +88,8 @@ fn waiting(app: &App) -> String {
     if app.holding() {
         "a snapshot is held while paused; p shows it".to_owned()
     } else {
-        format!("waiting for the first snapshot from {}", app.source)
+        let source = sanitize(&app.source);
+        format!("waiting for the first snapshot from {source}")
     }
 }
 

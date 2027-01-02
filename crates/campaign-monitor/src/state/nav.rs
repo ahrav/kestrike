@@ -151,7 +151,7 @@ impl App {
         let jobs = jobs.map(|&job| &before.snapshot.jobs[job].id);
         if let Some(row) = d.successor(
             signal.detector,
-            before.group_key(signal),
+            signal.group.as_ref(),
             &signal.subjects,
             jobs,
         ) {

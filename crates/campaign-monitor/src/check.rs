@@ -235,6 +235,7 @@ mod tests {
                 .iter()
                 .map(|subject| (*subject).to_owned())
                 .collect(),
+            group: None,
         }
     }
 
@@ -552,6 +553,65 @@ mod tests {
             }
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// Saved files of one disk come with one history, by their minute: 26:00,
+    /// 24:00, 25:50 and 26:50, and 25:50 once more with other contents. From
+    /// 25:50 to 26:50 the disk loses 5 of its 105 GiB, so the last is full in 20
+    /// hours. Rejects a check that leaves out a file dated less than fifteen
+    /// minutes ahead of the newest, which then compares with 24:00 and is silent,
+    /// and one that writes a stamp anew.
+    #[test]
+    fn a_saved_file_just_behind_the_newest_one_stands_in_its_series() {
+        let dir = scratch("just-behind");
+        let fills = Some("state filesystem fills in about 20h00m");
+        for (minute, free_gib, title) in [
+            (26 * 60, 103, None),
+            (24 * 60, 110, None),
+            (25 * 60 + 50, 105, None),
+            (26 * 60 + 50, 100, fills),
+            (25 * 60 + 50, 300, None),
+            (26 * 60 + 50, 100, fills),
+        ] {
+            let observed = crate::state::tests::complete(json!({
+                "observed_ms": minute * 60_000u64, "state": "/s",
+                "space": {"free_bytes": (free_gib as u64) << 30, "free_inodes": 1_000_000},
+            }));
+            std::fs::write(dir.join("s.json"), observed.to_string()).unwrap();
+            let (code, report) = check_saved(&dir);
+            let wanted = if title.is_some() { EXIT_WARNING } else { 0 };
+            assert_eq!(code, wanted, "minute {minute}, {free_gib}: {report}");
+            assert_eq!(report["signals"][0]["title"].as_str(), title);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The history takes no append from this user, and its directory takes a new
+    /// file. Rejects a check of an older file that puts a new history in the
+    /// place of that one and ends at 0, and one that asks for the append where
+    /// the stamp stands already, so nothing is to write. A user who may write
+    /// every file, as root, shows neither, and the case then ends early.
+    #[test]
+    fn an_older_saved_file_exits_4_where_the_history_takes_no_append() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("no-append");
+        let path = dir.join("h.jsonl");
+        let run = |hour: u64| {
+            let observed = crate::state::tests::complete(json!({
+                "observed_ms": hour * 3_600_000, "state": "/s",
+            }));
+            std::fs::write(dir.join("s.json"), observed.to_string()).unwrap();
+            check_saved(&dir).0
+        };
+        assert_eq!(run(26), 0);
+        let held = std::fs::read(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        if std::fs::OpenOptions::new().append(true).open(&path).is_ok() {
+            return;
+        }
+        assert_eq!([run(1), run(26)], [EXIT_HISTORY, 0]);
+        assert_eq!(std::fs::read(&path).unwrap(), held);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The sample of an older saved file is longer than a line of the history

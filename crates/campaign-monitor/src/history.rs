@@ -7,8 +7,9 @@
 //! concurrent monitor and is skipped. A sample further back marks a clock
 //! step and starts the history over from that sample, so no trend spans a
 //! step and a far-future stamp stops blocking later samples. In a history
-//! [`of_saved`](History::of_saved) snapshots it is a file of an earlier day,
-//! so it goes to its own place among the stamps, and the newer samples stay.
+//! [`of_saved`](History::of_saved) snapshots either one is an older file, so
+//! it goes to its own place among the stamps, the newer samples stay, and only
+//! a stamp that stands already is skipped.
 //! The file replays to the samples a handle holds in memory.
 //!
 //! Writers hold an exclusive lock on `<path>.lock` for each record, waiting
@@ -258,12 +259,12 @@ impl History {
     }
 
     /// This history for samples of saved snapshots. A saved snapshot older
-    /// than the newest sample says nothing of a clock, so its sample is kept
-    /// beside the newer ones, and it is compared with the samples up to its own
-    /// stamp. This holds for a history with a file; one in memory starts over
-    /// from it. Where the clock of the saved snapshots did step back, the
-    /// samples of both of its runs stand in one order, and a comparison can
-    /// take one of the other run.
+    /// than the newest sample says nothing of a clock, however little older, so
+    /// its sample is kept beside the newer ones, and it is compared with the
+    /// samples up to its own stamp. This holds for a history with a file; one in
+    /// memory starts over from it. Where the clock of the saved snapshots did
+    /// step back, the samples of both of its runs stand in one order, and a
+    /// comparison can take one of the other run.
     pub fn of_saved(self) -> Self {
         Self {
             saved: self.path.is_some(),
@@ -346,9 +347,9 @@ impl History {
         }
         let placement = placement(&self.samples, sample.observed_ms);
         let kept = match placement {
-            Placement::Skip => return Ok(()),
-            Placement::Reset if self.saved => return self.insert(path, sample),
             Placement::Append => self.samples.len(),
+            _ if self.saved => return self.insert(path, sample),
+            Placement::Skip => return Ok(()),
             Placement::Reset => 0,
         };
         let sample = sharing_keys(&self.samples, sample);
@@ -371,10 +372,13 @@ impl History {
     }
 
     /// Rewrites the history with `sample` at its place among the stamps; one
-    /// whose stamp stands already is skipped. A file that would come to twice
-    /// [`KEPT`] lines loses one sample, since a reload would cut it to the newest
-    /// [`KEPT`]: the oldest of the newer ones where more than [`KEPT`] of them
-    /// stand, else the oldest of all.
+    /// whose stamp stands already is skipped. A history that takes no append from
+    /// this process is refused where a newer sample would be appended, though it
+    /// could be replaced: it is opened for an append first, and nothing is written
+    /// through that handle. A file that would come to twice [`KEPT`] lines loses
+    /// one sample, since a reload would cut it to the newest [`KEPT`]: the oldest
+    /// of the newer ones where [`KEPT`] of them or more stand, else the oldest of
+    /// all. So the newest [`KEPT`] up to `sample` stay.
     fn insert(&mut self, path: &Path, sample: Sample) -> Result<(), String> {
         let place = self
             .samples
@@ -382,11 +386,15 @@ impl History {
         let Err(at) = place else {
             return Ok(());
         };
+        if self.lines < 2 * KEPT {
+            open_regular(path, OpenOptions::new().append(true))
+                .map_err(|error| failed(path, &error))?;
+        }
         let mut samples = self.samples.clone();
         samples.insert(at, sample);
         if samples.len() >= 2 * KEPT {
             let newer = samples.len() - at - 1;
-            samples.remove(if newer > KEPT { at + 1 } else { 0 });
+            samples.remove(if newer >= KEPT { at + 1 } else { 0 });
         }
         let seen = compact(path, samples.iter()).map_err(|error| failed(path, &error))?;
         self.lines = samples.len();
@@ -1238,6 +1246,61 @@ mod tests {
         assert_eq!(seen.len(), KEPT);
         assert_eq!(seen[KEPT - 1], sample(bound, 0));
         assert_eq!(history.samples()[KEPT - 1], sample(first, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The history takes no append from this user, and its directory takes a new
+    /// file. Rejects an older saved sample that replaces the history where a newer
+    /// one is refused, and one that is refused where the history stands at its
+    /// bound, so that a newer one rewrites it too. A user who may write every file,
+    /// as root, shows neither, and the case then ends early.
+    #[test]
+    fn an_older_saved_sample_is_recorded_where_a_newer_one_is() {
+        let dir = scratch("older-access");
+        let path = dir.join("history.jsonl");
+        let hour = 3_600_000;
+        for (lines, taken) in [(1, false), (2 * KEPT, true)] {
+            for at in [hour, 27 * hour] {
+                let _ = std::fs::remove_file(&path);
+                std::fs::write(&path, line(&sample(26 * hour, 1))).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+                if OpenOptions::new().append(true).open(&path).is_ok() {
+                    return;
+                }
+                let mut history = History::open(&path).unwrap().of_saved();
+                history.lines = lines;
+                let recorded = history.record(sample(at, 2));
+                assert_eq!(recorded.is_ok(), taken, "{lines}, {at}: {recorded:?}");
+                let held = History::open(&path).unwrap().samples().len();
+                assert_eq!(held, 1 + usize::from(taken), "{lines}, {at}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An archive of [`KEPT`] saved files and two more is read in the order of its
+    /// stamps, into a history that holds [`KEPT`] newer samples and comes to its
+    /// bound with the last of the [`KEPT`]. Each file is read by a handle of its
+    /// own. Rejects a rewrite that lets go of the oldest sample of the archive
+    /// while as many newer ones stand as the archive has, which takes the
+    /// baseline of its last file.
+    #[test]
+    fn an_older_series_as_long_as_the_newer_one_keeps_each_sample_it_compares_with() {
+        let dir = scratch("older-even");
+        let path = dir.join("history.jsonl");
+        let kept = KEPT as u64;
+        let stamps = (1..kept).chain((0..kept).map(|n| 10 * LATE_MS + n));
+        let lines: String = stamps.map(|at| line(&sample(at, at))).collect();
+        std::fs::write(&path, lines).unwrap();
+        for at in [kept, kept + 1, kept + 2] {
+            let mut history = History::open(&path).unwrap().of_saved();
+            history.record(sample(at, at)).unwrap();
+            for history in [history, History::open(&path).unwrap().of_saved()] {
+                let seen = times(history.samples_at(at));
+                assert!(seen.iter().copied().eq(at + 1 - kept..=at), "at {at}");
+                assert_eq!(history.lines, 2 * KEPT - 1);
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

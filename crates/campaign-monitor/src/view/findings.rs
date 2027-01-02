@@ -3,7 +3,8 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::text::Line;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::panes::{
@@ -169,32 +170,42 @@ pub(super) fn group_detail(
             );
         }
         Some(id) => {
-            let quoted = t.glyphs.literal(&shell_quote(id));
-            let state = t.glyphs.literal(&shell_quote(state));
+            let quoted = shell_quote(id);
+            let state = shell_quote(state);
             let shown_id = if width >= 160 {
                 quoted.clone()
             } else {
                 "<id>".to_owned()
             };
             let line = |text: String| Line::from(text).style(t.muted);
+            let exact = |text: String| Line::from(text).style(t.glyphs.literal(t.muted));
+            let named = |columns: usize| {
+                let id = clip(&quoted, columns);
+                let (id, mark) = match id.strip_suffix('…').filter(|_| id != quoted) {
+                    Some(kept) => (kept.to_owned(), "…"),
+                    None => (id, ""),
+                };
+                let id = Span::styled(id, t.glyphs.literal(Style::new()));
+                Line::from(vec!["▸ <id> = ".into(), id, mark.into()]).style(t.muted)
+            };
             let dispose = "--disposition resolved|harness|release-blocker --evidence <text>";
             let forms = [
                 [
-                    line(format!("▸ <id> = {quoted}")),
-                    line(format!("  replay    {}", replay_command(&state, &shown_id))),
-                    line(format!(
+                    named(usize::MAX),
+                    exact(format!("  replay    {}", replay_command(&state, &shown_id))),
+                    exact(format!(
                         "  dispose   campaign dispose --state {state} --finding {shown_id} {dispose}"
                     )),
                 ],
                 [
-                    line(format!("▸ <id> = {quoted}")),
-                    line(format!("  {}", replay_command(&state, "<id>"))),
-                    line(format!(
+                    named(usize::MAX),
+                    exact(format!("  {}", replay_command(&state, "<id>"))),
+                    exact(format!(
                         "  campaign dispose --state {state} --finding <id> --disposition <d> --evidence <text>"
                     )),
                 ],
                 [
-                    line(format!("▸ <id> = {}", clip(&quoted, width.saturating_sub(9)))),
+                    named(width.saturating_sub(9)),
                     line(format!("  {}", replay_command("<state>", "<id>"))),
                     line(
                         "  campaign dispose --state <state> --finding <id> --disposition <d> --evidence <text>"
@@ -210,7 +221,7 @@ pub(super) fn group_detail(
                     .find(|form| rows_of(form, width) <= height)
                     .unwrap_or(last),
             );
-            evidence = Some(line(format!(
+            evidence = Some(exact(format!(
                 "  evidence  findings/{shown_id}/  triage/{shown_id}/steps/"
             )));
         }
@@ -245,7 +256,7 @@ pub(super) fn group_detail(
     };
     let member = |index: usize, named: bool| {
         let id = &group.findings[index];
-        let row = app.finding(id);
+        let row = app.finding(app.selected(), index);
         let profile = row.and_then(|row| row.profile()).unwrap_or("?");
         let run = row
             .and_then(|row| row.run())

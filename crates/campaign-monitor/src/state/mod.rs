@@ -61,8 +61,8 @@ pub struct App {
     /// How long the latest fetch took awake, failed ones included; the
     /// poller sizes its next wait by it.
     pub(crate) fetch_ms: Option<u64>,
-    /// When `r` asked for a refresh; a fetch that returned at or after it
-    /// answers it.
+    /// When `r` last asked for a refresh; a fetch that returned at or after it
+    /// answers it, and each one asked for before it.
     pub(crate) refresh_asked: Option<Instant>,
     pub(crate) tab: Tab,
     pub(crate) selections: [usize; Tab::ALL.len()],
@@ -186,10 +186,10 @@ impl App {
         self.derived()?.flag(id)
     }
 
-    /// The first finding row with `id`.
-    pub fn finding(&self, id: &str) -> Option<&FindingRow> {
+    /// The row of the finding at `member` of the failure group at `group`.
+    pub(crate) fn finding(&self, group: usize, member: usize) -> Option<&FindingRow> {
         let d = self.derived()?;
-        let index = *d.finding_rows.get(id)?;
+        let index = (*d.group_summaries.get(group)?.rows.get(member)?)?;
         d.snapshot.findings.get(index)
     }
 

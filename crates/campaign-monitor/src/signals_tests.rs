@@ -1149,6 +1149,65 @@ fn a_planted_control_that_its_own_row_contradicts_keeps_its_service_warning() {
     }
 }
 
+/// A planted control's result is the one that its calibration judges where the
+/// attempt that it names finished so: with the class of the result, and with its
+/// exit and its signal where both records hold them. A waiting control has no
+/// result, and its last finish is judged. Rejects silence for a result whose
+/// attempt has no finish, or that gives another exit or another signal than that
+/// finish, a warning where one of the two records leaves such a fact out or for
+/// a waiting control, and two ends of such a control that are not compared.
+#[test]
+fn a_planted_control_whose_finish_does_not_bear_its_result_out_keeps_its_service_warning() {
+    let rule = "a key's version counter reached its end";
+    for (result, finish, silent) in [
+        (json!({}), json!({}), true),
+        (
+            json!({"exit": 1, "signal": null}),
+            json!({"exit": 1, "signal": null}),
+            true,
+        ),
+        (json!({"exit": 1}), json!({"signal": 9}), true),
+        (json!({"exit": 1}), json!({"exit": 101}), false),
+        (json!({"signal": 6}), json!({"signal": 9}), false),
+        (json!({"exit": 1}), Value::Null, false),
+        (Value::Null, json!({"exit": 1}), true),
+    ] {
+        let mut ended = control_run("v", "cluster-version-end", 1, "unsuccessful");
+        ended["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
+        let lay = |place: &mut Value, members: &Value| match members.as_object() {
+            Some(members) => {
+                for (key, member) in members {
+                    place[key] = member.clone();
+                }
+            }
+            None => *place = Value::Null,
+        };
+        lay(&mut ended["result"], &result);
+        lay(&mut ended["attempts"][0]["finished"], &finish);
+        let waits = result.is_null();
+        if waits {
+            ended["state"] = json!("waiting");
+        }
+        let mut caught = control_run("w", "cluster-version-end", 2, "violation");
+        caught["attempts"][0]["finding"] = json!("w-0001");
+        let titles = |jobs: &[&Value]| {
+            let signals = detect(&snapshot(json!({"jobs": jobs})), &[]).into_iter();
+            signals
+                .filter(|signal| signal.detector != "idle-queue")
+                .map(|signal| (signal.severity, signal.domain, signal.title))
+                .collect::<Vec<_>>()
+        };
+        let case = format!("{result} beside {finish}");
+        let warning = |title: String| (Severity::Warning, Domain::Service, title);
+        let outcome = warning(format!("unsuccessful: {rule} in 1 job(s)"));
+        let contrast = warning("cluster-version-end changes outcome with the seed".to_owned());
+        let wanted = |signals: Vec<_>| if silent { Vec::new() } else { signals };
+        assert_eq!(titles(&[&ended]), wanted(vec![outcome.clone()]), "{case}");
+        let both = titles(&[&ended, &caught]);
+        assert_eq!(both, wanted(vec![contrast, outcome]), "{case}");
+    }
+}
+
 /// One run of the control `profile` that ends in `end`. Each run has a seed of
 /// its own.
 fn control_run(id: &str, profile: &str, run: u64, end: &str) -> Value {
@@ -1522,17 +1581,34 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
 /// step, which an operator can have started by hand and interrupted. The
 /// supervisor writes these shapes, also once the finding is resolved. It writes
 /// no wait behind a step that completed without one of its statuses or that did
-/// not end, and none without a reason. Rejects a triage record of a shape that it writes
-/// that reads as held or as no wait, one of the others that does not read as
-/// held, and a cure that takes the signal of an open group with it.
+/// not end, none without a reason, none for a lacking bundle that has a step, and
+/// none for a stored replay without one or with the step of another finding.
+/// Rejects a triage record of a shape that it writes that reads as held or as
+/// no wait, one of the others that does not read as held, a reason that the
+/// supervisor's source does not hold, and a cure that takes the signal of an
+/// open group with it.
 #[test]
 fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
+    let record = include_str!("../../campaign-supervisor/src/record/finding.rs");
+    let (_, bundle) = record.split_once("fn bundle_wait_reason").unwrap();
+    let (bundle, _) = bundle.split_once("pub fn").unwrap();
+    let (child, whole) = ("no retained child bundle", "no retained bundle");
+    let told: Vec<_> = bundle.split('"').skip(1).step_by(2).collect();
+    assert_eq!(told, [child, whole], "{bundle}");
     let absent = "stored replay digest or terminal is absent";
+    let listing = include_str!("../../campaign-supervisor/src/campaign/findings.rs");
+    for shape in [
+        "{\"state\": \"waiting\", \"reason\": reason}".to_owned(),
+        format!("{{\"state\": \"waiting\", \"reason\": \"{absent}\", \"latest\": result}}"),
+    ] {
+        assert!(listing.contains(&shape), "{shape}");
+    }
+    let diverged = json!({"finding": "a-0001", "state": "complete", "status": "diverged"});
+    let of_another = json!({"finding": "b-0001", "state": "complete", "status": "diverged"});
+    let of_none = json!({"state": "complete", "status": "diverged"});
     for (triage, held) in [
-        (
-            json!({"state": "waiting", "reason": "no retained child bundle"}),
-            false,
-        ),
+        (json!({"state": "waiting", "reason": child}), false),
+        (json!({"state": "waiting", "reason": whole}), false),
         (
             json!({"state": "waiting", "reason": absent,
                    "latest": {"comparison": null, "elapsed_ms": 7, "finding": "a-0001",
@@ -1542,8 +1618,51 @@ fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
         ),
         (
             json!({"state": "waiting", "reason": absent,
-                   "latest": {"number": 2, "state": "interrupted", "status": null}}),
+                   "latest": {"finding": "a-0001", "number": 2, "state": "interrupted",
+                              "status": null}}),
             false,
+        ),
+        (
+            json!({"state": "waiting", "reason": absent, "latest": diverged}),
+            false,
+        ),
+        (
+            json!({"state": "waiting", "reason": child, "latest": diverged}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "reason": whole, "latest": null}),
+            true,
+        ),
+        (json!({"state": "waiting", "reason": absent}), true),
+        (
+            json!({"state": "waiting", "reason": absent, "latest": of_another}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "reason": absent, "latest": of_none}),
+            true,
+        ),
+        (json!({"state": "waiting", "reason": ""}), true),
+        (json!({"state": "waiting", "reason": "r"}), true),
+        (
+            json!({"state": "waiting", "reason": "r", "latest": diverged}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "reason": absent,
+                   "latest": {"finding": "a-0001", "state": "complete"}}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "reason": absent,
+                   "latest": {"finding": "a-0001", "state": "complete", "status": "pending"}}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "reason": absent,
+                   "latest": {"finding": "a-0001", "state": "pending", "status": null}}),
+            true,
         ),
         (
             json!({"state": "waiting", "reason": "r", "latest": {"state": "complete"}}),
@@ -1651,9 +1770,9 @@ fn a_wait_keeps_what_the_other_members_of_its_triage_record_say() {
 /// neither, with a last step or without.
 #[test]
 fn a_wait_that_holds_a_part_of_a_replay_record_is_held() {
-    let step = json!({"state": "complete", "status": "diverged"});
+    let step = json!({"finding": "a-0001", "state": "complete", "status": "diverged"});
     for (members, state) in [
-        (json!({}), "waiting"),
+        (json!({"reason": "no retained bundle"}), "waiting"),
         (json!({"latest": step}), "waiting"),
         (json!({"latest": step, "stalled": false}), "held"),
         (json!({"latest": step, "limit_hit": null}), "held"),
@@ -1679,7 +1798,8 @@ fn a_wait_that_holds_a_part_of_a_replay_record_is_held() {
         (json!({"stalled": false, "limit_hit": "oom"}), "held"),
         (json!({"stalled": true}), "held"),
     ] {
-        let mut triage = json!({"state": "waiting", "reason": "r"});
+        let absent = "stored replay digest or terminal is absent";
+        let mut triage = json!({"state": "waiting", "reason": absent});
         for (key, member) in members.as_object().unwrap() {
             triage[key] = member.clone();
         }
@@ -1739,16 +1859,17 @@ fn a_held_wait_without_a_reason_says_what_its_last_step_reads() {
     }
 }
 
-/// An open finding stands in no group, in one that counts nothing open, or
-/// beside an open group of another finding, and a resolved group names a
-/// finding that has no row. Rejects silence for each of these, which ends a
-/// `check` at 0 over a list and a roll-up that do not agree, the reason of a
-/// kind that is not known, and a signal for a finding that is rightly resolved,
-/// for an open one in its open group, or for a kind that is not one of the four.
+/// A finding has to stand in one failure group of its kind, a group's finding
+/// has to have a row of that kind, and the group counts the findings that are
+/// not resolved. Each case breaks one of the three, or keeps all of them: with a
+/// group for each finding, and with one that the two share. Rejects silence for
+/// each break, which ends a `check` at 0 over a list and a roll-up that do not
+/// agree, also where every id stands on both sides, or where one of two rows of
+/// an id is open and the group counts none. Rejects the reason of a kind that is
+/// not known, a finding named that the break does not concern, and a signal for a
+/// kind that is not one of the four.
 #[test]
 fn a_finding_and_a_group_that_do_not_agree_fail_the_read_rule() {
-    let orphan = "a-0001 (open, and no open failure group holds it)";
-    let missing = "b-0001 (failure group names it, and no finding row does)";
     for kind in [
         "engine",
         "unsuccessful",
@@ -1756,43 +1877,80 @@ fn a_finding_and_a_group_that_do_not_agree_fail_the_read_rule() {
         "incomplete",
         "violation",
     ] {
-        let group = |findings: &[&str], unresolved: u64| {
+        let of_kind = |kind: &str, findings: &[&str], unresolved: u64| {
             json!({"kind": kind, "identity": null, "findings": findings, "profiles": ["get"],
                    "runs": [0], "unresolved": unresolved})
         };
-        for (open, groups, said) in [
-            (true, json!([]), Some(orphan)),
-            (true, json!([group(&["a-0001"], 0)]), Some(orphan)),
-            (true, json!([group(&["c-0001"], 1)]), Some(orphan)),
-            (true, json!([group(&["a-0001"], 1)]), None),
-            (false, json!([group(&["a-0001"], 0)]), None),
+        let group = |findings: &[&str], unresolved: u64| of_kind(kind, findings, unresolved);
+        let row = |id: &str, kind: &str, open: bool| {
+            json!({"id": id, "resolved": !open, "triage": null,
+                   "verified": {"kind": kind, "admission": {"job": {"experiment": {
+                       "profile": "get"}}}}})
+        };
+        let (a, b, c) = ("a-0001", "b-0001", "c-0001");
+        let (open, closed) = (row(a, kind, true), row(a, kind, false));
+        let (other, panic) = (group(&[c], 0), row(a, "panic", false));
+        let another = match kind {
+            "violation" => "panic",
+            "engine" => "incomplete",
+            _ => "engine",
+        };
+        for (findings, groups, said) in [
+            (vec![&open], json!([group(&[a], 1), other]), vec![]),
+            (vec![&closed], json!([group(&[a], 0), other]), vec![]),
+            (vec![&open], json!([group(&[a, c], 1)]), vec![]),
+            (vec![&closed], json!([group(&[a, c], 0)]), vec![]),
+            (vec![&open], json!([other]), vec![a]),
+            (vec![&closed], json!([other]), vec![a]),
+            (vec![&open], json!([group(&[a], 0), other]), vec![a]),
+            (vec![&closed], json!([group(&[a], 1), other]), vec![a]),
+            (vec![&open], json!([group(&[a, c], 2)]), vec![a, c]),
+            (vec![&open], json!([group(&[c], 1)]), vec![a, c]),
+            (vec![&closed], json!([group(&[a, b], 0), other]), vec![b]),
             (
-                false,
-                json!([group(&["a-0001", "b-0001"], 0)]),
-                Some(missing),
+                vec![&open],
+                json!([group(&[a], 1), group(&[a], 1), other]),
+                vec![a],
+            ),
+            (
+                vec![&open],
+                json!([of_kind("panic", &[a], 1), other]),
+                vec![a],
+            ),
+            (
+                vec![&open],
+                json!([of_kind(another, &[a], 1), other]),
+                vec![a],
+            ),
+            (vec![&panic], json!([group(&[a], 0), other]), vec![a]),
+            (
+                vec![&open, &closed],
+                json!([group(&[a], 0), other]),
+                vec![a],
             ),
         ] {
-            let row = |id: &str, open: bool| {
-                json!({"id": id, "resolved": !open, "triage": null,
-                       "verified": {"kind": kind, "admission": {"job": {"experiment": {
-                           "profile": "get"}}}}})
-            };
+            let shared = row(c, kind, false);
             let shown = snapshot(json!({
-                "findings": [row("a-0001", open), row("c-0001", false)],
+                "findings": findings.iter().copied().chain([&shared]).collect::<Vec<_>>(),
                 "failure_groups": groups,
             }));
             let signals = detect(&shown, &[]);
             let held: Vec<_> = of(&signals, "held-record")
                 .into_iter()
-                .map(|signal| (signal.severity, signal.detail.as_str()))
+                .map(|signal| (signal.severity, &signal.detail, &signal.subjects[..]))
                 .collect();
-            let said = said.filter(|_| kind != "violation");
-            let wanted = said.map(|said| format!("Held rows carry no verified outcome: {said}"));
-            let wanted: Vec<_> = wanted
-                .iter()
-                .map(|detail| (Severity::Critical, detail.as_str()))
+            let told: Vec<_> = (said.iter())
+                .map(|id| format!("{id} (failure groups and finding rows disagree)"))
                 .collect();
-            assert_eq!(held, wanted, "{kind}, open {open}, {groups}");
+            let detail = format!("Held rows carry no verified outcome: {}", told.join(", "));
+            let said: Vec<_> = said.into_iter().map(str::to_owned).collect();
+            let breaks = kind != "violation" && !said.is_empty();
+            let wanted = breaks.then_some((Severity::Critical, &detail, &said[..]));
+            assert_eq!(
+                held,
+                Vec::from_iter(wanted),
+                "{kind}, {findings:?}, {groups}"
+            );
         }
     }
 }
@@ -2294,6 +2452,7 @@ fn signal_keys_ignore_subject_order_and_change_with_the_subjects_and_detector() 
             .iter()
             .map(|subject| (*subject).to_owned())
             .collect(),
+        group: None,
     };
     let keyed = |subjects: &[&str]| signal("space", subjects);
     assert_eq!(keyed(&["a", "b"]).key(), keyed(&["b", "a"]).key());

@@ -2,6 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
@@ -93,7 +94,7 @@ pub(super) fn signals(
                 ))
                 .style(t.muted),
                 Line::from(""),
-                Line::from(t.glyphs.literal(&signal.detail)),
+                Line::from(signal.detail.clone()).style(t.glyphs.literal(Style::new())),
             ];
             if !signal.subjects.is_empty() {
                 lines.push(Line::from(""));

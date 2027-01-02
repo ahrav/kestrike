@@ -548,6 +548,7 @@ fn naming_lists_each_signal_that_names_a_job_once_in_signal_order() {
         title: String::new(),
         detail: String::new(),
         subjects: subjects.to_vec(),
+        group: None,
     };
     let both = [
         format!("jobs/{}", id(1)),
@@ -1140,7 +1141,8 @@ fn observe_detects_against_the_sample_another_monitor_recorded_during_the_fetch(
 }
 
 /// A history holds one finished attempt at hour 2 and two at hour 3, and a
-/// saved file of an earlier hour, with no finish, is opened with it. Rejects a
+/// saved file of an earlier hour, with no finish, is opened with it. A live
+/// source of a clock five minutes behind reads such a history too. Rejects a
 /// trend that goes on behind the observation on screen, and one that leaves
 /// that observation out.
 #[test]
@@ -1165,7 +1167,96 @@ fn the_attempts_trend_of_an_older_saved_file_ends_at_its_observation() {
     }
     let trends = [1, 2, 3].map(|hour| Derived::observe(at(hour, 0), &mut history).attempts);
     assert_eq!(trends, [vec![0], vec![0, 1], vec![0, 1, 2]]);
+    let mut live = History::open(&dir.join("h.jsonl")).unwrap();
+    let mut behind = at(3, 0);
+    behind.observed_ms -= 300_000;
+    assert_eq!(Derived::observe(behind, &mut live).attempts, [0, 1]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A history file holds [`KEPT`](crate::history::KEPT) later samples, and two
+/// saved files of earlier hours are opened with it, each by a monitor of its
+/// own. Rejects a trend that is taken from the newest samples of the history and
+/// then cut at the observation, which leaves it nothing to plot.
+#[test]
+fn the_attempts_trend_of_an_older_series_stands_behind_a_full_newer_one() {
+    let dir =
+        std::env::temp_dir().join(format!("campaign-monitor-old-trend-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("h.jsonl");
+    let hour = 3_600_000;
+    let later: String = (0..crate::history::KEPT as u64)
+        .map(|n| {
+            let at = 26 * hour + n;
+            format!("{{\"observed_ms\":{at},\"attempts\":9,\"identities\":[]}}\n")
+        })
+        .collect();
+    std::fs::write(&path, later).unwrap();
+    let trends = [1, 2].map(|early| {
+        let mut job = settled(1, "p", "pass");
+        if early == 2 {
+            job["attempts"][0]["finished_ms"] = json!(9);
+        }
+        let mut history = History::open(&path).unwrap().of_saved();
+        let shown = parsed(json!({"observed_ms": early * hour, "jobs": [job]}));
+        Derived::observe(shown, &mut history).attempts
+    });
+    assert_eq!(trends, [vec![0], vec![0, 1]]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The screen is paused over a saved file of hour 3, whose trend has one point.
+/// Another reader of the history records hour 2, and the same file comes again:
+/// a resume now plots two points. Rejects a repeat that counts as the one on
+/// screen since its snapshot and its signals are equal, and a note for the
+/// repeat behind it, which is the one on hold.
+#[test]
+fn a_repeat_with_a_longer_trend_is_noted_while_paused() {
+    let dir = std::env::temp_dir().join(format!("campaign-monitor-longer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("h.jsonl");
+    let at = |hour: u64| parsed(json!({"observed_ms": hour * 3_600_000}));
+    let open = || History::open(&path).unwrap().of_saved();
+    let mut app = Monitor::new();
+    app.history = open();
+    app.feed(at(3), Duration::ZERO);
+    press(&mut app, KeyCode::Char('p'));
+    app.feed(at(3), Duration::ZERO);
+    assert!(!app.holding(), "the same one again");
+    let other = crate::history::Sample::of(&at(2));
+    open().record(other).unwrap();
+    app.feed(at(3), Duration::ZERO);
+    assert!(app.holding());
+    assert_eq!(app.derived().unwrap().attempts, [0]);
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(app.derived().unwrap().attempts, [0, 0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The same observation comes again while the screen is paused, and the
+/// identity of its failure group, which holds a tab, reads like the one on
+/// screen. A selection and a drill-down follow the group by its identity as it
+/// was fetched. The group is open, or closed, so that no signal names it.
+/// Rejects a comparison of the two by what the screen shows alone, or by that
+/// and the groups of the signals.
+#[test]
+fn a_repeat_with_another_group_that_reads_alike_is_noted_while_paused() {
+    for unresolved in [1, 0] {
+        let shown = |identity: &str| {
+            let mut row = group("violation", identity, &[format!("{}-0001", id(1))]);
+            row["unresolved"] = json!(unresolved);
+            with_groups(Vec::new(), vec![row])
+        };
+        let mut app = Monitor::new();
+        app.feed(shown("a       b"), Duration::ZERO);
+        press(&mut app, KeyCode::Char('p'));
+        for (identity, noted) in [("a       b", false), ("a\tb", true)] {
+            app.feed(shown(identity), Duration::ZERO);
+            assert_eq!(app.holding(), noted, "{identity:?}, {unresolved} open");
+        }
+    }
 }
 
 #[test]
@@ -1699,6 +1790,68 @@ fn a_failure_group_s_signal_is_followed_by_the_key_of_its_group() {
         }
         let selected = &app.signals()[app.selected()];
         let wanted = [finding(1, "0002-b"), finding(2, "0001")];
+        assert_eq!(selected.subjects, wanted, "{route}");
+    }
+}
+
+/// A closed failure group X stands ahead of an open one, Y, and its finding,
+/// whose id holds a tab, reads like the finding of Y. The signal of Y is
+/// selected, opened and returned to, or left by a search. Then X is open with a
+/// finding of another job, and Y has one more. Rejects a signal whose group is
+/// looked up by what its findings read like, which takes the job of Y to X.
+#[test]
+fn a_failure_group_s_signal_is_not_taken_for_one_that_reads_alike() {
+    let jobs: Vec<_> = (1..5).map(|n| settled(n, "p", "violation")).collect();
+    let named = |identity: &str, profile: &str, findings: &[String], unresolved: u64| {
+        let mut row = group("violation", identity, findings);
+        row["profiles"] = json!([profile]);
+        row["unresolved"] = json!(unresolved);
+        row
+    };
+    let tabbed = format!("{}-0001-a\tb", id(1));
+    let clean = format!("{}-0001-a b", id(1));
+    let other = named("02cc", "q", &[format!("{}-0001", id(4))], 1);
+    let first = vec![
+        named("02aa", "x", &[tabbed], 0),
+        named("02bb", "y", std::slice::from_ref(&clean), 1),
+        other.clone(),
+    ];
+    let (joined, far) = (format!("{}-0001", id(2)), format!("{}-0001", id(3)));
+    let wanted = [clean, joined];
+    let next = vec![
+        named("02aa", "x", &[far], 1),
+        named("02bb", "y", &wanted, 2),
+        other,
+    ];
+    for route in ["selection", "return", "search"] {
+        let mut app = Monitor::new();
+        app.feed(with_groups(jobs.clone(), first.clone()), Duration::ZERO);
+        app.tab = Tab::Signals;
+        let row = (app.signals().iter())
+            .position(|signal| signal.title.ends_with("in y"))
+            .unwrap();
+        app.select(row);
+        let groups = &app.derived().unwrap().snapshot.failure_groups;
+        assert_eq!(groups[0].findings, groups[1].findings, "premise");
+        if route == "return" {
+            press(&mut app, KeyCode::Enter);
+        }
+        if route == "search" {
+            press(&mut app, KeyCode::Char('/'));
+            keys(&mut app, "in q");
+            assert_ne!(app.selected(), row);
+        }
+        app.feed(with_groups(jobs.clone(), next.clone()), Duration::ZERO);
+        if route == "return" {
+            let mut listed = listed_ids(&app);
+            listed.sort();
+            assert_eq!(listed, [id(1), id(2)]);
+            control(&mut app, 'o');
+        }
+        if route == "search" {
+            press(&mut app, KeyCode::Esc);
+        }
+        let selected = &app.signals()[app.selected()];
         assert_eq!(selected.subjects, wanted, "{route}");
     }
 }

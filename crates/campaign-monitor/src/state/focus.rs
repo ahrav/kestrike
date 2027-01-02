@@ -162,7 +162,7 @@ impl App {
                 return;
             };
             key.clone_from(&keys[row]);
-            *group = d.group_key(&d.signals[row]).cloned();
+            group.clone_from(&d.signals[row].group);
             subjects.clone_from(&d.signals[row].subjects);
             focus.label.clone_from(&d.signals[row].title);
         }
@@ -281,7 +281,7 @@ impl App {
                     Target::Signal {
                         key: d.keys[Tab::Signals.index()][selected].clone(),
                         detector: signal.detector,
-                        group: d.group_key(signal).cloned(),
+                        group: signal.group.clone(),
                         subjects: signal.subjects.clone(),
                     },
                 )

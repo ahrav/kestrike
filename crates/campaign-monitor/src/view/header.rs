@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Tabs};
 use crate::signals::{Severity, duration};
 use crate::snapshot::{Controller, JobState, Snapshot};
 use crate::state::{App, Tab, age_text};
-use crate::tui::text::width;
+use crate::tui::text::{sanitize, width};
 use crate::tui::theme::{Theme, marker};
 
 pub(super) fn header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
@@ -186,6 +186,6 @@ fn fetch_line(app: &App, t: &Theme, with_error: bool) -> Line<'static> {
     if with_error && let Some(cause) = cause(app) {
         spans.push(Span::styled(format!("{cause} · "), t.error));
     }
-    spans.push(Span::styled(format!("{} ", app.source), t.muted));
+    spans.push(Span::styled(format!("{} ", sanitize(&app.source)), t.muted));
     Line::from(spans)
 }
