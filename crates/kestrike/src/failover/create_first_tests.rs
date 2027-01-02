@@ -5,14 +5,14 @@ use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
     CodecError, CoveragePage, ERA, Layout, LayoutRefusal, MIN_ERA, Namespace, Reach, Record,
-    ShardRecord, SmallPages, VolumeState,
+    ShardRecord, SmallPages, VolumeRecord, VolumeState,
 };
 use crate::failover::sim::{host, instance_of_host, layout};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::page_coverage::page_len;
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Recorder, Request, Shared};
-use crate::storage::store::{Client, Item, Key, Store, StoreError, Write};
-use crate::storage::store_tests::{record, shard};
+use crate::storage::store::{Client, Item, Key, Store, StoreError, Version, Write};
+use crate::storage::store_tests::{client, record, shard};
 
 const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
 
@@ -405,4 +405,203 @@ fn a_single_reach_record_past_the_ceiling_is_refused_under_the_admission_of_its_
         assert_eq!(refused, Err(refusal.into()), "{reach:?}");
         assert_eq!(store.0.borrow().asked(), 0, "{reach:?}");
     }
+}
+
+fn one_page(cap: u32) -> ShardRecord {
+    ShardRecord {
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..paged(Reach::Shared, 1, 0)
+    }
+}
+
+fn under_the_floor(cap: u64) -> ReconcileError {
+    StoreError::Codec(CodecError::PageFloor { cap, least: 3_091 }).into()
+}
+
+/// A reconciler whose client meets `store` with no principal between them, so a recorder there holds each request
+/// that leaves the client. The principal's filter refuses a read of a volume record above the store, which a
+/// recorder under the filter never holds.
+fn unfiltered<S: Store>(store: S) -> Reconciler<S, MemLog> {
+    Reconciler::new(Client::open(store, MemLog::default()).unwrap())
+}
+
+fn stored(store: &Shared, key: Key) -> Option<Item> {
+    store.0.borrow().current(&key).cloned()
+}
+
+/// An empty page encodes to 19 bytes, and an entry to 48, so a page of 64 entries encodes to 19 + 48 x 64 = 3,091.
+/// The entry of a new shard refuses one page under them over the record alone: the recorder at the client's edge
+/// holds no request, the store holds no record, and the same client then creates the least page, which a withdrawn
+/// client would refuse. The act's check of a record of another namespace withdraws the client
+/// (`each_record_the_store_would_refuse_is_refused_before_any_request`), and the entry's refusal comes ahead of it.
+/// Two pages keep the least of two pages.
+#[test]
+fn the_entry_of_a_new_shard_refuses_one_page_under_3091_bytes_ahead_of_any_request_and_any_latch() {
+    let field: ReconcileError = StoreError::Codec(CodecError::Field).into();
+    let elsewhere = ShardRecord {
+        namespace: Namespace::new([0x22; 16]).unwrap(),
+        ..one_page(211)
+    };
+    let two = NonZeroU16::new(2).unwrap();
+    let small = SmallPages {
+        pages: two,
+        entries: 64,
+        least: 426,
+    };
+    let rows = [
+        (one_page(1), field),
+        (one_page(18), field),
+        (one_page(19), under_the_floor(19)),
+        (one_page(211), under_the_floor(211)),
+        (one_page(3_090), under_the_floor(3_090)),
+        (elsewhere, under_the_floor(211)),
+        (
+            ShardRecord {
+                pages: two,
+                ..one_page(3_091)
+            },
+            StoreError::Codec(CodecError::SmallPages(small)).into(),
+        ),
+    ];
+    for (asked, refusal) in rows {
+        let store = Shared::new();
+        let trace = Recorder::new(&store);
+        let mut entry = unfiltered(trace.clone());
+        let what = format!("{} of {} bytes", asked.pages, asked.page_cap);
+        let refused = entry.create_new(asked, layout(), ERA, None);
+        assert_eq!(
+            (refused.map(drop), trace.take(), held(&store)),
+            (Err(refusal), vec![], vec![]),
+            "{what}"
+        );
+        let least = entry.create_new(one_page(3_091), layout(), ERA, None);
+        assert_eq!(
+            least.map(|read| *read.value()),
+            Ok(one_page(3_091)),
+            "the same client behind {what}"
+        );
+    }
+}
+
+/// The least page through the entry of a new shard, at the client's edge and under the provisioning principal.
+/// Each store takes the act's requests in the act's order and then holds the volume's record, the one empty page
+/// and the shard's record, each at its first version, and nothing else.
+#[test]
+fn the_entry_of_a_new_shard_creates_one_page_of_3091_bytes_by_the_act_s_writes_in_their_order() {
+    let record = one_page(3_091);
+    let first = volume_of(VolumeState::Fresh, record.owner);
+    let (shard, volume) = (Key::Shard(record.shard), Key::Volume(record.active));
+    let page = Key::Page(record.shard, 0);
+    let create = |key, bytes| Request::Write(key, Write::Create(bytes));
+    let requests = vec![
+        Request::Read(shard),
+        create(volume, first.encode()),
+        Request::Read(shard),
+        create(page, CoveragePage::default().encode()),
+        create(shard, record.encode()),
+    ];
+    let stores = [Shared::new(), Shared::new()];
+    let traces = [Recorder::new(&stores[0]), Recorder::new(&stores[1])];
+    let edge = unfiltered(traces[0].clone()).create_new(record, layout(), ERA, None);
+    let principal = provisioner(traces[1].clone()).create_new(record, layout(), ERA, None);
+    let made = [edge, principal].map(|made| made.map(|read| (read.version(), *read.value())));
+    assert_eq!(made, [Ok((Version::FIRST, record)); 2]);
+    for (store, trace) in stores.iter().zip(traces) {
+        let at_first = |value| {
+            Some(Item {
+                version: Version::FIRST,
+                value,
+            })
+        };
+        assert_eq!(trace.take(), requests);
+        assert_eq!(stored(store, volume), at_first(first.encode()));
+        assert_eq!(
+            stored(store, page),
+            at_first(CoveragePage::default().encode())
+        );
+        assert_eq!(stored(store, shard), at_first(record.encode()));
+        assert_eq!(held(store).len(), 3);
+    }
+}
+
+/// The act serves every rerun, so it takes one page of 211 bytes, under the least that the entry of a new shard
+/// asks, in each history that a creation of that size leaves. Behind a create of the volume's record that was
+/// dropped the store is empty and the rerun runs whole. Behind one that committed with its reply lost the volume's
+/// record stands alone and the rerun returns `VolumeRecorded` with no write. Over a finished creation whose shard
+/// record an owner's bump moved since, the rerun returns the stored record at its version behind its one read.
+/// Another shard's act over that volume returns `VolumeRecorded` behind its read and its refused create. The
+/// recorder of the last two stands at the client's edge, and each trace is taken behind its call.
+#[test]
+fn a_rerun_of_a_creation_of_one_page_of_211_bytes_ends_as_the_act_ends_a_rerun_of_any_page() {
+    let record = one_page(211);
+    let (shard, volume) = (Key::Shard(record.shard), Key::Volume(record.active));
+    let recorded = ReconcileError::VolumeRecorded(record.active);
+    let unknown = Err(ReconcileError::Store(StoreError::Unknown));
+    let cut_at_the_volume_s_create = |commit| {
+        let store = Shared::new();
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Timeout { commit });
+        let first = act(&store, record);
+        store.0.borrow_mut().unschedule();
+        assert_eq!(first, unknown, "commit {commit}");
+        store
+    };
+
+    let empty = cut_at_the_volume_s_create(false);
+    assert_eq!(held(&empty), vec![]);
+    assert_eq!(act(&empty, record), Ok(record));
+    assert_eq!(held(&empty).len(), 3);
+    assert_eq!(
+        stored(&empty, shard).map(|item| item.value),
+        Some(record.encode())
+    );
+
+    let alone = cut_at_the_volume_s_create(true);
+    let left = held(&alone);
+    assert_eq!(
+        left.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+        [volume]
+    );
+    assert_eq!(act(&alone, record), Err(recorded));
+    assert_eq!(held(&alone), left);
+
+    let finished = Shared::new();
+    assert_eq!(act(&finished, record), Ok(record));
+    let mut owner = client(&finished);
+    let read = owner.read::<ShardRecord>(shard).unwrap();
+    assert_eq!(owner.bump(&read).map(drop), Ok(()));
+    let bumped = ShardRecord {
+        attempts: 1,
+        ..record
+    };
+    let stood = held(&finished);
+    let moved = stored(&finished, shard).unwrap();
+    assert_eq!(moved.value, bumped.encode());
+    assert_ne!(moved.version, Version::FIRST);
+    let trace = Recorder::new(&finished);
+    let rerun = unfiltered(trace.clone()).create_first(record, layout(), ERA, None);
+    assert_eq!(
+        rerun.map(|read| (read.version(), *read.value())),
+        Ok((moved.version, bumped))
+    );
+    assert_eq!(
+        (trace.take(), held(&finished)),
+        (vec![Request::Read(shard)], stood.clone())
+    );
+
+    let theirs = ShardRecord {
+        shard: Shard::new(record.shard.get() + 1).unwrap(),
+        ..record
+    };
+    let first = VolumeRecord {
+        shard: Some(theirs.shard),
+        ..volume_of(VolumeState::Fresh, record.owner)
+    };
+    let asked = vec![
+        Request::Read(Key::Shard(theirs.shard)),
+        Request::Write(volume, Write::Create(first.encode())),
+    ];
+    let refused = unfiltered(trace.clone()).create_first(theirs, layout(), ERA, None);
+    assert_eq!(refused.map(drop), Err(recorded));
+    assert_eq!((trace.take(), held(&finished)), (asked, stood));
 }

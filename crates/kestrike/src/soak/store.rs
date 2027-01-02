@@ -106,12 +106,10 @@ use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, Vo
 #[cfg(any(test, kestrike_lab))]
 use crate::failover::records::{ERA, Layout, VolumeRecord};
 use crate::failover::single_reach::SingleReachCheck;
-#[cfg(any(test, kestrike_lab))]
-use crate::host::plan::INTERVALS;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 #[cfg(any(test, kestrike_lab))]
-use crate::storage::page_coverage::page_len;
+use crate::storage::page_coverage::{FLOOR_ENTRIES, page_len};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 use crate::storage::store::Admitted;
 #[cfg(any(test, kestrike_lab))]
@@ -2532,7 +2530,7 @@ impl<'l> RangesStore<'l> {
         let reach = mapped
             .map(reach)
             .ok_or("soak store: the mappings record no volume")?;
-        let page_cap = u32::try_from(page_len(INTERVALS)).map_err(|error| error.to_string())?;
+        let page_cap = u32::try_from(page_len(FLOOR_ENTRIES)).map_err(|error| error.to_string())?;
         let page_cap = NonZeroU32::new(page_cap).ok_or("soak store: a page of no length")?;
         let mut absent = Vec::new();
         for (owner, &(range, layout)) in (0..self.owners).zip(ranges) {
@@ -2565,7 +2563,7 @@ impl<'l> RangesStore<'l> {
         for (mut client, record, layout, left) in absent {
             let created = match left {
                 true => client.create_shard(record).map_err(ReconcileError::Store),
-                false => Reconciler::new(client).create_first(record, layout, ERA, Some(instance)),
+                false => Reconciler::new(client).create_new(record, layout, ERA, Some(instance)),
             };
             created.map_err(|error| match error {
                 ReconcileError::Store(error) => self.worded(error),

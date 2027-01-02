@@ -127,6 +127,14 @@ pub fn page_len(entries: usize) -> usize {
 
 pub const SPREAD_ENTRIES: u16 = 426;
 
+/// The least room of the one page of a new shard of one page, in entries: `Reconciler::create_new`, the entry of a
+/// shard that is asked for the first time, refuses one page under `page_len(FLOOR_ENTRIES)` bytes, since one
+/// saturated page refuses every later put of the shard for its life. The number sizes no shard: the entries that a
+/// service invalidates over the shard's life size the page beyond it, and one key can take four of them
+/// (`INTERVALS` in `host/plan.rs`). It is no count of what an owner holds at once either. No open asks it, and
+/// neither does the act that the entry calls, which a rerun of an older creation reaches as well.
+pub const FLOOR_ENTRIES: usize = 64;
+
 /// The store round trip, in microseconds, that [`fence_fits`] charges each store call of a fence pass.
 pub const FENCE_CALL_US: u64 = 100_000;
 

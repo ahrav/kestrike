@@ -205,6 +205,12 @@ pub enum CodecError {
         cap: u64,
         limit: u64,
     },
+    /// A creation of one coverage page whose size, `cap` bytes, lies under `least`, the bytes of a page of
+    /// `FLOOR_ENTRIES` entries.
+    PageFloor {
+        cap: u64,
+        least: u64,
+    },
     SmallPages(SmallPages),
 }
 

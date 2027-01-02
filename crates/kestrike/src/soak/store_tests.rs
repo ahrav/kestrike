@@ -6619,6 +6619,64 @@ fn the_first_start_of_a_split_drive_makes_each_range_s_records_and_a_later_one_w
     assert_eq!(second, first, "the later start writes no record");
 }
 
+/// A store whose shards stand with one page of 211 bytes, the page of four entries, planted through the store
+/// client's own create, which asks no least. No open asks the least of a new shard: the later start reads each
+/// standing record and writes none, and a tenure of the first owner fences the shard's one page, which then reads
+/// back empty under the session that the tenure's bump returned.
+#[test]
+fn a_store_whose_shards_stand_with_one_page_of_211_bytes_takes_a_later_start_and_a_tenure_s_fence()
+{
+    use crate::failover::records::CoveragePage;
+    use crate::storage::page_coverage::{Fencing, Progress};
+
+    let state = state("ranges-small-page");
+    let held = lock(&state);
+    let (layout, drive) = (crate::failover::sim::layout(), local_drive());
+    let instance = InstanceId::new(drive.instance.as_str()).unwrap();
+    let small = NonZeroU32::new(211).unwrap();
+    let store = RangesStore::open(&held, 2).unwrap();
+    for (owner, range) in (0..2).zip(RANGES) {
+        let (mut client, (shard, ..)) = store.client(owner).unwrap();
+        let volume = VolumeId::new(range).unwrap();
+        let record = first_record(shard, volume, Reach::Instance, small);
+        let first = first_volume((shard, volume), layout, (record.owner, ERA), Some(instance));
+        client.create(Key::Volume(volume), first).unwrap();
+        client.create_shard(record).unwrap();
+    }
+    drop(store);
+    let planted = stored(&state);
+    let later = first_records(&held);
+    let behind = stored(&state);
+    let store = RangesStore::open(&held, 2).unwrap();
+    let (mut client, (shard, ..)) = store.client(0).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let session = Session::activate(client.bump(&read).unwrap()).unwrap();
+    let mut fencing = Fencing::new(read.value(), &session, 4).unwrap();
+    let fenced = fencing.fence(&mut client, 0);
+    let page = client.read::<CoveragePage>(Key::Page(shard, 0));
+    let page = page.map(|read| read.value().clone());
+    drop(client);
+    drop(store);
+    drop(held);
+    remove(&state);
+    assert_eq!(later, Ok(()));
+    assert_eq!(behind, planted, "the later start writes no record");
+    assert_eq!(
+        (read.value().page_cap.get(), fenced),
+        (211, Ok(Progress::Done))
+    );
+    let fence = session.get();
+    assert_ne!(fence, CoveragePage::default().fence);
+    assert_eq!(
+        page,
+        Ok(CoveragePage {
+            fence,
+            ..CoveragePage::default()
+        }),
+        "the stored page under the tenure's session"
+    );
+}
+
 #[test]
 fn a_start_that_ended_at_any_step_of_the_first_records_is_finished_by_the_next() {
     let whole = {

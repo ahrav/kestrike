@@ -664,6 +664,38 @@ fn seeded_with(
     }
 }
 
+/// A pattern of one key needs a page of four entries, 19 + 48 x 4 = 211 bytes, which the sizing of a shape of one key
+/// states, and the entry of a new shard asks one page of 64 entries, 19 + 48 x 64 = 3,091 bytes. The record that
+/// the seed builds takes the larger: 3,091 bytes over that sizing's 211, which the entry creates, and the fixture's
+/// own 4,627 bytes, the page of 24 keys' 96 entries.
+#[test]
+fn the_seed_s_record_takes_the_least_page_of_a_new_shard_where_its_pattern_needs_less() {
+    let setup = owner_setup();
+    let (client, (shard, host, namespace)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let binding = crate::failover::fresh::tests::local_record()
+        .binding()
+        .clone();
+    let holder = Holder {
+        volume: VolumeId::new(&binding.volume).unwrap(),
+        host,
+        instance: InstanceId::new(&binding.instance).unwrap(),
+    };
+    let one_key = Shape { keys: 1, ..shape() };
+    let few = sizing::sized(&widened(&one_key), PATTERN, &BOUNDS).unwrap();
+    assert_eq!(few.page_cap.get(), 211);
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
+    let (record, volume) = records((shard, &holder, namespace), &few);
+    let (fixture, _) = records((shard, &holder, namespace), &sized);
+    assert_eq!(
+        (record.page_cap.get(), fixture.page_cap.get()),
+        (3_091, 4_627)
+    );
+    let era = crate::failover::records::ERA;
+    let mut entry = crate::failover::reconcile::Reconciler::new(client);
+    let created = entry.create_new(record, volume.layout, era, None);
+    assert_eq!(created.map(|read| *read.value()), Ok(record));
+}
+
 #[test]
 fn a_paced_reading_adds_the_boot_clock_s_advance_up_to_the_pace() {
     let clock = Paced::default();

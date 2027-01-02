@@ -35,6 +35,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,6 +107,7 @@ use crate::storage::device::spdk::connect::{
     connect_single_restart,
 };
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::page_coverage::{FLOOR_ENTRIES, page_len};
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
@@ -1083,6 +1085,13 @@ pub(super) fn records(
     (shard, holder, namespace): (Shard, &Holder, Namespace),
     sized: &Sized,
 ) -> (ShardRecord, VolumeRecord) {
+    // `sized` states what a tenure of the pattern needs, and a start carries a standing record of that size. The
+    // entry of a new shard asks one page of the bytes of `FLOOR_ENTRIES` entries or more, so the record that the
+    // seed creates takes the larger of the two.
+    let floor = u32::try_from(page_len(FLOOR_ENTRIES)).ok();
+    let floor = floor
+        .and_then(NonZeroU32::new)
+        .expect("a page of the least entries");
     let record = ShardRecord {
         shard,
         generation: ShardGeneration::new(1).expect("generation 1"),
@@ -1093,7 +1102,7 @@ pub(super) fn records(
         checkpoint: None,
         cut: 0,
         pages: sized.pages,
-        page_cap: sized.page_cap,
+        page_cap: sized.page_cap.max(floor),
         namespace,
         ancestry: Ancestry::default(),
         standby: None,
@@ -1136,7 +1145,7 @@ fn seed<S: Store, L: WatermarkLog>(
         .chain([format!("volume-{}", record.active.as_str())])
         .collect();
     let named = (record.reach != Reach::Shared).then_some(holder.instance);
-    match Reconciler::new(client).create_first(record, layout, ERA, named) {
+    match Reconciler::new(client).create_new(record, layout, ERA, named) {
         Ok(_) => Ok(seeded),
         Err(ReconcileError::Store(error)) => Err(Ending::clean(store_code(&error))),
         Err(error) => Err(Ending::clean(format!(

@@ -306,7 +306,9 @@ use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::host::gate::LabQualification;
 use crate::net::ownership::Shard;
 use crate::storage::Session;
-use crate::storage::page_coverage::{Fencing, Limits, SPREAD_ENTRIES, capacity, well_formed};
+use crate::storage::page_coverage::{
+    FLOOR_ENTRIES, Fencing, Limits, SPREAD_ENTRIES, capacity, page_len, well_formed,
+};
 use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Resends, Store, StoreError, Tally, Tracked,
     Version, WatermarkLog,
@@ -1452,6 +1454,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
+    /// The act that creates a shard's first records, the shard record last (SHARD-RECORD-LAST). It serves
+    /// [`Reconciler::create_new`], the entry of a shard that is asked for the first time, and every rerun of a
+    /// creation, a rerun of an older build's creation among them. So it asks no least of one page beyond the bytes of
+    /// an empty page: a rerun over an empty store runs whole, one over a finished creation returns the stored shard
+    /// record, and any other returns [`ReconcileError::VolumeRecorded`], at each size that a creation was admitted
+    /// with.
     pub fn create_first(
         &mut self,
         record: ShardRecord,
@@ -1483,6 +1491,31 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 error => error,
             })?;
         self.create_shard(&first, record)
+    }
+
+    /// The entry of a shard that is asked for the first time (A-NEW-SHARD-HAS-ROOM): a seed and a provisioning flow
+    /// that begins a creation call it, and a rerun of a creation calls [`Reconciler::create_first`]. Over the record
+    /// alone, before any store request and before any check of the store client, it refuses the page sizes that the
+    /// act refuses and one page that holds fewer than [`FLOOR_ENTRIES`] entries. It then runs the act with its
+    /// arguments.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::Field`] for one page under the bytes of an empty page, and [`CodecError::SmallPages`] for two
+    /// pages or more of fewer than [`SPREAD_ENTRIES`] entries each, as the act returns them;
+    /// [`CodecError::PageFloor`] for one page of 19 to 3,090 bytes, with the `C_page` that was asked and the bytes of
+    /// a page of [`FLOOR_ENTRIES`] entries, both in bytes. Each of the three comes ahead of the act's refusal of an
+    /// unclean record and leaves the client admitted and the store unasked. Behind them stand the act's errors.
+    pub fn create_new(
+        &mut self,
+        record: ShardRecord,
+        layout: Layout,
+        era: u32,
+        instance: Option<InstanceId>,
+    ) -> Result<Read<ShardRecord>, ReconcileError> {
+        spread(&record)?;
+        floor(&record)?;
+        self.create_first(record, layout, era, instance)
     }
 
     #[cfg(test)]
@@ -5013,6 +5046,17 @@ fn spread(record: &ShardRecord) -> Result<(), ReconcileError> {
         least: SPREAD_ENTRIES,
     };
     Err(StoreError::Codec(CodecError::SmallPages(small)).into())
+}
+
+/// A-NEW-SHARD-HAS-ROOM: the one page of a shard that is asked for the first time holds [`FLOOR_ENTRIES`] entries.
+/// [`Reconciler::create_new`] alone asks it, so the act takes each page that an earlier creation was admitted with.
+fn floor(record: &ShardRecord) -> Result<(), ReconcileError> {
+    let cap = u64::from(record.page_cap.get());
+    let least = page_len(FLOOR_ENTRIES) as u64;
+    if record.pages.get() == 1 && cap < least {
+        return Err(StoreError::Codec(CodecError::PageFloor { cap, least }).into());
+    }
+    Ok(())
 }
 
 fn creatable(layout: &Layout, era: u32) -> Result<(), ReconcileError> {
