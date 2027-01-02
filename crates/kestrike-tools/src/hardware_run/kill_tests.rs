@@ -1266,3 +1266,70 @@ fn a_kill_point_whose_read_of_the_dump_flag_fails_sends_no_kill() {
     }
     assert!(entry.get("killed").is_none(), "{entry:?}");
 }
+
+/// A start leaves a file that stands at the name of its fence in this boot, and is refused.
+/// The file is the fence of an earlier case of this boot under this process's number, as a
+/// lane's start writes it. A second lane of this process then starts a case over the same
+/// custody directory: in the first row a lane signal stands ahead of the start, in the
+/// second the case's program does not exist, in the third nothing keeps the case from
+/// starting. Each start is refused ahead of its write. The file stands with the bytes it
+/// held, and a sweep of another episode that asks admission is refused for it.
+///
+/// The case rejects a start that writes its fence over a file at that name: it cuts the
+/// earlier hold's file, and removes it where its own case does not start or where its own
+/// case ends with a lift, so the next admission finds the host free.
+#[test]
+fn a_start_leaves_a_file_that_stands_at_its_fence_s_name_in_this_boot_and_is_refused() {
+    for road in ["signal", "spawn", "started"] {
+        let place = Place::new("kill-fence-stands");
+        let own = std::process::id();
+        let earlier = parsed(&format!(
+            r#"{{"pgid":null,"supervisor":{own},"episode":"e1","profile":"host-pair",
+            "role":"owner","case":"the::case",
+            "custody":"unknown: the::case was starting when its supervisor ended"}}"#
+        ));
+        let name = format!("starting-{own}");
+        crate::hardware_host::write_custody_marker(&place.custody, &name, &earlier, &place.boot)
+            .expect("the earlier fence is written");
+        let stood = fs::read(place.custody.join(fence())).expect("the earlier fence reads");
+        let interrupt = Interrupt::new();
+        let cue = Cue::new(place.scratch.0.join("cue"));
+        let mut lane = live(&place, &interrupt);
+        if road == "signal" {
+            interrupt.record(libc::SIGTERM);
+        }
+        let argv = if road == "spawn" {
+            vec![place.scratch.0.join("no-program").into_os_string()]
+        } else {
+            shell("exit 0")
+        };
+        let environ = environ(&cue);
+        let start = Start {
+            argv: &argv,
+            environ: &environ,
+            cwd: Some(&place.scratch.0),
+            stdout: place.stdout(),
+            stderr: place.stderr(),
+        };
+        let (case, mut entry) = (the_case("20"), entry());
+        match lane.supervise(&case, &mut entry, &start) {
+            Ok(mut supervised) => {
+                let ended = lane.end(&mut supervised, &mut entry);
+                panic!("{road}: the start is refused, and did not end with {ended:?}");
+            }
+            Err(crate::hardware_run::Error::Refused { reason, .. }) => {
+                let reason = reason.to_string();
+                assert!(reason.contains(&fence()), "{road}: {reason}");
+            }
+            Err(other) => panic!("{road}: the start is refused for the file, not {other}"),
+        }
+        let stands = fs::read(place.custody.join(fence())).ok();
+        assert_eq!(
+            stands.as_ref(),
+            Some(&stood),
+            "{road}: the file stands as it stood"
+        );
+        let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
+        crate::hardware_run::sweep::tests::fenced_at(root, None);
+    }
+}

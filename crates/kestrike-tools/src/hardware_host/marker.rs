@@ -99,6 +99,33 @@ pub fn write_custody_marker(
     record: &Object,
     boot: &Path,
 ) -> Result<(), MarkerError> {
+    written(directory, name, record, boot, false)
+}
+
+/// [`write_custody_marker`] for a marker that its writer makes: the open creates the file and
+/// fails where an entry of any kind stands at the name, so the writer never cuts a file that
+/// another start of this boot left there.
+///
+/// # Errors
+///
+/// Those of [`write_custody_marker`], and [`MarkerError::System`] with the error `EEXIST` of
+/// the open where an entry stands at the marker's name.
+pub fn create_custody_marker(
+    directory: &Path,
+    name: &str,
+    record: &Object,
+    boot: &Path,
+) -> Result<(), MarkerError> {
+    written(directory, name, record, boot, true)
+}
+
+fn written(
+    directory: &Path,
+    name: &str,
+    record: &Object,
+    boot: &Path,
+    new: bool,
+) -> Result<(), MarkerError> {
     let identity = admitted(
         name,
         record.iter().map(|(member, value)| (member, value)),
@@ -115,10 +142,14 @@ pub fn write_custody_marker(
     let mut line = json::line_sorted(&Value::Object(marker));
     line.push('\n');
     let path = marker_path(&directory, name);
-    let mut file = opened(
-        &path,
-        OpenOptions::new().write(true).create(true).mode(0o666),
-    )?;
+    let mut options = OpenOptions::new();
+    options.write(true).mode(0o666);
+    if new {
+        options.create_new(true);
+    } else {
+        options.create(true);
+    }
+    let mut file = opened(&path, &mut options)?;
     let system = |error: io::Error| MarkerError::System(SystemError::of(&error, &[]));
     let written = file
         .set_len(0)
@@ -193,6 +224,23 @@ pub fn unmark_custody(directory: &Path, pgid: u32) {
     let _ = fs::remove_file(marker_path(directory, &pgid.to_string()));
 }
 
+/// Removes `<directory>/<pgid>.json` where its record is the one that this process's lane
+/// wrote for the case: its `supervisor` is this process and its `episode` and `case` are the
+/// given ones. A file at the name that reads as another record, as that of an earlier group
+/// of the same number, or that does not read, stays. A removal that fails leaves the entry as
+/// it stands.
+pub fn unmark_own_custody(directory: &Path, pgid: u32, episode: &Text, case: &Text) {
+    let path = marker_path(directory, &pgid.to_string());
+    let Some(Value::Object(record)) = record_of(&path) else {
+        return;
+    };
+    let own = Value::Integer(Integer::from(u64::from(std::process::id())));
+    let named = |member: &str, value: &Text| matches!(record.get(member), Some(Value::String(text)) if text == value);
+    if record.get("supervisor") == Some(&own) && named("episode", episode) && named("case", case) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// Removes `<directory>/<sentinel>.json` and returns whether the removal left no entry at that
 /// name: true where it removed the entry and where the name held none. A removal that fails for
 /// another cause leaves the entry as it stands and returns false. A `sentinel` that holds `/`
@@ -261,6 +309,19 @@ const SENTINEL_BYTES: usize = 32 << 10;
 /// that runs as the lane's user can write a file of any length at the name of its supervisor's
 /// sentinel, and the sweep reads it while it holds the host's reservation.
 fn sentinel_case(path: &Path) -> Option<Text> {
+    let Value::Object(record) = record_of(path)? else {
+        return None;
+    };
+    match record.get("case") {
+        Some(Value::String(case)) => Some(case.clone()),
+        _ => None,
+    }
+}
+
+/// The JSON value of the file at `path`, or none where the file cannot be read, is no regular
+/// file, is longer than [`SENTINEL_BYTES`], is no UTF-8 or no JSON. The read stops one byte
+/// past the bound on the file's own descriptor.
+fn record_of(path: &Path) -> Option<Value> {
     let file = opened(path, OpenOptions::new().read(true)).ok()?;
     let past = u64::try_from(SENTINEL_BYTES)
         .unwrap_or(u64::MAX)
@@ -272,13 +333,7 @@ fn sentinel_case(path: &Path) -> Option<Text> {
     if bytes.len() > SENTINEL_BYTES {
         return None;
     }
-    let Value::Object(record) = json::parse(&String::from_utf8(bytes).ok()?).ok()? else {
-        return None;
-    };
-    match record.get("case") {
-        Some(Value::String(case)) => Some(case.clone()),
-        _ => None,
-    }
+    json::parse(&String::from_utf8(bytes).ok()?).ok()
 }
 
 /// Opens `path` with `options`, `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`. `O_NOFOLLOW` turns a link

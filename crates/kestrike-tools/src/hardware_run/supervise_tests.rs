@@ -931,19 +931,30 @@ fn a_group_marker_that_cannot_be_written_keeps_the_sentinel() {
         std::slice::from_ref(&sentinel),
         "the ending step leaves the sentinel"
     );
+    let stood = fs::read(place.custody.join(&sentinel)).expect("the sentinel reads");
     let next = Run::new(&place, "exit");
     let mut entry = crate::hardware_run::lane::tests::entry();
-    let mut reaped = started(&mut lane, &place, &next, "60", &mut entry);
-    let pid = reaped.0.pid();
+    // The file stands at the name of the lane's fence in this boot: the next start leaves
+    // it as it stood and is refused, and the lane holds a row for it.
+    match lane.supervise(&case("60"), &mut entry, &next.start(&place)) {
+        Ok(supervised) => panic!("the next start is refused, and did not give {supervised:?}"),
+        Err(Error::Refused { reason, .. }) => {
+            let reason = reason.to_string();
+            assert!(reason.contains(&sentinel), "{reason}");
+        }
+        Err(other) => panic!("the next start is refused for the file, not {other}"),
+    }
     assert_eq!(
         place.markers(),
-        [format!("{pid}.json"), fence()],
-        "the reap released the guard, and the next case's marker stands beside the fence of \
-         its own start"
+        std::slice::from_ref(&sentinel),
+        "the refused start leaves the sentinel alone"
     );
-    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
-        panic!("the ending step reaps the next case: {error}");
-    }
+    let stands = fs::read(place.custody.join(&sentinel)).expect("the sentinel reads");
+    assert_eq!(
+        stands, stood,
+        "the refused start leaves the file as it stood"
+    );
+    assert_eq!(lane.held().len(), 1, "{:?}", lane.held());
 }
 
 /// `refused` prepares the `exit` role in a fresh `Place` and calls `arrange` with the `Place`,
@@ -3610,9 +3621,11 @@ fn end_the_leader(pid: u32) {
 /// The leader ends inside the reap's tenth sleep, and the reading behind that sleep stands a second
 /// past the reap's bound, so the post-wait check is the first to find the leader ended. The
 /// lane's guard stands until that check has reaped the leader and the group probe reports the
-/// group gone.
+/// group gone. The sentinel of the case, whose group's marker was not written, stands behind
+/// the step at the name of the lane's fence, and the lane's next start is refused for it.
 #[test]
-fn a_leader_that_exits_inside_the_reap_s_last_sleep_is_reaped_and_the_lane_starts_its_next_case() {
+fn a_leader_that_exits_inside_the_reap_s_last_sleep_is_reaped_and_its_sentinel_refuses_the_next_start()
+ {
     let place = Place::new("run-reap-late-exit");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "wait");
@@ -3648,15 +3661,18 @@ fn a_leader_that_exits_inside_the_reap_s_last_sleep_is_reaped_and_the_lane_start
     lane.clocks.sleeps = true;
     let next = Run::new(&place, "exit");
     let mut entry = self::entry();
-    let mut reaped = started(&mut lane, &place, &next, "60", &mut entry);
+    match lane.supervise(&case("60"), &mut entry, &next.start(&place)) {
+        Err(Error::Refused { reason, .. }) => {
+            let reason = reason.to_string();
+            assert!(reason.contains(&fence()), "{reason}");
+        }
+        other => panic!("the next start is refused for the standing sentinel, not {other:?}"),
+    }
     assert_eq!(
         place.markers(),
-        [format!("{}.json", reaped.0.pid()), fence()],
-        "the next case's marker stands beside the fence of its own start"
+        [fence()],
+        "the refused start leaves the sentinel alone"
     );
-    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
-        panic!("behind the reap the next case runs and ends: {error}");
-    }
 }
 
 #[test]

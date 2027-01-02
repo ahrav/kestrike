@@ -143,16 +143,142 @@ pub fn held_custody_strict(
     proc: &Path,
     boot: &Path,
 ) -> Result<Vec<Text>, CustodyError> {
-    held(proc, boot, || {
-        let status = fs::metadata(directory).map_err(CustodyError::Listing)?;
-        if !status.is_dir() {
-            let refused = io::Error::from_raw_os_error(libc::ENOTDIR);
-            return Err(CustodyError::Listing(refused));
-        }
-        let names = listed(&pure(directory)).map_err(CustodyError::Listing)?;
-        Ok(ordered(directory, names))
-    })
+    held(proc, boot, || strict_markers(directory))
 }
+
+/// The markers of `directory` as the strict reading lists them: every failure of the scan is an
+/// error.
+fn strict_markers(directory: &Path) -> Result<Vec<PathBuf>, CustodyError> {
+    let status = fs::metadata(directory).map_err(CustodyError::Listing)?;
+    if !status.is_dir() {
+        let refused = io::Error::from_raw_os_error(libc::ENOTDIR);
+        return Err(CustodyError::Listing(refused));
+    }
+    let names = listed(&pure(directory)).map_err(CustodyError::Listing)?;
+    Ok(ordered(directory, names))
+}
+
+/// One file of a custody directory that holds the host, as [`holding_custody`] gives it.
+#[derive(Debug)]
+pub struct Holding {
+    /// The file's name in the custody directory.
+    pub name: Text,
+    /// The line by which an admission reports the file.
+    pub line: Text,
+    /// The file's record, where it reads as one.
+    record: Option<Object>,
+}
+
+impl Holding {
+    /// The process that the file's record names as its `supervisor`, with the start time that
+    /// the record gives for it as `supervisor_started`, where it gives one.
+    pub fn supervisor(&self) -> Option<(Integer, Option<Integer>)> {
+        let record = self.record.as_ref()?;
+        let Some(Value::Integer(supervisor)) = record.get("supervisor") else {
+            return None;
+        };
+        let started = match record.get("supervisor_started") {
+            Some(Value::Integer(started)) => Some(started.clone()),
+            _ => None,
+        };
+        Some((supervisor.clone(), started))
+    }
+
+    /// Whether the file's record names a process group.
+    pub fn names_group(&self) -> bool {
+        let group = self.record.as_ref().and_then(|record| record.get("pgid"));
+        matches!(group, Some(Value::Integer(_)))
+    }
+
+    /// Whether the file's record carries the word `held`, which the end of a lane's ending
+    /// step writes into a fence that it leaves for a hold.
+    pub fn held_end(&self) -> bool {
+        let word = self.record.as_ref().and_then(|record| record.get("held"));
+        word.is_some_and(python::truthy)
+    }
+}
+
+/// The files under `directory` that hold the host, in the order of their names, by the judgment
+/// of [`held_custody_strict`], with nothing removed: a reading for a caller beside which other
+/// holders of the reservation may write, as a lane ahead of a case's start and a sweep behind a
+/// batch of its roles.
+///
+/// # Errors
+///
+/// Those of [`held_custody_strict`].
+pub fn holding_custody(
+    directory: &Path,
+    proc: &Path,
+    boot: &Path,
+) -> Result<Vec<Holding>, CustodyError> {
+    let proc = process_root(proc)?;
+    let current = boot_id(boot);
+    let mut holding = Vec::new();
+    for marker in strict_markers(directory)? {
+        if let Some(line) = judged(&marker, current.as_ref(), &proc, boot)? {
+            let name = marker.file_name().unwrap_or_default();
+            holding.push(Holding {
+                name: Text::from_os(name),
+                line,
+                record: marker_record(&marker).map(|(record, _)| record),
+            });
+        }
+    }
+    Ok(holding)
+}
+
+/// The line by which the one marker `<directory>/<name>.json` holds the host, by the judgment
+/// of [`held_custody`]: none where no entry stands at the name, and none where the marker
+/// holds nothing. Nothing is removed.
+///
+/// # Errors
+///
+/// [`CustodyError::Listing`] for a `name` that holds `/`, which names no marker of the
+/// directory, and the errors of the marker's judgment.
+pub fn held_marker(
+    directory: &Path,
+    name: &str,
+    proc: &Path,
+    boot: &Path,
+) -> Result<Option<Text>, CustodyError> {
+    if name.contains('/') {
+        let refused = io::Error::from(io::ErrorKind::InvalidInput);
+        return Err(CustodyError::Listing(refused));
+    }
+    let marker = pure(&directory.join(format!("{name}.json")));
+    // No entry stands at the name, or at a name under a path that is no directory.
+    match marker.symlink_metadata() {
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            return Ok(None);
+        }
+        _ => {}
+    }
+    let proc = process_root(proc)?;
+    judged(&marker, boot_id(boot).as_ref(), &proc, boot)
+}
+
+/// Whether `proc` shows the process `pid` alive with the start time `started`, as the judgment
+/// of a marker shows a recorded member alive.
+///
+/// # Errors
+///
+/// Those of the read of the process's record and of its tasks.
+pub fn alive_since(proc: &Path, pid: &Integer, started: &Integer) -> Result<bool, CustodyError> {
+    shown_alive(&process_root(proc)?.join(pid.to_string()), started)
+}
+
+/// The start time of this process, field 22 of its own record in the kernel's process table,
+/// or none where the record does not read so.
+pub fn own_start() -> Option<Integer> {
+    let fields = present_fields(Path::new(OWN_RECORD)).ok()??;
+    number(fields.get(19)?).ok()
+}
+
+/// The record of the calling process in the kernel's process table.
+const OWN_RECORD: &str = "/proc/self/stat";
 
 fn held(
     proc: &Path,

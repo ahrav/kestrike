@@ -92,7 +92,8 @@ pub(crate) mod within;
 
 pub use clock::{Clocks, System};
 pub use custody::{
-    BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict, holds_with_no_group,
+    BOOT_ID, CustodyError, Holding, alive_since, boot_id, held_custody, held_custody_strict,
+    held_marker, holding_custody, holds_with_no_group, own_start,
 };
 pub(crate) use custody::{group_census, holds_memory, is_pid_name, pid, stat_fields};
 pub use facts::{
@@ -103,7 +104,8 @@ pub(crate) use facts::{Refused, bytes_within, read_made, read_within};
 pub(crate) use launch::{MappingsRead, MappingsRefusal, facts, mappings_read};
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
 pub use marker::{
-    MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
+    MarkerError, create_custody_marker, mark_dead_supervisor, unmark_custody, unmark_own_custody,
+    unmark_sentinel, write_custody_marker,
 };
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};

@@ -24,8 +24,9 @@ use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure, past, recorded};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, StopError, TRANSCRIPT_BYTES, dumping, group_alive,
-    holds_with_no_group, read_made, send, unmark_sentinel, with_device_stop, write_custody_marker,
+    Clocks, Leader, Marked, POLL, StopError, TRANSCRIPT_BYTES, create_custody_marker, dumping,
+    group_alive, held_marker, holds_with_no_group, read_made, send, unmark_sentinel,
+    with_device_stop, write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -301,6 +302,26 @@ impl<C: Clocks> Lane<'_, C> {
         }
         let own = std::process::id();
         let sentinel = format!("starting-{own}");
+        // A file that holds the host at the fence's own name is that of an earlier start of
+        // this boot under this process's number. The start leaves it and is refused, and the
+        // lane holds a row for it. A file there that holds nothing, as one of another boot,
+        // goes as an admission removes it.
+        match held_marker(&self.directory, &sentinel, &self.proc, &self.boot) {
+            Ok(None) => {
+                unmark_sentinel(&self.directory, &sentinel);
+            }
+            Ok(Some(line)) => return Err(self.held_ahead(case, &line)),
+            Err(error) => {
+                let unread = text!(
+                    &sentinel,
+                    ".json under ",
+                    &self.directory,
+                    " cannot be judged: ",
+                    error.to_string()
+                );
+                return Err(self.held_ahead(case, &unread));
+            }
+        }
         // The words are the start's, and a sweep's marker for a dead supervisor repeats them.
         // They stand in the file through the case, so a supervisor that ends while its case
         // runs or ends leaves them for a case that was no longer starting.
@@ -310,7 +331,10 @@ impl<C: Clocks> Lane<'_, C> {
             " was starting when its supervisor ended"
         );
         let record = self.fence(&case.id, starting);
-        if let Err(error) = write_custody_marker(&self.directory, &sentinel, &record, &self.boot) {
+        // The write makes the file: it fails where an entry stands at the name, so a start
+        // never cuts a file that it did not make, and each removal of the fence behind this
+        // line is that of its maker.
+        if let Err(error) = create_custody_marker(&self.directory, &sentinel, &record, &self.boot) {
             return Err(Error::refused(text!(
                 &case.id,
                 "'s custody sentinel could not be written under ",
@@ -351,6 +375,25 @@ impl<C: Clocks> Lane<'_, C> {
             in_custody: false,
             lane: self.id,
         })
+    }
+
+    /// The refusal of the start of `case` for a file that holds the host ahead of it, by the
+    /// line `held` of that file: the lane holds a row under group 0 for it, so the role ends
+    /// with the status of a held host.
+    fn held_ahead(&mut self, case: &Case, held: &Text) -> Error {
+        let custody = text!(
+            "unknown: a file held the host ahead of the start of ",
+            &case.id,
+            ": ",
+            held,
+            "; the host is left for an operator"
+        );
+        self.held.push((0, custody));
+        Error::refused(text!(
+            &case.id,
+            " cannot start while a file holds the host: ",
+            held
+        ))
     }
 
     /// The record of the lane's fence for the case `case`, the sentinel
