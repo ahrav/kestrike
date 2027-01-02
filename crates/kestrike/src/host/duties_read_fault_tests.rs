@@ -229,11 +229,9 @@ enum One {
 enum Gets {
     Plain,
     Settled,
-    /// `Asked` follows `Settled` scheduling. On even turns during replacement, `Asked` cycles through matching keys
-    /// in `keys` order if any match; otherwise, `Asked` uses `keys[turn / 2]`.
-    Asked(u64),
     Cut(Option<u8>),
     Refill(u8, Option<u8>),
+    /// `Owed` sweeps no key: the tenure runs until it ends by itself or this many turns passed.
     Owed(u64),
 }
 
@@ -507,10 +505,7 @@ fn live<'w>(
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let mut pending: Asked = None;
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
-    let waits = Cell::new(matches!(
-        plan.gets,
-        Gets::Settled | Gets::Asked(_) | Gets::Owed(_)
-    ));
+    let waits = Cell::new(matches!(plan.gets, Gets::Settled | Gets::Owed(_)));
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
     let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
@@ -537,14 +532,7 @@ fn live<'w>(
             } else if waits.get() || asked.is_some() {
                 if waits.get() && active && asked.is_none() {
                     let turn = early.len() % keys.len();
-                    let named: Vec<u8> = match plan.gets {
-                        Gets::Asked(mask) => (keys.iter().copied())
-                            .filter(|n| mask >> n & 1 == 1)
-                            .collect(),
-                        _ => Vec::new(),
-                    };
                     let n = match turn % 2 {
-                        0 if !named.is_empty() => named[turn / 2 % named.len()],
                         0 => keys[turn / 2],
                         _ => keys[keys.len() - 1 - turn / 2],
                     };
@@ -593,12 +581,10 @@ fn live<'w>(
             turns = storage
                 .with_suffix(|log| log.turning().is_some())
                 .unwrap_or(turns);
-            if matches!(plan.gets, Gets::Settled | Gets::Asked(_) | Gets::Owed(_)) {
-                waits.set(owner.replacing());
+            if matches!(plan.gets, Gets::Settled) {
+                waits.set(owner.holds_every_fill());
             }
-            if let Gets::Owed(turns) = plan.gets
-                && owner.replacing()
-            {
+            if let Gets::Owed(turns) = plan.gets {
                 owed += 1;
                 ended.set(owed > turns);
             }
@@ -657,7 +643,7 @@ fn live<'w>(
                     let written = owner.cover_pending(&mut client, &mut acknowledged, now);
                     held.is_ok() && written.is_ok() && acknowledged.len() == 1
                 });
-                cut.set(Some((owner.replacing(), acknowledged)));
+                cut.set(Some((owner.holds_every_fill(), acknowledged)));
                 ended.set(true);
             }
             if !checks_done.get() || ended.get() || exit.is_some() {
@@ -687,7 +673,7 @@ fn live<'w>(
             exit
         },
     );
-    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled | Gets::Asked(_));
+    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled);
     assert!(
         checks_done.get() || !sweeps,
         "the tenure ended {:?} ahead of its GET sweep, with {} of {} keys answered",

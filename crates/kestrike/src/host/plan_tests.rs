@@ -11153,7 +11153,7 @@ fn one_maintenance_buffer(plan: &Plan) -> BufferArena<TestPlatform> {
 const UNRECOVERED_READ: DeviceStatus = DeviceStatus::Nvme((2 << 9) | (0x81 << 1));
 
 #[test]
-fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units() {
+fn a_unit_the_device_cannot_read_holds_a_load_of_64_units_a_command_behind_one_read_of_it_alone() {
     let config = Config {
         keys_max: 131_072,
         object_bytes: 1 << 10,
@@ -11161,40 +11161,28 @@ fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units()
     };
     let plan = planned(&config).expect("the sizing plans");
     let sized = (config.volume_bytes, 8_200);
-    let lost = warm_open(&plan, &arena_of(&plan), sized, (1_000, 100..101));
-    assert_eq!(lost.held.0 as u32, lost.held.1, "{lost:?}");
-    assert_eq!(lost.reads, 2 + 4 + 64 + 4, "{lost:?}");
-    assert_eq!(lost.installed, 8_200 - 41, "{lost:?}");
-    assert_eq!(lost.outcome, MetadataOutcome::Open, "{lost:?}");
-    assert_eq!(lost.unread, (1, Some(100)), "{lost:?}");
-    let one = warm_open(
-        &plan,
-        &one_maintenance_buffer(&plan),
-        sized,
-        (1_000, 100..101),
-    );
-    assert_eq!(one.held, (1, 1), "{one:?}");
-    assert_eq!(
-        (one.reads, one.installed, one.unread),
-        (lost.reads, lost.installed, lost.unread)
-    );
-    let four = warm_open(&plan, &arena_of(&plan), sized, (1_000, 100..104));
-    assert_eq!(
-        (four.outcome, four.installed, four.unread),
-        (MetadataOutcome::Open, 8_200 - 4 * 41, (4, Some(100))),
-        "{four:?}"
-    );
-    for above in [100..105, 55..119] {
-        let held = warm_open(&plan, &arena_of(&plan), sized, (1_000, above.clone()));
-        assert_eq!(
-            (held.outcome, held.installed, held.unread.1),
-            (
-                MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
-                0,
-                Some(above.start)
-            ),
-            "units {above:?}: {held:?}"
-        );
+    for unreadable in [100..101, 100..104, 100..105, 55..119] {
+        for arena in [arena_of(&plan), one_maintenance_buffer(&plan)] {
+            let held = warm_open(&plan, &arena, sized, (1_000, unreadable.clone()));
+            assert_eq!(held.held.0 as u32, held.held.1, "{held:?}");
+            assert_eq!(
+                (held.outcome, held.installed, held.unread.1),
+                (
+                    MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+                    0,
+                    Some(unreadable.start)
+                ),
+                "units {unreadable:?}: {held:?}"
+            );
+            assert!(
+                held.reads <= 2 + 4 + 2 * 64,
+                "units {unreadable:?}: each unit of a failed command is read alone once at the most: {held:?}"
+            );
+            assert!(
+                held.line.contains(" first_unit_read=Nvme(1282) "),
+                "units {unreadable:?}: {held:?}"
+            );
+        }
     }
 }
 
@@ -11756,7 +11744,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
-    assert_eq!(most.budgets(), 2_533_401_153 + lane);
+    assert_eq!(most.budgets(), 2_533_401_054 + lane);
     let plan = keyed(1_835_008, 303_971_696).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_696);
     let start = plan.allowance() as u64;
@@ -11799,7 +11787,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
     assert_eq!(
         found,
-        [1_191_118_273, 1_185_072_414, 1_180_583_734, 1_180_583_734].map(|start| start + lane)
+        [1_191_118_174, 1_185_072_315, 1_180_583_635, 1_180_583_635].map(|start| start + lane)
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());

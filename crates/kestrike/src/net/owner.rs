@@ -7691,10 +7691,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.standby_word.take()
     }
 
-    pub(crate) fn replacing(&self) -> bool {
-        self.volume.replacing()
-    }
-
     /// The capture duty found `named` current on the turn at `now_us`: it deferred a start there, or the capture
     /// policy's triggers alone made a start due and it reached no decision, because its last view did not read
     /// the tenure's record or a planned exit held every elective start. Where the last accepted shard read names

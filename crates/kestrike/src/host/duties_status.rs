@@ -193,7 +193,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Whether the tenure owes a checkpoint publication, as its entry reports it. It reads true while the capture
     /// holds a publication due, which a suffix step that sampled the log's publication signal raises, as do a
     /// refused suffix reservation that left the log closed, the open of a cold tenure, whose opened record names
-    /// no checkpoint, a capture start that found the volume replacing a lost unit, holding its fills for a
+    /// no checkpoint, a capture start that found the volume holding its fills for a
     /// Publish, or taking fills while the units its load left out stay held until one settles, and that start's
     /// reading of the log ahead where it found a publication due and the set held a
     /// spare slot, and which only a settled Publish clears. Otherwise it reads the publication bit of the last

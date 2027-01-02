@@ -7724,59 +7724,10 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
     });
 }
 
-/// The round observer requests NVMe Unrecovered Read Error for each submitted read whose byte range includes the start of the named slot's second data unit.
-fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
-    staged_losing_a_unit(crate::host::serve::tests::warm_volume_wide(), body)
-}
-
-pub(super) fn staged_losing_a_unit<R>(
-    (store, media): (Shared, Media),
-    body: impl for<'w> FnOnce(Stage<'w>) -> R,
-) -> R {
-    use crate::host::serve::loop_tests::{CAPTURES, ROUND_START};
-    use crate::storage::Operation;
-    use crate::storage::device::DeviceStatus;
-    use crate::storage::device::sim::{Captured, Fault};
-    struct Planted;
-    impl Drop for Planted {
-        fn drop(&mut self) {
-            CAPTURES.set(false);
-            ROUND_START.with(|observer| observer.replace(None));
-        }
-    }
-    let named = shard_record(&store).checkpoint.expect("a named checkpoint");
-    let second = layout().prefix_unit(named.slot, 2);
-    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
-    let unreadable = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
-    let _planted = Planted;
-    CAPTURES.set(true);
-    let mut seen = 0;
-    ROUND_START.with(|observer| {
-        observer.replace(Some(Box::new(move |_, control| {
-            let events = control.capture().events;
-            for event in &events[seen..] {
-                if let Captured::Submitted {
-                    token,
-                    operation: Operation::Read,
-                    device,
-                    ..
-                } = *event
-                    && (device.start()..device.start() + u64::from(device.byte_len()))
-                        .contains(&unit)
-                {
-                    let _ = control.try_fault(token, unreadable);
-                }
-            }
-            seen = events.len();
-        })))
-    });
-    staged_over((store, media), body)
-}
-
 #[test]
-fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_unit() {
+fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_failed_unit() {
     for (commit, settles) in [(true, (1, false, true)), (false, (0, true, false))] {
-        staged_over_a_lost_unit(|mut stage| {
+        staged_over_a_failed_unit(|mut stage| {
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
             let armed = Rc::clone(&store.armed);
             let mut duties = capturing_on(&stage, store, MemLog::default());
@@ -7789,7 +7740,7 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
                     }
                 },
                 |owner, now| {
-                    first.get_or_insert((owner.replacing(), owner.lends_ahead()));
+                    first.get_or_insert((owner.holds_every_fill(), owner.lends_ahead()));
                     let settling = duties.settling.is_some();
                     let exit = duties.turn(owner, now);
                     let capture = duties.capture.as_ref().unwrap();
@@ -7798,10 +7749,15 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
                         armed.set(true);
                     }
                     if settling && duties.settling.is_none() && settled.is_none() {
-                        settled = Some((capture.published, owner.replacing(), owner.lends_ahead()));
+                        settled = Some((
+                            capture.published,
+                            owner.holds_every_fill(),
+                            owner.lends_ahead(),
+                        ));
                     }
                     if capture.published == 1 && adopted.is_none() {
-                        adopted = Some((capture.abandoned, capture.refusal, owner.replacing()));
+                        adopted =
+                            Some((capture.abandoned, capture.refusal, owner.holds_every_fill()));
                     }
                     ended.set(settled.is_some());
                     exit
@@ -7811,7 +7767,7 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
             assert_eq!(
                 first,
                 Some((true, false)),
-                "premise: the load lost a data unit, the volume waits for its slot's replacement, and under the record of another tenure's checkpoint it does not lend ahead"
+                "premise: a data unit failed its check, the volume holds every fill for its slot's replacement, and under the record of another tenure's checkpoint it does not lend ahead"
             );
             assert_eq!(
                 settled,
@@ -7830,13 +7786,13 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
 }
 
 #[test]
-fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost_publish_committed()
-{
+fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_failed_unit_where_the_lost_publish_committed()
+ {
     use super::status_tests::{Refused, refusing};
     for (commit, settles) in [(true, (1, false)), (false, (0, true))] {
         let volume = refusing(crate::host::serve::tests::warm_volume_wide(), Refused::Cap);
         let loaded = shard_record(&volume.0).checkpoint;
-        staged_losing_a_unit(volume, |mut stage| {
+        staged_failing_a_unit(volume, |mut stage| {
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
             let (armed, shared) = (Rc::clone(&store.armed), stage.store.clone());
             let mut duties = capturing_on(&stage, store, MemLog::default());
@@ -7850,7 +7806,7 @@ fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost
                     }
                 },
                 |owner, now| {
-                    held.get_or_insert(owner.replacing());
+                    held.get_or_insert(owner.holds_every_fill());
                     let confirming = duties.open == Open::Confirming;
                     let exit = duties.turn(owner, now);
                     closed |= duties.open_again;
@@ -7864,7 +7820,7 @@ fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost
                     lost |= capture.refusal == Some(WriteRefused::Store(StoreError::Unknown));
                     if lost && confirming && duties.open != Open::Confirming && settled.is_none() {
                         let recorded = shard_record(&shared).checkpoint;
-                        settled = Some(((capture.published, owner.replacing()), recorded));
+                        settled = Some(((capture.published, owner.holds_every_fill()), recorded));
                     }
                     if settled.is_some() && adopted.is_none() {
                         adopted = duties.read.as_ref().map(|read| read.value().checkpoint);
@@ -7876,7 +7832,7 @@ fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost
             assert_eq!(served.exit, Exit::Stopped);
             assert!(
                 closed && lost && held == Some(true) && sent.is_some() && sent != loaded,
-                "premise: the load holds for a lost unit, the chain at its cap closed the log, and the Publish of \
+                "premise: the volume holds every fill for a failed unit, the chain at its cap closed the log, and the Publish of \
                  another checkpoint ended unknown: {held:?}, {sent:?} over {loaded:?}"
             );
             let named = if commit { sent } else { loaded };
@@ -7893,7 +7849,7 @@ fn a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost
 fn a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_owed_is_tried_again_and_ends_no_tenure()
  {
     for bound in [true, false] {
-        staged_over_a_lost_unit(|mut stage| {
+        staged_over_a_failed_unit(|mut stage| {
             let admitted = match bound {
                 true => policy_sized(1_000_000, (1, 1 << 12), 1 << 12),
                 false => policy(),
@@ -7919,13 +7875,13 @@ fn a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_
                         false => capture.abandoned,
                     };
                     if refused > refusals.len() as u64 {
-                        refusals.push((now, owner.replacing()));
+                        refusals.push((now, owner.holds_every_fill()));
                     }
                     if refusals.len() == 2 && matches!(capture.pass, Pass::Idle) {
                         (capture.policy, capture.budget) = (policy(), EngineBudget::unlimited());
                     }
                     if capture.published == 1 && published.is_none() {
-                        published = Some(owner.replacing());
+                        published = Some(owner.holds_every_fill());
                     }
                     ended.set(published.is_some());
                     exit
@@ -7933,7 +7889,7 @@ fn a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_
             );
             assert_eq!(served.exit, Exit::Stopped, "entry bound {bound}");
             assert!(
-                refusals.iter().all(|(_, replacing)| *replacing),
+                refusals.iter().all(|(_, held)| *held),
                 "entry bound {bound}: the hold stands through each refusal: {refusals:?}"
             );
             assert!(
@@ -7950,8 +7906,8 @@ fn a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_
 }
 
 #[test]
-fn a_stopped_open_under_a_roll_leaves_the_end_of_a_tenure_with_a_lost_unit_to_the_roll() {
-    staged_over_a_lost_unit(|mut stage| {
+fn a_stopped_open_under_a_roll_leaves_the_end_of_a_tenure_with_a_failed_unit_to_the_roll() {
+    staged_over_a_failed_unit(|mut stage| {
         let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline(), 0);
         let mut ends = None;
         let ended = Cell::new(false);
@@ -7976,7 +7932,7 @@ fn a_stopped_open_under_a_roll_leaves_the_end_of_a_tenure_with_a_lost_unit_to_th
                 (capture.publish_due, capture.start_at) = (true, 0);
                 let exit = duties.capture(owner, now);
                 let refused_later = duties.capture.as_ref().unwrap().start_at == u64::MAX;
-                ends = Some((owner.replacing(), refused_later, exit));
+                ends = Some((owner.holds_every_fill(), refused_later, exit));
                 ended.set(true);
                 None
             },
@@ -7991,10 +7947,10 @@ fn a_stopped_open_under_a_roll_leaves_the_end_of_a_tenure_with_a_lost_unit_to_th
 }
 
 #[test]
-fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_lost_unit_to_the_restart()
+fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_failed_unit_to_the_restart()
  {
     use crate::failover::planned::Kind;
-    staged_over_a_lost_unit(|mut stage| {
+    staged_over_a_failed_unit(|mut stage| {
         let key = super::transfer_tests::key();
         let mut duties = capture_duties(&stage).requesting(key, super::roll_tests::deadline());
         let mut ends = None;
@@ -8024,7 +7980,7 @@ fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_lo
                 (capture.publish_due, capture.start_at) = (true, 0);
                 let exit = duties.capture(owner, now);
                 let refused_later = duties.capture.as_ref().unwrap().start_at == u64::MAX;
-                ends = Some((accepted, owner.replacing(), refused_later, exit));
+                ends = Some((accepted, owner.holds_every_fill(), refused_later, exit));
                 ended.set(true);
                 None
             },
@@ -8039,7 +7995,14 @@ fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_lo
 }
 
 fn staged_over_a_failed_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
-    let (store, media) = crate::host::serve::tests::warm_volume_wide();
+    staged_failing_a_unit(crate::host::serve::tests::warm_volume_wide(), body)
+}
+
+/// The named slot's second data unit holds changed bytes, so both reads of it fail its check alike.
+fn staged_failing_a_unit<R>(
+    (store, media): (Shared, Media),
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let named = shard_record(&store).checkpoint.expect("a named checkpoint");
     let second = layout().prefix_unit(named.slot, 2);
     let at = second.expect("the slot's second data unit") as usize * IO_UNIT;
@@ -8049,7 +8012,7 @@ fn staged_over_a_failed_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R 
 
 #[test]
 fn a_tenure_that_holds_every_fill_to_its_first_publish_ends_withdrawn_where_no_pass_can_start() {
-    fn ending(mut stage: Stage<'_>) -> ((bool, bool), bool, Option<Exit>) {
+    fn ending(mut stage: Stage<'_>) -> (bool, bool, Option<Exit>) {
         let mut duties = capture_duties(&stage);
         let mut ends = None;
         let ended = Cell::new(false);
@@ -8070,7 +8033,7 @@ fn a_tenure_that_holds_every_fill_to_its_first_publish_ends_withdrawn_where_no_p
                 duties.open = Open::Stopped;
                 let capture = duties.capture.as_mut().unwrap();
                 (capture.publish_due, capture.start_at) = (true, 0);
-                let held = (owner.replacing(), owner.holds_every_fill());
+                let held = owner.holds_every_fill();
                 let exit = duties.capture(owner, now);
                 let refused_later = duties.capture.as_ref().unwrap().start_at == u64::MAX;
                 ends = Some((held, refused_later, exit));
@@ -8081,20 +8044,14 @@ fn a_tenure_that_holds_every_fill_to_its_first_publish_ends_withdrawn_where_no_p
         assert_eq!(served.exit, Exit::Stopped);
         ends.expect("the open settled")
     }
-    let withdrawn = || Some(Exit::Rerun(Rerun::Withdrawn));
     assert_eq!(
         staged_over_a_failed_unit(ending),
-        ((false, true), true, withdrawn()),
+        (true, true, Some(Exit::Rerun(Rerun::Withdrawn))),
         "behind a data unit that failed its check the volume holds every fill past the open, the stopped open refuses every later start, and the tenure ends"
     );
     assert_eq!(
-        staged_over_a_lost_unit(ending),
-        ((true, true), true, withdrawn()),
-        "behind a data unit that could not be read the tenure ends the same way"
-    );
-    assert_eq!(
         staged_over(crate::host::serve::tests::warm_volume_wide(), ending),
-        ((false, false), true, None),
+        (false, true, None),
         "behind a load of whole units the stopped open ends no tenure"
     );
 }

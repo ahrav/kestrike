@@ -154,13 +154,13 @@ fn a_unit_0_whose_read_the_device_failed_leaves_the_routing_to_the_reader_s_hash
     assert_eq!(load.pair, None);
 }
 
-fn split(reader: &mut SlotReader, window: DeviceRange, bytes: &[u8], lost: Option<u64>) -> Taken {
+fn split(reader: &mut SlotReader, window: DeviceRange, bytes: &[u8], unread: Option<u64>) -> Taken {
     let mut taken = reader.unreadable(window, UNRECOVERED_READ);
     assert!(matches!(taken, Taken::Split), "{taken:?}");
     while let Some(unit) = reader.next_read() {
         assert!(matches!(taken, Taken::Split), "{taken:?}");
         assert_eq!(unit.byte_len() as usize, IO_UNIT);
-        taken = match lost == Some(unit.start()) {
+        taken = match unread == Some(unit.start()) {
             true => reader.unreadable(unit, UNRECOVERED_READ),
             false => reader.completed(unit, read(bytes, unit)),
         };
@@ -169,15 +169,15 @@ fn split(reader: &mut SlotReader, window: DeviceRange, bytes: &[u8], lost: Optio
 }
 
 #[test]
-fn a_window_whose_units_were_read_alone_ahead_of_unit_0_waits_and_keeps_its_lost_unit() {
+fn a_window_whose_units_were_read_alone_ahead_of_unit_0_waits_and_keeps_its_unread_units() {
     let (entries, layout, ck, bytes) = two_windows();
     let load = |split_first: bool| {
         let limits = load_limits(entries.len());
-        let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0, u64::MAX);
+        let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(u64::MAX);
         let (first, second) = issued(&mut reader);
-        let lost = second.start() + 2 * IO_UNIT as u64;
+        let unread = second.start() + 2 * IO_UNIT as u64;
         if split_first {
-            let taken = split(&mut reader, second, &bytes, Some(lost));
+            let taken = split(&mut reader, second, &bytes, Some(unread));
             assert!(matches!(taken, Taken::Parked), "{taken:?}");
             assert!(!reader.waits() && reader.resume().is_none());
         }
@@ -185,18 +185,21 @@ fn a_window_whose_units_were_read_alone_ahead_of_unit_0_waits_and_keeps_its_lost
         reader.decode().landed(run(job.expect("unit 0's window")));
         assert_eq!(reader.waits(), split_first);
         if !split_first {
-            let job = split(&mut reader, second, &bytes, Some(lost)).job();
+            let job = split(&mut reader, second, &bytes, Some(unread)).job();
             reader.decode().landed(run(job.expect("the split window")));
         }
         drain(&mut reader);
         assert!(reader.done());
-        let unit = ((lost - first.start()) / IO_UNIT as u64) as u32;
-        (reader.finish().expect("no helper failed"), unit)
+        let unit = |at: u64| ((at - first.start()) / IO_UNIT as u64) as u32;
+        let units: Vec<u32> = (unit(unread)..unit(second.end())).collect();
+        (reader.finish().expect("no helper failed"), units)
     };
-    let (waited, unit) = load(true);
+    let (waited, units) = load(true);
+    let damage = waited.damage.as_ref().expect("the unread units");
     assert_eq!(
-        (waited.pair, &waited.lost[..]),
-        (Some(writer()), &[unit][..])
+        (waited.pair, &damage.unread, waited.installable()),
+        (Some(writer()), &units, false),
+        "the unit that its own read did not return and each unit behind it that was not read"
     );
     let routed = routed_by(&waited, &hasher_of(writer()));
     assert!(!routed.is_empty() && routed.len() < entries.len());
@@ -207,7 +210,7 @@ fn a_window_whose_units_were_read_alone_ahead_of_unit_0_waits_and_keeps_its_lost
 fn a_unit_0_read_alone_settles_the_pair_for_the_window_that_waits() {
     let (entries, layout, ck, bytes) = two_windows();
     let limits = load_limits(entries.len());
-    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0, u64::MAX);
+    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(u64::MAX);
     let (first, second) = issued(&mut reader);
     let parked = reader.completed(second, read(&bytes, second));
     assert!(matches!(parked, Taken::Parked), "{parked:?}");
@@ -225,7 +228,7 @@ fn a_unit_0_read_alone_settles_the_pair_for_the_window_that_waits() {
 fn a_unit_0_whose_confirming_read_fails_leaves_the_routing_to_the_reader_s_hasher_and_holds() {
     let (entries, layout, ck, mut bytes) = two_windows();
     let limits = load_limits(entries.len());
-    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(0, u64::MAX);
+    let mut reader = slot_reader(&layout, ck, limits, 4).reading_units(u64::MAX);
     let (first, second) = issued(&mut reader);
     bytes[first.start() as usize + IO_UNIT - 1] ^= 1;
     let parked = reader.completed(second, read(&bytes, second));

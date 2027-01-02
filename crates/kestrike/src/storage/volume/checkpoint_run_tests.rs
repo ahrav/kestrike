@@ -11,7 +11,7 @@ use super::super::device::{
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
-use super::super::recovery::checkpoint_tests::{loaded, routing};
+use super::super::recovery::checkpoint_tests::{loaded, routing, settle};
 use super::super::recovery::{Capture, CaptureEntry, CaptureEpoch, GuardedLoad, SideCap};
 use super::super::store::Key;
 use super::super::store_tests::{OWNER, client, record, shard, stored};
@@ -602,9 +602,14 @@ fn read_slot(
         (READ_LEN, WINDOWS),
     )
     .unwrap()
-    .reading_units(2, u64::MAX);
+    .reading_units(u64::MAX);
     let at = |unit: u32| slot_start(named.slot) + u64::from(unit) * UNIT_LEN as u64;
-    while let Some(range) = reader.next_read() {
+    while let Some(range) = reader.next_read().or_else(|| {
+        while let Some(job) = reader.resume() {
+            settle(reader.decode(), Some(job));
+        }
+        reader.next_read()
+    }) {
         let start = range.start() as usize;
         match unreadable.is_some_and(|unit| (range.start()..range.end()).contains(&at(unit))) {
             true => reader.unread(range),
@@ -790,26 +795,19 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
         .collect();
     for unit in 1..RUN {
         let load = read_slot(write, &prefix, named, entries.len(), Some(unit));
-        assert_eq!(load.lost, [unit], "{write:?}: a unit of the joined run");
-        assert_eq!(loaded(load.load()), outside_units(&entries, &[unit]));
+        let unread = &load.damage.as_ref().expect("the unread unit").unread;
+        assert!(
+            unread.contains(&unit) && !load.installable(),
+            "{write:?}: a unit of the joined run that no read returns holds the load: {unread:?}"
+        );
 
         let what = format!("{write:?} {landing:?}: unit {unit} of the torn run");
         let load = read_slot(write, &prefix, torn, entries.len(), Some(unit));
-        let damage = load.damage.as_ref().expect("the unread unit");
-        let others: Vec<u32> = (damaged.iter().copied()).filter(|&at| at != unit).collect();
-        let gone: Vec<u32> = others.iter().copied().chain([unit]).collect();
-        let kept = outside_units(&entries, &gone);
-        assert_eq!(damage.failed, others, "{what}");
-        match kept.is_empty() {
-            true => {
-                assert_eq!((&load.lost[..], &damage.unread[..]), (&[][..], &[unit][..]));
-                assert!(!load.installable(), "{what}: no whole entry is left");
-            }
-            false => {
-                assert_eq!((&load.lost[..], &damage.unread[..]), (&[unit][..], &[][..]));
-                assert_eq!(loaded(load.load()), kept, "{what}");
-            }
-        }
+        let unread = &load.damage.as_ref().expect("the unread unit").unread;
+        assert!(
+            unread.contains(&unit) && !load.installable(),
+            "{what}: {unread:?}"
+        );
     }
     let load = read_slot(write, &prefix, torn, entries.len(), None);
     let failed = (load.damage.as_ref()).map_or(Vec::new(), |damage| damage.failed.clone());

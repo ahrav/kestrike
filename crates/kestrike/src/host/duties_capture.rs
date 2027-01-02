@@ -150,7 +150,7 @@ pub(super) struct Capture {
     /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, the tenure's
     /// suffix reservation was refused, which leaves the log closed until a Publish commits, the tenure opened cold,
     /// over a record that names no checkpoint, and owes its first publication from that open, a start found the
-    /// volume replacing a lost unit, holding its fills for a Publish, or taking fills while the units its load
+    /// volume holding its fills for a Publish, or taking fills while the units its load
     /// left out stay held until one settles ([`Duties::start`]), or the start's reading
     /// of the log ahead found one due while the set held a spare slot ([`Duties::publish_ahead`]). The tenure's
     /// entry reports it as `publication_due`.
@@ -638,7 +638,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// of one view period and the ceiling; where that pass staged a unit write, which spends its slot whether or
     /// not it publishes, the retry waits for the ceiling alone. A publication is due once a suffix step sampled one, once the tenure's
     /// suffix reservation was refused, from the open of a cold tenure, whose opened record names no checkpoint, once
-    /// a start found the volume replacing a lost unit, holding its fills for a Publish, or taking fills while the
+    /// a start found the volume holding its fills for a Publish, or taking fills while the
     /// units its load left out stay held until one settles, and once the start's
     /// reading of the log ahead found one due while the set held a spare slot (`Duties::publish_ahead`),
     /// until a Publish settles it. The settle of a cold open marks its publication due where a policy stands by then
@@ -880,7 +880,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Option<Exit> {
         let Some(capture) = self.capture.as_mut() else {
-            let held = owner.replacing() || owner.holds_every_fill();
+            let held = owner.holds_every_fill();
             let planned = self.roll_active() || self.restart_accepted();
             let ends = held && !planned && !closed_to_writes(owner);
             return ends.then_some(Exit::Rerun(Rerun::Withdrawn));
@@ -1000,7 +1000,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Result<Pass, Exit> {
         let planned = self.roll_asks_start();
-        if owner.replacing() || owner.awaits_publish() {
+        if owner.awaits_publish() {
             self.counts().publish_due = true;
         }
         // Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so.
@@ -1399,7 +1399,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &Owner<'_, 'a, '_, P, D, T>,
         planned: bool,
     ) -> Result<Pass, Exit> {
-        let ends = owner.replacing() || owner.holds_every_fill() || self.first_unplaced();
+        let ends = owner.holds_every_fill() || self.first_unplaced();
         match ends && !planned && !closed_to_writes(owner) {
             true => Err(Exit::Rerun(Rerun::Withdrawn)),
             false => Ok(Pass::Idle),

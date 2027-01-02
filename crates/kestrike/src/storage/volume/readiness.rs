@@ -45,12 +45,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Some(FillHold { cause, units })
     }
 
-    pub(crate) fn replacing(&self) -> bool {
-        self.storage.readiness.replacing()
-    }
-
     pub(crate) fn replaced(&mut self) {
-        self.storage.readiness.replace(false);
         self.storage.readiness.hold_fills(false);
         self.return_left();
     }

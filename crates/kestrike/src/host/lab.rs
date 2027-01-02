@@ -95,7 +95,7 @@
 //! stands behind that load's own clock checks, which come ahead of every entry: an untrusted reading, a
 //! reading wider than the host's bound and a load with no monotonic sample ahead of its reading each refuse,
 //! for its clock, a warm load that may hold a present pair, in an entry the replay kept or dropped or on a
-//! failed or lost data unit, and no other load, since the conversion omits an absent pair at every
+//! failed data unit, and no other load, since the conversion omits an absent pair at every
 //! reading. On aarch64 `SegmentV2` reads untrusted wherever the attempt that supplied its snapshot found the
 //! segment's writer to be no audited build (`AUDITED_WRITERS`). The writer is judged at that attempt: a
 //! reader can use an ordered snapshot again for under 100 ms with no new check of the writer's process, so

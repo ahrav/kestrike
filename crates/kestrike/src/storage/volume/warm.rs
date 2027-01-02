@@ -1569,7 +1569,6 @@ pub(super) struct Warm {
     installed: u64,
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
-    replacing: bool,
     walk: Walk,
     readings: ByReading,
 }
@@ -1694,8 +1693,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
-        let replacing = !load.lost.is_empty();
-        let holed = load.damage.as_ref().is_some_and(failed) || replacing;
+        let holed = load.damage.as_ref().is_some_and(failed);
         self.storage.readiness.hold_past_open(holed);
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
@@ -1744,7 +1742,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
-        // may hold a present pair: in an entry the replay kept or dropped, or on a failed or lost data unit.
+        // may hold a present pair: in an entry the replay kept or dropped, or on a failed data unit.
         let judges = || {
             let paired = || load.shards.iter().flatten().any(Chunk::paired);
             #[cfg(test)]
@@ -1828,7 +1826,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             turns: 0,
             installed: 0,
             certified,
-            replacing,
             walk: Walk::default(),
             readings: ByReading::none(),
         }));
@@ -1911,7 +1908,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let buffers = self.arena.config().pool(PoolKind::Maintenance).count;
         let reader = reader.reading_ahead(buffers as usize);
         let mut reader = match source.captures_until {
-            Some(until) => reader.reading_units(self.metadata.retries, until),
+            Some(until) => reader.reading_units(until),
             None => reader,
         };
         let slots = self.descriptor.slot_count;
@@ -2884,7 +2881,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let _ = storage.try_withdraw();
         }
         pool.replaced();
-        storage.readiness.replace(warm.replacing);
         storage.readiness.hold_fills(true);
         storage.readiness.leave_out(warm.left_units > 0);
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);

@@ -617,7 +617,7 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,760,779,112 at
+1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,760,779,013 at
 1,817,671, the most keys the absent `engine_bytes` admits there. An owner of
 1,000,000 keys or fewer that states no rate asks what it asked under the
 earlier charge. The command can print an allowance some bytes under this page's figure.
@@ -646,8 +646,8 @@ of each length:
 
 | `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks | 262,147 blocks |
 | --- | --- | --- | --- | --- | --- | --- |
-| 480,000 | 1,073,741,824 | 1,233,577,723 | 1,215,696,442 | 211,820,408 | 558,240,744 | 595,989,480 |
-| 1,834,944 | 1,778,096,995 | 3,571,395,120 | 1,967,598,470 | 223,913,700 | 784,141,608 | 2,048,489,448 |
+| 480,000 | 1,073,741,824 | 1,233,577,624 | 1,215,696,343 | 211,820,408 | 558,240,744 | 595,989,480 |
+| 1,834,944 | 1,778,096,896 | 3,571,395,021 | 1,967,598,371 | 223,913,700 | 784,141,608 | 2,048,489,448 |
 
 Each cell is of a new volume. The `ebs` column is of the first region at
 480,000 keys and of the second at 1,834,944, the `nvme` column is of the third
@@ -1001,8 +1001,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,191,118,273 bytes and the three
-  budgets hold 2,533,295,553 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,191,118,174 bytes and the three
+  budgets hold 2,533,295,454 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -2147,7 +2147,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one for the thread that holds the drive | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 8,003,621,950 | 18,060,425,180 | 38,174,007,056 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 8,003,621,752 | 18,060,424,784 | 38,174,006,264 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -2256,8 +2256,8 @@ and each owner's three budgets are larger by that at the least:
 
 | Objects of 1,000 bytes at rest on, of the ranges | `keys_max` of each of 8 | The least engine budget of each | Three budgets of each at it | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,156,318 | 2,769,665,392 | 16,300,105,966 | 130,400,847,728 | 107,991,515,428 |
-| 50 in 100 | 85,733,188 | 13,170,060,656 | 65,543,085,103 | 524,344,680,824 | 502,371,376,292 |
+| 10 in 100 | 17,156,318 | 2,769,665,392 | 16,300,105,867 | 130,400,846,936 | 107,991,515,230 |
+| 50 in 100 | 85,733,188 | 13,170,060,656 | 65,543,085,004 | 524,344,680,032 | 502,371,376,094 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, the least at which the owner's start
@@ -2656,9 +2656,9 @@ three regions compare so:
 
 | `keys_max` | A start's allowance over 16,387 blocks | 65,539 | 262,147 | Blocks a second of two passes, 16,387 | 65,539 | 262,147 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1,000,000 | 1,073,741,824 | 1,387,040,365 | 1,848,050,270 | 5,171 | 20,682 | 82,727 |
-| 4,000,000 | 2,006,285,277 | 2,646,429,573 | 4,628,184,043 | 1,292 | 5,170 | 20,682 |
-| 12,000,000 | 4,984,145,291 | 5,624,289,587 | 8,184,866,771 | 430 | 1,723 | 6,894 |
+| 1,000,000 | 1,073,741,824 | 1,387,040,266 | 1,848,050,171 | 5,171 | 20,682 | 82,727 |
+| 4,000,000 | 2,006,285,178 | 2,646,429,474 | 4,628,183,944 | 1,292 | 5,170 | 20,682 |
+| 12,000,000 | 4,984,145,192 | 5,624,289,488 | 8,184,866,672 | 430 | 1,723 | 6,894 |
 
 A start asks its host for that allowance, the engine's bytes and the
 headroom of a capture pass together. The engine's own bytes stay the same but
@@ -2707,9 +2707,9 @@ fills of one unit a second and refused none. No client's PUT ran there.
 
 The longer region costs such an owner a longer start behind a crash. On 12,800
 GiB with objects of 1,024 bytes and an `engine_bytes` of 8,589,934,592, the
-allowance of a start of 8,700,000 keys is 9,215,740,559 bytes over 262,147
-blocks and 6,571,824,090 over 65,539. With the engine's bytes and the headroom
-of a capture pass that start asks its host for 19,494,860,366 bytes over the
+allowance of a start of 8,700,000 keys is 9,215,740,460 bytes over 262,147
+blocks and 6,571,823,991 over 65,539. With the engine's bytes and the headroom
+of a capture pass that start asks its host for 19,494,860,267 bytes over the
 longer region. How long it takes behind a full region is not known: no
 rotating volume was started so. The bytes of the checkpoint and of the region over
 the volume's bytes a second are the least time that the reading takes, and the rest of
@@ -2765,9 +2765,9 @@ record, so a return to that build takes a new volume, which starts cold.
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to the
   prefix, and a warm start is charged for what the records of a full region
   can leave standing: for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB
-  a start's allowance is 1,551,809,114 bytes at the most on `hdd` over 65,539
+  a start's allowance is 1,551,809,015 bytes at the most on `hdd` over 65,539
   blocks where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
-  2,130,783,831 where they take 1,073,741,824. The three budgets of an owner
+  2,130,783,732 where they take 1,073,741,824. The three budgets of an owner
   of 16,384 such keys sum to 2,417,176,576 bytes on `hdd` and 2,417,176,576 on
   `nvme`, where 2,417,180,672 on `hdd` and 2,417,180,672 on `nvme` held a
   region of 16,387 blocks. A start whose host reports less memory available
@@ -4243,7 +4243,7 @@ room for 4,851 more, under 3 in 1,000 of skew. That is 111 volumes of 64 GiB and
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 31,029,563,920 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 31,029,562,930 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. Keep
   15 attachments free for it where its shards are handed off without a drain.
   Where the owners' files state 64,000 operations and 4,000,000,000 bytes a

@@ -30,13 +30,9 @@ pub(crate) const FAILED_READ: ReadEnd = ReadEnd::Status(DeviceStatus::Kernel(-5)
 /// The end of a read in the NVMe status Unrecovered Read Error: status code type 2, status code 0x81.
 pub(crate) const UNRECOVERED_READ: ReadEnd =
     ReadEnd::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
-/// The end that a case gives a failed read of one unit alone: [`UNRECOVERED_READ`] with the do-not-retry bit, and in
-/// the retry delay, bits 13:12, the number of that unit's failed reads alone ahead of it, at most 3.
-const fn unrecovered_alone(ahead: u16) -> ReadEnd {
-    ReadEnd::Status(DeviceStatus::Nvme(
-        (1 << 15) | (ahead << 12) | (2 << 9) | (0x81 << 1),
-    ))
-}
+/// The end that a case gives a failed read of one unit alone: [`UNRECOVERED_READ`] with the do-not-retry bit.
+const UNRECOVERED_ALONE: ReadEnd =
+    ReadEnd::Status(DeviceStatus::Nvme((1 << 15) | (2 << 9) | (0x81 << 1)));
 
 pub(crate) fn tenure_of(possible: &PossiblyNamed) -> (Shard, u64) {
     possible.tenure
@@ -6230,7 +6226,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool, lagging: Lagging) -
     let delta = (layout.units - crate::storage::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
     let read = |range: DeviceRange| bytes[range.start() as usize..range.end() as usize].to_vec();
     let mut reader =
-        suffix_reader(&layout, (ck, &ancestry), limits, routing(4)).reading_units(4, u64::MAX);
+        suffix_reader(&layout, (ck, &ancestry), limits, routing(4)).reading_units(u64::MAX);
     let issued: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
     let (suffix, mut flight): (Vec<_>, Vec<_>) =
         issued.into_iter().partition(|range| range.start() >= delta);
@@ -6368,7 +6364,6 @@ fn unit_reads_of_a_split_window_are_issued_while_a_suffix_reread_waits_for_a_win
         "the unit reads are issued ahead of the waiting suffix reread, and the load ends, with the failed read first and with the replay first"
     );
     for split in splits.into_iter().flatten() {
-        assert!(split.lost.is_empty(), "each unit read alone returned bytes");
         assert_eq!(split, whole);
     }
 }
@@ -6387,8 +6382,7 @@ fn unit_reads_that_fail(reader: &mut SlotReader) -> usize {
 #[test]
 fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_alone() {
     let (entries, layout, ck, _) = two_windows();
-    let retries = 4;
-    let reader = || two_window_reader(&layout, ck, entries.len()).reading_units(retries, u64::MAX);
+    let reader = || two_window_reader(&layout, ck, entries.len()).reading_units(u64::MAX);
     let all: Vec<u32> = (0..ck.units).collect();
 
     let mut unread = reader();
@@ -6402,7 +6396,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     settle(unread.decode(), job);
     assert_eq!(unit_reads_that_fail(&mut unread), 0);
     let slot = unread.load();
-    assert!(!slot.installable() && slot.lost.is_empty());
+    assert!(!slot.installable());
     assert_eq!(
         slot.first_unit_read,
         Some(FAILED_READ),
@@ -6418,17 +6412,17 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     );
     assert_eq!(
         unit_reads_that_fail(&mut counts),
-        1 + retries as usize,
-        "unit 0 takes its budget of reads, and no other unit of the window is read behind its loss"
+        1,
+        "unit 0 is read alone once, and no other unit of the window is read behind its failed read"
     );
     let job = counts.unreadable(second, UNRECOVERED_READ).job();
     assert!(
         job.is_some(),
-        "behind the loss of unit 0 a slot read that ends in an unrecovered read error is not split"
+        "behind an unread unit 0 a slot read that ends in an unrecovered read error is not split"
     );
     settle(counts.decode(), job);
     let slot = counts.load();
-    assert!(!slot.installable() && slot.lost.is_empty());
+    assert!(!slot.installable());
     assert_eq!(slot.damage.expect("the unread units").unread, all);
 
     let mut other = reader();
@@ -6455,7 +6449,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
         settle(other.decode(), Some(job));
     }
     let slot = other.load();
-    assert!(!slot.installable() && slot.lost.is_empty());
+    assert!(!slot.installable());
     assert_eq!(slot.damage.expect("the unread units").unread, all);
 }
 
@@ -6464,7 +6458,7 @@ fn a_confirming_read_of_several_units_that_fails_is_followed_by_no_read_and_hold
     let (entries, layout, ck, mut encoded) = two_windows();
     encoded[5][IO_UNIT - 1] ^= 1;
     let bytes = prefix(&layout, 0, &encoded);
-    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(4, u64::MAX);
+    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(u64::MAX);
     let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
     let at = first.start() as usize;
     reader.complete(first, &bytes[at..at + first.byte_len() as usize]);
@@ -6479,7 +6473,7 @@ fn a_confirming_read_of_several_units_that_fails_is_followed_by_no_read_and_hold
     assert_eq!(reader.next_read(), None, "no unit of it is read alone");
     assert!(reader.done() && reader.read_alone().is_empty());
     let slot = reader.load();
-    assert!(!slot.installable() && slot.lost.is_empty());
+    assert!(!slot.installable());
     assert_eq!(slot.first_unit_read, Some(UNRECOVERED_READ));
     let decoded = first.byte_len() / IO_UNIT as u32;
     assert_eq!(
@@ -6527,8 +6521,7 @@ fn an_earlier_checkpoint_s_unit_read_alone_fails_its_identity_and_none_of_its_ro
             let mut stale = encoded.clone();
             stale[unit as usize] = earlier[unit as usize].clone();
             let (right, stale) = (prefix(&layout, 0, &encoded), prefix(&layout, 0, &stale));
-            let mut reader =
-                two_window_reader(&layout, ck, entries.len()).reading_units(4, u64::MAX);
+            let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(u64::MAX);
             let first = reader.next_read().expect("the first window");
             assert!(first.byte_len() as usize >= 8 * IO_UNIT, "premise");
             reader.unread(first);
@@ -6588,15 +6581,14 @@ fn an_earlier_checkpoint_s_unit_read_alone_fails_its_identity_and_none_of_its_ro
 /// `second_window_load` reads the first window in full and returns the slot load, the second window's reads as their
 /// first unit and count, and that window's first unit in the slot. The units of `fails` and `misread` count from it.
 /// A read that covers unit `fails.0` fails where `fails.1` holds of the number of earlier reads that covered it: in
-/// [`unrecovered_alone`] where it reads that unit alone, and in [`UNRECOVERED_READ`] otherwise. Each of the first
+/// [`UNRECOVERED_ALONE`] where it reads that unit alone, and in [`UNRECOVERED_READ`] otherwise. Each of the first
 /// `misread.1` reads that return unit `misread.0` fails that unit's check.
 fn second_window_load(
-    retries: u32,
     fails: (u32, fn(usize) -> bool),
     misread: (u32, usize),
 ) -> (SlotLoad, Vec<(u32, u32)>, u32) {
     let (entries, layout, ck, encoded) = two_windows();
-    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(retries, u64::MAX);
+    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(u64::MAX);
     let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
     let base = first.byte_len() / IO_UNIT as u32;
     assert!(
@@ -6613,7 +6605,7 @@ fn second_window_load(
         let at = first.start() + u64::from(base + unit) * IO_UNIT as u64;
         (range.start()..range.end()).contains(&at)
     };
-    let (mut reads, mut covered, mut returned, mut alone) = (Vec::new(), 0, 0, 0);
+    let (mut reads, mut covered, mut returned) = (Vec::new(), 0, 0);
     let mut next = Some(second);
     while let Some(range) = next {
         let place = (range.start() - second.start()) / IO_UNIT as u64;
@@ -6621,8 +6613,7 @@ fn second_window_load(
         let ends = covers(range, fails.0) && (fails.1)(covered);
         covered += usize::from(covers(range, fails.0));
         if ends && range.byte_len() as usize == IO_UNIT {
-            reader.end_read(range, unrecovered_alone(alone));
-            alone += 1;
+            reader.end_read(range, UNRECOVERED_ALONE);
         } else if ends {
             reader.unread(range);
         } else {
@@ -6646,75 +6637,78 @@ fn second_window_load(
 fn a_unit_whose_first_read_was_of_it_alone_is_confirmed_alone_and_a_range_read_whole_is_confirmed_whole()
  {
     let (_, _, ck, _) = two_windows();
-    let retries = 2;
-    let (lost, checked) = (2, 4);
+    let (other, checked) = (2, 4);
     type Row = (
         &'static str,
         (u32, fn(usize) -> bool),
         usize,
-        Option<[&'static [u32]; 3]>,
+        bool,
+        fn(u32) -> [std::ops::Range<u32>; 2],
     );
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
         (
-            "a lost unit beside a unit that fails its check alike twice",
-            (lost, |_| true),
+            "a unit that fails its check alike twice beside units read alone",
+            (other, |read| read == 0),
             usize::MAX,
-            Some([&[2], &[4], &[]]),
+            true,
+            |_| [4..5, 0..0],
         ),
         (
-            "a lost unit beside a unit that fails its check once",
-            (lost, |_| true),
+            "a unit that fails its check once beside units read alone",
+            (other, |read| read == 0),
             1,
-            Some([&[2], &[], &[4]]),
+            true,
+            |_| [0..0, 4..5],
         ),
         (
             "a confirming command of the one unit fails",
             (checked, |read| read == 0 || read == 2),
             usize::MAX,
-            Some([&[], &[], &[4]]),
+            true,
+            |_| [0..0, 4..5],
+        ),
+        (
+            "a unit that its own read does not return ends the reads of units alone",
+            (other, |_| true),
+            usize::MAX,
+            true,
+            |units| [0..0, 2..units],
         ),
         (
             "a range that was read whole is confirmed whole",
-            (lost, |_| false),
+            (other, |_| false),
             usize::MAX,
-            Some([&[], &[4], &[]]),
+            false,
+            |_| [4..5, 0..0],
         ),
         (
             "a confirming command of the whole range fails",
-            (lost, |read| read == 1),
+            (other, |read| read == 1),
             usize::MAX,
-            None,
+            false,
+            |units| [0..0, 0..units],
         ),
     ];
-    for (row, fails, misreads, ends) in rows {
-        let (load, reads, base) = second_window_load(retries, fails, (checked, misreads));
-        let whole = (0, ck.units - base);
-        let alone: Vec<(u32, u32)> = (reads.iter().copied())
-            .filter(|read| *read != whole)
-            .collect();
-        let of = |unit: u32| alone.iter().filter(|read| **read == (unit, 1)).count();
-        assert_eq!(reads[0], whole, "{row}");
-        if fails.1(0) {
-            assert_eq!(reads.last(), Some(&(checked, 1)), "{row}");
-            let own = if fails.0 == lost {
-                1 + retries as usize
-            } else {
-                1
-            };
-            assert_eq!((of(lost), of(checked)), (own, 2), "{row}: {reads:?}");
-            assert_eq!(alone.len(), reads.len() - 1, "{row}: {reads:?}");
-            let others = (0..whole.1).filter(|unit| ![lost, checked].contains(unit));
-            assert!(others.into_iter().all(|unit| of(unit) == 1), "{row}");
-        } else {
-            assert_eq!(reads, [whole, whole], "{row}");
+    for (row, fails, misreads, splits, ends) in rows {
+        let (load, reads, base) = second_window_load(fails, (checked, misreads));
+        let units = ck.units - base;
+        let whole = (0, units);
+        let [failed, unread] = ends(units);
+        let mut expected = vec![whole];
+        match (splits, (fails.1)(1) && fails.0 == other) {
+            (true, true) => expected.extend((0..=other).map(|unit| (unit, 1))),
+            (true, false) => {
+                expected.extend((0..units).map(|unit| (unit, 1)));
+                expected.push((checked, 1));
+            }
+            (false, _) => expected.push(whole),
         }
+        assert_eq!(reads, expected, "{row}");
         let damage = load.damage.as_ref().expect("the damage");
-        let at = |units: &[u32]| units.iter().map(|unit| base + unit).collect::<Vec<_>>();
-        let every: Vec<u32> = (0..whole.1).collect();
-        let [gone, failed, unread] = ends.unwrap_or([&[], &[], &every]);
+        let at = |units: std::ops::Range<u32>| units.map(|unit| base + unit).collect::<Vec<_>>();
         assert_eq!(
-            (&load.lost, &damage.failed, &damage.unread),
-            (&at(gone), &at(failed), &at(unread)),
+            (&damage.failed, &damage.unread),
+            (&at(failed), &at(unread.clone())),
             "{row}"
         );
         assert_eq!(load.installable(), unread.is_empty(), "{row}");
@@ -6728,22 +6722,23 @@ enum End {
     Failed,
 }
 
+/// The load of a slot whose first window's command fails, with the ends of its reads in an order drawn from `seed`,
+/// the count of its reads of units alone, and how many of those were under way at the first end that left a unit
+/// unread, or at the deadline. With `late` the deadline passes once both windows were split at more than that many
+/// ends.
 fn ended_out_of_order(
     seed: u64,
-    retries: u32,
     second_window: End,
-    ends: fn(u32, usize) -> End,
+    ends: fn(u32) -> End,
     late: Option<usize>,
 ) -> (SlotLoad, usize, Option<usize>) {
     const UNTIL: u64 = 600;
     let (entries, layout, ck, encoded) = two_windows();
     let bytes = prefix(&layout, 0, &encoded);
     let mut order = SplitMix64::new(seed);
-    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(retries, UNTIL);
+    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(UNTIL);
     let of_one = |read: &&DeviceRange| read.byte_len() as usize == IO_UNIT;
     let start = layout.prefix_unit(0, 0).unwrap() * IO_UNIT as u64;
-    let mut read_before = std::collections::BTreeMap::<u32, usize>::new();
-    let mut failing = std::collections::BTreeSet::new();
     let (mut under_way, mut alone, mut behind, mut both_split) = (Vec::new(), 0, None, 0);
     loop {
         let passed = late.is_some_and(|turn| both_split > turn);
@@ -6766,20 +6761,12 @@ fn ended_out_of_order(
         let range = under_way.swap_remove(order.below(under_way.len() as u64) as usize);
         let unit = ((range.start() - start) / IO_UNIT as u64) as u32;
         let one = range.byte_len() as usize == IO_UNIT;
-        let earlier = *read_before.get(&unit).unwrap_or(&0);
         let end = match (one, unit) {
-            (true, _) => ends(unit, earlier),
+            (true, _) => ends(unit),
             (false, 0) => End::Unreadable,
             (false, _) => second_window,
         };
-        let mut unread = end == End::Failed;
-        if one {
-            read_before.insert(unit, earlier + 1);
-            if end == End::Unreadable {
-                failing.insert(unit);
-            }
-            unread |= failing.len() > 4 || (end == End::Whole && earlier > 0);
-        }
+        let unread = end == End::Failed || (one && end == End::Unreadable);
         if unread && behind.is_none() {
             behind = Some(under_way.iter().filter(of_one).count());
         }
@@ -6797,11 +6784,11 @@ fn ended_out_of_order(
 fn past_their_deadline_no_unit_of_either_split_window_is_read_alone_whatever_the_order_of_the_ends()
 {
     let units = two_windows().2.units as usize;
-    let whole = |_, _| End::Whole;
+    let whole = |_| End::Whole;
     let (mut passed, mut drained) = (0, 0);
     for seed in 0..64 {
         let late = Some(seed as usize % 8);
-        let (load, alone, under_way) = ended_out_of_order(seed, 4, End::Unreadable, whole, late);
+        let (load, alone, under_way) = ended_out_of_order(seed, End::Unreadable, whole, late);
         let unread = (load.damage.as_ref()).map_or(0, |damage| damage.unread.len());
         let Some(under_way) = under_way else {
             assert!(load.installable(), "seed {seed}");
@@ -6820,63 +6807,6 @@ fn past_their_deadline_no_unit_of_either_split_window_is_read_alone_whatever_the
         passed > 32 && drained > 1,
         "premise: the deadline passes over two split windows with reads under way: {passed}, {drained}"
     );
-}
-
-#[test]
-fn no_unit_is_read_alone_behind_the_first_unread_unit_whatever_the_order_of_the_ends() {
-    let (_, _, ck, _) = two_windows();
-    let retries = 4;
-    let bound = ck.units as usize + 4 * retries as usize;
-    let whole = |_, _| End::Whole;
-    type Row = (&'static str, End, fn(u32, usize) -> End);
-    let rows: [Row; 4] = [
-        (
-            "a fifth unit whose own read fails",
-            End::Unreadable,
-            |unit, _| match unit {
-                3 | 9 | 27 | 40 | 66 => End::Unreadable,
-                _ => End::Whole,
-            },
-        ),
-        (
-            "sixteen units that fail",
-            End::Unreadable,
-            |unit, _| match unit {
-                8..24 => End::Unreadable,
-                _ => End::Whole,
-            },
-        ),
-        (
-            "the other window's command ends in another status",
-            End::Failed,
-            whole,
-        ),
-        (
-            "a unit that fails once alone and then reads",
-            End::Unreadable,
-            |unit, earlier| match (unit, earlier) {
-                (5, 0) => End::Unreadable,
-                _ => End::Whole,
-            },
-        ),
-    ];
-    for (row, second_window, ends) in rows {
-        let mut drained = 0;
-        for seed in 0..64 {
-            let (load, alone, under_way) =
-                ended_out_of_order(seed, retries, second_window, ends, None);
-            let under_way = under_way.expect("premise: a unit is unread");
-            assert!(alone <= bound, "{row}, seed {seed}: {alone} over {bound}");
-            assert!(!load.installable(), "{row}, seed {seed}");
-            let damage = load.damage.expect("the unread units");
-            assert!(!damage.unread.is_empty(), "{row}, seed {seed}");
-            drained = drained.max(under_way);
-        }
-        assert!(
-            drained > 1,
-            "premise: {row}: reads of units alone are under way behind the first unread unit: {drained}"
-        );
-    }
 }
 
 #[test]
@@ -6903,10 +6833,10 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
         ),
         ("with every read alone due", (1, 1), &bytes, late),
         (
-            "with unit 0 read alone again behind its failed read",
+            "behind unit 0's failed read alone",
             (2, 2),
             &bytes,
-            Some(unrecovered_alone(0)),
+            Some(UNRECOVERED_ALONE),
         ),
         (
             "with the last read alone under way",
@@ -6930,7 +6860,7 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
     ];
     for (row, (behind, failed), image, end) in rows {
         let opens = end.is_none();
-        let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(4, UNTIL);
+        let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(UNTIL);
         let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
         let at = second.start() as usize;
         reader.complete(second, &image[at..at + second.byte_len() as usize]);
@@ -6942,7 +6872,7 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
             let at = range.start() as usize;
             match ended {
                 0 => reader.unread(range),
-                _ if ended < failed => reader.end_read(range, unrecovered_alone(0)),
+                _ if ended < failed => reader.end_read(range, UNRECOVERED_ALONE),
                 _ => reader.complete(range, &image[at..at + range.byte_len() as usize]),
             }
             ended += 1;
@@ -6958,6 +6888,55 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
     }
 }
 
+#[test]
+fn no_unit_is_read_alone_behind_the_first_unread_unit_whatever_the_order_of_the_ends() {
+    let (_, _, ck, _) = two_windows();
+    type Row = (&'static str, End, fn(u32) -> End);
+    let rows: [Row; 3] = [
+        (
+            "one unit whose own read fails",
+            End::Unreadable,
+            |unit| match unit {
+                9 => End::Unreadable,
+                _ => End::Whole,
+            },
+        ),
+        (
+            "sixteen units whose own reads fail",
+            End::Unreadable,
+            |unit| match unit {
+                8..24 => End::Unreadable,
+                _ => End::Whole,
+            },
+        ),
+        (
+            "the other window's command ends in another status",
+            End::Failed,
+            |_| End::Whole,
+        ),
+    ];
+    for (row, second_window, ends) in rows {
+        let mut drained = 0;
+        for seed in 0..64 {
+            let (load, alone, under_way) = ended_out_of_order(seed, second_window, ends, None);
+            let under_way = under_way.expect("premise: a unit is unread");
+            assert!(
+                alone <= ck.units as usize,
+                "{row}, seed {seed}: {alone} reads of {} units alone",
+                ck.units
+            );
+            assert!(!load.installable(), "{row}, seed {seed}");
+            let damage = load.damage.expect("the unread units");
+            assert!(!damage.unread.is_empty(), "{row}, seed {seed}");
+            drained = drained.max(under_way);
+        }
+        assert!(
+            drained > 1,
+            "premise: {row}: reads of units alone are under way behind the first unread unit: {drained}"
+        );
+    }
+}
+
 /// The load names what left its lowest unread unit unread, and nothing for a unit whose two completed reads differ.
 /// Each row names the wrong form it rejects.
 #[test]
@@ -6965,53 +6944,37 @@ fn a_load_names_the_end_of_the_read_that_left_its_lowest_unread_unit_and_none_wh
  {
     type Row = (
         &'static str,
-        (u32, (u32, fn(usize) -> bool), (u32, usize)),
-        (u32, u32, &'static [u32], Option<ReadEnd>),
+        ((u32, fn(usize) -> bool), (u32, usize)),
+        (u32, u32, Option<ReadEnd>),
     );
-    let rows: [Row; 7] = [
+    let rows: [Row; 4] = [
         (
-            "the failed command of the window, for a unit whose two reads alone differ, another unit lost",
-            (2, (4, |_| true), (2, 1)),
-            (2, 1, &[4], None),
-        ),
-        (
-            "the failed command of the window, for a unit whose two reads alone differ, no unit lost",
-            (2, (4, |read| read == 0), (2, 1)),
-            (2, 1, &[], None),
+            "the failed command of the window, for a unit whose two reads alone differ",
+            ((4, |read| read == 0), (2, 1)),
+            (2, 1, None),
         ),
         (
             "no end for a unit of a window whose confirming command failed",
-            (2, (4, |read| read == 1), (2, 1)),
-            (0, 0, &[], Some(UNRECOVERED_READ)),
+            ((4, |read| read == 1), (2, 1)),
+            (0, 0, Some(UNRECOVERED_READ)),
         ),
         (
-            "the failed command of the window, for a unit that its own reads lost",
-            (2, (2, |_| true), (4, 1)),
-            (2, 1, &[2], Some(unrecovered_alone(2))),
-        ),
-        (
-            "no end for a unit whose read alone failed once and then returned",
-            (2, (2, |read| read < 2), (4, 1)),
-            (2, 0, &[], Some(unrecovered_alone(0))),
-        ),
-        (
-            "the first failed read of a unit alone, where the second spends the budget",
-            (1, (2, |_| true), (4, 1)),
-            (2, 1, &[2], Some(unrecovered_alone(1))),
+            "the failed command of the window, for a unit whose own read failed",
+            ((2, |_| true), (4, 1)),
+            (2, 0, Some(UNRECOVERED_ALONE)),
         ),
         (
             "the word of two reads that differ, for a unit that failed its check and is read no second time",
-            (2, (4, |read| read < 2), (2, 1)),
-            (2, 0, &[], Some(ReadEnd::Unconfirmed)),
+            ((4, |_| true), (2, 1)),
+            (2, 0, Some(ReadEnd::Unconfirmed)),
         ),
     ];
     let mut taken = Vec::new();
-    for (rejects, (retries, fails, misread), (first, disputed, gone, end)) in rows {
-        let (load, _, base) = second_window_load(retries, fails, misread);
-        let lost: Vec<u32> = load.lost.iter().map(|unit| unit - base).collect();
+    for (rejects, (fails, misread), (first, disputed, end)) in rows {
+        let (load, _, base) = second_window_load(fails, misread);
         assert_eq!(
-            (load.first_unread_unit(), load.disputed_units, &lost[..]),
-            (Some(base + first), disputed, gone),
+            (load.first_unread_unit(), load.disputed_units),
+            (Some(base + first), disputed),
             "premise of the row that rejects: {rejects}"
         );
         if load.first_unit_read != end {
@@ -7021,10 +6984,9 @@ fn a_load_names_the_end_of_the_read_that_left_its_lowest_unread_unit_and_none_wh
     assert_eq!(taken, [], "the wrong forms that the load takes");
 }
 
-/// A reader each of whose reads fails, under a budget of its own estimate, holds the same bytes for either count of
-/// retries and stays within the estimate, so no record of the failed reads grows with their number.
+/// A reader each of whose reads fails, under a budget of its own estimate, stays within the estimate.
 #[test]
-fn a_reader_whose_every_read_fails_holds_the_same_bytes_for_either_count_of_retries() {
+fn a_reader_whose_every_read_fails_stays_within_its_estimate() {
     let count = 41 * 4 * 6;
     let entries = entries(count);
     let mut limits = load_limits(count);
@@ -7035,53 +6997,36 @@ fn a_reader_whose_every_read_fails_holds_the_same_bytes_for_either_count_of_retr
     let (layout, ck, ancestry, _) = suffix_image_at(&entries, &levels, (&[], false), (0, false));
     let shape = (4 * IO_UNIT as u64, 2);
     let estimate = SlotReader::estimate(&layout, (ck, 0, &ancestry), (&limits, 4), shape).unwrap();
-    let failing = |retries: u32| {
-        let live = crate::instrument::live_bytes();
-        crate::instrument::reset_peak();
-        let mut reader = SlotReader::with_read_len(
-            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
-            &layout,
-            shard(),
-            (ck, 0, &ancestry),
-            SUFFIX_READER,
-            (limits, &EngineBudget::new(estimate)),
-            routing(4),
-            shape,
-        )
-        .expect("the budget holds the estimate")
-        .reading_units(retries, u64::MAX);
-        let mut reads = 0;
-        while !reader.done() {
-            if let Some(range) = reader.next_read() {
-                reads += 1;
-                let job = reader.unreadable(range, UNRECOVERED_READ).job();
-                settle(reader.decode(), job);
-            } else {
-                let job = reader.resume().or_else(|| reader.decode().work());
-                settle(reader.decode(), Some(job.expect("a read or a job is due")));
-            }
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let mut reader = SlotReader::with_read_len(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &layout,
+        shard(),
+        (ck, 0, &ancestry),
+        SUFFIX_READER,
+        (limits, &EngineBudget::new(estimate)),
+        routing(4),
+        shape,
+    )
+    .expect("the budget holds the estimate")
+    .reading_units(u64::MAX);
+    while !reader.done() {
+        if let Some(range) = reader.next_read() {
+            let job = reader.unreadable(range, UNRECOVERED_READ).job();
+            settle(reader.decode(), job);
+        } else {
+            let job = reader.resume().or_else(|| reader.decode().work());
+            settle(reader.decode(), Some(job.expect("a read or a job is due")));
         }
-        let held = crate::instrument::live_bytes().wrapping_sub(live);
-        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
-        let load = reader.finish().expect("no helper failed");
-        let named = (load.first_unread_unit(), load.suffix.first_missed);
-        assert_eq!(named, (Some(0), Some(0)), "each unit and block is unread");
-        let ended = Some(UNRECOVERED_READ);
-        assert_eq!((load.first_unit_read, load.first_lsn_read), (ended, ended));
-        (reads, held, peak)
-    };
-    let (few, many) = (failing(1), failing(200));
-    assert_eq!(
-        many.0 - few.0,
-        199,
-        "premise: unit 0 takes each further retry"
-    );
-    assert_eq!(
-        (many.1, many.2),
-        (few.1, few.2),
-        "the bytes held and their peak"
-    );
-    assert!(many.2 <= estimate, "peak {} within {estimate}", many.2);
+    }
+    let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+    let load = reader.finish().expect("no helper failed");
+    let named = (load.first_unread_unit(), load.suffix.first_missed);
+    assert_eq!(named, (Some(0), Some(0)), "each unit and block is unread");
+    let ended = Some(UNRECOVERED_READ);
+    assert_eq!((load.first_unit_read, load.first_lsn_read), (ended, ended));
+    assert!(peak <= estimate, "peak {peak} within {estimate}");
 }
 
 struct Windowed {

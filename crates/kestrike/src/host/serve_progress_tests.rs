@@ -372,11 +372,15 @@ fn a_device_that_stops_in_the_middle_of_a_load_reads_unhealthy_one_grace_behind_
 }
 
 #[test]
-fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_healthy() {
+fn slot_reads_that_end_unreadable_past_the_restart_grace_keep_their_host_healthy_until_the_start_holds()
+ {
     let (store, media) = warm_volume_wide();
     let named = shard_now(&store).checkpoint.expect("a named checkpoint");
-    let second = layout().prefix_unit(named.slot, 2);
-    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+    assert_eq!(named.units, 3, "premise: unit 0 and two data units");
+    let first = layout()
+        .prefix_unit(named.slot, 0)
+        .expect("the slot's unit 0");
+    let slot = first * IO_UNIT as u64..(first + 3) * IO_UNIT as u64;
     let alone = Cell::new(true);
     let mut paced = pace(10);
     let unreadable = |turn: u64, control: &SimControl| {
@@ -387,7 +391,7 @@ fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_health
                 device,
                 ..
             } = *event
-                && (device.start()..device.start() + u64::from(device.byte_len())).contains(&unit)
+                && slot.contains(&device.start())
             {
                 alone.set(alone.get() && device.byte_len() as usize == IO_UNIT);
                 let _ = control.try_fault(token, Fault::Status(UNREADABLE));
@@ -401,7 +405,11 @@ fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_health
         ..PLAIN
     };
     let risen = risen_over(volume, half, (None, true), unreadable, None);
-    assert!(risen.live, "{:?}", risen.exit);
+    assert!(
+        matches!(risen.exit, Some(Exit::Held { .. })),
+        "{:?}",
+        risen.exit
+    );
     let returned = |turn: &Turn| turn.reads - turn.unreadable;
     let (mut longest, mut from) = ((0, 0), &risen.turns[0]);
     for turn in &risen.turns {
@@ -414,7 +422,7 @@ fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_health
     assert_eq!(
         (last.unreadable, longest.1, alone.get()),
         (3, 3, true),
-        "premise: three reads of the unit alone, one and the fixture's two retries, ended unreadable in a row"
+        "premise: one read of each of the slot's three units ended unreadable in a row"
     );
     assert!(
         longest.0 > RESTART_GRACE_US + STEP_US,
@@ -425,13 +433,30 @@ fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_health
 }
 
 #[test]
-fn a_lost_unit_s_reads_past_ten_minutes_of_its_start_end_and_the_start_holds_ahead_of_its_host_s_grace()
+fn reads_of_units_alone_past_ten_minutes_of_their_start_end_and_the_start_holds_ahead_of_its_host_s_grace()
  {
+    use crate::storage::volume_fixture::{MAINTENANCE_COUNT, MAINTENANCE_LEN, RECOVERY_ROOM};
+    struct Lengths(u32, usize, u32);
+    impl Drop for Lengths {
+        fn drop(&mut self) {
+            MAINTENANCE_LEN.set(self.0);
+            RECOVERY_ROOM.set(self.1);
+            MAINTENANCE_COUNT.set(self.2);
+        }
+    }
+    let _one_read_of_four_units_at_a_time = Lengths(
+        MAINTENANCE_LEN.replace(4 * IO_UNIT as u32),
+        RECOVERY_ROOM.replace(16),
+        MAINTENANCE_COUNT.replace(1),
+    );
     let run = |behind: u64| {
         let (store, media) = warm_volume_wide();
         let named = shard_now(&store).checkpoint.expect("a named checkpoint");
-        let second = layout().prefix_unit(named.slot, 2);
-        let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+        assert_eq!(named.units, 3, "premise: unit 0 and two data units");
+        let first = layout()
+            .prefix_unit(named.slot, 0)
+            .expect("the slot's unit 0");
+        let slot = first * IO_UNIT as u64;
         let mut paced = pace(3);
         let slow = move |turn: u64, control: &SimControl| {
             for event in &control.capture().events {
@@ -441,7 +466,8 @@ fn a_lost_unit_s_reads_past_ten_minutes_of_its_start_end_and_the_start_holds_ahe
                     device,
                     ..
                 } = *event
-                    && device.start() == unit
+                    && device.start() == slot
+                    && device.byte_len() as usize > IO_UNIT
                 {
                     let _ = control.try_fault(token, Fault::Status(UNREADABLE));
                 }
@@ -454,18 +480,20 @@ fn a_lost_unit_s_reads_past_ten_minutes_of_its_start_end_and_the_start_holds_ahe
         assert_eq!(shard_now(&records).checkpoint, Some(named));
         risen
     };
+    // The ends of the first three reads behind the failed command of the slot's one window.
     let ends = |risen: &Risen| {
         let turns = risen.turns.windows(2);
-        let ended = turns.filter(|pair| pair[1].unreadable > pair[0].unreadable);
-        ended.map(|pair| pair[1].at).collect::<Vec<_>>()
+        let behind = turns.skip_while(|pair| pair[1].unreadable == 0).skip(1);
+        let ended = behind.filter(|pair| pair[1].reads > pair[0].reads);
+        ended.map(|pair| pair[1].at).take(3).collect::<Vec<_>>()
     };
     let control = run(0);
     assert!(control.live, "{:?}", control.exit);
     let read = ends(&control);
-    assert_eq!(read.len(), 3, "premise: one read of the unit and two more");
+    assert_eq!(read.len(), 3, "premise: one read of each unit alone");
     assert!(
         read.windows(2).all(|pair| pair[1] - pair[0] == 3 * STEP_US),
-        "premise: each read of the unit alone takes 15 s: {read:?}"
+        "premise: each read of a unit alone takes 15 s: {read:?}"
     );
     let until = control.started.expect("the attempt's start") + PROGRESS_US;
     let behind = until - read[1] - STEP_US;

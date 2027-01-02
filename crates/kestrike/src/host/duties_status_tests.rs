@@ -3162,52 +3162,50 @@ fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_p
 }
 
 #[test]
-fn a_refused_capture_start_pages_over_a_lost_unit_beside_a_damaged_one_and_not_over_the_damage_alone()
+fn a_refused_capture_start_pages_behind_a_load_that_lost_nothing_and_not_behind_one_with_a_damaged_unit()
  {
-    use super::capture_tests::{policy_bounded, staged_losing_a_unit};
+    use super::capture_tests::policy_bounded;
     use super::step_tests::NEVER;
     use crate::failover::report::Damage;
     use crate::failover::report::alarm_tests::fired_on_entries;
     use crate::storage::warm_sim::layout;
-    for (lost, account) in [
-        (true, (Some(Damage::Unread), 1, 1)),
-        (false, (Some(Damage::Header), 1, 0)),
-    ] {
+    for (damaged, account) in [(false, (None, 0, 0)), (true, (Some(Damage::Header), 1, 0))] {
         let volume = refusing(crate::host::serve::tests::warm_volume_wide(), Refused::Cap);
         let named = shard_record(&volume.0).checkpoint.expect("a checkpoint");
         let counts = layout()
             .prefix_unit(named.slot, 0)
             .expect("the slot's unit 0");
-        volume.1.borrow_mut()[counts as usize * crate::storage::IO_UNIT] ^= 0xff;
+        if damaged {
+            volume.1.borrow_mut()[counts as usize * crate::storage::IO_UNIT] ^= 0xff;
+        }
         let policy = Some(policy_bounded(NEVER, 1));
-        let owing = crate::host::serve::tests::inline(|| match lost {
-            true => staged_losing_a_unit(volume, |stage| owed_on(stage, policy, 6)),
-            false => staged_over(volume, |stage| owed_on(stage, policy, 6)),
+        let owing = crate::host::serve::tests::inline(|| {
+            staged_over(volume, |stage| owed_on(stage, policy, 6))
         });
         let entries = &owing.entries;
         assert_eq!(
             (&owing.exit, owing.published),
             (&Exit::Stopped, 0),
-            "lost {lost}"
+            "damaged {damaged}"
         );
         let refused: Vec<_> = entries.iter().map(|entry| entry.captures.refused).collect();
         assert!(
             refused.last() > refused.first(),
-            "lost {lost}, premise: a capture start is refused between two reports: {refused:?}"
+            "damaged {damaged}, premise: a capture start is refused between two reports: {refused:?}"
         );
         assert_eq!(
             ["retention-damage", "replacement-refused"].map(|id| fired_on_entries(id, entries)),
-            [1, usize::from(lost)],
-            "lost {lost}: {refused:?}"
+            [usize::from(damaged), usize::from(!damaged)],
+            "damaged {damaged}: {refused:?}"
         );
         for entry in entries {
             let kept = entry.retention.expect("the load's account");
             assert_eq!(
                 (kept.first_damage, kept.failed_units, kept.unread_units),
                 account,
-                "lost {lost}"
+                "damaged {damaged}"
             );
-            assert_eq!(entry.publication_due, Some(true), "lost {lost}");
+            assert_eq!(entry.publication_due, Some(true), "damaged {damaged}");
         }
     }
 }

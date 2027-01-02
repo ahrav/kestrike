@@ -4451,12 +4451,11 @@ states them for each start, with `bare`, whether the status is the one that a co
 | `check:damage-session` | under every word: the last start opened under a session that is not above that of the tenure ahead of its own, which is the accepted open's ahead of the step and behind a journal word the refused start's |
 
 The entry of a warm start states open metadata and no refusal. Of its losses it states one failed unit of the
-class `Chunk` behind `checkpoint-unit` and none behind `none`, and no more: no unread unit, no damaged suffix, no
-suffix block left unread and no slot entry withheld for its session. The step makes none of these, so a start that
-states one fails this exercise, also where the cache can open warm beside it, as it can over a data unit that its
-device could not read. An entry also fails where it states a count that its own load rules out: inserts of a suffix
-dropped behind damage beside no damaged suffix, for a refused load entries that it installed, and for a load of the
-stale-write refusal units that it restored.
+class `Chunk` behind `checkpoint-unit` and none behind `none`, and no more: no unread unit, no damaged suffix,
+no suffix block left unread and no slot entry withheld for its session. The step makes none of these, so a start
+that states one fails this exercise, also where the cache can open warm beside it. An entry also fails where it
+states a count that its own load rules out: inserts of a suffix dropped behind damage beside no damaged suffix,
+for a refused load entries that it installed, and for a load of the stale-write refusal units that it restored.
 
 **The refused start's account.** Behind a drop that the store committed, the refused start's status holds the phase
 `Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and

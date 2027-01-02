@@ -1114,7 +1114,7 @@ fn tenure_or_cut(
                     };
                     let room = storage.with_suffix(|log| log.headroom()).ok().flatten();
                     let within = room.is_none_or(|(left, _)| left <= duties.bounds.margin);
-                    let owed_before = owed(&duties) || within || owner.replacing();
+                    let owed_before = owed(&duties) || within || owner.holds_every_fill();
                     let turn = span.get().1;
                     let armed = (shape.instant.zip(cut))
                         .filter(|(_, (offset, _))| turn == span.get().0 + offset);
