@@ -15,8 +15,10 @@ use super::behind_open::{BehindOpen, Opened, STAND_IN_READ};
 use super::behind_open_tests::StandIn;
 use super::binder::{OPENED, STAND_IN_TYPE, private_canonical};
 use super::binder_tests::private_base;
+use super::eni::EniError;
 use super::fixture::{
-    BDF, BOOT, Fixture, INSTANCE, RELEASE, Slots, euid, hold_ring, not_run, ring_info_listing,
+    BDF, BOOT, FakeKernel, Fixture, INSTANCE, RELEASE, Slots, euid, group_of, hold_ring, not_run,
+    ring_info_listing,
 };
 use super::held_directory::{PLACES_SPARED, UNPLACED, UNREPORTED};
 use super::host::{ATTRIBUTE_BYTES, Host};
@@ -1281,9 +1283,9 @@ fn a_base_that_the_tie_saw_on_another_mount_than_the_whole_one_is_refused() {
     );
 }
 
-/// Runs `read` once for each look at the place of an open file that the held read of `entry` makes behind its
-/// hold, with that one look answering `ENOENT`, and returns what each run read. It ends at the first ordinal
-/// for which the read makes no such look.
+/// Runs `read` once for each look at the place of an open file that `read` makes behind the judgment of
+/// `entry`, the looks of the held read of `entry` first, with that one look answering `ENOENT`, and returns
+/// what each run read. It ends at the first ordinal for which the read makes no such look.
 fn with_each_look_failing<T>(entry: &Path, read: impl Fn() -> T) -> Vec<T> {
     let mut answers = Vec::new();
     for spared in 0.. {
@@ -1419,6 +1421,75 @@ fn a_listing_a_link_s_look_and_a_read_that_answer_not_there_behind_their_hold_ar
         switch,
         Err(()),
         "the answer on soft offlining where the read of the switch's bytes answers ENOENT"
+    );
+}
+
+/// A function's group has both group devices, `<group>` and `noiommu-<group>`, so its one device cannot be
+/// told and the function reads as unknown. A look at an open `dev` file that answers `ENOENT` is that file
+/// unread, and the function stays unknown. Read as absent, the first's number would leave the no-IOMMU
+/// device alone, which is a function under no IOMMU, and the second's would leave the first, a function
+/// under one.
+#[test]
+fn a_look_at_a_group_device_s_number_that_answers_not_there_leaves_the_function_unknown() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let pci = host.pci(BDF);
+    fs::remove_file(pci.join("driver")).unwrap();
+    let drivers = host.sys.join("bus/pci/drivers");
+    symlink(drivers.join(super::VFIO), pci.join("driver")).unwrap();
+    fs::create_dir(host.sys.join("class/iommu/dmar0")).unwrap();
+    let group = group_of(BDF);
+    let number = |prefix: &str| format!("class/vfio/{prefix}{group}/dev");
+    fixture.file(&format!("sys/{}", number("noiommu-")), "1:3\n");
+    assert_eq!(
+        host.under_iommu(BDF),
+        Some(false),
+        "premise: the function's one group device is the no-IOMMU one"
+    );
+    fixture.file(&format!("sys/{}", number("")), "1:3\n");
+    assert_eq!(
+        host.under_iommu(BDF),
+        None,
+        "premise: sysfs names both group devices"
+    );
+    let answers = with_each_look_failing(&host.sys.join(number("")), || host.under_iommu(BDF));
+    assert!(
+        answers.len() >= 4,
+        "premise: the read of each number looks at the place of the file it reads and of the held one: {} \
+         looks",
+        answers.len()
+    );
+    assert!(
+        answers.iter().all(Option::is_none),
+        "whether the function stands under an IOMMU, for each look at a group device's number that fails: \
+         {answers:?}"
+    );
+}
+
+/// The capture lists the directory of the ENI's device through the descriptor it holds, and takes an absent
+/// directory on to the device's flags. A listing of the held directory that answers `ENOENT` is the
+/// directory unread: the capture refuses with `"upper"`, as for an entry it cannot read, where a listing
+/// read as absent would pass a device that others may be stacked on.
+#[test]
+fn a_listing_of_the_eni_s_held_directory_that_answers_not_there_refuses_the_capture() {
+    let captured = |failing: bool| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        let asked = failing.then(|| failing_once("list", "class/net/ens6"));
+        let captured = fixture.host.net_state(&kernel, "ens6").map(drop);
+        STAND_IN_READ.set(None);
+        (captured, asked.map(|asked| asked.get()))
+    };
+    assert_eq!(
+        captured(false),
+        (Ok(()), None),
+        "premise: the fixture's device is admitted"
+    );
+    assert_eq!(
+        captured(true),
+        (Err(EniError::Unverifiable("upper")), Some(true)),
+        "(the capture, whether the listing went through the guard) where the listing of the device's held \
+         directory answers ENOENT"
     );
 }
 
