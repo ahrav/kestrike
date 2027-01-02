@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::{DERIVED, SAMPLES, samples, scenario_lines, test_lanes};
+use super::{DERIVED, SAMPLES, samples, scenario_lines, stored, test_lanes};
 use crate::json::Value;
 use crate::selector::command::load_declared;
 use crate::selector::{judge_rows, parse_summaries};
@@ -43,6 +43,7 @@ fn the_stored_rows_are_the_test_rows_less_the_two_derived_ones() {
     let named: BTreeSet<String> = stored_rows.iter().map(|(id, _)| id.to_string()).collect();
     let mut rows: BTreeSet<String> = row_ids(&declared()).into_iter().collect();
     for id in DERIVED {
+        assert!(stored(id).is_none(), "{id}");
         assert!(rows.remove(id), "{id} is a test row");
     }
     assert_eq!(named, rows);

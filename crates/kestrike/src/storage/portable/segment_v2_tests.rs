@@ -799,18 +799,17 @@ fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
     }
 }
 
-/// The reading that a reader takes of a segment refreshed behind its opening. The refresh dates a write since the construction only where the construction took its first bracket, and a bracket wider than the limit is none: the reading is then `NoWriterUpdate`, whatever the writer's order. An opening that took no longer than the limit from end to end holds a bracket within it, so the helper reads through the first reader that it opened in that time. It opens five at most.
-///
-/// # Panics
-///
-/// Each of the five openings took longer than the limit, as on a host that held the thread up in each.
+/// The widest suspend bracket, in nanoseconds, that the production reader of [`production_reading_of_a_fresh_segment`] admits.
 #[cfg(target_arch = "aarch64")]
-fn production_reading_of_a_fresh_segment() -> Reading {
+const BRACKET_LIMIT: u64 = 100_000_000;
+
+/// The first reading of a production reader whose segment is refreshed behind its opening, and how long that opening took from end to end, in nanoseconds.
+#[cfg(target_arch = "aarch64")]
+fn production_reading_of_a_fresh_segment() -> (Reading, u64) {
     use super::super::os::clock_ticks;
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    const BRACKET_LIMIT: u64 = 100_000_000;
     let dir = scratch_dir("segment-v2");
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
@@ -818,17 +817,10 @@ fn production_reading_of_a_fresh_segment() -> Reading {
     device[16..].copy_from_slice(&MARKER.to_le_bytes());
     std::fs::write(&marker, device).unwrap();
     std::fs::write(&segment, image(SYNCED)).unwrap();
-    let monotonic = || clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
-    let opened_in_time = |_| {
-        let began = monotonic();
-        let reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, BRACKET_LIMIT)
-            .expect("a reader on an admitted target");
-        (monotonic() - began <= BRACKET_LIMIT).then_some(reader)
-    };
-    let mut reader = (0..5).find_map(opened_in_time).expect(
-        "premise: one of five openings ends within the bracket limit; the host is too slow for this case, which judged no writer's order",
-    );
-    let now = monotonic();
+    let began = clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+    let mut reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, BRACKET_LIMIT)
+        .expect("a reader on an admitted target");
+    let now = clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
     let fresh = Fields {
         as_of: now,
         void_after: now + 100 * NANOS_PER_SECOND,
@@ -837,7 +829,7 @@ fn production_reading_of_a_fresh_segment() -> Reading {
     std::fs::write(&segment, image(fresh)).unwrap();
     let reading = reader.read();
     std::fs::remove_dir_all(&dir).unwrap();
-    reading
+    (reading, now - began)
 }
 
 /// The production reader runs on the host's own clocks, whose boot offset is zero on a host that never suspended.
@@ -864,11 +856,25 @@ fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
 }
 
 /// On AArch64 the daemon's release store of its odd generation orders only the accesses before it, so its body stores can reach the reader first.
+///
+/// The refresh dates a write since the construction only where the construction took its first bracket, and a bracket wider than the limit is none: the reading is then `NoWriterUpdate`, whatever the writer's order. An opening that took longer than the limit can hold such a bracket, so `NoWriterUpdate` behind one judges no writer, and the case takes the reading of a next reader, of five at most. Every other answer ends the case at the first reader that gives it: `UnorderedWriter` passes, also behind a long opening, and any other fails, `NoWriterUpdate` behind an opening within the limit among them.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64() {
-    let cause = cause(production_reading_of_a_fresh_segment());
-    assert_eq!(cause, Some(Untrusted::UnorderedWriter));
+    let judged = (0..5).find_map(|_| {
+        let (reading, opening) = production_reading_of_a_fresh_segment();
+        let undated = cause(reading) == Some(Untrusted::NoWriterUpdate) && opening > BRACKET_LIMIT;
+        (!undated).then_some((reading, opening))
+    });
+    let (reading, opening) = judged.expect(
+        "premise: one of five openings takes its first bracket within the limit; the host is too slow for this case, which judged no writer's order",
+    );
+    let cause = cause(reading);
+    assert_eq!(
+        cause,
+        Some(Untrusted::UnorderedWriter),
+        "{reading:?} behind an opening of {opening} ns"
+    );
     println!(
         "isa: writer-order read {:?}; aarch64 ordered=false",
         cause.unwrap()

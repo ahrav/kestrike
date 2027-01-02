@@ -1695,8 +1695,9 @@ fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_req
 /// branch's.
 const EXACT_BASE: &str = "Exact name of the base branch";
 
-/// What a run of the first step's body leaves: the status `code` and `stderr`, with no request and no
-/// `git` call that the stand-ins record, and nothing on standard output.
+/// What a run of the first step's body leaves: the status `code` and `stderr`, with no request, no
+/// `git` call and nothing on standard output. The requests and the calls are those that the stand-ins
+/// record.
 #[cfg(target_os = "linux")]
 fn compared(code: i32, stderr: &str) -> End {
     End {
@@ -1712,8 +1713,9 @@ fn compared(code: i32, stderr: &str) -> End {
 /// base branch under each spelling of the default branch's name in upper and lower case. The first
 /// step's body compares the two names as the shell's `=` does, byte for byte: under each of the
 /// fifteen spellings of `main` that hold a capital, against a default branch named `main`, it ends
-/// at exit 1 with its rule on standard error, ahead of any call of `gh` or `git` by that name. A call
-/// of an installed program by its full path, as `/usr/bin/git`, passes this case unseen. A body whose
+/// at exit 1 with its rule on standard error, ahead of any request and any `git` call. The stand-ins
+/// show a call of `gh` or `git` by that name: a call of an installed program by its full path, as
+/// `/usr/bin/git`, passes this case unseen. A body whose
 /// compare folds case exits 0 under `Main`, one that takes `MAIN` as a second name exits 0 under
 /// that spelling, and one that leaves a byte of the names out of its compare exits 0 under the
 /// spelling whose one capital stands at that byte. The last pair turns the two names: a body that
@@ -1873,7 +1875,8 @@ fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_
 /// expansion of a variable that is not set, where the expansion gives no default; a name that the body
 /// never expands ends nothing. Under a startup `inherit_errexit`, which `BASHOPTS` alone names, a failed
 /// command would end the command substitution that it stands in, where the runner's Bash goes on to the
-/// substitution's next command.
+/// substitution's next command. Where a wrapper named `bash` on `PATH` turns that option on, both ends of
+/// the compare show it, so a check of its own holds the option off.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
@@ -1882,6 +1885,7 @@ fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
         stdout: children::errexit_options(),
         ..compared(0, "")
     };
+    assert!(!on.stdout.contains("inherit_errexit"), "{}", on.stdout);
     assert_eq!(left(children::first_step(body, "main", "main")), on);
     assert_eq!(left(children::fetch(body, "token")), on);
 }
@@ -1934,7 +1938,8 @@ fn the_diff_steps_body_starts_as_a_script_file_under_errexit_alone() {
 /// without `RUNNER_TEMP`, which names the scratch tree, whether `BASH_SOURCE[0]` is set, and the
 /// letters `c` and `e` of `$-`, since the other options that Bash turns on by itself are no part of
 /// the runner's start. It then ends at exit 0 only where `$0` names a regular file, `BASH_SOURCE[0]`
-/// equals it and the working directory holds no entry of the file's name, as the runner's holds none.
+/// equals it and the working directory holds no entry of the file's name, a link with no target
+/// included, as the runner's holds none.
 /// The first line is `step.sh`: the file stands in the scratch tree, outside its `bin/` and its `work/`.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1947,6 +1952,8 @@ fn the_first_steps_body_runs_as_a_script_file_of_its_scratch_tree_and_as_no_comm
         r#"[ "${BASH_SOURCE[0]}" = "$0" ]"#,
         "\n",
         r#"[ ! -e "${0##*/}" ]"#,
+        "\n",
+        r#"[ ! -L "${0##*/}" ]"#,
     );
     let script = End {
         stdout: "step.sh\nset\ne\n".to_owned(),

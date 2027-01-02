@@ -355,9 +355,11 @@ pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
 /// empty, so a relative lookup in the body finds no script. The runner's file is a temporary one outside
 /// the step's working directory as well; its name is no part of what these cases show.
 ///
-/// The runner fails a step that leaves a malformed line in the file that `GITHUB_OUTPUT` names. Neither
-/// the first step nor the diff step gives the job an output, so a body that writes there at all is
-/// refused.
+/// Neither the first step nor the diff step writes an output, as the workflow stands, and this harness
+/// holds both to that: a run whose file of outputs, which `GITHUB_OUTPUT` names, is not empty at the
+/// body's end is refused, whatever the line. The rule is these cases' own and no copy of the runner's
+/// check, which fails a step for a malformed line and takes a well-formed one. A body that writes there
+/// and empties the file again passes.
 ///
 /// The stand-ins are found by the names `gh` and `git` on `PATH` alone. A body that starts an installed
 /// program by its full path, as `/usr/bin/git`, leaves no record of that call.
@@ -410,7 +412,7 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
     assert_eq!(
         read(&output),
         "",
-        "the body writes nothing to its file of outputs"
+        "the body leaves its file of outputs empty: these two steps give no output"
     );
     let requests = terminated(&recorded(&asked).unwrap_or_default()).into_iter();
     let requests =
