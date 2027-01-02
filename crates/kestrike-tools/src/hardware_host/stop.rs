@@ -3,8 +3,11 @@
 //! that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
 //! and take. [`group_running`], the walk of the stop proof, reads an absent record as a process gone
-//! and returns a record or a task list that it cannot read for another cause as an error, so a read
-//! that failed proves no member stopped. The census of [`Custody::mark_custody`] reads an absent or
+//! and returns a member's record, a task list or a task's record that it cannot read for another
+//! cause as an error, so such a read that failed proves no member stopped. Its two reads for a
+//! core dump are lenient: a member's `status` that cannot be read counts as one with no dump
+//! flagged, and a record that cannot be read behind that flag gives the signal's number 0. The
+//! census of [`Custody::mark_custody`] reads an absent or
 //! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
 //! returns an unreadable one as an error where no member proved the group alive. A caller that stops a
 //! live group passes a procfs mount for its own PID namespace that exposes every member of the group to
@@ -266,9 +269,12 @@ pub fn stop_proved(running: &[Integer], dumped: &[Integer], before: &str) -> Tex
 ///
 /// `stopped` maps errors from [`group_running`], the last walk's included, to
 /// [`StopError::Processes`], a failed clock reading to [`StopError::Clock`], and a signal the sleep
-/// returns to [`StopError::Interrupted`]. A walk's read that fails for another cause than the
-/// absence of what it reads is such an error of [`group_running`], at the first walk that meets it:
-/// the proof then gives no list, so its caller records no member as stopped and asks no controller.
+/// returns to [`StopError::Interrupted`]. A walk's read of a member's record, of a task list or of
+/// a task's record that fails for another cause than the absence of what it reads is such an
+/// error of [`group_running`], at the first walk that meets it: the proof then gives no list, so
+/// its caller records no member as stopped and asks no controller. The walk's two reads for a
+/// core dump, of a member's `status` and of its record behind the flag ([`dumping`]), give no
+/// such error.
 pub fn stopped(
     pgid: u32,
     limit: Duration,

@@ -7,8 +7,8 @@
 //! close's start and ahead of SIGTERM; for a ready case that outlives its grace behind SIGTERM,
 //! ahead of the group's SIGSTOP; and for a ready case that ends inside that grace with no clean
 //! close, ahead of the group's SIGSTOP as well. A marker whose write at the close's start failed
-//! is written once more on the later of those roads that applies, for its first cause. On a
-//! fourth road, where the close's own stop proof returns an error, the close writes the marker
+//! is written once more on the later of those roads that applies, for its first cause. On one
+//! road more, where the close's own stop proof returns an error, the close writes the marker
 //! ahead of that error's return, whatever the case declares of its close, with the error in its
 //! cause. A
 //! marker counts as written only where its write passed. A close that reads clean and leaves
@@ -17,8 +17,8 @@
 //! A marker whose last write failed at the close is written once more by the ending step at
 //! each of its ends, a pass among them, through [`Lane::outstanding`], for its first cause.
 //! Where the ending step's
-//! hold does not prove the stop of
-//! the case's group and the case has no marker, the step writes the marker
+//! hold of the case's group returns an error, so that custody of the group is not established,
+//! and the case has no marker, the step writes the marker
 //! through [`Lane::unheld`]. The marker names no
 //! process group, so, once written, it holds the host whatever becomes of the group, and the
 //! lane holds a row of it under group 0, by which the role exits 4 where its lines are written
@@ -78,8 +78,8 @@ pub(super) struct Device {
 }
 
 impl Device {
-    /// A marker counts as written only where its write passed: one whose write failed left
-    /// no file, so it holds no host and each later marking point writes it once more.
+    /// A marker counts as written only where its write passed: behind a write that failed the
+    /// lane counts on no file, and each later marking point writes the marker once more.
     pub(super) fn written(&self) -> bool {
         self.left.failure.is_none()
     }
@@ -325,7 +325,7 @@ impl<C: Clocks> Lane<'_, C> {
     }
 
     /// `unheld` is the marking point of an ending step whose hold of the group `pgid` returned
-    /// `error`, so that the stop of the group is not proven: the group's own marker goes with
+    /// `error`, so that custody of the group is not established: the group's own marker goes with
     /// the group, and nothing then holds the host for the case's device functions. The ending
     /// step's hold calls it for the case `case`, and it writes the marker as
     /// [`Lane::lay_at_the_end`] states, with `error` behind the words of its cause.
@@ -569,8 +569,8 @@ impl<C: Clocks> Lane<'_, C> {
 /// `why`: a ready case that outlived its grace behind SIGTERM, a case whose kill the watch
 /// withheld, a ready case that ended inside its grace with no clean close, a close whose stop
 /// proof returned an error, a close that read
-/// clean and that the ending step did not confirm, or an ending step whose hold did not prove
-/// the stop of the case's group. The lane cannot
+/// clean and that the ending step did not confirm, or an ending step whose hold of the case's
+/// group returned an error. The lane cannot
 /// tell a process that holds itself because a device function's stop is not shown from another,
 /// and the end of a process shows nothing of a device. The sentence names the port by the
 /// `address` of the entry's `mappings`, `unnamed` where that is no text, and the PCI functions by

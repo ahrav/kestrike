@@ -95,14 +95,15 @@ pub struct Supervised {
     close_started: AtomicBool,
     left_killed: AtomicBool,
     /// The close read the case clean, an exit 0 inside the grace with no member read in the
-    /// group, and left no written device marker. The ending step takes that result as final
-    /// only where it passes and holds no row for the group; on every other end it writes the
-    /// marker.
+    /// group, and left no written device marker. Where the close attempted no marker, the
+    /// ending step takes that result as final only where it passes and holds no row for the
+    /// group, and on every other end it writes the marker; a marker whose write failed it
+    /// writes once more on each of its ends.
     unconfirmed: AtomicBool,
     /// The case's device marker as [`Lane::close`] left it at its return and as the ending
     /// step's marking points then leave it: none where no close attempted one or an
     /// acknowledged containment lifted it, and otherwise the marker of the last write, which
-    /// stands in the custody directory only where that write passed.
+    /// counts as written only where that write passed.
     device: Mutex<Option<Device>>,
     started: Option<u64>,
     ended: Result<Ended, Error>,
@@ -629,8 +630,11 @@ impl<C: Clocks> Lane<'_, C> {
     /// clock, and then probes the kernel for the leader's group: a member that the mounted `/proc`
     /// did not list, including one that `hold` left stopped after finding the group gone, fails the
     /// ending step with the marker standing. The hold's stop proof and the marker's census read the
-    /// mounted table alone. A `hold` that returns an error has not shown the group stopped, so what
-    /// the group holds is not known: `end` then holds a row for the group, `unknown: the stop of
+    /// mounted table alone. A `hold` that returns an error has not established custody of the
+    /// group: its stop proof returned the error, or the proof passed, so that the entry can
+    /// hold `stopped`, and a later read of the group failed, the census of its marker among
+    /// them. What
+    /// the group holds is then not known: `end` holds a row for the group, `unknown: the stop of
     /// process group <pgid> is not proven: <error>; the group is left for an operator`, with the
     /// entry's `device_stop` behind it where the entry holds one, writes the device marker
     /// through [`Lane::unheld`] where the case has no marker, with its row under
@@ -737,8 +741,10 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `hold` holds the case's group through
     /// [`Custody::hold`](crate::hardware_host::Custody::hold), which pushes the group's row where
-    /// it finds the group alive. Where the leader is refused or that hold returns an error, the
-    /// group's stop is not proven and what the group holds is not known: `hold` pushes a row for
+    /// it finds the group alive. Where the leader is refused or that hold returns an error,
+    /// custody of the group is not established and what the group holds is not known: the
+    /// error is the stop proof's, or that of a later read of the group, the census of its
+    /// marker among them, behind a proof that passed. `hold` pushes a row for
     /// the group that names the error, writes the device marker through [`Lane::unheld`] where
     /// the case has no marker, with its row under group 0, and returns the error as
     /// it was. The group's marker goes with the group, so the device marker is what then holds

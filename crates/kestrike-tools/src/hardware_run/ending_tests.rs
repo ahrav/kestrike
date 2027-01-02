@@ -843,9 +843,9 @@ fn a_ready_case_that_ends_inside_its_grace_with_no_clean_close_leaves_the_host_h
 /// role halts with the device marker beside the group's, and the lane holds a row for the group
 /// whose stop the hold did not prove.
 ///
-/// The case rejects a close that returns the census's error ahead of the marker: the role then
-/// halts with the group's marker alone, which the next reading of the custody directory drops
-/// once the group has gone.
+/// The case rejects a close that returns the census's error ahead of the marker: the marker is
+/// then the ending step's, laid at its refused hold behind the group's row, and its cause
+/// names the hold's error and no end inside the grace.
 #[test]
 fn a_census_that_fails_behind_an_exit_0_inside_the_grace_leaves_the_host_held() {
     let closing = profile(

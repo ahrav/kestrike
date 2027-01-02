@@ -746,8 +746,9 @@ fn fenced(ended: &Finished, why: &str) {
 /// error, and starts no role.
 ///
 /// The case rejects an ending step that leaves a refused proof with the group's marker and a
-/// row alone: the admission then reads an empty directory and the sweep starts its first role
-/// in a boot where the stop of the case's device functions was never shown.
+/// row alone: the admission's reading then drops that marker, nothing holds the host, and the
+/// sweep starts its first role in a boot where the stop of the case's device functions was
+/// never shown.
 #[test]
 fn a_refused_stop_proof_holds_the_next_admission_of_its_custody_directory_for_the_device() {
     let faults = Faults {
