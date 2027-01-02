@@ -598,6 +598,14 @@ fn a_child_inherits_a_relative_home_as_a_path_from_the_caller_s_directory() {
     );
 }
 
+fn one(test: &str) -> Rerun<'_> {
+    Rerun {
+        package: "kestrike",
+        target: "lib",
+        test,
+    }
+}
+
 /// `searched` is the search for the row's text `expect` in a new reading of the one attempt
 /// under `artifacts`: [`stored`] over what [`Attempt::read`] reads there.
 fn searched(
@@ -606,7 +614,12 @@ fn searched(
     test: &str,
     expect: &str,
 ) -> Result<Option<String>, super::Fault> {
-    Attempt::read(artifacts).and_then(|read| stored(&read, tree, test, expect))
+    Attempt::read(artifacts).and_then(|read| stored(&read, tree, one(test), expect))
+}
+
+/// `panicked` is the panic of the test `unit::one` with `message`, as the hook prints it.
+fn panicked(message: &str) -> String {
+    format!("thread 'unit::one' (1) panicked at src/lib.rs:6:5:\n{message}\n")
 }
 
 /// `failure` is the output of the test harness for `test`, failed with `message`.
@@ -707,6 +720,164 @@ fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
     );
 }
 
+/// The rejection is the row's own check's: the row's text counts only in the message that ended the
+/// test. A line of progress, a panic that the test caught or that it joined from another thread, and
+/// what stands behind the hook's own lines each leave the text in the test's output, and a search of
+/// every line, of the first panic's message or of all that follows the last one takes one of them for a
+/// rejection. A search of the message's first line alone misses the comparison's. In the worker's
+/// harness the reason of another case that failed stands behind the next header, and the row's text
+/// there is refused as another test's.
+#[test]
+fn the_row_s_text_counts_only_in_the_message_that_ended_the_test() {
+    let scratch = Directory::new("row-message");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let (test, text, other) = ("unit::one", "moved by 2", "another check");
+    let output = |ahead: &str, captured: &str| {
+        format!(
+            "\nrunning 1 test\n{ahead}test {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n{captured}\n\nfailures:\n    {test}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n"
+        )
+    };
+    let hook = |thread: &str, message: &str| {
+        format!("\nthread {thread} panicked at src/lib.rs:6:5:\n{message}\n")
+    };
+    let note = "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+    let (own, library, worker) = ("'unit::one' (7)", "lib", "sim_worker");
+    let compared = format!("assertion `left == right` failed\n  left: 1\n right: {text}");
+    let traced = format!("{}stack backtrace:\n   0: {text}\n", hook(own, other));
+    let caught = hook(own, text) + note + &hook(own, other);
+    let joined = hook("'<unnamed>' (8)", text) + note + &hook("'main'", other);
+    let behind = hook(own, other) + note + text;
+    let progress = format!("{text}{}", hook(own, other));
+    let named = hook("'main'", text);
+    let rows = [
+        (
+            "a comparison's third line",
+            library,
+            output("", &(hook(own, &compared) + note)),
+            "",
+            Some("right: moved by 2"),
+        ),
+        (
+            "a hook that gives no number",
+            library,
+            output("", &named),
+            "",
+            Some(text),
+        ),
+        (
+            "a hook on the standard error",
+            library,
+            output("", "a line"),
+            &named,
+            Some(text),
+        ),
+        (
+            "progress ahead of the panic",
+            library,
+            output("", &progress),
+            "",
+            None,
+        ),
+        ("a caught panic", library, output("", &caught), "", None),
+        (
+            "a joined thread's panic",
+            library,
+            output("", &joined),
+            "",
+            None,
+        ),
+        (
+            "a line behind the hook's note",
+            library,
+            output("", &behind),
+            "",
+            None,
+        ),
+        (
+            "a frame of the backtrace",
+            library,
+            output("", &traced),
+            "",
+            None,
+        ),
+        (
+            "an error that the test returned",
+            library,
+            output("", &format!("Error: {text:?}")),
+            "",
+            None,
+        ),
+        (
+            "another thread's panic on the standard error",
+            library,
+            output("", &hook(own, other)),
+            &named,
+            None,
+        ),
+        (
+            "the reason of a worker's case",
+            worker,
+            output("", text),
+            "",
+            Some(text),
+        ),
+        (
+            "what a worker's case printed",
+            worker,
+            output("moved by 2\n", other),
+            "",
+            None,
+        ),
+        (
+            "a line behind the worker's summary",
+            worker,
+            output("", other) + text,
+            "",
+            None,
+        ),
+    ];
+    for (what, target, stdout, stderr, expected) in rows {
+        for (stream, held) in STREAMS.into_iter().zip([&stdout[..], stderr]) {
+            fs::write(run.join(format!("attempt-1.{stream}")), held)
+                .expect("the stream is written");
+        }
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let selected = Rerun {
+            target,
+            ..one(test)
+        };
+        let found = stored(&read, &tree, selected, text).expect("both streams read");
+        assert_eq!(found.as_deref(), expected, "{what}");
+    }
+    let first = output("", other);
+    let (ahead, behind) = first
+        .rsplit_once("failures:\n")
+        .expect("the list of failures");
+    let both =
+        format!("{ahead}---- unit::two stdout ----\n{text}\n\nfailures:\n    unit::two\n{behind}");
+    let both = both.replacen(
+        "test unit::one",
+        "test unit::two ... FAILED\ntest unit::one",
+        1,
+    );
+    fs::write(run.join("attempt-1.stdout"), both).expect("the standard output is written");
+    let read = Attempt::read(&artifacts).expect("the attempt reads");
+    let selected = Rerun {
+        target: worker,
+        ..one(test)
+    };
+    let refused = stored(&read, &tree, selected, text).expect_err("another case's reason");
+    assert!(
+        refused
+            .reason()
+            .to_string()
+            .contains("outside that test's own block")
+    );
+}
+
 /// The rejection is the row's own check's: the identity of a failed attempt and the search for the row's text are two checks of
 /// one attempt, so they judge one read of its standard output. An output that changes between
 /// the two, as a plant rewrites it here, is judged as it was read: the selected test alone
@@ -728,7 +899,7 @@ fn a_failed_attempt_is_judged_and_searched_on_one_read_of_its_output() {
     let planted = failure("unit::other", "the counter moved by 2, the statement has 1");
     fs::write(&stdout, planted).expect("the plant rewrites the standard output");
     failed(&read, test).expect("the selected test alone failed in the output that was read");
-    let found = stored(&read, &tree, test, expect).expect("the standard error reads");
+    let found = stored(&read, &tree, one(test), expect).expect("the standard error reads");
     assert_eq!(
         found, None,
         "the search reads the output whose one failure the first check judged"
@@ -761,7 +932,7 @@ fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_att
         fs::write(&stdout, output).expect("the standard output is written");
         let read = Attempt::read(&artifacts).expect("the attempt reads");
         failed(&read, test).expect("the selected test alone failed");
-        let found = stored(&read, &tree, test, expect);
+        let found = stored(&read, &tree, one(test), expect);
         found.map_err(|refused| refused.reason().to_string())
     };
     let breaks = [
@@ -815,7 +986,8 @@ fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_att
     }
     let most = LINE_BOUNDS.0;
     fs::write(&stderr, "\u{b}".repeat(most + 1)).expect("the standard error is written");
-    let refused = judged(&failure(test, "another text"), "moved by 2");
+    let quiet = failure(test, "another text").replacen("panicked at", "stopped at", 1);
+    let refused = judged(&quiet, "moved by 2");
     let refused = refused.expect_err("a standard error of more lines than the arm reads");
     assert!(
         refused.ends_with(&format!("it holds more than {most} lines")),
@@ -831,8 +1003,8 @@ fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_att
 /// stream that holds that header twice shows no one block, as where the test that passed
 /// printed the header's own words ahead of the row's text, and a line behind the header of
 /// the other test's captured output is that test's. Each ends the search as a refusal that
-/// names the selected test and says that the text stands outside its block. The same lines
-/// in an attempt that reports the selected test alone are its own, under no header as well.
+/// names the selected test and says that the text stands outside its block. The message of a panic
+/// in an attempt that reports the selected test alone is its own, under no header as well.
 #[test]
 fn a_text_outside_the_one_block_of_the_selected_test_is_no_rejection_beside_a_second_test() {
     let scratch = Directory::new("row-block");
@@ -847,7 +1019,7 @@ fn a_text_outside_the_one_block_of_the_selected_test_is_no_rejection_beside_a_se
         fs::write(&stderr, errors).expect("the standard error is written");
         let read = Attempt::read(&artifacts).expect("the attempt reads");
         failed(&read, test).expect("the selected test alone failed");
-        let found = stored(&read, &tree, test, expect);
+        let found = stored(&read, &tree, one(test), expect);
         found.map_err(|refused| refused.reason().to_string())
     };
     let outcomes = |ran: &str, before: &str| {
@@ -874,19 +1046,12 @@ fn a_text_outside_the_one_block_of_the_selected_test_is_no_rejection_beside_a_se
         Err(outside("stderr")),
         "a line of the standard error, beside a second test"
     );
-    for (errors, stream) in [
-        ("", "standard output"),
-        (printed.as_str(), "standard error"),
-    ] {
-        let before = if errors.is_empty() {
-            printed.as_str()
-        } else {
-            ""
-        };
+    let ended = panicked(line);
+    for (before, errors) in [(&ended[..], ""), ("", &ended)] {
         assert_eq!(
             judged(&outcomes("", before), errors),
             Ok(Some(line.to_owned())),
-            "a line of the {stream} under no header, of the selected test alone"
+            "a message under no header, of the selected test alone, beside {errors:?}"
         );
     }
     let captured = harness(other, test, "the counter stood still");
@@ -941,7 +1106,7 @@ fn a_block_ends_at_the_summary_and_a_counted_test_that_no_line_names_is_refused(
     let judged = |output: &str| {
         let read = read(output);
         failed(&read, test).expect("the selected test alone failed");
-        let found = stored(&read, &tree, test, expect);
+        let found = stored(&read, &tree, one(test), expect);
         found.map_err(|refused| refused.reason().to_string())
     };
     let summary = |passed: u8| {
@@ -952,7 +1117,7 @@ fn a_block_ends_at_the_summary_and_a_counted_test_that_no_line_names_is_refused(
     let block = |text: &str| format!("\nfailures:\n\n---- {test} stdout ----\n{text}\n\n");
     let pending = format!(
         "\nrunning 2 tests\ntest {test} ... FAILED\ntest {other} ...\nok\n{}failures:\n    {test}\n\n{}",
-        block(line),
+        block(&panicked(line)),
         summary(1)
     );
     assert_eq!(
@@ -998,14 +1163,15 @@ fn an_outcome_line_that_the_selected_test_prints_names_no_counted_test() {
     };
     let printed = |verdict: &str, passed: u8, ignored: u8| {
         format!(
-            "\nrunning 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\ntest {inner} ... {verdict}\n{line}\n\n\nfailures:\n    {test}\n\ntest result: FAILED. {passed} passed; 1 failed; {ignored} ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
+            "\nrunning 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\ntest {inner} ... {verdict}\n{}\n\nfailures:\n    {test}\n\ntest result: FAILED. {passed} passed; 1 failed; {ignored} ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+            panicked(line)
         )
     };
     for verdict in ["ok", "ignored"] {
         let attempt = read(&printed(verdict, 0, 0));
         let judged = failed(&attempt, test).map_err(|refused| refused.reason().to_string());
         assert_eq!(judged, Ok(()), "a printed line that ends in {verdict}");
-        let found = stored(&attempt, &tree, test, expect);
+        let found = stored(&attempt, &tree, one(test), expect);
         let found = found.map_err(|refused| refused.reason().to_string());
         assert_eq!(found, Ok(Some(line.to_owned())), "{verdict}");
     }
@@ -1050,7 +1216,7 @@ fn an_outcome_line_behind_white_space_holds_no_rejection() {
         fs::write(&stdout, output).expect("the standard output is written");
         let read = Attempt::read(&artifacts).expect("the attempt reads");
         failed(&read, test).expect("the selected test alone failed");
-        let found = stored(&read, &tree, test, expect);
+        let found = stored(&read, &tree, one(test), expect);
         found.map_err(|refused| refused.reason().to_string())
     };
     let own = failure(test, "the counter stood still");
@@ -1079,7 +1245,7 @@ fn an_outcome_line_behind_white_space_holds_no_rejection() {
 /// writer, and so is a link in the run directory's place. A stream of more lines than the
 /// reader of an expected failure text is handed is refused, and so is a line with the row's
 /// text that is longer than a detail holds. A standard error past the bound is refused behind
-/// a standard output that holds no such line, and a link in the artifacts directory's own
+/// a standard output that holds no panic line, and a link in the artifacts directory's own
 /// place is refused, where a listing by path would follow it to a run elsewhere. The case
 /// writes a stream past the bound only where the soft limit of a file's size admits one.
 #[test]
@@ -1144,8 +1310,8 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
         reason.contains(&format!("is longer than {longest} bytes")),
         "{reason}"
     );
-    let summary = failure(test, "another text");
-    fs::write(&stdout, summary).expect("a short standard output is written");
+    let quiet = failure(test, "another text").replacen("panicked at", "stopped at", 1);
+    fs::write(&stdout, quiet).expect("a short standard output is written");
     fs::write(&stderr, vec![b'x'; past]).expect("a long standard error is written");
     let reason = refusal("a standard error past the bound behind a short standard output");
     assert!(reason.contains("it holds more than "), "{reason}");

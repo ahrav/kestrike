@@ -928,7 +928,7 @@ case "$1" in
         wanted='test --locked --workspace --no-run --lib --exclude replay-guest --exclude replay-step
 test --locked --workspace --no-run --lib --exclude replay-step'
         case " $* " in *" --lib "*) ;; *) wanted= ;; esac
-        [ "$(tail -n 2 "$CARGO_TARGET_DIR/selections" 2> /dev/null)" = "$wanted" ] \
+        [ "$(cat "$CARGO_TARGET_DIR/selections" 2> /dev/null)" = "$wanted" ] \
           || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-built-a-test-behind-other-builds-than-the-lane-s-selections" ;;
       *)
         printf '%s\n' "$*" >> "$CARGO_TARGET_DIR/selections"
@@ -1005,12 +1005,8 @@ esac
 /// `KESTRIKE_REQUIRE_BODY`, under which a case that did not run its body fails. At 33 the second
 /// unit's test moves the build directory out of the scratch copy and leaves a link to it at its
 /// name, where the build of the first unit's rerun would write; both pass. At 34 the first unit's
-/// test prints the row's text and then fails with another one. At 1 five values of `ROW_STANDIN`
-/// change the run of a test with the old text in place: under `prints-passing` and
-/// `prints-error-passing` the test, started under libtest's variable for the output of a passing
-/// test, prints the row's text on its standard output or its standard error and passes; under
-/// `fails-unchanged` it fails, under `edits-unchanged` it adds a line to a tracked file, and under
-/// `stops-unchanged` it sends SIGTERM to the reproducer and waits. Under `long-run` it
+/// test prints the row's text on its way and ends by a panic with another text, and at 35 it ends by
+/// an error that holds the row's text, with no panic. Under `long-run` it
 /// lists its tests, the two cases of [`row_long_run`], as ignored ones, and at 2 fails the second
 /// with the row's text where it is started with `--ignored`, and passes it otherwise.
 const TESTS: &str = r#"#!/bin/sh
@@ -1025,8 +1021,8 @@ if [ "$1" = --list ]; then
 fi
 id=$2
 failed() {
-  printf '\nrunning 1 test\ntest %s ... FAILED\n\nfailures:\n\n---- %s stdout ----\n\n%b' "$id" "$id" "${ahead-}"
-  printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\n%s%b" "$id" "$PWD" "$1" "${part-\\n}"
+  printf '\nrunning 1 test\ntest %s ... FAILED\n\nfailures:\n\n---- %s stdout ----\n\n' "$id" "$id"
+  printf "%bthread '%s' (1) panicked at %s/src/lib.rs:6:5:\n%s%b" "${ahead-}" "$id" "$PWD" "$1" "${part-\\n}"
   printf 'note: run with %s\n\n\n' "${2-\`RUST_BACKTRACE=1\` environment variable to display a backtrace}"
   printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; %s failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id" "${count-1}"
   exit 101
@@ -1111,17 +1107,14 @@ case "$step:$id" in
     target="${PWD%/tree/crates/replay}/target"
     built="${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/built"
     mv "$target" "$built" && ln -s "$built" "$target" || exit 9 ;;
-  34:unit::one) ahead='the counter moved by 2\n'; failed "$id saw another step" ;;
+  34:unit::one) ahead='step one: the counter moved by 2\n'; failed "$id saw another step" ;;
+  35:unit::one)
+    printf '\nrunning 1 test\ntest %s ... FAILED\n\nfailures:\n\n---- %s stdout ----\n' "$id" "$id"
+    printf 'Error: "the counter moved by 2"\n\n\nfailures:\n    %s\n\n' "$id"
+    printf 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n'
+    exit 101 ;;
 esac
-printed=
-case "$step:${ROW_STANDIN-}:${RUST_TEST_NOCAPTURE-}" in
-  1:prints-passing:1) printed='the counter moved by 2\n' ;;
-  1:prints-error-passing:1) echo 'the counter moved by 2' >&2 ;;
-  1:fails-unchanged:*) failed "$id fails at the commit" ;;
-  1:edits-unchanged:*) printf 'a line of the last run\n' >> ../../verification/e/statements.md ;;
-  1:stops-unchanged:*) kill -TERM "$PPID"; sleep 600 ;;
-esac
-printf '\nrunning 1 test\ntest %s ... %bok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id" "$printed"
+printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
 
 pub(super) fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
@@ -3042,26 +3035,6 @@ const SCRATCH: &[Case] = &[
     Case { name: "a mutant the row's own check rejects, by a record",
         shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; the home directory of that reading, which the command moves aside in the copy ahead of the rerun, is gone with the copy, and the temporary directory holds no entry behind the run; exit 1",
         said: REJECTION, ..REJECTED },
-    Case { name: "a test that prints the row's text where it passes as well, and fails under the mutant for another reason",
-        shows: "the rejection is the row's own check's: a line that the test prints on its way stands in the output of each of its failures: the test fails under the mutant at another check, behind that line; run once more with the old text in place, it passes and prints the line; exit 2, and no mismatch",
-        mutant: [OLD, "fetch_add(34, Ordering::Relaxed)"], standin: "prints-passing",
-        said: "unit::one prints the row's expected text on its stdout where it passes with the row's old text in place", ..UNJUDGED },
-    Case { name: "a test that prints the row's text on its standard error where it passes",
-        shows: "the rejection is the row's own check's: both streams of the passing run are read, as both of the failed one are; the failure itself holds the text in its panic, and the run still ends at exit 2, since the two lines are not told apart",
-        standin: "prints-error-passing",
-        said: "unit::one prints the row's expected text on its stderr where it passes with the row's old text in place", ..UNJUDGED },
-    Case { name: "a test that fails at the judged commit as well",
-        shows: "the mutant: a failure that the mutant did not make: the test fails under the mutant with the row's text, and it fails with the old text in place too; exit 2",
-        standin: "fails-unchanged",
-        said: "unit::one fails with the row's old text in place as well, so its failure is no rejection of the mutant", ..UNJUDGED },
-    Case { name: "a copy that the run with the old text in place leaves changed",
-        shows: "one full commit: the copy is held to the judged commit behind the last run as well, ahead of any use of what it said; exit 2",
-        standin: "edits-unchanged",
-        said: "the scratch copy differs from the judged commit at verification/e/statements.md, with the row's old text in place", ..UNJUDGED },
-    Case { name: "a run with the old text in place that a signal stops",
-        shows: "an interrupted run: the mismatch is not shown yet, so the run is incomplete; exit 3",
-        standin: "stops-unchanged", mutated: true, exit: 3,
-        said: "unit-one: workspace interrupted: the rerun of unit::one stopped: ", leaves: "incomplete", ..GOOD },
     Case { name: "a mutant whose target a child of the copy made a second name of the checkout's own file",
         shows: "the receipt is the one write: a file of the checkout changed through a hard link that a child of the run left in the copy: the stand-in Cargo, started in the mutant's own copy to list the packages, makes the target there a second name of the checkout's file, which holds the commit's bytes, so no comparison of the copy tells the two apart; the mutant's text is a new file that takes the target's name, so the checkout's file keeps its bytes and the row's own check rejects the mutant in the copy; the judged commit gives the target its execute bit, which the comparison of the copy asks of the new file as well; exit 1",
         standin: "link-target", said: REJECTION, ..REJECTED },
@@ -3140,7 +3113,15 @@ const SCRATCH: &[Case] = &[
     Case { name: "a failure without the row's text",
         shows: "the rejection is the row's own check's: a mutant receipt with no line that holds the text: the text stands in a line the harness prints, which the reader of an expected failure text leaves out",
         mutant: [OLD, "fetch_add(3, Ordering::Relaxed)"],
-        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+        said: "unit::one failed without the row's expected text in the message that ended it", ..UNJUDGED },
+    Case { name: "a line with the row's text that the test prints on its way, ahead of another check's failure",
+        shows: "the rejection is the row's own check's: a rejection by a line of progress: the changed code makes the test print the row's text, and the test then ends by a panic with another text; the text counts only in the message of the panic that ended the test; exit 2",
+        mutant: [OLD, "fetch_add(34, Ordering::Relaxed)"],
+        said: "unit::one failed without the row's expected text in the message that ended it", ..UNJUDGED },
+    Case { name: "a failure with the row's text and no panic",
+        shows: "the rejection is the row's own check's: a test that ends by an error it returned: the harness prints that error among the lines that the test printed, with no mark of where it starts, so no line is shown to be the failure's own; exit 2",
+        mutant: [OLD, "fetch_add(35, Ordering::Relaxed)"],
+        said: "unit::one failed without the row's expected text in the message that ended it", ..UNJUDGED },
     Case { name: "a mutant that does not build",
         shows: "the mutant: a build failure is a tool failure, not an incomplete run; exit 2",
         mutant: [OLD, "fetch_add(7, Ordering::Relaxed)"],
@@ -3226,7 +3207,7 @@ const SCRATCH: &[Case] = &[
     Case { name: "a rejection whose published line loses the row's text",
         shows: "the rejection is the row's own check's: a mutant receipt with no line that holds the text: the text stands in the test's line only through the copy's own path, which the detail leaves out",
         row: EXPECT_PLACE, mutant: [OLD, "fetch_add(4, Ordering::Relaxed)"],
-        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+        said: "unit::one failed without the row's expected text in the message that ended it", ..UNJUDGED },
     Case { name: "an expected text that is part of its test's id",
         shows: "the rejection is the row's own check's: a rejection from another failure: each line that names the failed test holds such a text, so the row's own check is not what rejects; exit 2 ahead of any run",
         row: EXPECT_ID, mutant: [OLD, "fetch_add(3, Ordering::Relaxed)"],
@@ -3361,7 +3342,7 @@ const SCRATCH: &[Case] = &[
     Case { name: "a selected test whose body does not run on the host",
         shows: "the rejection is the row's own check's: a surviving mutant from a case that did not run: each rerun holds KESTRIKE_REQUIRE_BODY, under which a case whose body cannot run on the host fails, as the lane's own rerun of its mount cases holds it; the stand-in test passes without that variable and fails with it, with a text that is not the row's, so the run ends at exit 2 with no receipt, where it would report a surviving mutant at exit 0",
         mutant: [OLD, "fetch_add(32, Ordering::Relaxed)"],
-        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+        said: "unit::one failed without the row's expected text in the message that ended it", ..UNJUDGED },
     Case { name: "a reading of the package's targets that changes a file of the plan's copy, under --mutant",
         shows: "one full commit: the plan of a mutant run reads where the record's targets stand in a copy of its own, which it drops, so that copy is held to the judged commit behind the reading; the stand-in Cargo adds a line to the mutant's target as it lists the packages, and the run ends at exit 2 ahead of the live judgment",
         standin: "metadata-edit",
@@ -3385,11 +3366,11 @@ const SCRATCH: &[Case] = &[
     Case { name: "a failure whose framing holds the row's text behind a lone carriage return",
         shows: "the rejection is the row's own check's: a rejection read from the harness's own lines: the guard of the one failure parts the output at a lone carriage return and the search for the row's text parted it at line feeds alone, so a line the harness prints around a failure read as part of the test's own line; one parting serves both; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(16, Ordering::Relaxed)"],
-        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+        said: "unit::one failed without the row's expected text in the message that ended it", ..UNJUDGED },
     Case { name: "a failure whose framing holds the row's text behind a vertical tab",
         shows: "the rejection is the row's own check's: a rejection read from the harness's own lines: the parser of test outcomes ends a line at a vertical tab as at each line break of its own, and a search that parts the output at line feeds reads the harness's line behind one as part of the test's own; the search reads the parser's lines; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(23, Ordering::Relaxed)"],
-        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+        said: "unit::one failed without the row's expected text in the message that ended it", ..UNJUDGED },
     Case { name: "a failure whose own line holds the row's text ahead of a lone carriage return",
         shows: "the mutant: the row's text in the failed test's own line is its rejection, with the line the harness prints behind a lone carriage return left out of the report",
         mutant: [OLD, "fetch_add(17, Ordering::Relaxed)"],

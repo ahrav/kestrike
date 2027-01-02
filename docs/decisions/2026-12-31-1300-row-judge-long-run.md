@@ -35,16 +35,17 @@ way. Reason: records of this lane state claims on seeded histories that no
   adds none. The target is the one that the
   inventory's `qualified` entry names, built by its package alone, as the lane
   builds it, and the run stops at the first test that fails with the row's
-  expected text. The first line of the failed test's output that holds the text
-  has to be one that the report can carry, and it can be a line of a part
-  that passed, so an expected text must be one that no passing part
-  prints. The command holds it to that, here and for each other lane whose tests
-  it reruns: ahead of a mismatch it writes the old text back and runs the failed
-  test once more, and it ends at exit 2, with no verdict on the row, where the
-  test fails then too or prints the expected text where it passes. Declined: a
-  search of the saved live run, which holds no output of a passing test. It
-  judges no witness line, so a mutant that changes such a line alone
-  counts as survived.
+  expected text. The text counts only in the message that ended the test, and
+  the first line of it that holds the text has to be one that the report can
+  carry. For each lane whose tests the command reruns, that message stands
+  behind the last panic line of the test's own output. The harness of this
+  lane's target prints no panic line for a case that returns an error, and
+  nothing but that error behind the failed case's header, so there the message
+  is the error. A line that the test printed on its way counts in neither form:
+  the changed code can print it and then fail at another check, which no run of
+  the unchanged code shows. Declined for that reason: a second run with the old
+  text in place. A mutant run judges no witness line, so a mutant that changes
+  such a line alone counts as survived.
 - **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
   the record `grace-other-seed-traces-replay`, whatever its tests are named, and
   of each other record that lists its test,

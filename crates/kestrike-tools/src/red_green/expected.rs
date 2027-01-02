@@ -71,12 +71,16 @@ pub const FRAMING: [&str; 9] = [
     r"test result: .*",
     r"failures( \(time limit exceeded\))?:",
     r"successes:",
-    r"thread '.*' (\(\d+\) )?panicked at .*:\d+:\d+:",
+    PANICKED,
     r"note: (run with .*|Some details .*|panic did not contain expected string|expected panic with string value,)",
     r"\s*panic message: .*",
     r"\s*expected substring: .*",
     r"\s*found non-string value: .*",
 ];
+
+/// The line by which the standard panic hook opens a panic: the thread's name, its number from some
+/// releases on, and the place.
+const PANICKED: &str = r"thread '.*' (\(\d+\) )?panicked at .*:\d+:\d+:";
 
 /// libtest uses `MEDIAN` as the minimum field width of the right-aligned median.
 const MEDIAN: usize = 14;
@@ -207,6 +211,8 @@ fn compiled(shapes: &[&str]) -> Regex {
 /// `UNNAMED` matches a line when a [`FRAMING`] entry spans the entire line.
 static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 
+static PANICKING: LazyLock<Regex> = LazyLock::new(|| compiled(&[PANICKED]));
+
 /// `FAILING` matches a failing outcome on its own line, including any `--report-time` suffix. With
 /// one test thread, libtest prints the outcome on its own line when test output behind the result
 /// line's opening ends in a line break.
@@ -241,6 +247,11 @@ pub(crate) fn heads(body: &[u8], test: &[u8]) -> bool {
         .strip_prefix(b"---- ")
         .and_then(|rest| rest.strip_prefix(test));
     stream.is_some_and(|rest| rest == b" stdout ----" || rest == b" stderr ----")
+}
+
+/// Whether `body` is the line by which the standard panic hook opens a panic's message.
+pub(crate) fn panics(body: &[u8]) -> bool {
+    PANICKING.is_match(body)
 }
 
 /// `names` matches `body` against two libtest formats for the exact ID `test`: a captured stdout or

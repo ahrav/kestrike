@@ -20,12 +20,11 @@
 //! package that Cargo tests and whose test executable bears the name the declared inventory
 //! lists the test under. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
-//! one test that failed, and whose stored output holds the row's expected text
-//! outside the lines the test harness prints around a failure and, where the attempt reports
+//! one test that failed, and whose stored output holds the row's expected text in the message that
+//! ended the test, by [`message`]: the last panic's, outside the lines the test harness prints
+//! around a failure and, where the attempt reports
 //! a second test, inside the one block that the header of the selected test's captured output
-//! opens. The same test then runs once more with the row's old text in place, and the mismatch
-//! stands only where that run passes and prints the row's expected text on neither stream. A
-//! mismatch's detail, which its receipt's key holds, is the test's id and the row's
+//! opens. A mismatch's detail, which its receipt's key holds, is the test's id and the row's
 //! expected text, and the test's line that holds the text stands in the report beside it.
 //!
 //! Limits: the arm gives its Cargo the workflow's toolchain as `RUSTUP_TOOLCHAIN`, by
@@ -76,7 +75,7 @@ use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
 use crate::python;
 use crate::red_green::evidence::STREAMS;
-use crate::red_green::expected::{heads, unframed};
+use crate::red_green::expected::{heads, panics, unframed};
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
 use crate::selector::{self, Line, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
@@ -180,6 +179,12 @@ const STREAM_LIMIT: u64 = 16 << 20;
 /// which holds a text for each line, and the most bytes of the line that a report takes from
 /// the stream.
 const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
+/// The openings of the two lines that the panic hook prints behind a panic's message.
+const ENDS: [&str; 2] = ["note: run with", "stack backtrace:"];
+/// The package and the target whose own harness, `crates/kestrike/src/worker.rs`, prints behind a
+/// failed case's header the reason that the case returned and nothing else: what the case printed
+/// stands ahead of the header.
+const REASONED: (&str, &str) = ("kestrike", "sim_worker");
 /// The target by which the reproducer takes a package's library, and the one kind of a Cargo
 /// target by which it finds that library's test executable among a build's artifacts: a
 /// library of another crate type alone, an `rlib` or a `proc-macro` say, is none it reruns.
@@ -685,21 +690,59 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// `stored` is the line of a failed test's stored output, as `attempt` read it, that holds `expect` outside the lines the harness prints around a failure, as
+/// `message` is `output`, the lines of the failed test `selected` in one stream, with every line
+/// emptied but those of the failure's own message, and but the header of the test's captured output, by
+/// which [`unframed`] tells the harness's lines. The message stands behind the last line by which
+/// the panic hook opens a panic, up to one of [`ENDS`] or the end of `output`: the panic that ends a
+/// test is the last one in its output, so neither what the test printed on its way nor a panic that it
+/// caught counts. In a target of [`REASONED`] the message stands behind the header. `None` where no
+/// such line stands in `output`.
+///
+/// A panic that the test hands on from another thread has its message ahead of the last one, and a
+/// test that ends by an error it returned prints no such line. Neither message is found. What is
+/// printed while the stack unwinds is taken for the message where the hook prints no line of [`ENDS`]
+/// behind it, as it does for each panic of a process but the first.
+fn message(output: &str, selected: Rerun<'_>) -> Option<String> {
+    let lines: Vec<&str> = output.split('\n').collect();
+    let headed = |line: &&str| heads(line.as_bytes(), selected.test.as_bytes());
+    let reasoned = (selected.package, selected.target) == REASONED;
+    let opens = |line: &&str| match reasoned {
+        true => headed(line),
+        false => panics(line.as_bytes()),
+    };
+    let from = lines.iter().rposition(opens)? + 1;
+    let ends = |line: &&str| match reasoned {
+        true => *line == "failures:",
+        false => ENDS.iter().any(|end| line.starts_with(end)),
+    };
+    let length = lines[from..].iter().position(ends);
+    let message = from..length.map_or(lines.len(), |length| from + length);
+    let kept = |(at, line): (usize, &&str)| match message.contains(&at) || headed(line) {
+        true => line.to_string(),
+        false => String::new(),
+    };
+    let kept: Vec<String> = lines.iter().enumerate().map(kept).collect();
+    Some(kept.join("\n"))
+}
+
+/// `stored` is the line of a failed test's stored output, as `attempt` read it, that holds `expect` in the message that ended
+/// the test, by [`message`], and outside the lines the harness prints around a failure, as
 /// the report publishes it beside the detail: with the worktree's own path cut from it and the white space at
 /// its ends. A line that holds the text only through what the report leaves out is none, and
 /// so is one that holds it only across the place of that cut, where the parts beside the
 /// worktree's path spell it together: the text stands whole in a part the report keeps, so a
 /// report that names a rejection holds the row's text as the test printed it. `None` where no
 /// such line holds the text. A line is one of the parting of [`stream`], the outcome
-/// parser's own, in both streams. Where the attempt reports the selected test alone, every line of
-/// each stream is searched; where a stream read so far reports another test beside it, by
-/// [`beside`], the lines
-/// of [`own`] alone are: the one block that the header of the selected test's captured
+/// parser's own, in both streams. The first stream that holds such a message decides: the
+/// harness captures the panic of each thread that the test starts, so a panic that stands on the
+/// standard error beside one on the standard output did not end the test. Where the attempt reports the selected test alone, the message is one of
+/// the whole stream; where a stream read so far reports another test beside it, by
+/// [`beside`], it is one of the lines
+/// of [`own`] alone: the one block that the header of the selected test's captured
 /// output opens. A line of the standard error then counts in no case that libtest writes,
 /// which sends its headers to the standard output. The standard output is the one that `attempt` holds, the reading
 /// that [`failed`] judged, and the standard error is read by [`stream`] only where the
-/// standard output holds no such line: through the
+/// standard output holds no such message: through the
 /// verifier's bounded reader, by its name with no link followed and no wait for a writer.
 /// Those three hold for the arm's own reads alone: ahead of the arm, the reproducer has read
 /// the attempt's standard output whole, by its path.
@@ -718,10 +761,10 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 fn stored(
     attempt: &Attempt<'_>,
     tree: &Path,
-    test: &str,
+    selected: Rerun<'_>,
     expect: &str,
 ) -> Result<Option<String>, Fault> {
-    let longest = LINE_BOUNDS.1;
+    let (test, longest) = (selected.test, LINE_BOUNDS.1);
     let found = |output: &str, name: &str| {
         // The parser of test outcomes reads a line less the white space at its ends and takes
         // an outcome with a note of the test's kind or with a text behind its verdict, and
@@ -767,7 +810,9 @@ fn stored(
         let output = errors.as_deref().unwrap_or(&attempt.output);
         others.extend(beside(output, test));
         let own = (!others.is_empty()).then(|| own(output, test, &others));
-        match found(own.as_deref().unwrap_or(output), name) {
+        let own = own.as_deref().unwrap_or(output);
+        let message = message(own, selected);
+        match message.as_deref().and_then(|message| found(message, name)) {
             Some(line) if line.len() > longest => {
                 return Err(refusal(format!(
                     "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no report holds"
@@ -779,12 +824,13 @@ fn stored(
                 )));
             }
             Some(line) => return Ok(Some(line)),
-            None if own.is_some() && found(output, name).is_some() => {
+            None if found(own, name).is_none() && found(output, name).is_some() => {
                 return Err(refusal(format!(
                     "the row's expected text stands in the {name} of the rerun of {test} outside that test's own block, the lines behind the one header of its captured output, in an attempt that reports {} beside it: it is not shown to be the selected test's own",
                     others.join(", ")
                 )));
             }
+            None if message.is_some() => return Ok(None),
             None => {}
         }
     }
@@ -1256,18 +1302,10 @@ const WORKSPACE_BUILD: Build = Build {
     lane_variables: |_| {},
 };
 
-/// The name of the run of a test with the row's old text in place, for the files that it leaves
-/// beside the copy's worktree.
-const UNCHANGED: &str = "unchanged";
-
-/// The variable by which libtest prints what a test writes where it passes as well. It stands in
-/// the run that [`unprinted`] reads alone, and the reproducer hands it to the test executable.
-const NOCAPTURE: &str = "RUST_TEST_NOCAPTURE";
-
 /// How the rerun of one test ended.
 enum Step {
     Passed,
-    /// The test failed, and its stored output holds the row's expected text in no line.
+    /// The test failed, and the message that ended it holds the row's expected text in no line.
     Unrelated,
     /// The run ends at this test.
     Ended(Verdict),
@@ -1281,56 +1319,6 @@ fn halt(status: i32) -> Option<&'static str> {
         WATCHDOG => Some("watchdog"),
         _ => None,
     }
-}
-
-/// `reproduced` runs `selected` once through the reproducer in the copy's worktree, as the child
-/// `name`, with its artifacts beside the worktree in a directory that it makes and that takes no
-/// entry standing at that name. It returns how the child ended, what it said on its standard
-/// output and the directory. [`step`] words the build that `build` asks for.
-///
-/// # Errors
-///
-/// An entry stands at the name of the artifacts' directory, and the refusals of [`child`].
-fn reproduced(
-    copy: &Scratch<'_>,
-    (environ, build): (&Environ, &[&str]),
-    name: &str,
-    selected: Rerun<'_>,
-) -> Result<(Ended, String, PathBuf), Fault> {
-    let (tree, artifacts) = (copy.tree(), copy.fresh(name)?);
-    let words = [
-        "reproduce-test",
-        "--package",
-        selected.package,
-        "--target",
-        selected.target,
-        "--test",
-        selected.test,
-        "--attempts",
-        "1",
-        "--lane",
-        "row",
-        "--run-id",
-        RUN_ID,
-    ];
-    let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
-    argv.extend(
-        words
-            .into_iter()
-            .chain(build.iter().copied())
-            .map(OsStr::new),
-    );
-    argv.extend([OsStr::new("--artifacts"), artifacts.as_os_str()]);
-    let ended = child(copy, name, &argv, environ)?;
-    let beside = tree.parent().unwrap_or(&tree);
-    let said = read_once(beside, format!("{name}.stdout"), STREAM_LIMIT)?;
-    let said = String::from_utf8_lossy(&said).trim().to_owned();
-    Ok((ended, said, artifacts))
-}
-
-fn stopped(run: &Run<'_>, test: &str, code: &str, why: &str) -> Verdict {
-    let reason = format!("the rerun of {test} stopped: {why}");
-    Verdict::ended(run.judge, Outcome::Incomplete, code, &reason)
 }
 
 /// `step` reruns `selected`, the test at `at` of the selection, through the reproducer in the
@@ -1361,19 +1349,56 @@ fn stopped(run: &Run<'_>, test: &str, code: &str, why: &str) -> Verdict {
 fn step(
     run: &Run<'_>,
     copy: &Scratch<'_>,
-    build: (&Environ, &[&str]),
+    (environ, build): (&Environ, &[&str]),
     at: usize,
     selected: Rerun<'_>,
 ) -> Result<Step, Fault> {
     let test = selected.test;
-    let (ended, said, artifacts) = reproduced(copy, build, &format!("reproduce-{at}"), selected)?;
-    let stopped = |code: &str, why: &str| Step::Ended(stopped(run, test, code, why));
+    let name = format!("reproduce-{at}");
+    let (tree, artifacts) = (copy.tree(), copy.fresh(&name)?);
+    let words = [
+        "reproduce-test",
+        "--package",
+        selected.package,
+        "--target",
+        selected.target,
+        "--test",
+        test,
+        "--attempts",
+        "1",
+        "--lane",
+        "row",
+        "--run-id",
+        RUN_ID,
+    ];
+    let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
+    argv.extend(
+        words
+            .into_iter()
+            .chain(build.iter().copied())
+            .map(OsStr::new),
+    );
+    argv.extend([OsStr::new("--artifacts"), artifacts.as_os_str()]);
+    let ended = child(copy, &name, &argv, environ)?;
+    let beside = tree.parent().unwrap_or(&tree);
+    let said = read_once(beside, format!("{name}.stdout"), STREAM_LIMIT)?;
+    let said = String::from_utf8_lossy(&said);
+    let said = said.trim();
+    let stopped = |code: &str, why: &str| {
+        let reason = format!("the rerun of {test} stopped: {why}");
+        Step::Ended(Verdict::ended(
+            run.judge,
+            Outcome::Incomplete,
+            code,
+            &reason,
+        ))
+    };
     Ok(match ended {
         Ended::Exit(NOT_REPRODUCED) => Step::Passed,
         Ended::Exit(REPRODUCED) => {
             let attempt = Attempt::read(&artifacts)?;
             failed(&attempt, test)?;
-            match stored(&attempt, &copy.tree(), test, run.mutant.expect)? {
+            match stored(&attempt, &tree, selected, run.mutant.expect)? {
                 None => Step::Unrelated,
                 Some(line) => Step::Ended(Verdict {
                     outcome: Outcome::Mismatch,
@@ -1383,7 +1408,7 @@ fn step(
             }
         }
         Ended::Exit(status) => match halt(status) {
-            Some(code) => stopped(code, &said),
+            Some(code) => stopped(code, said),
             None => {
                 return Err(refusal(format!(
                     "the reproducer gave no verdict on {test}: exit {status}: {said}"
@@ -1392,64 +1417,6 @@ fn step(
         },
         Ended::Signal(signal) => stopped("interrupted", &format!("signal {signal}")),
     })
-}
-
-/// `unprinted` runs `selected`, whose failure under the mutant holds the row's expected text, once
-/// more with the row's old text in place, which `rerun` has written back, and with the output of a
-/// passing test on its streams. Only a text that the test does not print where it passes shows
-/// that the row's own check rejected the mutant: a line that the test prints on its way stands in
-/// the output of a failure at another check too. Each line of both streams is searched, the
-/// harness's own among them, since a row's text is no part of a selected test's id. It returns
-/// the verdict of a run that a signal or the watchdog stopped, and `None` where the mismatch
-/// stands.
-///
-/// # Errors
-///
-/// The test fails with the old text in place as well; the test prints the row's expected text
-/// where it passes; the reproducer gives no verdict; and the refusals of [`reproduced`], of
-/// [`run_directory`] and of [`stream`]. Each is no verdict on the row.
-fn unprinted(
-    run: &Run<'_>,
-    copy: &Scratch<'_>,
-    (environ, build): (&Environ, &[&str]),
-    selected: Rerun<'_>,
-) -> Result<Option<Verdict>, Fault> {
-    let (test, expect) = (selected.test, run.mutant.expect);
-    let mut environ = environ.clone();
-    environ::set(&mut environ, NOCAPTURE, "1".into());
-    let (ended, said, artifacts) = reproduced(copy, (&environ, build), UNCHANGED, selected)?;
-    let status = match ended {
-        Ended::Exit(status) => status,
-        Ended::Signal(signal) => {
-            let why = format!("signal {signal}");
-            return Ok(Some(stopped(run, test, "interrupted", &why)));
-        }
-    };
-    match status {
-        NOT_REPRODUCED => {}
-        REPRODUCED => {
-            return Err(refusal(format!(
-                "{test} fails with the row's old text in place as well, so its failure is no rejection of the mutant: {said}"
-            )));
-        }
-        status => match halt(status) {
-            Some(code) => return Ok(Some(stopped(run, test, code, &said))),
-            None => {
-                return Err(refusal(format!(
-                    "the reproducer gave no verdict on {test} with the row's old text in place: exit {status}: {said}"
-                )));
-            }
-        },
-    }
-    let attempt = run_directory(&artifacts)?;
-    for name in STREAMS {
-        if stream(&artifacts, &attempt, name)?.contains(expect) {
-            return Err(refusal(format!(
-                "{test} prints the row's expected text on its {name} where it passes with the row's old text in place, so that text in its failure does not show that the row's own check rejected the mutant"
-            )));
-        }
-    }
-    Ok(None)
 }
 
 /// `excluded` is the words of the array `name` of `script`, the text of the lane's script at
@@ -1488,7 +1455,7 @@ fn excluded<'a>(script: &'a str, name: &str) -> Result<Vec<&'a str>, Fault> {
 /// `selections` builds the workspace's library test targets in the copy as the lane's script
 /// builds them: by the lane's two selections, [`LIBRARY_SELECTIONS`], in the lane's order,
 /// each as the words [`LIBRARY_BUILD`] and the selection's exclusions, which [`excluded`]
-/// reads of the judged commit's script, and names each child by `round` and the selection. The first holds the kernel library's test target and
+/// reads of the judged commit's script. The first holds the kernel library's test target and
 /// leaves the tools library's out; the second finds the first's targets built. The
 /// reproducer's own build of a library's test, one Cargo call over every member, then
 /// compiles what both selections leave out and never the kernel library's test compiler and
@@ -1505,7 +1472,6 @@ fn selections(
     run: &Run<'_>,
     copy: &Scratch<'_>,
     environ: &Environ,
-    round: &str,
 ) -> Result<Option<Verdict>, Fault> {
     let unstated = || {
         refusal(format!(
@@ -1518,7 +1484,7 @@ fn selections(
         let words = excluded(&script, name)?;
         let argv: Vec<&OsStr> = LIBRARY_BUILD.iter().chain(&words).map(OsStr::new).collect();
         given(copy)?;
-        match child(copy, &format!("{round}-{name}"), &argv, environ)? {
+        match child(copy, &format!("build-{name}"), &argv, environ)? {
             Ended::Exit(0) => {}
             Ended::Exit(status) => {
                 return Err(refusal(format!(
@@ -1551,9 +1517,7 @@ fn selections(
 /// can have made the target a second name of a file outside the copy, one of the checkout's
 /// among them, and that file keeps its bytes. `rerun` ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, with the detail
-/// and the line that [`step`] gives it, and behind [`unprinted`]: the old text is written back,
-/// the copy is held to the judged commit, each file of it, ahead of that run and behind it, and
-/// a library's test is built by [`selections`] again. It ends as credited where
+/// and the line that [`step`] gives it, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
 /// line, ahead of the first rerun and behind each rerun, ahead of every use of what that
@@ -1576,9 +1540,7 @@ fn selections(
 /// of the first rerun or behind one; the children's environment is refused, by [`children`]; the
 /// refusals of [`selections`]; the
 /// entry at the home's or the build directory's name is no directory of the caller's alone ahead of a rerun; the reproducer
-/// gives no verdict on a test; a failed attempt is not the selected test's own failure; the
-/// refusals of [`unprinted`] and a copy that differs from the judged commit ahead of its run or
-/// behind it; or a test fails without the row's expected text and none fails
+/// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 pub(super) fn rerun(
     run: &Run<'_>,
@@ -1592,13 +1554,10 @@ pub(super) fn rerun(
     let before = fs::read_to_string(&file).map_err(unread)?;
     let mode = fs::metadata(&file).map_err(unread)?.permissions();
     let changed = run.mutant.applied(&before)?;
-    let write = |text: &str, mode: fs::Permissions| {
-        hit_gate::write_at_mode(&file, text, mode).map_err(|refused| {
-            let target = format!("the mutant's target {path} in the scratch copy");
-            failed_write(&refused, &file, &target)
-        })
-    };
-    write(&changed, mode.clone())?;
+    hit_gate::write_at_mode(&file, &changed, mode).map_err(|refused| {
+        let target = format!("the mutant's target {path} in the scratch copy");
+        failed_write(&refused, &file, &target)
+    })?;
     let alone = || {
         copy.held()?;
         match copy.differs(Some((path, changed.as_bytes())))? {
@@ -1617,7 +1576,7 @@ pub(super) fn rerun(
     // which name no such selection, the reproducer builds the test's own package alone.
     let workspace = build.reproducer_words.contains(&SELECTION);
     if workspace && tests.iter().any(|rerun| rerun.target == LIBRARY) {
-        let stopped = selections(run, copy, &environ, "build")?;
+        let stopped = selections(run, copy, &environ)?;
         alone()?;
         if let Some(verdict) = stopped {
             return Ok(verdict);
@@ -1637,42 +1596,15 @@ pub(super) fn rerun(
                 unrelated.get_or_insert(selected.test);
             }
             Step::Ended(verdict) => {
-                ended = Some((verdict, *selected));
+                ended = Some(verdict);
                 break;
             }
         }
     }
-    let ended = match ended {
-        Some((verdict, selected)) if verdict.outcome == Outcome::Mismatch => {
-            write(&before, mode)?;
-            let unchanged = || {
-                copy.held()?;
-                match copy.differs(None)? {
-                    None => Ok(()),
-                    Some(other) => Err(refusal(format!(
-                        "the scratch copy differs from the judged commit at {other}, with the row's old text in place"
-                    ))),
-                }
-            };
-            unchanged()?;
-            if workspace && selected.target == LIBRARY {
-                let stopped = selections(run, copy, &environ, UNCHANGED)?;
-                unchanged()?;
-                if let Some(verdict) = stopped {
-                    return Ok(verdict);
-                }
-            }
-            given(copy)?;
-            let stopped = unprinted(run, copy, (&environ, build.reproducer_words), selected)?;
-            unchanged()?;
-            Some(stopped.unwrap_or(verdict))
-        }
-        ended => ended.map(|(verdict, _)| verdict),
-    };
     match (ended, unrelated) {
         (Some(verdict), _) => Ok(verdict),
         (None, Some(test)) => Err(refusal(format!(
-            "{test} failed without the row's expected text in its stored output, which is no rejection through the row's own check"
+            "{test} failed without the row's expected text in the message that ended it, which is no rejection through the row's own check"
         ))),
         (None, None) => {
             let passed = tests.iter().map(|rerun| format!("{} ... ok", rerun.test));

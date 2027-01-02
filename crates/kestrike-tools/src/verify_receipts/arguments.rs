@@ -126,9 +126,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     the row's own check rejected, 3 an incomplete run and 2 a tool failure. A rejected mutant's\n\
     detail, which its receipt's key holds, is the failed test's id, FAILED: and the row's expected\n\
     text; the line of that test's output that holds the text stands in the report as said and on\n\
-    standard error, and in no receipt. Ahead of that exit 1 row writes the old text back and\n\
-    runs the failed test once more, with the output of a passing test shown: a test that fails\n\
-    then too, or that prints the expected text where it passes, is exit 2.\n\
+    standard error, and in no receipt. The text counts only in the message that ended the test:\n\
+    behind the last line by which the panic hook opens a panic, up to the hook's note or a\n\
+    backtrace. The harness of the target sim_worker of kestrike prints no such line for a case\n\
+    that returns an error, and that error alone behind the failed case's header, so there the\n\
+    message stands behind the header, up to the next one or the summary. A text that stands\n\
+    elsewhere in the test's output is no rejection, exit 2.\n\
     Under --mutant a request that row refuses (a target no frozen path covers, an old text that\n\
     does not stand once, a selection the reproducer cannot rerun) is exit 2 ahead of the live\n\
     judgment, also where the lane run is incomplete, and the first two of them ahead of the\n\
@@ -188,8 +191,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     order, and an entry of its controls adds none, through reproduce-test, in the one target\n\
     that HEAD's inventory names for the lane, built by its package alone, with a watchdog of\n\
     1800 seconds a test. It stops at the first one that fails with the row's expected text,\n\
-    so a rejection says nothing of the tests behind that one; the first line of the failed\n\
-    test's output that holds the text has to be one that the report can carry. A rerun judges\n\
+    so a rejection says nothing of the tests behind that one; the first line of the message\n\
+    that holds the text has to be one that the report can carry. A rerun judges\n\
     no witness line, so a mutant that changes such a line alone survives. --mutant is exit 2\n\
     for the record grace-other-seed-traces-replay, for a record that lists the test\n\
     grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words, in whatever package\n\
