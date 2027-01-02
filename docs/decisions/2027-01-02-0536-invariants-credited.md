@@ -20,8 +20,22 @@ the parent of this change.
 
 This replaces, for this ledger alone, the first paragraph of [the decision that
 opened the rows](2026-12-31-2240-ledgers-open-again.md), and its sentence that
-names the landing of 4 January 2027. The rows of every other ledger keep their
-status.
+names the landing of 4 January 2027. For this credit alone it also sets aside one
+condition of the entry of 2026-12-28 on the `freeze` line in
+[Decisions](../DECISIONS.md): that no change of a file under the `frozen_paths`
+is still due. The rest of that entry stands, for this ledger's later rounds too.
+The rows of every other ledger keep their status.
+
+**Why now, ahead of that landing.** The decision that opened the rows had the
+next round wait until the changes that were then waiting had landed. This credit
+drops that condition and does not meet it: part of those changes still waits,
+and as they stand on 2 January they change twelve of this ledger's 61 frozen
+paths, `net/put_tests.rs` in `crates/kestrike/src/` and the model
+`quint/suffix.qnt` among them. The round was played all the same, because open
+rows say nothing of the product that `main` holds until that landing, and these
+receipts do. The price is one more opening: the change that brings those paths
+sets the 42 rows back to `open`, and a credit at that commit needs a round of its
+own.
 
 No file under the 61 entries of `frozen_paths` in
 `verification/invariants/project.yaml` differs between the judged commit and the
@@ -68,6 +82,12 @@ refuses with the cause Saved or Limit is outside the retention, and the next
 start opens cold. `i6-ebs-cold-behind-a-damaged-suffix` changed both ways: since
 25 December a run whose drop did not commit passes its history, where it failed
 before.
+
+One row more, `i3-hdd-ended-incarnation-mints-nothing`, names in its `bounds` a
+record that changed, `overlap-former-owner-window-bounds-admission-model`, and
+names it to say that it rests on nothing of it. On 27 December that record gained
+a fourth arrangement of its model, and the rates of two hosts' clocks as a premise
+of that arrangement.
 
 `verification 0.2.0`, sha256
 `80cbb8759f0c4e2cebf2021e9a193bfa69430ea2719d78ebc3e63f1e7aea6093`, read the
