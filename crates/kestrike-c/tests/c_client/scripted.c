@@ -27,7 +27,9 @@
  * as `<address>:<port>`, `clients=` with each client record as its members
  * in the header's order, a colon apart, and `slots=` with each slot as its
  * shard and then its endpoints, a colon apart; the entries of a list stand a
- * comma apart. Under the script `contained`, the word of
+ * comma apart. Under the script `contained` of the same word the start
+ * answers as one that was contained: KESTRIKE_START_CONTAINED, the all-zero
+ * token and two stages held. Under the script `contained`, the word of
  * KESTRIKE_SCRIPT_STOP, the stop answers as one that contained its runtime: a
  * release held at the header pool beside the contained outcome. Under the
  * script `noticed` it answers as one that returned on a containment's
@@ -453,6 +455,14 @@ int32_t kestrike_start(const kestrike_config *config,
 
 	if (script != NULL && strcmp(script, "told") == 0)
 		told(config);
+	if (script != NULL && strcmp(script, "contained") == 0) {
+		memset(result, 0, sizeof *result);
+		result->held_present = KESTRIKE_PRESENT;
+		result->held_count = 2;
+		result->held[0] = KESTRIKE_START_STAGE_ARENA;
+		result->held[1] = KESTRIKE_START_STAGE_ENVIRONMENT;
+		return KESTRIKE_START_CONTAINED;
+	}
 	if (acts != NULL)
 		owner_started(acts, config->peers_count);
 	memset(result, 0, sizeof *result);

@@ -381,10 +381,8 @@ fn killed(id: u32) {
 /// the scene's words as [`unit`] starts it, and stops it where the service
 /// manager is told ready.
 /// It then reads the service's error stream to the stand-in's word of the
-/// hold, [`HELD`], or to the stream's end, whichever comes first. A second
-/// thread ends the service at [`LIMIT`], which ends its stream, so a
-/// service that stays with no word ends this read as well, and no wait here
-/// ends on a pause. Returns the lines read. The service is ended and waited
+/// hold, [`HELD`], or to the stream's end, whichever comes first, as
+/// [`to_the_word`] does. Returns the lines read. The service is ended and waited
 /// for here.
 ///
 /// # Panics
@@ -405,7 +403,20 @@ fn held(scene: &Scene, service: &Path, stop: &str) -> Vec<String> {
         assert!(began.elapsed() < LIMIT, "premise: the service tells ready");
     }
     stopped(unit.id());
-    // The second thread waits for this read's end, which the dropped sender tells it, and ends the service where the limit comes first.
+    let said = to_the_word(&mut unit);
+    let _ = unit.kill();
+    let _ = unit.wait();
+    said
+}
+
+/// Reads the error stream of `unit`, a program over the stand-in, to the
+/// stand-in's word of the hold, [`HELD`], or to the stream's end, whichever
+/// comes first, and returns the lines read. A second thread ends the program
+/// at [`LIMIT`], which ends its stream, so a program that stays with no word
+/// ends this read as well, and no wait here ends on a pause. The program is
+/// left as it stands: its caller ends it and waits for it.
+fn to_the_word(unit: &mut Child) -> Vec<String> {
+    // The second thread waits for this read's end, which the dropped sender tells it, and ends the program where the limit comes first.
     let (read, limit) = mpsc::channel::<()>();
     let id = unit.id();
     let ends = thread::spawn(move || {
@@ -423,8 +434,6 @@ fn held(scene: &Scene, service: &Path, stop: &str) -> Vec<String> {
     }
     drop(read);
     ends.join().expect("the limit's thread ends");
-    let _ = unit.kill();
-    let _ = unit.wait();
     said
 }
 
@@ -819,18 +828,20 @@ fn probed(own: &Path, text: &str) -> PathBuf {
 /// them as cases the target must hold.
 mod program {
     use std::fs;
+    use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
         HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
         asked, bound, checked, client, complete, entries, filled, held, idle, keyed, nonce, probed,
-        ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink, valued,
+        ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink,
+        to_the_word, unit, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1334,6 +1345,66 @@ mod program {
             assert_eq!(end, recorded, "the `end` record under `{stop}`");
             fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
         }
+    }
+
+    /// A contained start keeps each of the two programs alive ahead of what
+    /// it does behind a start. The stand-in's start, under its script
+    /// `contained`, answers `KESTRIKE_START_CONTAINED`, 4 in the header,
+    /// with no runtime and two stages held, as a start that was contained
+    /// does. The service writes the line of that answer on its error stream
+    /// and stays ahead of its ready: the stand-in, in the call the service
+    /// stays in, writes its word of the hold behind that line, no datagram
+    /// reaches the notify socket within one look at it behind the word, the
+    /// service's standard output holds no line and the state directory no
+    /// `ready` record. The reload host is placed beside the stand-in and
+    /// started with the stand-in loaded ahead of the C library, so that the
+    /// call it stays in is the stand-in's: it stays ahead of its reload with
+    /// no line of its own, so its error stream holds the word alone and its
+    /// standard output no `RELOAD` line.
+    ///
+    /// The case rejects a `start_holds` that leaves the contained start out:
+    /// the service then writes its line and ends, so its stream ends with no
+    /// word, and the reload host goes on to its reload and to a second
+    /// start, prints its `RELOAD` line and ends.
+    #[test]
+    fn a_contained_start_keeps_the_service_alive_ahead_of_its_ready_and_the_reload_host_ahead_of_its_reload()
+     {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let script = [("KESTRIKE_SCRIPT_START", "contained")];
+        let (mut unit, manager, mut out) = unit(&scene.words(&scene.key), &service, &script);
+        let said = to_the_word(&mut unit);
+        let told = manager.recv(&mut [0; 64]).is_ok();
+        let _ = unit.kill();
+        let _ = unit.wait();
+        let mut lines = String::new();
+        let read = out.read_to_string(&mut lines);
+        read.expect("the service's standard output is read");
+        let line = "c_client: the start returned 4, so the process stays alive";
+        assert_eq!(said, [line, HELD], "the start's line, then the word");
+        assert!(!told, "the service manager was told ahead of the hold");
+        assert_eq!(lines, "", "a line went out ahead of the hold");
+        let ready = scene.state.join("ready").exists();
+        assert!(!ready, "a `ready` record stands behind a contained start");
+
+        let host = scene.own.join("c_reload");
+        fs::copy(reload(), &host).expect("the reload host is placed beside the stand-in");
+        let mut run = Command::new(&host);
+        run.args(scene.words(&scene.key)).env_clear();
+        run.env("LD_PRELOAD", scene.own.join("libkestrike_c.so"));
+        run.envs(script);
+        run.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut run = run.spawn().expect("the reload host starts");
+        let said = to_the_word(&mut run);
+        let _ = run.kill();
+        let left = run.wait_with_output();
+        let left = left.expect("the reload host is waited for").stdout;
+        assert_eq!(said, [HELD], "the word alone: the host holds with no line");
+        let left = String::from_utf8_lossy(&left);
+        assert_eq!(left, "", "the host went on behind a contained start");
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
     /// The start of a line with two `--peer` words and an `--endpoint` for

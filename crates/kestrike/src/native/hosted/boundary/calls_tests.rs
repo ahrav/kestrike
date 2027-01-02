@@ -4,10 +4,10 @@
 
 use std::convert::Infallible;
 use std::mem::MaybeUninit;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -396,20 +396,36 @@ const UNFORMED: &[Unformed] = &[
         controlled(stated, std::ptr::null(), 1);
     }),
     ("a controller's endpoint above the cap", |stated| {
-        controlled(stated, b"id".as_ptr(), abi::PATH_CAP + 1);
+        controlled(stated, LONG.as_ptr(), abi::PATH_CAP + 1);
     }),
     ("a controller's endpoint that is no UTF-8", |stated| {
         controlled(stated, b"\xFF".as_ptr(), 1);
     }),
 ];
 
-/// Names the controller supervisor in `stated`, the other member of the set of two, with an endpoint's id of `len` bytes at `id`. Each record the cases make with it is refused for the id, ahead of the read of a descriptor.
+/// An endpoint's id one byte above the cap of a path, each byte written and the text UTF-8: a record that gives it names that many bytes, which stand, so its length alone is what the boundary refuses.
+static LONG: [u8; abi::PATH_CAP as usize + 1] = [b'e'; abi::PATH_CAP as usize + 1];
+
+/// The numbers of two descriptors that stand open for the life of the process: two duplicates of standard error, which the case makes with no open of a path, so the interpreter's isolation lets it. A record that names them as a controller's channel is refused for neither. Where standard error does not duplicate the case fails here, and none passes for a descriptor's sake.
+fn channel() -> (i32, i32) {
+    static ENDS: OnceLock<[OwnedFd; 2]> = OnceLock::new();
+    let duplicate = || std::io::stderr().as_fd().try_clone_to_owned();
+    let ends =
+        ENDS.get_or_init(|| [(); 2].map(|()| duplicate().expect("standard error duplicates")));
+    (ends[0].as_raw_fd(), ends[1].as_raw_fd())
+}
+
+/// Names the controller supervisor in `stated`, the other member of the set of two, with an endpoint's id of `len` bytes at `id` and with the two open descriptors of [`channel`]. Each record the cases make with it is refused for the id alone: a build that took the id would duplicate the two descriptors, form a configuration and go on to the start.
 fn controlled(stated: &mut Stated, id: *const u8, len: u32) {
     stated.record.supervisor = abi::supervisor(&Supervision::Parking) + 1;
     (
         stated.record.controller_endpoint,
         stated.record.controller_endpoint_len,
     ) = (id, len);
+    (
+        stated.record.controller_requests,
+        stated.record.controller_acknowledgements,
+    ) = channel();
 }
 
 /// A valid record's bytes four bytes into storage on the record's alignment: its head words are the library's own where they stand, and the record's alignment refuses their address.
@@ -420,7 +436,9 @@ struct Shifted {
     _tail: u32,
 }
 
-/// Every argument of a start that the boundary refuses returns the refusal, calls no start and leaves the result as it stood: a record pointer that is null or off a word's alignment, a record with the library's own head words that stands off the record's alignment, a null or misplaced result, and each record no configuration can be formed from.
+/// Every argument of a start that the boundary refuses returns the refusal, calls no start and leaves the result as it stood: a record pointer that is null or off a word's alignment, a record with the library's own head words that stands off the record's alignment, a null or misplaced result, and each record no configuration can be formed from. The three records of a controller that are refused for the endpoint's id each name two open descriptors, and the id above the cap stands whole in written bytes; the same record with an id the boundary takes reaches the start, so each of the three is refused for its id and for nothing else.
+///
+/// The case rejects a boundary that takes an id that is no UTF-8, a null id beside a length or an id above the cap, which a record over closed descriptors would hide behind the descriptor's refusal.
 #[test]
 fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
     let valid = stated(&config());
@@ -448,6 +466,14 @@ fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
     for (record, out) in misplaced {
         assert_eq!(start_over(record, out, unreached), REFUSED);
     }
+    // The premise of the controller's cases: with an id the boundary takes, their record, whose two descriptors are open, is formed and reaches the start. So each of them is refused for its id.
+    let mut named = stated(&config());
+    controlled(&mut named, b"id".as_ptr(), 2);
+    let taken = start_over(&named.record, out, |_| Err(StartError::Started));
+    assert_eq!(
+        taken, START_STARTED,
+        "premise: a controller's record with an id"
+    );
     for (held, change) in UNFORMED {
         let mut unformed = stated(&config());
         change(&mut unformed);
@@ -1623,9 +1649,9 @@ fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_han
     assert_eq!(stop(result.runtime, &mut report), OK);
 }
 
-/// The rows' call allocates nothing and leaves no note. Over a shell the case made, whose polling side reports one row in its first turn and takes no note: a call with room for the row returns `OK` and writes it, this thread's count of allocations stands where it stood ahead of the call, behind one allocation of the case's own that shows the counter counts, and no note stands behind the call, so a C caller's read of the rows asks the polling thread no read of the port.
+/// The rows' call allocates nothing and leaves no note. Over a shell the case made, whose polling side reports one row in its first turn and takes no note: a call with room for the row returns `OK` and writes it, this thread's count of allocations stands where it stood ahead of the call, behind one allocation of the case's own that shows the counter counts and with no rows' call made ahead of the counted one, and no note stands behind the call, so a C caller's read of the rows asks the polling thread no read of the port.
 ///
-/// The case rejects a call that collects the rows' records into a vector ahead of its write, and one that reads the handle's counters through the call that leaves its note.
+/// The case rejects a call that collects the rows' records into a vector ahead of its write, and one that reads the handle's counters through the call that leaves its note. It rejects a call that allocates where it is first made and never again, which a count taken behind an earlier rows' call would not see.
 #[test]
 fn the_rows_call_allocates_nothing_and_leaves_no_note() {
     let mut made = None;
@@ -1643,7 +1669,13 @@ fn the_rows_call_allocates_nothing_and_leaves_no_note() {
     assert_eq!(start_over(&stated.record, &mut result, start), OK);
     let shell = made.expect("the start made the shell");
     let token = handle_of(result.runtime);
-    assert_eq!(reported(token), 1);
+    // The first report is awaited on the count of finished turns, read through the shell with no note, and not through the rows' call: the call counted below is the first of its kind that this thread makes, so an allocation that a first call alone makes is counted.
+    let began = Instant::now();
+    while shell.handle().counters_unnoted().poll_turns == 0 {
+        let waited = began.elapsed();
+        assert!(waited < PROMPT, "the polling thread reports its rows");
+        thread::yield_now();
+    }
 
     let stood = sentinel::<abi::PeerRow>();
     let mut rows = [stood; 2];

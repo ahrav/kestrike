@@ -1987,7 +1987,7 @@ fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window() {
     );
 }
 
-/// The clients' fetch boxes together are refused at load above the receive pool's count less the reserve, naming `clients.fetch.boxes`, by the request driver's own predicate asked with that difference. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 32 serve data: 32 boxes pass the load, and 33 and 34 are refused, by a line that names the pool and the reserve. The refusal is no client's own, so it stands under no client's index: over the 38 buffers of a slot of two, 36 for data, the owner's 4 boxes beside a standby's 32 pass and beside a standby's 33 are refused, each client's boxes within the 36. The first failing check decides: a client's own check stands ahead of the boxes together, so the standby's too few bootstrap resends name those resends under its index, where the two clients' boxes together pass the 36 data buffers and where the owner's 37 boxes alone pass them, and a silence floor under the retry interval names the floor; the boxes together stand ahead of the `ReadResponse` pool, so too many boxes beside no buffer a put can send from name the boxes. The case rejects a load that holds the boxes to the pool's count with no reserve taken off, which passes 33 boxes over 34 buffers; a load that holds each client's boxes alone, which passes 4 and 33 over 36; a load that sums the boxes client by client inside its clients' checks and returns at the first sum above the bound, which refuses the owner's 37 boxes as `Boxes` ahead of the standby's own refusal; and a load that reads no boxes against the pool, which leaves both to the start's driver stage. The public sizing call, `Config::engine_bytes_needed`, runs the same checks: it answers a sum for 32 boxes and `Boxes` for 33, and the case rejects a sizing call that skips the bound and answers a size for a value no start takes.
+/// The clients' fetch boxes together are refused at load above the receive pool's count less the reserve, naming `clients.fetch.boxes`, by the request driver's own predicate asked with that difference. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 32 serve data: 32 boxes pass the load, and 33 and 34 are refused, by a line that names the pool and the reserve. The refusal is no client's own, so it stands under no client's index: over the 38 buffers of a slot of two, 36 for data, the owner's 4 boxes beside a standby's 32 pass and beside a standby's 33 are refused, each client's boxes within the 36. The first failing check decides: a client's own check stands ahead of the boxes together, so the standby's too few bootstrap resends name those resends under its index, where the two clients' boxes together pass the 36 data buffers and where the owner's 37 boxes alone pass them, and a silence floor under the retry interval names the floor; the boxes together stand ahead of the `ReadResponse` pool, so too many boxes beside no buffer a put can send from name the boxes; and the boxes together stand ahead of the entries against each client's request slots, so a pair whose boxes pass the 36 data buffers and whose entries are one short of the standby's request slots, or of the owner's, names the boxes, where the same entries under 36 boxes name the entries, under the standby's index or under none. The case rejects a load that judges the entries against a client's request slots ahead of the boxes together, which answers `Entries` for both. It rejects a load that holds the boxes to the pool's count with no reserve taken off, which passes 33 boxes over 34 buffers; a load that holds each client's boxes alone, which passes 4 and 33 over 36; a load that sums the boxes client by client inside its clients' checks and returns at the first sum above the bound, which refuses the owner's 37 boxes as `Boxes` ahead of the standby's own refusal; and a load that reads no boxes against the pool, which leaves both to the start's driver stage. The public sizing call, `Config::engine_bytes_needed`, runs the same checks: it answers a sum for 32 boxes and `Boxes` for 33, and the case rejects a sizing call that skips the bound and answers a size for a value no start takes.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2063,6 +2063,36 @@ fn the_clients_fetch_boxes_together_are_refused_at_load_above_the_receive_pool_s
         alone,
         Err(standby),
         "the standby's own check stands ahead of the owner's boxes"
+    );
+    // The boxes together stand ahead of the entries against each client's request slots, in one configuration that holds both faults. The standby takes three request slots over two entries, one short of them, beside the owner's two: under the pair's 36 boxes that is the standby's refusal for the entries, and under its 37 the refusal is the boxes', under no client's index.
+    let short_of_the_standby = |config: &mut Config| {
+        (config.clients[1].caps.slots, config.entries) = (3, 2);
+    };
+    let entries = ConfigError::Client {
+        index: 1,
+        refusal: Box::new(ConfigError::Entries),
+    };
+    assert_eq!(
+        pair(32, short_of_the_standby),
+        Err(entries),
+        "premise: the entries are one short of the standby's request slots"
+    );
+    assert_eq!(
+        pair(33, short_of_the_standby),
+        Err(ConfigError::Boxes),
+        "the boxes together stand ahead of the entries against the standby's slots"
+    );
+    // The same with one entry under the owner's two request slots: that refusal stands under no index either, so the two answers are told apart by their kind.
+    let short_of_the_owner = |config: &mut Config| config.entries = 1;
+    assert_eq!(
+        pair(32, short_of_the_owner),
+        Err(ConfigError::Entries),
+        "premise: the entries are one short of the owner's request slots"
+    );
+    assert_eq!(
+        pair(33, short_of_the_owner),
+        Err(ConfigError::Boxes),
+        "the boxes together stand ahead of the entries against the owner's slots"
     );
     let floor = loaded(33, |config| config.silence_floor_us -= 1);
     assert_eq!(floor, Err(ConfigError::SilenceFloor));

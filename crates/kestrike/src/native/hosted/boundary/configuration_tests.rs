@@ -1,8 +1,9 @@
 //! The build of the handle's configuration from a C record: each member reaches its own field, and the record of a valid configuration, with the storage its pointers name, for the cases that start through the boundary.
 
 use std::fs::File;
+use std::io::{Seek, SeekFrom, Write};
 use std::net::Ipv4Addr;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -427,6 +428,111 @@ fn a_closed_acknowledgements_number_that_the_requests_duplicate_takes_builds_no_
         assert_eq!(device(&own.requests), device(&channel.requests));
         assert_eq!(device(&own.acknowledgements), device(&channel.requests));
         assert!(numbers[0] != numbers[1] && !numbers.contains(&record.controller_requests));
+    });
+}
+
+/// The case below by its whole name, which its child runs alone.
+const SHARED: &str = "native::hosted::boundary::configuration_tests::each_end_of_a_controller_s_channel_shares_its_caller_s_open_file_and_a_refused_record_leaves_no_descriptor";
+
+/// Each end of the built channel is a duplicate of its caller's descriptor and no second open of the caller's file, and a record that is refused behind the first duplicate leaves no descriptor open. The caller's two descriptors name two files of the case's own in memory, of 8 and of 16 bytes, and stand at the offsets 3 and 5. Each end of the build names its caller's file by its inode and its length, under a number of its own, and reads its caller's offset; a seek through the build's end moves the caller's descriptor by the same byte, so the two numbers name one open file. The process holds two open descriptors more behind the build and none more behind the drop of what was built. A record whose acknowledgements' number names no open descriptor, and is another number than the one the requests' duplicate takes, builds nothing, and the count of open descriptors stands where it stood ahead of it: the duplicate of the requests' end was closed.
+///
+/// The case runs in a process of its own, where no other case opens or closes a descriptor beside it, so the count is the build's.
+///
+/// The case rejects a build that opens each end's file anew, whose descriptor starts at offset 0 and moves alone; one that crosses the two ends; one that keeps a third descriptor; and one that leaves the requests' duplicate open behind an acknowledgements' end it could not duplicate.
+#[cfg_attr(
+    miri,
+    ignore = "makes two files in memory and runs in a child, which Miri's isolation refuses"
+)]
+#[test]
+fn each_end_of_a_controller_s_channel_shares_its_caller_s_open_file_and_a_refused_record_leaves_no_descriptor()
+ {
+    crate::exact_child::run(SHARED, Duration::from_secs(60), || {
+        // A file in memory of `len` bytes whose one descriptor stands at `offset`.
+        let file = |name: &std::ffi::CStr, len: usize, offset: u64| {
+            // SAFETY: `name` is a C string, and a result that is not negative is a descriptor this call opened, which no other value owns.
+            let made = unsafe { libc::memfd_create(name.as_ptr(), 0) };
+            assert!(made >= 0, "a file in memory");
+            // SAFETY: as above.
+            let mut file = unsafe { File::from_raw_fd(made) };
+            file.write_all(&vec![b'x'; len]).expect("the file's bytes");
+            let stands = file.seek(SeekFrom::Start(offset)).expect("the offset");
+            assert_eq!(stands, offset);
+            Arc::new(file)
+        };
+        let channel = Controller {
+            endpoint: "endpoint-7".to_owned(),
+            requests: file(c"requests", 8, 3),
+            acknowledgements: file(c"acknowledgements", 16, 5),
+        };
+        let valid = stated(&Config {
+            supervisor: Supervision::Controller(channel.clone()),
+            ..config()
+        });
+        // SAFETY: the call passes two integers and reads no memory; the kernel refuses a number that names no open descriptor.
+        let open = |number: i32| unsafe { libc::fcntl(number, libc::F_GETFD) } != -1;
+        let count = || (0..1024).filter(|number| open(*number)).count();
+        // SAFETY: the call passes three integers and reads no memory: it moves the descriptor's offset by `by` bytes and returns where it stands.
+        let moved =
+            |file: &File, by: i64| unsafe { libc::lseek(file.as_raw_fd(), by, libc::SEEK_CUR) };
+        let named = |file: &File| {
+            let metadata = file.metadata().expect("the file's metadata");
+            (metadata.dev(), metadata.ino(), metadata.len())
+        };
+        let stood = count();
+        // SAFETY: each pointer of the record names storage `valid` holds.
+        let built = unsafe { build(&valid.record) }.expect("both descriptors are open");
+        let Supervision::Controller(own) = &built.supervisor else {
+            panic!("the record names the controller supervisor");
+        };
+        assert_eq!(count(), stood + 2, "the build holds two descriptors");
+        let ends = [
+            ("requests", &own.requests, &channel.requests, 8, 3),
+            (
+                "acknowledgements",
+                &own.acknowledgements,
+                &channel.acknowledgements,
+                16,
+                5,
+            ),
+        ];
+        for (name, own, caller, len, offset) in ends {
+            assert_ne!(
+                own.as_raw_fd(),
+                caller.as_raw_fd(),
+                "{name}: a number of its own"
+            );
+            assert_eq!(named(own), named(caller), "{name}: the caller's file");
+            assert_eq!(named(own).2, len, "{name}: and not the other end's");
+            assert_eq!(moved(own, 0), offset, "{name}: the caller's offset");
+            assert_eq!(
+                moved(own, 1),
+                offset + 1,
+                "{name}: a seek through the build's end"
+            );
+            assert_eq!(
+                moved(caller, 0),
+                offset + 1,
+                "{name}: moves the caller's descriptor"
+            );
+        }
+        drop(built);
+        assert_eq!(count(), stood, "the drop closes the build's two alone");
+        // A closed number that the requests' duplicate does not take: that duplicate takes the first free number from 3 up, and this is the next free one behind it.
+        let free = (3..).find(|number| !open(*number)).expect("a free number");
+        let closed = (free + 1..).find(|number| !open(*number));
+        let mut record = valid.record;
+        record.controller_acknowledgements = closed.expect("a second free number");
+        // SAFETY: as above.
+        let refused = unsafe { build(&record) };
+        assert!(
+            refused.is_none(),
+            "a channel over a closed acknowledgements' end"
+        );
+        assert_eq!(
+            count(),
+            stood,
+            "the refused build left its duplicate of the requests' end open"
+        );
     });
 }
 
