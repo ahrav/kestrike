@@ -23,6 +23,16 @@ opened the rows](2026-12-31-2240-ledgers-open-again.md), and its sentence that
 names the landing of 4 January 2027. The rows of every other ledger keep their
 status.
 
+**Why now, ahead of that landing.** The decision that opened the rows had the
+next round wait until the changes that were then waiting had landed. This credit
+drops that condition and does not meet it: part of those changes still waits,
+and as they stand on 2 January they change ten of this ledger's 25 frozen paths,
+`net/put.rs` and `storage/volume/write.rs` in `crates/kestrike/src/` among them.
+The round was played all the same, because open rows say nothing of the product
+that `main` holds until that landing, and these receipts do. The price is one
+more opening: the change that brings those paths sets the eight rows back to
+`open`, and a credit at that commit needs a round of its own.
+
 No file under the 25 entries of `frozen_paths` in
 `verification/checkpoint-recovery/project.yaml` differs between the judged
 commit and the parent of this change.
@@ -52,9 +62,10 @@ or pass under the mutant:
   The other two pass.
 
 **Sentences that moved since 2 December.** The agreed sentence of no row of this
-ledger changed. The records of three rows changed their `invariant` since they
-were first laid, by a program over names and hours; what each change says stands
-in its file under `verification/intake/`:
+ledger changed. Four records that the rows name changed their `invariant`: the
+records that three rows are judged by, and one that a row assumes. A program over
+names and hours found them; what each change says stands in its file under
+`verification/intake/`:
 
 - `d-closed-release-recovers-intact`: its record, laid on 15 December, moved on
   17 December and on 1 January, the second time behind the former credit. It is
@@ -71,7 +82,12 @@ in its file under `verification/intake/`:
   had the extent filled again.
 - `d-cancelled-command-keeps-custody`: its record, laid on 17 December, moved on
   20 December and is **stricter:** it names two more samples, one ahead of the
-  cancel and one directly behind it.
+  cancel and one directly behind it. The record
+  `miri-cancelled-command-keeps-custody`, which the row assumes, moved in the same
+  change and is **narrower:** it said that the command's record and buffer stay
+  held until the real terminal, and it says now what its test counts and at which
+  samples. So this assumption covers custody at those samples, and nothing of the
+  time between them.
 
 No other record that a row of this ledger names changed its `invariant` since 2
 December.
