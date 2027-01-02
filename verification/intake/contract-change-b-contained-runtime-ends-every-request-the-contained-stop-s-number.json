@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-contained-runtime-ends-every-request-the-contained-stop-s-number",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of the obligation record b-contained-runtime-ends-every-request gains the number a stop returns through the C boundary, and loses no word: a stop that returned on the notice returns the contained stop's own number and writes its report with outcome 13, no release stage and the stages the start completed, where a stop that read its release returns the success number. Until this change the boundary's stop (native/hosted/boundary/calls.rs stop) returned the success number for both, and the clause named no number. The hosted runtime's own stop and its report are as they were; the change is the boundary's. The record's tests gain native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release, and the case a_stop_of_a_contained_runtime_writes_its_report_at_once_with_each_stage_the_start_completed, which the record lists, holds its stop's return to the contained stop's number.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-contained-runtime-ends-every-request",
+    "reason": "The record states what each caller of a contained runtime reads, a C caller among them. With the success number for a stop on the notice, a C caller that reads the number alone took the stop for one that read its release and could end a process that has to stay alive."
+  }
+}

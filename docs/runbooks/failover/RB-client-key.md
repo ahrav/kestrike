@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -243,8 +243,14 @@ process has started again.
   the unit with `systemctl start {client_unit}` and run the same
   `miss` word under the new key: it exits 0 with a reply whose first word is `ok`. Read the shard record once more. A
   service that links the hosted client
-  or the C interface has no request word: it ends its process and starts a fresh one whose configuration holds
-  the new credential, and the command that shows its three requests is `TBD - BLOCKS EXECUTION`.
+  or the C interface has no request word: it stops its runtime, ends its process where that stop says the
+  process may end, and starts a fresh one whose configuration holds
+  the new credential, and the command that shows its three requests is `TBD - BLOCKS EXECUTION`. Through the
+  C interface the stop says so by its return, `KESTRIKE_OK`, and through the hosted client by a report that
+  holds its `release`. Behind `KESTRIKE_STOP_CONTAINED`, behind every other return of that stop and behind a
+  report with no `release` the process stays alive
+  ([the C interface's guide](../../agents/c-interface.md#containment)): leave it as it stands and escalate to
+  `{escalation_owner}`.
 - **Expected invariant:** the second `miss` under the leaked key fails because the owner answers no frame under that key. A
   request that fails for another cause reads the same, so a reply that reads `failed` proves nothing by itself. The
   `miss` under the new key passes only where its get ended `Missing`, which the owner decided, so the owner admits the new key

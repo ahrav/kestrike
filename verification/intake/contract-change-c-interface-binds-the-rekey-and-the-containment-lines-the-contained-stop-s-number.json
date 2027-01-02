@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-c-interface-binds-the-rekey-and-the-containment-lines-the-contained-stop-s-number",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of the obligation record c-interface-binds-the-rekey-and-the-containment-lines are brought to what the boundary's stop now does, and no word of them goes but one: the two kinds of a stop's report were told apart by the member stages_present alone, and are now told apart by the stop's number and by that member alike. The boundary's stop (native/hosted/boundary/calls.rs stop) returns a number of its own, STOP_CONTAINED, 5 in the header, where it returned on a containment's notice, and the success number only where it read its release; until this change it returned the success number for both. The report a stop on the notice writes is the one it wrote before, byte for byte. The interface's version moves from 6 to 7 with the header's constant, the boundary's constant, the table of values and the load target's line; no record, no other number and no exported name moves. The record's tests gain native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release, which holds a stop that read a held release, with the stopped outcome or the contained one, to the success number and a stop on the notice to the contained stop's number; it fails on a stop that answers the notice with the success number and on one that takes its number from the report's outcome. The case a_stop_of_a_contained_runtime_writes_its_report_at_once_with_each_stage_the_start_completed, which the record lists, now makes its stop as the exported item makes it, under the boundary's guard, and holds its return to the contained stop's number.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "c-interface-binds-the-rekey-and-the-containment-lines",
+    "reason": "A program whose source was written for a header in which the success number of a stop said that the process may end, and which is compiled again over a later header, ends its process behind a stop on a containment's notice where that stop returns the success number. The invariant now states that the success number from a stop says that its release was read, so that a caller which reads the number alone is right."
+  }
+}
