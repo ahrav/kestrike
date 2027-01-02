@@ -313,6 +313,8 @@ struct Slot {
     dir: PathBuf,
     name: String,
     file: Option<fs::File>,
+    /// Whether [`Attempt::closed`] has run, behind which the slot takes no file.
+    closed: bool,
 }
 
 thread_local! {
@@ -322,8 +324,11 @@ thread_local! {
 
 /// `Attempt` is one call's try to publish the record `name` of `dir`, from [`begin`](Self::begin) to its drop. A write of
 /// that record that reports through [`reported`] meanwhile leaves the file that it installed with the attempt, also
-/// where the publisher around it then fails or does not return. So a cleanup acts on the file of its own call, and the
-/// file is closed with that call.
+/// where the publisher around it then fails or does not return. So a cleanup acts on the file of its own call.
+///
+/// The ready record is such a call. The attempt stays open across both writes. A failed pending write retains its file for
+/// withdrawal; after pending success the saved file closes before admission. Any file still in the slot closes when the
+/// attempt ends.
 ///
 /// The whole call runs on one thread, its publisher included, as each caller does: a write on another thread reports to
 /// no attempt of this one, and the cleanup then leaves its file. The path `dir` has to name one directory for the whole
@@ -348,6 +353,7 @@ impl Attempt {
             dir: dir.to_owned(),
             name: name.to_owned(),
             file: None,
+            closed: false,
         };
         let depth = ATTEMPTS.with_borrow_mut(|open| {
             open.push(slot);
@@ -379,10 +385,13 @@ impl Attempt {
         }
     }
 
-    /// `closed` closes the file that this attempt's write installed. The slot stays open and takes the file of a later
-    /// write, as [`reported`] says.
+    /// `closed` closes the file that this attempt's write installed. The slot takes no file any more, and while the
+    /// attempt stands it keeps the file of a later write from a caller's attempt.
     pub(crate) fn closed(&self) {
-        ATTEMPTS.with_borrow_mut(|open| open[self.depth].file = None);
+        ATTEMPTS.with_borrow_mut(|open| {
+            let slot = &mut open[self.depth];
+            (slot.file, slot.closed) = (None, true);
+        });
     }
 }
 
@@ -397,11 +406,13 @@ impl Drop for Attempt {
 /// inode and however the write spelled its target. Where the look at that entry ends in another error than that none or
 /// another one stands there, it says nothing of the write, so the attempt takes the file there too, and its cleanup looks
 /// again. Otherwise the returned file is closed and the slot is
-/// unchanged: a publisher that installs two files of its own leaves the first one.
+/// unchanged: a publisher that installs two files of its own leaves the first one. Behind [`Attempt::closed`] the file is
+/// closed at once, with no look at the entry and at no other attempt.
 pub(crate) fn reported((file, written): (Option<fs::File>, io::Result<()>)) -> io::Result<()> {
     if let Some(file) = file {
         ATTEMPTS.with_borrow_mut(|open| {
-            let Some(slot) = open.last_mut().filter(|slot| slot.file.is_none()) else {
+            let free = |slot: &&mut Slot| slot.file.is_none() && !slot.closed;
+            let Some(slot) = open.last_mut().filter(free) else {
                 return;
             };
             let looked = installed(&slot.dir.join(&slot.name), &file);

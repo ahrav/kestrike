@@ -12104,9 +12104,12 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
 /// A record's publication keeps no file open behind its call: not the open record's, the ready record's or the end
 /// record's. A process that runs start behind start would else hold one more file with each. One record that the case
 /// opens itself shows that a held file is found. The ready record's pending line is closed ahead of the final write too,
-/// which would else miss that descriptor at the process's limit.
+/// which would else miss that descriptor at the process's limit. The final line's file is closed as its write returns,
+/// also where the directory's sync behind the rename fails: the command then reads the name again, and no file of its own
+/// write stands open beside that read.
 #[test]
 fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
+    use super::binding::{RecordStep, Scripted};
     use std::os::unix::fs::MetadataExt;
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
@@ -12118,8 +12121,11 @@ fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     // A record's file is opened with no name, so its descriptor is known by device and inode alone.
     let held = |records: &[(u64, u64)]| -> Vec<_> {
         (std::fs::read_dir("/proc/self/fd").unwrap())
-            .filter_map(|entry| std::fs::metadata(entry.unwrap().path()).ok())
-            .map(|open| (open.dev(), open.ino()))
+            .filter_map(|entry| match std::fs::metadata(entry.unwrap().path()) {
+                Ok(open) => Some((open.dev(), open.ino())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => panic!("a descriptor of this process: {error}"),
+            })
             .filter(|open| records.contains(open))
             .collect()
     };
@@ -12128,27 +12134,43 @@ fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     assert_eq!(held(&records), [records[1]], "{records:?}");
     drop(kept);
 
-    let mut pending = Vec::new();
-    let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
-        if pending.len() == 1 {
-            assert_eq!(held(&pending), [], "ahead of the final write");
-        }
-        put(dir, name, bytes, form)?;
-        pending.push(identity(&dir.join(name)));
-        Ok(())
-    };
-    let by = (
-        &mut publish as super::commands::Publish<'_>,
-        &mut (|| true) as super::commands::Admission<'_>,
-    );
     let digest = loaded_digest();
-    assert!(super::commands::ready_confirmed(
-        dir,
-        (base, 1, &digest),
-        by,
-        &mut Vec::new()
-    ));
-    assert_eq!(pending.len(), 2, "the pending line and the final one");
+    for synced in [true, false] {
+        let mut lines = Vec::new();
+        let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            let last = lines.len() == 1;
+            assert_eq!(held(&lines), [], "ahead of the final write");
+            let act = || put(dir, name, bytes, form);
+            let written = if last && !synced {
+                let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+                let quiet = Box::new(|_| {});
+                let (written, reached) =
+                    super::owner_tests::scripted(vec![unsynced], quiet, act);
+                let failed = reached.contains(&(unsynced.0, Some(unsynced.1)));
+                assert!(failed, "premise: the directory's sync failed: {reached:?}");
+                written
+            } else {
+                act()
+            };
+            lines.push(identity(&dir.join(name)));
+            if last {
+                assert_eq!(held(&lines[1..]), [], "behind the final write");
+            }
+            written
+        };
+        let by = (
+            &mut publish as super::commands::Publish<'_>,
+            &mut (|| true) as super::commands::Admission<'_>,
+        );
+        let ready = (base, 1, digest.as_str());
+        assert!(super::commands::ready_confirmed(
+            dir,
+            ready,
+            by,
+            &mut Vec::new()
+        ));
+        assert_eq!(lines.len(), 2, "the pending line and the final one");
+    }
 }
 
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the

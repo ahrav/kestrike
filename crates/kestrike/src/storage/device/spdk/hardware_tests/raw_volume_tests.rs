@@ -3289,9 +3289,26 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
     const OTHER: &[u8] = b"another writer's lines\n";
     let longest = |dir: &Path| {
         let directory = std::fs::File::open(dir).unwrap();
-        // SAFETY: `directory` keeps its file descriptor open throughout the call.
-        let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
-        "v".repeat(usize::try_from(limit).unwrap() - super::PENDING.len())
+        // SAFETY: `__errno_location` returns this thread's own errno cell, and `directory` keeps its file descriptor
+        // open throughout the call.
+        let limit = unsafe {
+            *libc::__errno_location() = 0;
+            libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX)
+        };
+        let error = std::io::Error::last_os_error();
+        let limit = usize::try_from(limit).unwrap_or_else(|_| {
+            let why = match error.raw_os_error() {
+                Some(0) | None => String::new(),
+                Some(_) => format!(": {error}"),
+            };
+            panic!("premise: the scratch directory states how long a name may be{why}")
+        });
+        // The path's last byte is the NUL that ends it, which `PATH_MAX` counts.
+        let whole = (dir.as_os_str().len().checked_add("/".len()))
+            .and_then(|ahead| ahead.checked_add(limit))
+            .filter(|whole| *whole < libc::PATH_MAX as usize);
+        let name = whole.and_then(|_| limit.checked_sub(super::PENDING.len()));
+        "v".repeat(name.expect("premise: the scratch path leaves room for the longest name"))
     };
     for long in [false, true] {
         let dir = scratch("raw-volume-settled");
