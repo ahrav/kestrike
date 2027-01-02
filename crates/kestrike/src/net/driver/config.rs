@@ -47,7 +47,7 @@ pub fn key_number(key: &[u8; 32], slots: u32) -> u32 {
 /// One slot: a shard and the endpoints that may serve it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slot<'c> {
-    /// The shard number the configuration declares for the slot. It serves the READY check alone: an endpoint of the slot whose activating READY names another shard is offered no request. It never places a key. The build's claim marks the number's place in the shard route table as a declared shard's, so the client of an endpoint of another slot hands the routes no frame of this shard.
+    /// The shard number the configuration declares for the slot. It serves the READY check and keeps the shard's route to the slot's own endpoints: an endpoint of the slot whose activating READY names another shard is offered no request, and the client of an endpoint of another slot hands the shard routes no frame of this shard. It never places a key.
     pub shard: Shard,
     /// Every endpoint that may be designated for the shard, the owner and its standbys, each by its index among the driver's clients.
     pub endpoints: &'c [u32],
