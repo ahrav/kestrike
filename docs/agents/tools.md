@@ -7397,11 +7397,12 @@ Where the removal of the scratch tree fails, `build` prints
 `install.sh: the scratch tree PATH stays, its removal failed` and keeps its exit status.
 A TERM of the script's
 process therefore ends the build it started before the script exits, and nothing is copied into
-PREFIX behind it. A job that fails takes the same road at the job's own exit status.
+PREFIX behind it. Where a job fails, its group gets the same stop, nothing is copied and the exit is the job's own.
 Where `configure`, `make` or `make install` fails and the script itself took no signal, `build` keeps the
 scratch tree, since a step can write its cause to a file there alone. It prints
 `install.sh: the build failed with status N, and its tree PATH stays with the logs of its steps: [SIZE MiB; ]remove it once you have read them`
-on standard error, or on standard output where standard error does not take the line. The size stands there where
+on standard error, or on standard output where standard error does not take the line. A stream that nobody reads
+holds the line up as it holds the steps' own output. The size stands there where
 `du -sm` succeeds and gives a count. The tree holds the SPDK clone and what was built, and the user removes it.
 The stop
 reaches the recorded group: a process of the build that leads a group of its own, as a compile
@@ -7552,19 +7553,20 @@ resolves PREFIX and the file, each link followed, and stops with
 where the file stands outside the resolved prefix, and with
 `install.sh: FILE holds more than 1048576 bytes; the controlled build writes about ten kilobytes`
 for a longer file. Both searches for the `Source` line read one snapshot of the file, of that
-bound and a byte at the most. The file's `Patches` line alone of the measurement is of the checkout, and a patch
-discrepancy is stated as
-`FILE records patch digest P; the checkout measures Q: build into another empty PREFIX`.
-After validating the input install record's output, flags and header-digest field, a patch discrepancy replaces
-the header-mismatch remedy. If headers agree and measurement succeeds, `record` compares the full receipt under
-today's recipe, with the digest that the measurement itself read of the patches. Where that digest, the receipt's
-or a recipe that asks for an option that the build was not given is the whole difference, it reports those facts
-alone, the last one as
-`the recipe of this script asks for an option that PREFIX/share/spdk-sys/build-inputs.txt lacks`; otherwise it
-reports the measurement difference and those facts behind it. Earlier refusals retain their own diagnostics.
-Where the two reads of the patches differ, the line reads
-`FILE records patch digest P; the checkout measures Q and then R, so it changes while it is read: run install.sh record PREFIX again once it stands still`,
-and it refuses also where the second read finds P.
+bound and a byte at the most. Of the measurement the `Patches` line alone is of the checkout, and
+`record` reads the patches once for its own comparison and once more for the measurement. A refusal of
+the receipt is built of facts, each where it holds and in this order:
+`PREFIX measures other than its controlled build recorded in FILE`, judged by the bytes that lie in PREFIX
+and under the receipt's patch digest;
+`FILE records patch digest P; the checkout measures Q`, with ` and then R, so it changes while it is read`
+behind it where the two reads differ;
+`the recipe of this script asks for an option that PREFIX/share/spdk-sys/build-inputs.txt lacks`.
+It ends in one act: `run install.sh record PREFIX again once it stands still` where the two reads differ, also
+where the second one finds P, and `build into another empty PREFIX` otherwise.
+Ahead of the measurement `record` refuses an install whose headers digest other than its record says, and where
+the first read of the patches finds another digest than the receipt's, the two patch digests and
+`build into another empty PREFIX` stand in the place of that refusal's own advice. Earlier refusals keep
+their own words.
 Under `build` and called alone it requires that
 the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
 stops with

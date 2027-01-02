@@ -522,7 +522,7 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
 /// A newcomer's first command is the README's build of the native install. With no option it makes, on
 /// x86-64, an install for the CPU of the host, and the tree's record of such an install fits the host it was
 /// taken on. In the paragraph that gives the command the sentence that names the option says for which CPUs it is,
-/// and the paragraph says what CPU the build targets without it.
+/// and another one says what CPU an x86-64 build targets without it.
 #[test]
 fn the_readme_names_the_portable_option_beside_the_build_of_the_native_install() {
     let readme = read("README.md");
@@ -536,11 +536,11 @@ fn the_readme_names_the_portable_option_beside_the_build_of_the_native_install()
         .find(|sentence| sentence.contains("`--target-arch=x86-64-v2`"))
         .expect("a sentence names the option");
     assert!(
-        option.contains("deployment CPUs supporting x86-64-v2"),
+        option.contains("deployment CPUs supporting x86-64-v2") && !option.contains(" not "),
         "{option}"
     );
     assert!(
-        section.contains("the build targets the CPU of the build host"),
+        section.contains("On x86-64, without that option the build targets the build host's CPU"),
         "{section}"
     );
 }

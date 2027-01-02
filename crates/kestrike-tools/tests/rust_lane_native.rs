@@ -2946,8 +2946,6 @@ impl Recorder {
         asked_over(&self.lane, &self.install.join("lib/pkgconfig"));
         let mut command = self.lane.command("bash");
         command.arg(&self.script).arg("record").arg(&self.install);
-        // A host without the locale that its caller names gets a line of Bash's own on standard error.
-        command.env("LC_ALL", "C");
         command.envs(variables.iter().copied());
         self.lane.run(command)
     }
@@ -2960,11 +2958,18 @@ impl Recorder {
         assert!(after == before, "{reason}: the refusal changed the record");
     }
 
+    /// A run whose exact words a case compares. A host without the locale that its caller names gets a line of Bash's
+    /// own on standard error, so such a run has the one locale that every host has.
+    fn worded(&self, variables: &[(&str, &OsStr)]) -> Run {
+        let locale = ("LC_ALL", OsStr::new("C"));
+        self.run_under(&[&[locale], variables].concat())
+    }
+
     /// `record` refuses by the one line `reason`, its whole standard error, and keeps the record.
     #[track_caller]
     fn refused_with(&self, reason: &str) {
         let before = bytes(&self.record);
-        let step = self.run(None);
+        let step = self.worded(&[]);
         let refusal = format!("install.sh: {reason}\n");
         assert_eq!((step.code, step.stderr), (Some(1), refusal));
         let after = bytes(&self.record);
@@ -2975,13 +2980,18 @@ impl Recorder {
         self.krate.join("native/patches/0001-further.patch")
     }
 
-    /// Records the install and lays one further patch into the checkout. Returns the patch digest of the receipt.
+    /// Records the install, whose inputs hold the compiler's line as `build` writes it, and lays one further patch into the
+    /// checkout. Returns the patch digest of the receipt.
     fn patched(&self) -> String {
-        let built = patches_of(&self.receipt());
+        self.receipt();
+        let inputs = self.install.join("share/spdk-sys/build-inputs.txt");
+        written(&inputs, format!("{}cc stub cc 1.0\n", read(&inputs)));
+        let measure = lineage_of(&self.lane, &self.install, &self.script);
+        written(&self.build(), format!("{}\n{measure}", self.source()));
         let step = self.run(None);
         assert_eq!(step.code, Some(0), "{}", step.stderr);
         written(&self.further(), "--- a/f\n+++ b/f\n");
-        built
+        patches_of(&measure)
     }
 
     /// The patch digest that the checkout measures now.
@@ -3208,16 +3218,19 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     recorder.refused_keeping(reason);
 }
 
-/// The `Patches` line of a measurement is of the checkout, and every other line is of the install under the recipe of
-/// this script. Behind a further patch of the checkout `record` states both patch digests and what helps, and
-/// neither calls the install another one nor asks to regenerate the record. That holds as well where the change
-/// brought a record of other headers, and where the recipe asks for one more option besides. An install that changed
-/// beside the patches keeps its refusal, with the facts of the checkout behind it, and a link in the record's place
-/// keeps its own. Each refusal is its whole standard error.
+/// The `Patches` line of a measurement is of the checkout, and every other line is of the install. `record` states
+/// each fact that holds, and no one of them hides another: that the install measures other than its record, the two
+/// patch digests, and the option that the recipe asks for and the inputs lack. Each refusal ends in one act. A record
+/// of other headers keeps its own refusal, which ends in the patch digests and not in an advice to regenerate it, and
+/// a link in the record's place keeps its own. Each refusal is its whole standard error.
 #[test]
-fn record_tells_another_patch_set_of_the_checkout_from_a_changed_install() {
+fn record_states_each_difference_that_holds_and_ends_in_one_act() {
     let recorder = Recorder::new();
     let built = recorder.patched();
+    let inputs = recorder.install.join("share/spdk-sys/build-inputs.txt");
+    let listed = read(&inputs);
+    let others = listed.replace("cc stub cc 1.0\n", "");
+    assert_ne!(others, listed, "the inputs name the compiler");
     let held = read(&recorder.record);
     let stated = recorder.discrepancy(&built, &recorder.patches());
     let helps = "build into another empty PREFIX";
@@ -3229,24 +3242,43 @@ fn record_tells_another_patch_set_of_the_checkout_from_a_changed_install() {
     let recipe = read(&recorder.script);
     let asking = recipe.replacen("CONFIGURE=(", "CONFIGURE=(--with-a-later-option ", 1);
     assert_ne!(asking, recipe, "the script sets CONFIGURE");
-    written(&recorder.script, &asking);
     let lacks = format!(
-        "the recipe of this script asks for an option that {}/share/spdk-sys/build-inputs.txt lacks",
-        recorder.install.display()
+        "the recipe of this script asks for an option that {} lacks",
+        inputs.display()
     );
-    recorder.refused_with(&format!("{stated}; {lacks}: {helps}"));
-    fs::rename(recorder.further(), recorder.lane.path("further")).expect("the patch is moved");
-    recorder.refused_with(&format!("{lacks}: {helps}"));
-    fs::rename(recorder.lane.path("further"), recorder.further()).expect("the patch is back");
-    rebuilt(&recorder.lane, &recorder.install.join("lib/librte_eal.a"));
     let changed = format!(
-        "{} measures other than its controlled build recorded in {}; {stated}",
+        "{} measures other than its controlled build recorded in {}",
         recorder.install.display(),
         recorder.build().display()
     );
-    recorder.refused_with(&format!("{changed}; {lacks}"));
-    written(&recorder.script, &recipe);
-    recorder.refused_with(&changed);
+    let further = |away: bool| {
+        let (laid, aside) = (recorder.further(), recorder.lane.path("further"));
+        let (from, to) = if away { (laid, aside) } else { (aside, laid) };
+        fs::rename(from, to).expect("the patch is moved");
+    };
+    // What the recipe asks for, and then what lies in the install: each beside the further patch and alone.
+    let stands = |script: &str, facts: &[&str]| {
+        written(&recorder.script, script);
+        let told = |facts: &[&str]| format!("{}: {helps}", facts.join("; "));
+        let at = facts
+            .len()
+            .min(usize::from(facts.first() == Some(&&*changed)));
+        let mut beside = facts.to_vec();
+        beside.insert(at, &stated);
+        recorder.refused_with(&told(&beside));
+        further(true);
+        recorder.refused_with(&told(facts));
+        further(false);
+    };
+    stands(&asking, &[&lacks]);
+    written(&inputs, &others);
+    stands(&recipe, &[&changed]);
+    stands(&asking, &[&changed, &lacks]);
+    written(&inputs, &listed);
+    stands(&asking, &[&lacks]);
+    rebuilt(&recorder.lane, &recorder.install.join("lib/librte_eal.a"));
+    stands(&recipe, &[&changed]);
+    stands(&asking, &[&changed, &lacks]);
     let aside = recorder.lane.path("aside");
     fs::rename(&recorder.record, &aside).expect("the record is moved");
     std::os::unix::fs::symlink(&aside, &recorder.record).expect("the link is made");
@@ -3258,11 +3290,16 @@ fn record_tells_another_patch_set_of_the_checkout_from_a_changed_install() {
 
 /// `record` reads the checkout's patches for its own comparison and once more for the measurement. Where the checkout
 /// changes between the two, the refusal names the receipt's digest and both of the checkout's, in the order of the
-/// reads, and blames no install: for a further change, for one behind a first read that found the receipt's digest,
-/// and for a checkout that is put back and measures as the receipt does.
+/// reads, and asks for another run: for a further change, for one behind a first read that found the receipt's digest,
+/// and for a checkout that is put back and measures as the receipt does. Beside a changed archive and a recipe that
+/// asks for one more option it states those facts too, and the act stays the same.
 #[test]
 fn record_names_both_digests_of_a_checkout_that_changes_while_it_is_read() {
-    for (ahead, behind) in [(1, 2), (0, 1), (1, 0)] {
+    let orders = [(1, 2), (0, 1), (1, 0)];
+    for ((ahead, behind), beside) in orders
+        .into_iter()
+        .flat_map(|order| [(order, false), (order, true)])
+    {
         let recorder = Recorder::new();
         let built = recorder.patched();
         let (laid, last) = (recorder.further(), recorder.lane.path("last"));
@@ -3297,8 +3334,25 @@ fn record_names_both_digests_of_a_checkout_that_changes_while_it_is_read() {
             shell_word(&launcher)
         );
         executable(&tool, &changing);
+        let (mut before, mut after) = (String::new(), String::new());
+        if beside {
+            let recipe = read(&recorder.script);
+            written(
+                &recorder.script,
+                recipe.replacen("CONFIGURE=(", "CONFIGURE=(--with-a-later-option ", 1),
+            );
+            rebuilt(&recorder.lane, &recorder.install.join("lib/librte_eal.a"));
+            let install = recorder.install.display();
+            before = format!(
+                "{install} measures other than its controlled build recorded in {}; ",
+                recorder.build().display()
+            );
+            after = format!(
+                "; the recipe of this script asks for an option that {install}/share/spdk-sys/build-inputs.txt lacks"
+            );
+        }
         recorder.refused_with(&format!(
-            "{} and then {then}, so it changes while it is read: run install.sh record {} again once it stands still",
+            "{before}{} and then {then}, so it changes while it is read{after}: run install.sh record {} again once it stands still",
             recorder.discrepancy(&built, &first),
             recorder.install.display()
         ));
@@ -3320,7 +3374,7 @@ fn record_assigns_no_name_that_a_startup_file_made_read_only() {
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let built = recorder.patched();
     let stated = recorder.discrepancy(&built, &recorder.patches());
-    let step = recorder.run_under(&[("BASH_ENV", startup.as_os_str())]);
+    let step = recorder.worded(&[("BASH_ENV", startup.as_os_str())]);
     let refusal = format!("install.sh: {stated}: build into another empty PREFIX\n");
     assert_eq!((step.code, step.stderr), (Some(1), refusal));
 }
@@ -3416,7 +3470,7 @@ fn record_names_the_recorded_option_for_an_x86_64_install_of_its_host_s_cpu_alon
             (true, false) => PORTABLE_ADVICE.to_owned(),
             (false, _) => regeneration_advice(&recorder.install),
         };
-        let step = recorder.run(None);
+        let step = recorder.worded(&[]);
         let refusal = format!(
             "install.sh: {name} records headers with digest {recorded}, and this install's headers digest \
              {HEADER_DIGEST}; {advice}\n"

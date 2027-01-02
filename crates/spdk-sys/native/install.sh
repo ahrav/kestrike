@@ -102,9 +102,11 @@
 # install's prefix replaced by the record's. The lineage is build.txt's
 # `Source` line and the `Patches` line of the install's measurement, and that
 # measurement must equal the one build.txt holds. The `Patches` line alone is the
-# digest of this checkout's patches. Where it differs and no other line does, and
-# where the headers differ as well, the line that stops `record` states the two
-# patch digests and blames no install. `record` asks `pkg-config`
+# digest of this checkout's patches. A refusal states each difference that holds:
+# that the install measures other than its record, the two patch digests, and
+# that the recipe asks for an option that the install's inputs lack. It ends in
+# one act. Where the headers differ, the patch digests stand in the place of the
+# advice to regenerate the record. `record` asks `pkg-config`
 # nothing itself: the word `answer` of the tool `native-install` starts each
 # query over the install's metadata and prints the words of its answer one a
 # line, as the crate's build takes them (the reader of that word), and `record`
@@ -505,31 +507,32 @@ record() (
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
-  # The measurement read the patches once more, and its own digest is the one that is compared. `$1` becomes what the
-  # digests say, or empty, and `$3` what helps. Where the two reads differ, the checkout changes while it is read: that
-  # refuses also where the second read finds the receipt's digest again.
+  # The measurement read the patches once more, and its own digest is the one that is compared. A refusal is built of
+  # facts, each where it holds, and ends in one act: `$1` holds the facts so far, and `$3` the act. Where the two reads
+  # differ, the checkout changes while it is read: that refuses also where the second read finds the receipt's digest
+  # again.
   answer=${measured%%$'\n'*}
   answer=${answer#Patches: }
-  if [[ -z $2 || ( $2 = "$patchset" && $2 = "$answer" ) ]]; then
-    set -- '' "$2" 'build into another empty PREFIX'
-  elif [ "$patchset" = "$answer" ]; then
-    set -- "$build records patch digest $2; the checkout measures $answer" "$2" 'build into another empty PREFIX'
-  else
-    set -- "$build records patch digest $2; the checkout measures $patchset and then $answer, so it changes while it is read" \
-      "$2" "run install.sh record $prefix again once it stands still"
+  set -- '' "$2" 'build into another empty PREFIX'
+  if [[ -n $2 && ( $2 != "$patchset" || $2 != "$answer" ) ]]; then
+    set -- "$build records patch digest $2; the checkout measures $patchset" "$2" "$3"
+    [ "$patchset" = "$answer" ] \
+      || set -- "$1 and then $answer, so it changes while it is read" "$2" "run install.sh record $prefix again once it stands still"
   fi
   printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" || {
-    # What is left of the difference once the digests, and a recipe that asks for more than the build was given, are
-    # taken out of it is the install's.
+    # What is left of the difference once the checkout's digest is taken out of it is the install's. `build_inputs`
+    # prints no digest of a file that lacks an option of today's recipe, so that file is hashed here as it lies there.
     [ -z "$2" ] || measured="Patches: $2"$'\n'${measured#*$'\n'}
     if [[ $measured == *$'\n''Build inputs: stale'$'\n'* ]]; then
-      answer=$(printf '%s\n' "$snapshot" | sed -n 's/^Build inputs: //p') || die "reading $build"
+      answer=$(CONFIGURE=() MAKE_VARIABLES=() && build_inputs "$prefix/lib/..") \
+        || die "reading $prefix/lib/../share/spdk-sys/build-inputs.txt failed"
       measured=${measured/$'\n''Build inputs: stale'$'\n'/$'\n'"Build inputs: $answer"$'\n'}
       set -- "${1:+$1; }the recipe of this script asks for an option that $prefix/share/spdk-sys/build-inputs.txt lacks" \
-        "$2" 'build into another empty PREFIX'
+        "$2" "$3"
     fi
-    ! printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" || die "$1: $3"
-    die "$prefix measures other than its controlled build recorded in $build${1:+; $1}"
+    printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" \
+      || set -- "$prefix measures other than its controlled build recorded in $build${1:+; $1}" "$2" "$3"
+    die "$1: $3"
   }
   [ -z "$1" ] || die "$1: $3"
   [[ $measured =~ ^(Patches:\ [0-9a-f]{64})$'\n'Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$'\n' ]] \
@@ -593,7 +596,7 @@ kept() {
 # TERM.
 stop_traps() {
   work=$1
-  trap 'trap "" HUP INT TERM PIPE
+  trap 'trap "" HUP INT TERM PIPE XFSZ
     [ "$starting" != 1 ] || [ "${!-}" = "$earlier" ] || group=${!-}
     if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
       kill -s TERM -- "-$group" 2>/dev/null || :

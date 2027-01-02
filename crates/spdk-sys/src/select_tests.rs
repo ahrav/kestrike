@@ -5045,7 +5045,8 @@ fn kept_line(status: i32, tree: &Path) -> String {
 /// `configure` of the pinned SPDK does for ISA-L. The file can be read behind the build. The line names the
 /// tree, its size where `du -sm` succeeds and gives a count, and who removes it. It stands once: on standard error,
 /// or on standard output where standard error does not take it, there under a startup file that makes the names
-/// `failed` and `size` read-only, and where standard error is a pipe without a reader. Where neither takes it, the
+/// `failed` and `size` read-only, where standard error is a pipe without a reader, and where it is a file at the
+/// size that the caller's limit allows. Where neither takes it, the
 /// status and the log stand without it.
 #[test]
 fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
@@ -5079,6 +5080,12 @@ fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
             "unread",
             "printf '12\\t%s\\n' \"${@: -1}\"\n",
             "case $0 in */install.sh) exec 2> >(exec true) ;; esac\n",
+            Some("12 MiB; "),
+        ),
+        (
+            "capped",
+            "printf '12\\t%s\\n' \"${@: -1}\"\n",
+            "case $0 in */install.sh) truncate -s 1M \"$TMPDIR/at-the-limit\"; ulimit -f 1024; exec 2>>\"$TMPDIR/at-the-limit\" ;; esac\n",
             Some("12 MiB; "),
         ),
         (
