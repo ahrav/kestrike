@@ -4899,7 +4899,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// line that names the turn's record, a bundle that differs from the
     /// changed bundle in its turn's event alone, which a correct replay
     /// writes where the selected turn draws what the recorded turn drew.
-    /// The case rejects seven wrong
+    /// The case rejects nine wrong
     /// forms of a
     /// replaying process on what its own processes wrote: the changed
     /// bundle handed in as the replay's output, the recorded bundle handed
@@ -4908,9 +4908,11 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// fifth process's bundle with its last checkpoint taken out, that
     /// bundle sealed behind the changed draw with no turn, that
     /// bundle with its turn behind the changed draw naming the candidate
-    /// that the recording chose, under another outcome by one bit, and
+    /// that the recording chose, under another outcome by one bit,
     /// that bundle sealed behind the changed draw with a clock's record
-    /// and then that turn. The last three are made a second time of the
+    /// and then that turn, with a candidate's record of no decision and
+    /// then that turn, and with a whole decision of another place of the
+    /// tape and then that turn. The last five are made a second time of the
     /// bundle that differs in its turn's event alone. It
     /// rejects one wrong form of its own edit, on records it builds: a
     /// rule that takes a bounded draw, or a fault's draw among candidates,
@@ -5106,8 +5108,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         // lost its last checkpoint, one that takes the changed draw and
         // seals its bundle behind it with no turn, one whose turn behind
         // the changed draw names the candidate that the recording chose,
-        // and one whose bundle holds a clock's record between the changed
-        // draw and its turn.
+        // one whose bundle holds a clock's record between the changed
+        // draw and its turn, one whose bundle holds there a candidate's
+        // record of no decision, and one whose bundle holds there a whole
+        // decision that the tape does not give that turn.
         // And a wrong form of this case's own
         // edit: one that takes a bounded draw, or a fault's draw among
         // candidates, for the scheduler's.
@@ -5163,7 +5167,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 "the control refused a replay whose bundle differs from the changed bundle in its turn's event alone: {refused}"
             ));
         }
-        // Three wrong forms, each made of the replay's own bundle and again
+        // Five wrong forms, each made of the replay's own bundle and again
         // of the bundle that differs in its turn's event alone: the bundle
         // sealed behind the changed selection, its records up to that
         // selection under its terminal; the bundle with the event of its
@@ -5175,6 +5179,30 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         // it, in the place of the turn's own draws. Each is judged under a
         // line that names the place where it first differs from the
         // changed bundle, so the line is true of its bundle.
+        // Two more hold choice records alone between the selection and
+        // that turn, which are no draws that the tape gives the turn: a
+        // candidate's record of no decision, and a whole decision of
+        // another place of the tape, no longer than the turn's own draws,
+        // so that the turn stands no later than the changed bundle's.
+        let foreign: Vec<[u8; RECORD]> = {
+            use crate::sim::trace::Tag;
+            let tape = records_of(&changed, semantic)?;
+            let choice =
+                |record: &[u8], tag: u8| record[0] == Tag::Choice as u8 && record[4] == tag;
+            let drawn_by_the_turn = &tape[drawn + 1..turned];
+            let decision = (1..tape.len()).find_map(|from| {
+                let len = (tape[from..].iter()).position(|record| choice(record, 3))? + 1;
+                let whole = &tape[from..from + len];
+                let formed = choice(whole[0], 1)
+                    && (whole[1..len - 1].iter()).all(|record| choice(record, 2));
+                (formed && len <= drawn_by_the_turn.len() && *whole != drawn_by_the_turn[..len])
+                    .then(|| whole.to_vec())
+            });
+            let decision = decision
+                .ok_or("no whole decision of the changed bundle differs from its turn's draws")?;
+            let whole = decision.into_iter();
+            whole.map(|record| record.try_into().unwrap()).collect()
+        };
         let own = std::fs::read(&written).map_err(|error| error.to_string())?;
         let turn_behind = |records: &[[u8; RECORD]]| {
             let turn = crate::sim::trace::Tag::Turn as u8;
@@ -5208,6 +5236,21 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 records.truncate(drawn);
                 records.extend([clock, turn]);
             });
+            let orphaned = crate::sim::trace::reseal(own, parsed.capacity(), |records| {
+                let choice = crate::sim::trace::Tag::Choice as u8;
+                let turn = records[turn_behind(records)];
+                let candidate = *(records.iter())
+                    .find(|record| record[0] == choice && record[4] == 2)
+                    .expect("a candidate's record in the replay's bundle");
+                records.truncate(drawn);
+                records.extend([candidate, turn]);
+            });
+            let chosen_elsewhere = crate::sim::trace::reseal(own, parsed.capacity(), |records| {
+                let turn = records[turn_behind(records)];
+                records.truncate(drawn);
+                records.extend(foreign.iter().copied());
+                records.push(turn);
+            });
             for (name, bytes, form) in [
                 (
                     "sealed.bundle",
@@ -5223,6 +5266,16 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                     "strayed.bundle",
                     &strayed,
                     "a replay whose bundle holds a clock's record between the changed draw and the turn of the candidate it names",
+                ),
+                (
+                    "orphaned.bundle",
+                    &orphaned,
+                    "a replay whose bundle holds a candidate of no decision between the changed draw and the turn of the candidate it names",
+                ),
+                (
+                    "elsewhere.bundle",
+                    &chosen_elsewhere,
+                    "a replay whose bundle holds a whole decision that the tape does not give that turn between the changed draw and the turn of the candidate it names",
                 ),
             ] {
                 let name = format!("{made}{name}");
