@@ -6975,8 +6975,9 @@ started: it refuses them through the same check, ahead of any build of its own, 
 SIGCHLD. The build is a release build of every crate of the three packages under link-time optimization
 and takes the time and the memory of one.
 
-The run reads the checkout's commit and whether a tracked file differs from it, ahead of the builds and
-behind them, with `GIT_DIR=.git` and no other variable whose name opens with `GIT_`, and gives the commit
+The run reads the checkout's commit and whether a tracked file differs from it at its start, behind
+Cargo's read of its configuration and behind the builds,
+with `GIT_DIR=.git` and no other variable whose name opens with `GIT_`, and gives the commit
 to each build as `KESTRIKE_SOURCE_REVISION`. It takes each output from Cargo's messages: the one
 executable of the program's bin target whose message reads `fresh` false, inside `DIRECTORY`. It
 computes the output's SHA-256, starts the output by its path with an empty environment and no standard
@@ -6987,7 +6988,7 @@ build's inspector under both digests and says `because=it-prints-none`. Where th
 is refused the run prints a line that opens with `refused:` for each cause, writes no record and exits
 1; the directory, where it was made, then holds what Cargo built. The line of a checkout that differs
 names the first entry of Git's status, in Git's own spelling, and counts the others: a rename's entry is
-two names. Where the commit moved during the builds the line names the old commit and the last one, or
+two names. Where the commit moved during the run the line names the old commit and the last one, or
 `none`, and no entry. The last
 step of
 `crates/spdk-sys/native/install.sh build` changes one tracked file on most kinds of host, the install

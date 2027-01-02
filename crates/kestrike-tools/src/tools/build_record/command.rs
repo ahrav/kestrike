@@ -1,9 +1,9 @@
 //! The tool's words and its end: `write`, and the help. `write` refuses, in this order, the
 //! command line, the directory's path, an ignored SIGCHLD, the checkout, a commit that pins no
 //! single toolchain or an environment that selects another, and an environment or a Cargo
-//! configuration that shapes a build. Then it makes the directory, builds and takes each output
-//! with its digest, reads the checkout again, starts the outputs for their prints, and writes
-//! the record last.
+//! configuration that shapes a build. Then it reads the checkout again, makes the directory,
+//! builds and takes each output with its digest, reads the checkout once more, starts the outputs
+//! for their prints, and writes the record last.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
@@ -49,7 +49,8 @@ write runs these steps in the checkout the tool is started for:
      entry of the Cargo configuration that shapes a build: a compiler or its wrapper, flags, a
      target, a profile or a source override. CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass,
      since the run assigns both itself. Each start of Cargo by this tool gets the pin as
-     RUSTUP_TOOLCHAIN.
+     RUSTUP_TOOLCHAIN. Behind Cargo's read of its configuration it makes both reads of the
+     checkout again.
   4. It makes DIRECTORY with mode 0700 and starts, for each of the three packages,
        cargo build --locked --release --message-format=json -p PACKAGE --bin PROGRAM ...
      with DIRECTORY as the target directory and as the build directory and the commit as
@@ -57,7 +58,7 @@ write runs these steps in the checkout the tool is started for:
      features of its own package's default build.
   5. It takes, for each program, the one executable that Cargo's messages name as compiled by
      this build, inside DIRECTORY, and computes its SHA-256.
-  6. It makes both reads of the checkout again.
+  6. It makes both reads of the checkout once more.
   7. It starts each output but the owner's by its path, with an empty environment and no
      standard input: with --version, which answers at status 0 with the program's name and
      the commit first, and with format-set, which prints a set at status 0 under the digest
@@ -194,6 +195,38 @@ fn pinned(environ: &Environ, top: &Path, commit: &str) -> Result<Environ, String
     Ok(under)
 }
 
+/// The refusal of a checkout that is no longer at `commit` with every tracked file unchanged, and
+/// none where it still is. `built` says that the builds ran ahead of this read.
+///
+/// # Errors
+///
+/// The sentences of [`checkout::read`].
+fn changed(
+    environ: &Environ,
+    top: &Path,
+    commit: &str,
+    built: bool,
+) -> Result<Option<String>, String> {
+    let (place, span) = match built {
+        true => (" behind the build", "during"),
+        false => ("", "ahead of"),
+    };
+    let now = match checkout::read(environ, top)? {
+        Source::Commit(now) if now == commit => return Ok(None),
+        Source::Differing { commit: now, files } if now == commit => {
+            return Ok(Some(format!(
+                "refused: a tracked file of the checkout differs from the commit {commit}{place}: \
+                 {files}"
+            )));
+        }
+        Source::Commit(now) | Source::Differing { commit: now, .. } => now,
+        Source::Uncommitted => "none".to_owned(),
+    };
+    Ok(Some(format!(
+        "refused: the checkout's commit moved from {commit} to {now} {span} the build"
+    )))
+}
+
 /// The run of `write` for the checkout at `top` into the directory `given` names, under
 /// `environ`: the line of the record it wrote, or the refusals' lines of a checkout or of
 /// outputs that it refused, behind which it wrote no record.
@@ -225,25 +258,15 @@ fn write(
     };
     let building = pinned(environ, &top, &commit)?;
     unshaped(&building, &top)?;
+    // Cargo's configuration read starts a program in the checkout. Without this read a file that
+    // changed there and was put back during the builds would pass both other reads.
+    if let Some(line) = changed(environ, &top, &commit, false)? {
+        return Ok(Err(vec![line]));
+    }
     let made = DirBuilder::new().mode(0o700).create(directory);
     made.map_err(|error| format!("the directory {} is not made: {error}", directory.display()))?;
     let built = outputs::built(&building, &top, directory, &commit)?;
-    let behind = match checkout::read(environ, &top)? {
-        Source::Commit(behind) if behind == commit => None,
-        Source::Differing {
-            commit: behind,
-            files,
-        } if behind == commit => Some(format!(
-            "refused: a tracked file of the checkout differs from the commit {commit} behind the \
-             build: {files}"
-        )),
-        Source::Commit(behind) | Source::Differing { commit: behind, .. } => Some(format!(
-            "refused: the checkout's commit moved from {commit} to {behind} during the build"
-        )),
-        Source::Uncommitted => Some(format!(
-            "refused: the checkout's commit moved from {commit} to none during the build"
-        )),
-    };
+    let behind = changed(environ, &top, &commit, true)?;
     let outputs = match (behind, built) {
         (None, Ok(outputs)) => outputs,
         (behind, built) => {

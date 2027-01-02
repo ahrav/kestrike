@@ -15,6 +15,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -56,10 +57,11 @@ const NAMES: [&str; 7] = [
 /// program refuses every command line and states no revision.
 const COMMIT: &str = "c740a83d1f4e1feaced5b91bd93fbac0d80d970d";
 
-/// The stand-in for Cargo. It notes the words of each start and the toolchain that rustup would
-/// take from its environment, runs the case's one step `reading` at the configuration read and
-/// answers that read with an empty table. For a build it ends 101 where the revision it is given
-/// is no line of the state's `revision`, or the build directory is another than the target
+/// The stand-in for Cargo. It notes the words of each start, the toolchain that rustup would take
+/// from its environment and the revision that each build is given, runs the case's one step
+/// `reading` at the configuration read and answers that read with an empty table. For a build it
+/// ends 101 where the revision is another text than the state's `revision`, or the build
+/// directory is another than the target
 /// directory; else it lays the programs that `--bin` names as the case's state directory holds
 /// them, with the rows beside them, runs the case's one step
 /// `during`, and prints a library's artifact message and one for each named program.
@@ -83,7 +85,8 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
-grep -qxF -e "${KESTRIKE_SOURCE_REVISION-none}" "$state/revision" || exit 101
+printf '%s\n' "${KESTRIKE_SOURCE_REVISION-none}" >> "$state/revisions"
+[ "${KESTRIKE_SOURCE_REVISION-}" = "$(< "$state/revision")" ] || exit 101
 [ -n "$directory" ] && [ "${CARGO_BUILD_BUILD_DIR-}" = "$directory" ] || exit 101
 mkdir -p "$directory/release"
 cp "$state"/programs/rows* "$directory/release/"
@@ -308,10 +311,14 @@ impl Case {
     }
 
     /// The lines that the stand-in noted in the file `name` of the state directory, one for each of
-    /// its starts, and none where it never started.
+    /// its starts, and none where no such file stands, since it never started. A file that does not
+    /// read shows neither.
     fn noted(&self, name: &str) -> Option<Vec<String>> {
-        let noted = fs::read_to_string(self.path(&format!("state/{name}"))).ok()?;
-        Some(noted.lines().map(str::to_owned).collect())
+        match fs::read_to_string(self.path(&format!("state/{name}"))) {
+            Ok(noted) => Some(noted.lines().map(str::to_owned).collect()),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("the stand-in's {name} does not read: {error}"),
+        }
     }
 
     /// The words of each start of the stand-in.
@@ -703,6 +710,8 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
             Some(4),
             "three builds ran"
         );
+        let given = case.noted("revisions");
+        assert_eq!(given, Some(vec![COMMIT.to_owned(); 3]), "each build's own");
         assert_eq!(case.record(), None);
     }
 }
@@ -733,24 +742,35 @@ fn the_pin_is_the_root_s_where_the_work_tree_begins_above_the_checkout() {
     assert_eq!(case.noted("toolchains"), Some(vec!["1.99.0".to_owned(); 4]));
 }
 
-/// A checkout that moves to another commit, with another pin, while the run reads Cargo's
-/// configuration is refused. The stand-in moves it, accepts either commit as a build's revision
-/// and lays programs that state the second one. A writer that read the checkout's commit once,
-/// behind that read, would build with the first commit's toolchain and write a record of the
-/// second commit.
+/// A checkout that changes while the run reads Cargo's configuration is refused ahead of the
+/// builds: one that moves to another commit, with another pin, and one whose tracked file changes
+/// there and is put back by the first build. The stand-in makes each change and lays programs that
+/// state the commit a writer would record. A writer that read the checkout ahead of the
+/// configuration and behind the builds alone would see the same commit with no change at both, and
+/// write a record of a build over another source.
 #[test]
-fn a_checkout_that_moves_to_a_commit_of_another_pin_ahead_of_the_builds_is_refused() {
-    let case = Case::new("pins");
-    let second = case.repinned(&WORKFLOW.replace("1.99.0", "1.97.2"));
-    case.git(&["checkout", "-q", COMMIT]);
+fn a_checkout_that_changes_at_the_configuration_read_is_refused_ahead_of_the_builds() {
+    let restoring = Case::new("restoring");
+    restoring.write("state/reading", "printf 'another source\\n' > source\n");
+    let back = "printf 'the source of a build\\n' > source\n";
+    restoring.write("state/during", back);
+    let differs =
+        format!("refused: a tracked file of the checkout differs from the commit {COMMIT}: source");
+    assert_eq!(restoring.written(), refused(&[&differs]));
+    let moving = Case::new("pins");
+    let second = moving.repinned(&WORKFLOW.replace("1.99.0", "1.97.2"));
+    moving.git(&["checkout", "-q", COMMIT]);
     let moves = format!("git -C \"$state/../top\" checkout -q {second}\n");
-    case.write("state/reading", &moves);
-    case.write("state/revision", &format!("{COMMIT}\n{second}\n"));
-    let moved =
-        format!("refused: the checkout's commit moved from {COMMIT} to {second} during the build");
-    assert_eq!(case.written(), refused(&[&moved]));
-    assert_eq!(case.noted("toolchains"), Some(vec!["1.99.0".to_owned(); 4]));
-    assert_eq!(case.record(), None);
+    moving.write("state/reading", &moves);
+    let moved = format!(
+        "refused: the checkout's commit moved from {COMMIT} to {second} ahead of the build"
+    );
+    assert_eq!(moving.written(), refused(&[&moved]));
+    for case in [&restoring, &moving] {
+        let under = case.noted("toolchains");
+        assert_eq!(under, Some(vec!["1.99.0".to_owned()]), "no build started");
+        assert!(!case.path("built").exists(), "no directory is made");
+    }
 }
 
 /// A checkout that differs from its commit in two tracked files is refused with the path of the
