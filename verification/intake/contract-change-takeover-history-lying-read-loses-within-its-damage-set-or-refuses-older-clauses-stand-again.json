@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-takeover-history-lying-read-loses-within-its-damage-set-or-refuses-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record takeover-history-lying-read-loses-within-its-damage-set-or-refuses. One place of the invariant, in its limits: what follows a load that was refused for damage, which this record's own history does not run. Superseded on 2027-01-02: \"under the fallback's conditions the owner's composition drops the named checkpoint and the next incarnation opens cold\". What showed it false: the clear is a conditional write, and behind the verdict to drop the store can leave it uncommitted, by the case a_clear_that_did_not_commit_behind_a_verdict_of_drop_puts_the_held_status_in_the_cell; the record then keeps its checkpoint. A reader of one maker found it and readers of two others agreed. In its place stands what the record refused-warm-load-reopens-cold holds: no incarnation opens cold while the record names the old checkpoint, and what follows by the minute in which the clear commits. What is lost: a cold open at the very next start is not assured.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}

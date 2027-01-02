@@ -366,6 +366,14 @@ relies on a retained expiry pair rests on it.
 | LEFT-FUNCTION-STATE | A PCI function that leaves its address takes its driver state with it: its driver binding and its `driver_override` end with the function's removal. A function that the kernel adds at that address afterwards, the same device attached again included, holds no override and is probed by the kernel driver of its kind, where that driver is loaded and the bus probes new devices. A release that passes a recorded device whose function left its address, or whose address another function took, restores nothing at that address and removes its record, so behind it no record names that device. | No cited place states the premise. The places that rest on it stand in the tree that holds this row and are named with no quotation. `Binder::released` of the module `bind::binder`: a release of a record of the running boot passes a recorded device whose instance mark differs from the recorded one or whose function left its address (`Released::Skipped` with its `Left` entries): it restores nothing there and then removes the record, and where its first look finds the device so it takes no lock at that address and asks no other owner's record about it. `quint/binder.qnt`, the action `depart`: the device that stands at the address afterwards is on its kernel driver with its override as found, and with it `RecordBeforeDriverExit` holds behind such a release. Without the premise a device could stand on `vfio-pci`, or hold an override that names `vfio-pci`, at an address that no record of the running boot names, and no release would restore it. | "not stated". The party is the host's kernel. Its removal of a PCI function releases the function's driver and frees the device object that holds `driver_override`, and a function added later is a new device object. That is this record's reading of the kernel's removal of a function, and no run of this repository shows it: no case detaches a device under a record and reads the driver and the override of the function that takes its address. | `external assumption` |
 | DEPLOYED-COMPOSITION | The deployment assumption: a deployed composition equals the composition its evidence ran. The owner composition is built behind three gates. Test builds open each of them, and a build under the lab cfg, which compiles only with the marker of LAB-GUARD, opens two; no manifest, Cargo configuration, workflow or unit file sets that cfg. | The section on the deployment assumption below gives the places: HOST-GATE, STANDBY-GATE and the constructors of `HostGate`, `StandbyGate` and `OperatorRelease`. The decision of 2026-12-18 in `docs/DECISIONS.md` on the gates' constructors stands: it narrows the decision of 2026-12-15 on the owner composition and the decision of 2026-12-16 on HOST-GATE. | The deployment. The equality clause rests on a decision and on no line of code; the section below marks it. | `external assumption` |
 
+**One tenure writes a place once.** On every reach and every kind of device one tenure writes each block of
+its journal and each of its checkpoint slots at most once, so the cells of the durability guarantees on a
+crash and on the loss of a host rest on neither premise of the row COMPLETED-LANDS-NO-LATER (not kept: the
+code that the row's cell on its places cites lets a journal that may turn write its first blocks again, and
+lets a checkpoint slot that was written before be taken and written again; that is leave in the source, and
+no run shows a second write or a loss by one; the change to one write a place carries it). As the code
+stands, those cells of the guarantees rest on that row.
+
 ## END as production reaches it
 
 This record words END-self, END-foreign and NEW-EXCLUSION by the command that production issues. The enum
@@ -522,7 +530,16 @@ preservation model's premises: "the fence rests on a durable"
 Every volume that one zone's adapter creates is io2 with Multi-Attach enabled
 (`crates/kestrike-aws/src/ec2/actions.rs`, `VolumeSpec`: "The shape of every volume one zone's adapter creates: `io2` with"
 "Multi-Attach enabled, so a shard's owner and its standby attach it" together), and `ebs` is the kind that an
-operator states for an EBS volume of the type `io2` (`crates/kestrike/src/bind/kind.rs`, `DeviceKind`:
+operator states for an EBS volume that the provider confirms as `io2` with Multi-Attach, and for no other
+(these words stand since 2027-01-02 in the place of the sentence that `ebs` is the kind for an EBS volume,
+whatever its type; three readers of three makers found that sentence contradictory to the entry of
+2026-12-28 of `docs/DECISIONS.md` on the volume types behind the second use. Of the provider's other types
+`st1` alone has a kind, `hdd`, which is also that of an instance's own rotating disk; `gp3`, `io2` without
+Multi-Attach and each other type have none. The bind reads no type, so the operator's check of it is the
+only one: an attach under `ebs` refuses a controller that reports CTRATT bit 0 clear, ahead of any
+reservation command, and a set bit stands for the extended Reservation Report and names no volume type. What
+is lost: that a volume is an EBS volume gives it no claim to `ebs`, and one that is neither `st1` nor `io2`
+with Multi-Attach has no supported kind) (`crates/kestrike/src/bind/kind.rs`, `DeviceKind`:
 "What the operator states a device is: an EBS volume, an instance storage" NVMe device or a rotating disk). The
 hardware test of a production attach requires such a volume
 (`crates/kestrike/src/storage/device/spdk/hardware_tests.rs`,
@@ -567,9 +584,17 @@ What the repository states of a control-plane listing, by place. This record cla
 - `crates/kestrike/src/failover/zone_loop/replace.rs`, `created`, holds the attach record, the attach request,
   the spare naming and the flip of a created replacement behind the guard
   "if !admitted || health != Some(Health::Available) {",
-  so each follows a reading of the replacement's health as `Available` and requires either admission from the
-  current survey (`evidenced`), which on a loss receipt reads the loss, or kept loss evidence (`loss_kept`)
-  together with a complete current judgement.
+  so each follows a survey that admits the loss and reads the replacement with health `Available` (not kept
+  at the flip: while the loop's own fence of this loss stands with its kept mark, `loss_kept` together with
+  a complete current judgement passes the check with no loss in the current survey; a replacement that is
+  not named yet still needs the current survey, and both steps still need the health `Available`. In the
+  case `a_loop_restarted_in_the_unconfirmed_wait_behind_the_fence_s_detach_alarms_fence_on_every_survey` the
+  loop comes to the wait ahead of the flip while the survey lists the displaced volume in use and healthy;
+  behind its restart it raises the alarm with the mark unchanged and does not flip, and the flip that the
+  case sees follows a fresh reading of `error`. The change that asks the current survey in every case
+  carries it). As the code stands, each follows a reading of the replacement's health as `Available` and
+  requires either admission from the current survey (`evidenced`), which on a loss receipt reads the loss,
+  or kept loss evidence (`loss_kept`) together with a complete current judgement.
 - `crates/kestrike/src/failover/poll.rs`, the module's documentation, states the premise of a listing as well: a
   listing holds the attachment records the
   "control plane returns at one read and `DescribeVolumes` is eventually consistent".

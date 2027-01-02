@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-planned-handoff-driver-transfers-or-restarts-once-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record planned-handoff-driver-transfers-or-restarts-once. Three older clauses stand again by their words, each with a mark that names what the code does and the case: an accepted restart request withdraws and ends in a restart; a restart request over a record naming no standby resumes in place after its machine starts; an end of the target's attach that commits between the transfer job's volume read and its shard write is not refused, and the record names the ended target. What the record said of today's code stays beside them. Nothing is given up.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}

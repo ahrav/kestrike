@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-power-cut-at-a-round-boundary-restarts-on-a-durable-prefix-of-the-ledger-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record a-power-cut-at-a-round-boundary-restarts-on-a-durable-prefix-of-the-ledger. The clause on what a restart opens as says more than it did this morning. Superseded on 2027-01-02: \"I6, a restart needs no operator and opens warm where the store's record names a checkpoint and cold otherwise\". What showed it false: the records refused-warm-load-reopens-cold and a-warm-plan-past-the-engine-budget-opens-cold each hold a restart over a named checkpoint that serves nothing. In its place the record says that in these sweeps every restart reaches Live, warm where the record it reads names a checkpoint and cold otherwise, and what follows each refusal outside them. It says too that the promise of a warm start is not kept where a sound checkpoint meets too little memory for the warm start. What is lost: outside these sweeps this record no longer says that a named checkpoint brings a warm start.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}

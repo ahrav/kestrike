@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-replay-pin-replace-with-a-malformed-pair-then-removed-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record replay-pin-replace-with-a-malformed-pair-then-removed. Two causes that a load names. (1) The load's cause behind an insert that no writer makes. Superseded on 2027-01-02: \"where it is its block's first failed record the hole is damage with the cause Saved and no limited mark\". What showed it false of the load: a suffix's first hole keeps its class, so behind an earlier hole of its suffix this insert gives the load no cause. What is lost: this insert cannot set the cause of a load that an earlier hole ended. (2) The end of a checkpoint row that no writer makes. Superseded on 2027-01-02: \"kept with the malformed pair, or with the incarnation 0 and a present pair, it is refused Unloadable(Unrestorable) with the cause Saved at the conversion, with the pool as the relaunch found it\". What showed it false: the record's own case reads Clock for a pair that a backward step withholds, an expired count for a pair whose deadline ended, and Limit for a row of two extents. Every refusal still leaves the pool as the relaunch found it, and the record says so again. What is lost: the one cause Saved for every such row.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}

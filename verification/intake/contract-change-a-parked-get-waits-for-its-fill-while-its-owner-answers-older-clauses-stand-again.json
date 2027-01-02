@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-parked-get-waits-for-its-fill-while-its-owner-answers-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record a-parked-get-waits-for-its-fill-while-its-owner-answers. One place of the invariant, an older clause that a change of 2026-12-26 turned ahead of any ruling. Three readers of three makers ruled on 2027-01-02 that it stands. \"a frame of a request bound to a read draws none\" stands again with the mark that the code does not keep it: today such a frame draws an answer by the rule of a-get-waits-on-its-read-while-its-owner-answers, by which a GET whose read stalls ends complete. No build keeps both clauses, and which of the two gives way is judged again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}

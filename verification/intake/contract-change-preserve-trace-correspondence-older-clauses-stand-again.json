@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-preserve-trace-correspondence-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record preserve-trace-correspondence. Two clauses say at which states they compare. Superseded on 2027-01-02: \"at the initial state and after each of the 49 driven steps: the resident slots are, by index, those the fills of the model's live entries took\", and \"each payload unit holds the record of the fill the model says it holds, which the model records as that write of a payload, for its key, on that unit\". The words that stand now hold the same comparison at each of those 58 states and at every other state ahead of a loss in which a tenure serves, name the lost entries behind a recovery, and ask exact metadata and contents of each payload unit that the model says holds a fill. A count over the nine traces finds at each of the 58 states a serving tenure, no entry lost and no unit damaged. Nothing is lost.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}

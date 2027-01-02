@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record deploy-gate-admission-grading-and-halts. A clause that stood in the record planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over comes back where its case is: the gate halts Takeover on the tick that reads the transfer's target two attempts above the admitted count, behind an owner's restart that no tick read, and the transfer keeps its slot. The case a_takeover_by_a_transfer_s_target_after_the_owner_s_unread_restart_halts_and_keeps_the_slot holds it, so it carries no mark. Nothing is given up.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}

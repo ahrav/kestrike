@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-zone-loop-pages-a-shard-that-nobody-serves-past-its-bound-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record zone-loop-pages-a-shard-that-nobody-serves-past-its-bound. One place of the invariant, the surveys that move no clock of an unserved shard. Superseded on 2027-01-02: a survey \"on which no host of the zone has a fresh report\" and one \"that leaves one of its records or the owner's report unread\" \"change neither the count nor the run of served surveys and count no alarm of the shard\", with no exception. What showed it unsafe: by it a zone that had lost every host paged nobody. In its place such a survey counts a shard as unserved only where the shard's own record and the owner's report were read, that report is not fresh, the owner's host reads lost and a whole listing shows its instance down; an instance that runs and reads impaired is not down, and a host that the directory retires beside an instance that runs is not gone. That is narrower than the exception which the record has had since 2026-12-30, and a mark says that the code does not keep it of an instance that reads impaired past the dwell. What is lost: a wrong word of the listing can page for a shard that is served.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}
