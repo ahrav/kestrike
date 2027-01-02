@@ -38,10 +38,10 @@ use super::mappings::{Mappings, MappingsError, Marks};
 use super::record_identity::RecordIdentity;
 use super::replay_control::ahead_of;
 
-const OTHER_VOLUME: &str = "vol-0fedcba9876543210";
-const OTHER_SERIAL: &str = "vol0fedcba9876543210";
+pub(super) const OTHER_VOLUME: &str = "vol-0fedcba9876543210";
+pub(super) const OTHER_SERIAL: &str = "vol0fedcba9876543210";
 /// A PCI address at which the fixture shows no device until a case places one.
-const OTHER_BDF: &str = "0000:00:1d.0";
+pub(super) const OTHER_BDF: &str = "0000:00:1d.0";
 
 const CONTROLLER: &str = "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0";
 const INTERFACE: &str = "eni.id=eni-0123456789abcdef0";

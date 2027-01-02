@@ -8006,7 +8006,7 @@ const EARLIER_RECORD: &str = "nvme.pci=1d0f:8061\n\
     instance=i-0123456789abcdef0\n\
     format=4\n";
 /// The boot ID [`EARLIER_RECORD`] holds.
-const EARLIER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000000";
+pub(super) const EARLIER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000000";
 /// The SHA-256 of the 575 bytes of [`EARLIER_RECORD`], as `sha256sum` prints it for a file that holds them.
 const EARLIER_RECORD_SHA256: &str =
     "55a598b99f3995ff88b86e0da04ac57858527cdd35d454042fbdb0f6e0e94a45";

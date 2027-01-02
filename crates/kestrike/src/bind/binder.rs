@@ -3597,8 +3597,8 @@ impl<K: Kernel> Binder<K> {
             on(bdf, VFIO) || self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
         };
         let carried = |n: &NvmeBinding| {
-            let found = self.carrier(n).and_then(Result::ok);
-            found.is_some_and(|found| found.bdf == n.bdf && found.serial == n.serial)
+            let function = self.function(&n.bdf);
+            function.is_ok_and(|function| self.shows_serial(n, &function).is_ok())
         };
         let (on, moved, carried) = (&on, &moved, &carried);
         let nvme_held = (mappings.nvme.as_ref()).map(|n| {

@@ -3,27 +3,30 @@
 //! Each case puts another entry at a name between the release's judgment of what stood there and its act, and
 //! reads what the other entry holds behind the release. No case binds a volume, so no process walk runs.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::binder::{BindError, Binder, Released, mappings_path};
+use super::binder::{BindError, Binder, OtherRecord, Released, mappings_path};
 use super::binder_tests::{
-    CONTROLLER, LATER_BOOT, SECONDARY_BDF, bind_eni, exchanged, kernel_logs, new_binder, observed,
+    CONTROLLER, EARLIER_BOOT, LATER_BOOT, SECONDARY_BDF, bind_eni, exchanged, kernel_logs,
+    new_binder, observed,
 };
 use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
 };
 use super::fixture::{
-    BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, not_run, owner_dir, record_at,
-    run_body,
+    BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, not_run, owner_dir,
+    record_at, run_body,
 };
 use super::held_directory::{MOUNTED, Misplaced, PINNED};
 use super::host::SysfsKernel;
 use super::mappings::{MappingsError, Unconfirmed};
-use super::release_identity_tests::on_nvme_as_another;
+use super::release_identity_tests::{OTHER_BDF, OTHER_SERIAL, OTHER_VOLUME, on_nvme_as_another};
 use super::replay_control::ahead_of;
 
 /// The entries of `directory` by name, each with its inode and, for a file, its bytes.
@@ -306,4 +309,71 @@ fn a_record_bound_over_the_name_refuses_the_release_ahead_of_every_write() {
             }
         },
     );
+}
+
+/// Runs `act` behind the open of the serial or model file that is the `count`th one a look reads from here on.
+fn at_the_read(count: usize, act: Box<dyn FnOnce()>) {
+    std::mem::forget(ahead_of("identityField", move || match count {
+        0 | 1 => act(),
+        _ => at_the_read(count - 1, act),
+    }));
+}
+
+/// The class name that shows the recorded serial passes to another controller between the read of the serial and
+/// the read of the address: the recorded volume's controller stands at another address, and the one that takes
+/// its name stands at the recorded address, where another owner's record of an earlier boot names it. The look
+/// then pairs the recorded serial with the recorded address, and no controller shows both.
+///
+/// The release reads the serial once more on the function at the address and refuses over the other owner's
+/// record. No driver file is written, and both records stay. A release that takes the pair as it is passes over
+/// the other record and writes to that owner's controller. The record states no mark, so nothing else tells the
+/// function. The name changes hands once the look has opened the serial of every controller, and a look reads the
+/// address of none ahead of that.
+#[test]
+fn a_class_name_that_changes_hands_between_the_serial_and_the_address_shows_no_recorded_controller()
+{
+    let fixture = Fixture::new(4096);
+    let (record, bytes, serial) = on_nvme_as_another(&fixture, false);
+    let class = fixture.host.sys.join("class/nvme");
+    let taken = fs::read(class.join("nvme1/serial")).unwrap();
+    fixture.controller("nvme7", OTHER_BDF, serial.trim(), 4096);
+    let beside = fixture.root.join("beside");
+    owner_dir(&beside).unwrap();
+    let older = String::from_utf8(bytes.clone())
+        .unwrap()
+        .replace(BOOT, EARLIER_BOOT)
+        .replace(serial.trim(), OTHER_SERIAL)
+        .replace(VOLUME, OTHER_VOLUME);
+    record_at(mappings_path(&beside), &older).unwrap();
+    let binder = new_binder(&fixture);
+    let before = (kernel_logs(&binder), entries(&beside));
+    let (function, moved) = (fixture.host.pci(BDF), fixture.root.join("taken-serial"));
+    let controllers = fs::read_dir(&class).unwrap().count();
+    let changed = Rc::new(Cell::new(false));
+    let told = Rc::clone(&changed);
+    let change = move || {
+        let entry = class.join("nvme7");
+        fs::write(&moved, &taken).unwrap();
+        fs::rename(&moved, entry.join("serial")).unwrap();
+        fs::remove_file(entry.join("device")).unwrap();
+        symlink(&function, entry.join("device")).unwrap();
+        fs::remove_dir_all(class.join("nvme1")).unwrap();
+        told.set(true);
+    };
+    let ahead = ahead_of("consultRead", move || {
+        at_the_read(controllers, Box::new(change))
+    });
+    let released = binder.release(std::slice::from_ref(&beside));
+    drop(ahead);
+    assert!(changed.get(), "premise: the class name changed hands");
+    assert!(
+        matches!(
+            &released,
+            Err(BindError::OtherOwner { bdf, state_dir, record: OtherRecord::Unheld { .. } })
+                if bdf == BDF && *state_dir == beside
+        ),
+        "a release over a device that another owner's record names: {released:?}"
+    );
+    assert_eq!((kernel_logs(&binder), entries(&beside)), before);
+    assert_eq!(fs::read(&record).unwrap(), bytes);
 }
