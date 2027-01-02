@@ -435,6 +435,43 @@ fn a_run_that_a_signal_or_the_bound_ended_asks_for_a_reboot_ahead_of_the_changed
     }
 }
 
+#[test]
+fn a_build_below_target_leaves_a_tree_s_digest_and_a_changed_source_does_not() {
+    let scratch = Scratch::new("measure-trace-tree");
+    for directory in ["target", "src/target"] {
+        fs::create_dir_all(scratch.0.join(directory)).unwrap();
+    }
+    let after = |file: &str, text: &str| {
+        fs::write(scratch.0.join(file), text).unwrap();
+        evidence::tree(&scratch.0).unwrap()
+    };
+    after("target/built", "one");
+    let first = after("src/target/file", "one");
+    assert_eq!(after("target/built", "two"), first, "a build's file");
+    assert_ne!(after("src/target/file", "two"), first, "a source's file");
+}
+
+#[test]
+fn a_changed_tree_is_named_with_both_digests_and_a_failed_second_read_keeps_the_run_s_error() {
+    let scratch = Scratch::new("measure-trace-changed");
+    let run = run_in(&scratch.0);
+    let [checkout, top] = evidence::trees(&run).unwrap();
+    fs::write(run.top.join("file"), "more").unwrap();
+    let changed = evidence::tree(&run.top).unwrap();
+    let read = [checkout, top.clone()];
+    let close = |ran| run.close(&identity(), &read, ran).unwrap_err().to_string();
+    let error = close(Ok(BTreeMap::new()));
+    let named = format!(
+        "the source tree {:?} changed: before.sha256 holds {top}, after.sha256 {changed}, and no digest of a single file is taken",
+        run.top
+    );
+    assert_eq!(error, named);
+    fs::remove_dir_all(&run.top).unwrap();
+    let error = close(Err("the run's own error".into()));
+    assert!(error.starts_with("the run's own error\n"), "{error}");
+    assert!(error.contains("tar of "), "{error}");
+}
+
 fn handed(other: &Path, sudo_uid: &str) -> Vec<(OsString, OsString)> {
     vec![
         ("GIT_DIR".into(), other.join(".git").into()),

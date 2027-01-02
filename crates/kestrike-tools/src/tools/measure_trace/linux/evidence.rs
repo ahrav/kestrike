@@ -166,6 +166,7 @@ pub(super) fn tree(root: &Path) -> Result<String, Fault> {
             "--numeric-owner",
             "--atime-preserve=system",
             "--exclude=./.git",
+            "--exclude=./target",
             "-cf",
             "-",
             ".",

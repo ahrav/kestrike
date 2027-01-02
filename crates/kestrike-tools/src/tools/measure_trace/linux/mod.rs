@@ -1,4 +1,4 @@
-//! An error from `trace::run` stands ahead of a source-tree digest mismatch: it can ask for a reboot of the host.
+//! An error from `trace::run` stands ahead of what the second read of the source trees finds: it can ask for a reboot of the host.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
@@ -132,15 +132,31 @@ impl Run {
         before: &[String; 2],
         ran: Result<trace::Stops, Fault>,
     ) -> Result<(), Fault> {
-        let after = evidence::trees(self)?;
-        evidence::write(&self.out.join("after.sha256"), after.join("\n") + "\n")?;
-        let unchanged = if *before == after {
-            Ok(())
-        } else {
-            Err("a source tree changed".into())
-        };
-        let stops = both(ran, unchanged)?;
+        let stops = both(ran, self.unchanged(before))?;
         evidence::record(&evidence::text(&self.out.join("stdout"))?, identity)?;
         trace::judge(&self.out, &stops)
+    }
+
+    fn unchanged(&self, before: &[String; 2]) -> Result<(), Fault> {
+        let after = evidence::trees(self)?;
+        evidence::write(&self.out.join("after.sha256"), after.join("\n") + "\n")?;
+        let mut changed = Vec::new();
+        for (root, (before, after)) in [&self.checkout, &self.top]
+            .into_iter()
+            .zip(before.iter().zip(&after))
+        {
+            if before != after {
+                changed.push(format!(
+                    "the source tree {root:?} changed: before.sha256 holds {before}, after.sha256 \
+                     {after}, and no digest of a single file is taken"
+                ));
+            }
+        }
+        // One directory can be both trees.
+        changed.dedup();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        Err(changed.join(&format!("\n{NAME}: ")).into())
     }
 }
