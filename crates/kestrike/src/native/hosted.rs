@@ -1098,7 +1098,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             principal: words.parsed("--principal", number)?,
             // One identifier for each owner, and an owner and its standby at the most, so a third is refused here. A count of identifiers other than the peers' is the configuration's to refuse, ahead of every stage.
             endpoints: match words.each("--endpoint", number)? {
-                endpoints if endpoints.len() <= 2 => endpoints,
+                endpoints if endpoints.len() <= words::PEERS => endpoints,
                 _ => {
                     let sentence = "--endpoint is given once for each --peer, twice at the most";
                     return Err(sentence.to_owned());

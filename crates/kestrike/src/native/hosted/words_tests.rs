@@ -345,6 +345,14 @@ fn an_owner_that_no_start_can_state_is_not_read() {
         "65535:-:-".to_owned(),
         "65536:-:-".to_owned(),
         format!("4294967295:{nonce}:1.2"),
+        // The first index that no start numbers, and the last that a driver holds, each with a session and with none.
+        format!("2:{nonce}:1.2"),
+        "2:-:-".to_owned(),
+        format!("65534:{nonce}:1.2"),
+        "65534:-:-".to_owned(),
+        // A generation and an epoch that stand past 32 bits and whose low 32 bits are the generation 1 and the epoch 2: a reader that narrows a number ahead of its check reads the owner above.
+        format!("0:{nonce}:4294967297.2"),
+        format!("0:{nonce}:1.4294967298"),
         // A session of no endpoint.
         format!("-:{nonce}:1.2"),
     ];
@@ -372,7 +380,7 @@ fn each_owner_a_start_can_state_reads_back_from_its_text() {
     let owners = [
         ("-:-:-", stated(None, None)),
         ("0:-:-", stated(Some(0), None)),
-        ("65534:-:-", stated(Some(65_534), None)),
+        ("1:-:-", stated(Some(1), None)),
         (
             "0:00000000000000000000000000000001:1.2",
             stated(Some(0), Some((1, low))),
@@ -382,18 +390,456 @@ fn each_owner_a_start_can_state_reads_back_from_its_text() {
             stated(Some(1), Some((u128::MAX, high))),
         ),
         (
-            "65534:00000000000000000000000000000001:4294967294.2",
-            stated(Some(65_534), Some((1, narrow))),
+            "1:00000000000000000000000000000001:4294967294.2",
+            stated(Some(1), Some((1, narrow))),
         ),
         (
-            "65534:ffffffffffffffffffffffffffffffff:1.4294967292",
-            stated(Some(65_534), Some((u128::MAX, wide))),
+            "1:ffffffffffffffffffffffffffffffff:1.4294967292",
+            stated(Some(1), Some((u128::MAX, wide))),
+        ),
+        // A nonce whose low half alone is zero, and one whose high half alone is: the nonce is zero only where all of its 16 bytes are.
+        (
+            "0:00000000000000010000000000000000:1.2",
+            stated(Some(0), Some((1 << 64, low))),
+        ),
+        (
+            "0:0000000000000000ffffffffffffffff:1.2",
+            stated(Some(0), Some((u128::from(u64::MAX), low))),
         ),
     ];
     for (text, owner) in owners {
         assert_eq!(owner.text(), text);
         assert_eq!(Publisher::read(text), Some(owner), "{text}");
     }
+}
+
+/// An owner's text as the reader took it while it held an endpoint to the bound of the library's driver and to no lower one: an index below [`MAX_PEERS`](crate::net::MAX_PEERS), and every other value as [`Publisher::read`] takes it.
+fn read_before(text: &str) -> Option<Publisher> {
+    use crate::net::ownership::session_of;
+    use crate::storage::Session;
+    let mut values = text.split(':');
+    let (endpoint, nonce, tenure) = (values.next()?, values.next()?, values.next()?);
+    if values.next().is_some() {
+        return None;
+    }
+    let endpoint = match endpoint {
+        "-" => None,
+        endpoint => {
+            let held = |endpoint: &u32| (*endpoint as usize) < crate::net::MAX_PEERS;
+            Some(number(endpoint).filter(held)?)
+        }
+    };
+    let session = match (nonce, tenure) {
+        ("-", "-") => None,
+        (nonce, tenure) => {
+            let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+            let digits = nonce.len() == 32 && nonce.bytes().all(digit);
+            let nonce = digits.then(|| u128::from_str_radix(nonce, 16).ok())??;
+            let (generation, epoch) = tenure.split_once('.')?;
+            let generation = ShardGeneration::new(number(generation)?)?;
+            let epoch = ActivatedEpoch::new(number(epoch)?)?;
+            let session = session_of(generation.get() as u32, epoch.get());
+            if endpoint.is_none() || !Session::is_activated(session) || nonce == 0 {
+                return None;
+            }
+            Some((nonce, (generation.get(), epoch.get())))
+        }
+    };
+    Some(Publisher { endpoint, session })
+}
+
+/// The check's answer to a status whose fill, get, miss and concurrent facts hold, by the rule for its put fact and its pair `session` as that rule stood while the reader was [`read_before`] and an entry's name was read under an event arm alone: an event arm asks two puts, a control holds a status that states no owner, one entry, or two owners that show no change, and an event arm holds two entries that name the last two puts in their order, each owner read whole, as the arm asks them, the later tenure above the earlier one. A first hit beside the pair, and a key that no program states, changed no answer.
+fn judged_before(told: &str, arm: Arm) -> Option<&'static str> {
+    let facts = pairs(told);
+    let puts: Vec<&str> = facts["put"].split(',').collect();
+    if arm != Arm::Control && puts.len() < 2 {
+        return Some("check:put");
+    }
+    let refused = Some("check:session");
+    let control = refused.filter(|_| arm != Arm::Control);
+    let Some(session) = facts.get("session") else {
+        return control;
+    };
+    let stated = |entry: &str| {
+        let (put, owner) = entry.split_once(':')?;
+        Some((format!("{put}:Published"), read_before(owner)?))
+    };
+    let stated: Option<Vec<(String, Publisher)>> = session.split(',').map(stated).collect();
+    let (before, later) = match stated.as_deref() {
+        Some([_]) => return control,
+        Some([before, later]) => (before, later),
+        _ => return refused,
+    };
+    let unchanged = !before.1.changed(later.1);
+    let Some((was, now)) = before.1.whole().zip(later.1.whole()) else {
+        return (arm != Arm::Control || !unchanged).then_some("check:session");
+    };
+    let named = puts.ends_with(&[before.0.as_str(), later.0.as_str()]);
+    let (held, above) = match arm {
+        Arm::Control => (unchanged, true),
+        Arm::Restart => (named && now.0 == was.0 && now.1 != was.1, now.2 > was.2),
+        Arm::Takeover => (named && now.0 != was.0, now.2 > was.2),
+    };
+    match (held, above) {
+        (false, _) => refused,
+        (true, false) => Some("check:tenure"),
+        (true, true) => None,
+    }
+}
+
+/// The check over a table of statuses, each read by the rule for the put fact and the pair `session` as it stood ([`judged_before`]) and by the rule as it is. The rule as it is reads an endpoint only below the two that a start's words name at the most; holds the entries of the pair to the puts under every arm, so that they number the puts, two at the most, and name the last puts in their order; passes a first hit only beside two owners that show a change; and reads no status that holds a key outside the ones a program states. No status that the earlier rule refuses passes. A row that the table does not mark gets the answer it got, under each arm, and a marked one that passed before answers the code beside it, `check:session`, or `check:status` for a key: the case holds the statuses that passed and fail now to the list written at its end, each with the arm it passed under.
+///
+/// The statuses are formed here over one put or two of the seed's cycle, `100.10` and `101.10`, with the owner boot nonces `a0..a0` and `a1..a1`. The unmarked rows: no owner stated; one owner twice; a restart, at endpoint 0 and at endpoint 1; a takeover, to the next generation and, inside the generation `1`, from `1.2` to `1.4`; the same takeover to `1.3`, which no READY names; a restart to a lower tenure; endpoints with no session read, two that differ, one twice, and none; the last put's entry alone over one put; a takeover by endpoint 65,535; three entries; two pairs that an event arm refused before for their names, a takeover that names another put and a restart in the other order; a restart, a takeover and two endpoints with no session read, each with a first hit beside it; and one owner twice beside the rows of `peers`. The marked rows, by their names first: the last put's entry alone over two puts; one owner twice in the other order, with a first entry that bears no name, and over one put; one entry with no name, one of a put the status does not hold, and one of the put before the last; and one endpoint twice with no session read, in the other order. Then by their endpoint: a takeover by endpoint 2 and by endpoint 65,534, and from endpoint 2; a restart at endpoint 2; one owner twice at endpoint 2, with its session and with none; one put at endpoint 65,534, and one at endpoint 2 with no session; and a restart at endpoint 65,534 to a lower tenure, which answered `check:tenure` and answers `check:session`. Then by a first hit beside owners that show no change: one owner twice, one endpoint twice with no session read, one put, and no owner stated. Last, by a key that no program states, beside one owner twice and beside a restart.
+///
+/// The case rejects the rule as it stood, a judge that reads the names under an event arm alone or counts no entries against the puts, one that takes the later tenure above the earlier one only at a higher generation, one that passes a first hit wherever a control holds, a reader that holds an endpoint to the driver's bound, and one that takes any key.
+#[cfg_attr(
+    miri,
+    ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
+)]
+#[test]
+fn the_check_holds_each_entry_of_a_session_to_a_put_and_an_endpoint_to_a_start_s_two_and_passes_nothing_it_refused_before()
+ {
+    let (a, b) = ("a0".repeat(16), "a1".repeat(16));
+    let (first, second) = (
+        reading(100, SEED + CYCLE, 30_000),
+        reading(101, SEED + CYCLE, 30_000),
+    );
+    // A status of `puts` puts, one or two, each object read whole, with `session` as its pair where the row states one, and with the pairs of `beside`.
+    let told = |puts: usize, session: Option<String>, beside: &[(&'static str, &'static str)]| {
+        let mut status = status(4, 100);
+        if puts == 2 {
+            status.insert("put", "100.10:Published,101.10:Published".to_owned());
+            status.insert("get", format!("{},{first},{second}", filled().join(",")));
+        }
+        if let Some(session) = session {
+            status.insert("session", session);
+        }
+        for (key, value) in beside {
+            status.insert(*key, (*value).to_owned());
+        }
+        line(&status)
+    };
+    let pair = |before: &str, later: &str| Some(format!("100.10:{before},101.10:{later}"));
+    let turned = |before: &str, later: &str| Some(format!("101.10:{before},100.10:{later}"));
+    let (was, third) = (format!("0:{a}:1.2"), format!("2:{a}:1.2"));
+    let (restarted, taken) = (format!("0:{b}:2.2"), format!("1:{b}:2.2"));
+    // A row: its label, its count of puts, its pair, and whether the rule as it is turns it down where the earlier one passed it.
+    let rows: Vec<(&str, usize, Option<String>, bool)> = vec![
+        ("no owner stated", 2, None, false),
+        ("one owner twice", 2, pair(&was, &was), false),
+        ("a restart", 2, pair(&was, &restarted), false),
+        (
+            "a restart at endpoint 1",
+            2,
+            pair(&format!("1:{a}:1.2"), &taken),
+            false,
+        ),
+        ("a takeover", 2, pair(&was, &taken), false),
+        (
+            "a takeover inside one generation",
+            2,
+            pair(&was, &format!("1:{b}:1.4")),
+            false,
+        ),
+        (
+            "a takeover to an odd epoch",
+            2,
+            pair(&was, &format!("1:{b}:1.3")),
+            false,
+        ),
+        (
+            "a restart to a lower tenure",
+            2,
+            pair(&restarted, &was),
+            false,
+        ),
+        (
+            "two endpoints, no session read",
+            2,
+            pair("0:-:-", "1:-:-"),
+            false,
+        ),
+        (
+            "one endpoint twice, no session read",
+            2,
+            pair("0:-:-", "0:-:-"),
+            false,
+        ),
+        ("nothing read", 2, pair("-:-:-", "-:-:-"), false),
+        (
+            "the last put alone, over one put",
+            1,
+            Some(format!("100.10:{was}")),
+            false,
+        ),
+        (
+            "the last put alone, over two puts",
+            2,
+            Some(format!("101.10:{was}")),
+            true,
+        ),
+        (
+            "a takeover by endpoint 65535",
+            2,
+            pair(&was, &format!("65535:{b}:2.2")),
+            false,
+        ),
+        (
+            "three entries",
+            2,
+            Some(format!("100.10:{was},101.10:{was},101.10:{was}")),
+            false,
+        ),
+        (
+            "a takeover that names another put",
+            2,
+            Some(format!("100.10:{was},102.10:{taken}")),
+            false,
+        ),
+        (
+            "a restart in the other order",
+            2,
+            turned(&was, &restarted),
+            false,
+        ),
+        (
+            "one owner twice in the other order",
+            2,
+            turned(&was, &was),
+            true,
+        ),
+        (
+            "one owner twice, the first entry with no name",
+            2,
+            Some(format!(":{was},101.10:{was}")),
+            true,
+        ),
+        ("one owner twice over one put", 1, pair(&was, &was), true),
+        ("one entry with no name", 1, Some(format!(":{was}")), true),
+        (
+            "one entry of a put the status does not hold",
+            1,
+            Some(format!("101.10:{was}")),
+            true,
+        ),
+        (
+            "one entry of the put before the last",
+            2,
+            Some(format!("100.10:{was}")),
+            true,
+        ),
+        (
+            "one endpoint twice, no session read, in the other order",
+            2,
+            turned("0:-:-", "0:-:-"),
+            true,
+        ),
+        (
+            "a takeover by endpoint 2",
+            2,
+            pair(&was, &format!("2:{b}:2.2")),
+            true,
+        ),
+        (
+            "a takeover by endpoint 65534",
+            2,
+            pair(&was, &format!("65534:{b}:2.2")),
+            true,
+        ),
+        ("a takeover from endpoint 2", 2, pair(&third, &taken), true),
+        (
+            "a restart at endpoint 2",
+            2,
+            pair(&third, &format!("2:{b}:2.2")),
+            true,
+        ),
+        (
+            "one owner twice at endpoint 2",
+            2,
+            pair(&third, &third),
+            true,
+        ),
+        (
+            "endpoint 2 twice, no session read",
+            2,
+            pair("2:-:-", "2:-:-"),
+            true,
+        ),
+        (
+            "one put at endpoint 65534",
+            1,
+            Some(format!("100.10:65534:{a}:1.2")),
+            true,
+        ),
+        (
+            "one put at endpoint 2, no session read",
+            1,
+            Some("100.10:2:-:-".to_owned()),
+            true,
+        ),
+        (
+            "a restart at endpoint 65534 to a lower tenure",
+            2,
+            pair(&format!("65534:{b}:2.2"), &format!("65534:{a}:1.2")),
+            true,
+        ),
+    ];
+    // The rows above state no pair beside their owners, and a marked one answers `check:session`. The rows below state one: a first hit, the rows of `peers`, which the C program's start states, or a key that no program states. Each names the code it answers where the earlier rule passed it, or none where it is answered as before.
+    type Beside = &'static [(&'static str, &'static str)];
+    let plain = |(label, puts, session, marked): (&'static str, usize, Option<String>, bool)| {
+        let none: Beside = &[];
+        (
+            label,
+            puts,
+            session,
+            none,
+            marked.then_some("check:session"),
+        )
+    };
+    let (hit, stray, rows_of_peers): (Beside, Beside, Beside) =
+        (&[("first_hit_us", "1500")], &[("x", "1")], &[("peers", "")]);
+    let (by_session, by_status) = (Some("check:session"), Some("check:status"));
+    let stating: Vec<(&str, usize, Option<String>, Beside, Option<&str>)> = vec![
+        (
+            "a restart, with a first hit",
+            2,
+            pair(&was, &restarted),
+            hit,
+            None,
+        ),
+        (
+            "a takeover, with a first hit",
+            2,
+            pair(&was, &taken),
+            hit,
+            None,
+        ),
+        (
+            "two endpoints, no session read, with a first hit",
+            2,
+            pair("0:-:-", "1:-:-"),
+            hit,
+            None,
+        ),
+        (
+            "one owner twice, with a first hit",
+            2,
+            pair(&was, &was),
+            hit,
+            by_session,
+        ),
+        (
+            "one endpoint twice, no session read, with a first hit",
+            2,
+            pair("0:-:-", "0:-:-"),
+            hit,
+            by_session,
+        ),
+        (
+            "the last put alone, over one put, with a first hit",
+            1,
+            Some(format!("100.10:{was}")),
+            hit,
+            by_session,
+        ),
+        (
+            "no owner stated, with a first hit",
+            2,
+            None,
+            hit,
+            by_session,
+        ),
+        (
+            "one owner twice, with the rows of peers",
+            2,
+            pair(&was, &was),
+            rows_of_peers,
+            None,
+        ),
+        (
+            "one owner twice, with a key that no program states",
+            2,
+            pair(&was, &was),
+            stray,
+            by_status,
+        ),
+        (
+            "a restart, with a key that no program states",
+            2,
+            pair(&was, &restarted),
+            stray,
+            by_status,
+        ),
+    ];
+    let mut narrowed = Vec::new();
+    for (label, puts, session, beside, mark) in rows.into_iter().map(plain).chain(stating) {
+        let text = told(puts, session, beside);
+        for arm in [Arm::Control, Arm::Restart, Arm::Takeover] {
+            let earlier = judged_before(&text, arm);
+            let checked = check(Some(&text), SEED, CYCLE, (4, 100), arm);
+            assert!(
+                earlier.is_none() || checked.is_some(),
+                "a status refused before passes under {arm:?}: {label}, {text}"
+            );
+            if mark.is_none() {
+                assert_eq!(checked, earlier, "as before under {arm:?}: {label}");
+            } else if earlier.is_none() {
+                assert_eq!(checked, mark, "{arm:?}: {label}");
+                narrowed.push((label, arm));
+            }
+        }
+    }
+    // The answers of the unmarked rows that the two arms of an owner change rest on, written out: a control, a restart and a takeover each pass their own status and fail the two others', and the takeover inside one generation passes.
+    let own = |session: Option<String>, arm: Arm| {
+        check(Some(&told(2, session, &[])), SEED, CYCLE, (4, 100), arm)
+    };
+    for arm in [Arm::Control, Arm::Restart, Arm::Takeover] {
+        let refused = |held: Arm| (arm != held).then_some("check:session");
+        assert_eq!(own(pair(&was, &was), arm), refused(Arm::Control));
+        assert_eq!(own(pair(&was, &restarted), arm), refused(Arm::Restart));
+        assert_eq!(own(pair(&was, &taken), arm), refused(Arm::Takeover));
+        let within = pair(&was, &format!("1:{b}:1.4"));
+        assert_eq!(own(within, arm), refused(Arm::Takeover));
+    }
+    // Each status that passed and fails now, with the arm it passed under.
+    let (control, restart, takeover) = (Arm::Control, Arm::Restart, Arm::Takeover);
+    let expected = [
+        ("the last put alone, over two puts", control),
+        ("one owner twice in the other order", control),
+        ("one owner twice, the first entry with no name", control),
+        ("one owner twice over one put", control),
+        ("one entry with no name", control),
+        ("one entry of a put the status does not hold", control),
+        ("one entry of the put before the last", control),
+        (
+            "one endpoint twice, no session read, in the other order",
+            control,
+        ),
+        ("a takeover by endpoint 2", takeover),
+        ("a takeover by endpoint 65534", takeover),
+        ("a takeover from endpoint 2", takeover),
+        ("a restart at endpoint 2", restart),
+        ("one owner twice at endpoint 2", control),
+        ("endpoint 2 twice, no session read", control),
+        ("one put at endpoint 65534", control),
+        ("one put at endpoint 2, no session read", control),
+        ("one owner twice, with a first hit", control),
+        (
+            "one endpoint twice, no session read, with a first hit",
+            control,
+        ),
+        (
+            "the last put alone, over one put, with a first hit",
+            control,
+        ),
+        ("no owner stated, with a first hit", control),
+        (
+            "one owner twice, with a key that no program states",
+            control,
+        ),
+        ("a restart, with a key that no program states", restart),
+    ];
+    assert_eq!(narrowed, expected);
 }
 
 /// A runtime over the simulated link whose session serves, with a table and an owner's store that hold the fill set's largest object.

@@ -51,6 +51,8 @@ pub(crate) const ENTRIES: u32 = 8;
 /// The metadata bytes every object of the exercise opens with, and the caps of the served start's table: the fill set's largest object fits one entry.
 pub(crate) const METADATA: u32 = 48;
 pub(crate) const BODY_CAP: u32 = 1 << 18;
+/// The peers a start's words name at the most, the owner and one standby. A start numbers its endpoints from 0, one for each peer, and its reader refuses a third `--endpoint`, so the check reads no endpoint at or above this count as an owner's ([`Publisher::read`]).
+pub(crate) const PEERS: usize = 2;
 /// The body lengths of the fill set, the objects numbered from 1.
 const FILL: [u32; 4] = [8_192, 15_743, 200_000, 241_011];
 /// The body length of the object a `put` publishes, and the numbers of such objects: a put's place in its cycle is added to the first.
@@ -583,7 +585,6 @@ impl Publisher {
 
     /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text, and for an owner that no start states. [`of`](Self::of) states the endpoint that decided a put, an index that a driver can hold, and a session of such an endpoint alone, from its row: a session that a READY activated, whose owner boot nonce is not zero, which a HELLO's alone is, and whose tenure is that of a session an owner activates ([`Session::is_activated`](crate::storage::Session::is_activated)): a shard generation below 2^32 - 1, which [`Session::activate`](crate::storage::Session::activate) refuses, and an epoch that an attempt activated.
     fn read(text: &str) -> Option<Self> {
-        use crate::net::MAX_PEERS;
         use crate::net::ownership::{ActivatedEpoch, ShardGeneration, session_of};
         use crate::storage::Session;
         let mut values = text.split(':');
@@ -594,7 +595,7 @@ impl Publisher {
         let endpoint = match endpoint {
             "-" => None,
             endpoint => {
-                let held = |endpoint: &u32| (*endpoint as usize) < MAX_PEERS;
+                let held = |endpoint: &u32| (*endpoint as usize) < PEERS;
                 Some(number(endpoint).filter(held)?)
             }
         };
@@ -1383,13 +1384,26 @@ impl Arm {
     }
 }
 
-/// The pairs of `status`, a served start's reply to `status`, by their key; `None` for a status the check does not read: no reply, one whose first word is no `ok`, whole, one that holds a word that is no pair, a pair with no key or a key given twice, and one whose `first_hit_us` is no number.
+/// The keys of the pairs a status holds: the eight facts a served start of this program states ([`Service`]) and `peers`, the rows that the C program's start states behind them. The check reads no status that holds another key, so a program that states a new one has the check changed with it, here.
+const KEYS: [&str; 9] = [
+    "concurrent",
+    "fill",
+    "fill_exact",
+    "first_hit_us",
+    "get",
+    "miss",
+    "peers",
+    "put",
+    "session",
+];
+
+/// The pairs of `status`, a served start's reply to `status`, by their key; `None` for a status the check does not read: no reply, one whose first word is no `ok`, whole, one that holds a word that is no pair, a pair with no key, a key that no program states, which is one outside [`KEYS`], or a key given twice, and one whose `first_hit_us` is no number.
 fn facts(status: Option<&str>) -> Option<BTreeMap<&str, &str>> {
     let mut facts = BTreeMap::new();
     // The pairs stand behind `ok`, each behind one space.
     for pair in status.and_then(passed)?.split(' ').skip(1) {
         let (key, value) = pair.split_once('=')?;
-        if key.is_empty() || facts.insert(key, value).is_some() {
+        if !KEYS.contains(&key) || facts.insert(key, value).is_some() {
             return None;
         }
     }
@@ -1415,12 +1429,14 @@ fn spared(puts: &[Object], changed: usize, at: usize) -> bool {
     at < changed && !puts[changed..].contains(&puts[at])
 }
 
-/// Whether the pair `session` holds under `arm` over a status whose put fact names `puts`, and whether its two tenures do. The pair names the last two puts a start published, the later one last, each with the owner that published it ([`Publisher::text`]).
+/// Whether the pair `session` holds under `arm` over a status whose put fact names `puts`, and whether its two tenures do. The pair names the last two puts a start published, the later one last, each with the owner that published it ([`Publisher::text`]). `hit` is whether the status states a first hit, the pair `first_hit_us`.
 ///
-/// A control holds a status that states no owner, one that states one put's, and one whose two owners show no change: two endpoints that were both read and differ are an owner change, whatever was read of their sessions, and so are two owners read whole that differ in owner boot nonce or tenure, and a run that met one is no control. An event arm holds only a pair that names the last two puts of `puts`, in their order, each with its owner read whole: under `restart` the same endpoint under another owner boot nonce, under `takeover` another endpoint, and under both the later tenure above the earlier one, generation first and then epoch. A pair of another form holds under no arm. Each arm compares the last two puts alone: a check belongs directly behind the put that stands behind an owner change, and a control that holds says nothing of a change ahead of the put before the last.
-fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
-    // What a status that shows no owner change holds: a control, and no event arm.
-    let control = (arm == Arm::Control, true);
+/// Under every arm the entries of a pair name puts of the status: they number the puts, and two at the most, and name the last puts in their order, since a start keeps each put it published ([`Service::kept`]). And a first hit stands only beside two owners that show a change: a start states it behind a put that met one, and the next `put` word takes it away. A pair that fails either holds under no arm, and neither does one of another form.
+///
+/// A control holds a status that states no owner, one that states one put's, and one whose two owners show no change: two endpoints that were both read and differ are an owner change, whatever was read of their sessions, and so are two owners read whole that differ in owner boot nonce or tenure, and a run that met one is no control. An event arm holds only a pair of two entries, each with its owner read whole: under `restart` the same endpoint under another owner boot nonce, under `takeover` another endpoint, and under both the later tenure above the earlier one, generation first and then epoch. Each arm compares the last two puts alone: a check belongs directly behind the put that stands behind an owner change, and a control that holds says nothing of a change ahead of the put before the last.
+fn owners(session: Option<&str>, puts: &[Object], hit: bool, arm: Arm) -> (bool, bool) {
+    // What a status that shows no owner change holds: a control that states no first hit, and no event arm.
+    let control = (arm == Arm::Control && !hit, true);
     let Some(session) = session else {
         return control;
     };
@@ -1429,33 +1445,38 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
         Some((put, Publisher::read(owner)?))
     }
     let stated: Option<Vec<(&str, Publisher)>> = session.split(',').map(stated).collect();
-    let (before, later) = match stated.as_deref() {
+    // The entries are the last puts, in their order: as many as the puts, and two at the most.
+    let last = &puts[puts.len().saturating_sub(2)..];
+    let named = |stated: &&[(&str, Publisher)]| {
+        let names = stated.iter().map(|(put, _)| *put);
+        last.iter().map(|put| put.name()).eq(names)
+    };
+    let (before, later) = match stated.as_deref().filter(named) {
         Some([_]) => return control,
         Some([before, later]) => (before, later),
         _ => return (false, true),
     };
     let unchanged = !before.1.changed(later.1);
+    if hit && unchanged {
+        return (false, true);
+    }
     let Some((was, now)) = before.1.whole().zip(later.1.whole()) else {
         return (arm == Arm::Control && unchanged, true);
-    };
-    let named = puts.len() >= 2 && {
-        let last = puts[puts.len() - 2..].iter().map(|put| put.name());
-        last.eq([before.0, later.0])
     };
     let ((was_endpoint, was_nonce, was_tenure), (endpoint, nonce, tenure)) = (was, now);
     match arm {
         Arm::Control => (unchanged, true),
         Arm::Restart => (
-            named && endpoint == was_endpoint && nonce != was_nonce,
+            endpoint == was_endpoint && nonce != was_nonce,
             tenure > was_tenure,
         ),
-        Arm::Takeover => (named && endpoint != was_endpoint, tenure > was_tenure),
+        Arm::Takeover => (endpoint != was_endpoint, tenure > was_tenure),
     }
 }
 
 /// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to the generation this seed and cycle give, their sum, and asks a read of each.
 ///
-/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
+/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key that a program states ([`KEYS`]), given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `session` and `tenure`, the owners of the start's last two puts as `arm` asks them, each entry of the pair a put of the put fact, and a first hit only beside two owners that show a change ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
 ///
 /// An event arm, `restart` or `takeover`, asks two puts or more of the put fact, the put behind the change beside the one ahead of it, and asks of the gets what a cold owner gives: the last put's object `Complete` with its digest at each place it stands, and each other object so or `Missing` with no object. NOT KEPT for an object put behind the change that is not the last put's, and for one that nobody put: an object of the fill set that the status names in `fill_exact` is asked as the last put's object is, and its `Missing` is refused with `check:get`. A status with no `fill_exact` is read as before that pair was, and one whose `fill_exact` has another form than names of the fill set, in the set's order and each once, passes no `Missing` of a fill object and fails for nothing else. So `None` under an event arm says that the start's last put was published by the owner the arm names, under a tenure above that of the put before it, and that a get returned that put's bytes.
 pub(crate) fn check(
@@ -1481,7 +1502,8 @@ pub(crate) fn check(
     // An event arm reads the put behind the change beside the one ahead of it.
     let puts = puts.filter(|puts| arm == Arm::Control || puts.len() >= 2);
     let (session, tenure) = puts.as_deref().map_or((true, true), |puts| {
-        owners(facts.get("session").copied(), puts, arm)
+        let hit = facts.contains_key("first_hit_us");
+        owners(facts.get("session").copied(), puts, hit, arm)
     });
     // The objects of the fill set of which a status asks exact reads: those that its `fill_exact` names, in the set's order and each once, and each of the four where the fact has another form, so that a broken fact passes no more than a whole one. A status with no such fact asks none.
     let exact: Vec<bool> = match facts.get("fill_exact") {
