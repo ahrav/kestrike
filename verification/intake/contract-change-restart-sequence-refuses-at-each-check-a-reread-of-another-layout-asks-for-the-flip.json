@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-restart-sequence-refuses-at-each-check-a-reread-of-another-layout-asks-for-the-flip",
+  "kind": "contract-change",
+  "changed": "The invariant of restart-sequence-refuses-at-each-check gains one clause, directly behind the clause \"only a volume-record trigger, exhausted counters, a retained refusal and a Report refusal on an observed registrant set request it\", which keeps every word: one turn-down more requests the flip. A volume record that the restart read again, behind a Report or in its lineage arm ahead of the preempt, under another layout than its step 1 admitted is refused as Records of the layout's successor rule, or as the arm's Reread or its Confirm of that Records, with the flip of the step-1 tenure ahead of the bump and of the bumped tenure behind it and with no recovery hint. The record's first clause already gives the flip to each refusal after a shard record naming this host that it does not except, and this refusal is none of its exceptions, so the two clauses of the record disagreed on it once the restart held each reread to the admitted layout. The added clause lets nothing through that the standing clause turned away: every refusal that requested no flip under it requests none now.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "restart-sequence-refuses-at-each-check",
+    "reason": "Its invariant states the contract in the clause that begins \"one turn-down MORE requests it\". The restart compares each volume record it reads again with the layout its step 1 admitted, turns a record of another layout down and asks for the flip, as the record a-start-completes-only-under-the-layout-its-first-volume-read-admitted states with its cases: a_restart_refuses_a_volume_record_of_another_layout_read_behind_either_report and a_lineage_restart_refuses_a_volume_record_of_another_layout_read_behind_its_bump. A record that stayed silent on that request would read as one that keeps the older list of four, which the code no longer does."
+  }
+}
