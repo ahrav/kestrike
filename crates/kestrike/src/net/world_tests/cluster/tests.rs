@@ -5114,14 +5114,34 @@ fn planted_on(shape: &Shape, plant: Plant) -> &'static Shape {
     }))
 }
 
-/// A hook keeping each turn's observation: its variant and its status.
-struct Observations(Vec<(u8, u16)>);
+/// One turn as [`Observations`] keeps it: its event's code, its
+/// observation's variant and status, and whether the turn's events hold
+/// the run's failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Observed {
+    code: u8,
+    seen: (u8, u16),
+    failed: bool,
+}
+
+/// A hook keeping each turn as an [`Observed`].
+#[derive(Default)]
+struct Observations(Vec<Observed>);
 
 impl crate::sim::turn::Hook for Observations {
-    fn turn(&mut self, _: &[u8], turn: &crate::sim::turn::Turn, _: &[crate::sim::trace::Event]) {
+    fn turn(
+        &mut self,
+        _: &[u8],
+        turn: &crate::sim::turn::Turn,
+        events: &[crate::sim::trace::Event],
+    ) {
         let seen = turn.observation;
-        self.0
-            .push((seen[0], u16::from_le_bytes([seen[1], seen[2]])));
+        let failure = crate::net::world_tests::bundle::FAILURE;
+        self.0.push(Observed {
+            code: turn.event.0[1],
+            seen: (seen[0], u16::from_le_bytes([seen[1], seen[2]])),
+            failed: events.iter().any(|event| event.kind == failure),
+        });
     }
 }
 
@@ -5129,42 +5149,65 @@ impl crate::sim::turn::Hook for Observations {
 /// terminal folds away: `Failed` and `Incomplete` end one terminal. The
 /// wrong form is an engine that reports `Failed` behind a fragment it
 /// handed out, planted where the driver's step reads the engine's
-/// terminal, ahead of the driver's record of it. On the first swarm root
-/// whose run has such a terminal, the first unequal pair of a turn's
-/// observed variant and status, between the run with the plant and the
-/// same member without it, reads `Failed` where the plain run reads
-/// `Incomplete` under the same status, and the planted run ends in the
-/// rule on bytes under an
-/// outcome that hands none out; the member without the plant passes and
-/// counts. Armed behind more windows than the run closes, the plant
-/// leaves the same sequence of those pairs as the plain run. A
-/// collector that made the engine's outcome again from the terminal's
-/// status and the mark of a handed fragment records `Incomplete` in both
-/// runs and passes the plant.
+/// terminal, ahead of the driver's record of it. The case takes the first
+/// swarm root at which the plant's mark stands in a run under the plant
+/// and the member itself, with the minima of its profile, passes and
+/// counts without it; a root where the mark stands and no check failed
+/// ends the case by name. Between those two runs the first unequal pair
+/// of a turn's observed variant and status reads `Failed` where the
+/// member's run reads `Incomplete` under the same status. The failure is
+/// that of the changed read: the planted run's failure stands among the
+/// events of that very turn, which collects a read, and the bundle's
+/// judge ends the run as a violation of the rule on bytes under an
+/// outcome that hands none out. Armed behind more windows than the run
+/// closes, the plant leaves the same sequence of those pairs as the
+/// member's run. A collector that made the engine's outcome again from
+/// the terminal's status and the mark of a handed fragment records
+/// `Incomplete` in both runs and passes the plant, and a judge that
+/// passed the changed read and raised the rule at a later one records
+/// its failure at another turn.
 #[test]
 fn an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check() {
     use crate::sim::turn::End;
     const FAILED: u8 = 4;
     const INCOMPLETE: u8 = 5;
     let observed = |shape: &'static Shape, root: u64| {
-        let mut seen = Observations(Vec::new());
+        let mut seen = Observations::default();
         let ran = run_for(shape, root, RAISED.total, &mut seen);
         (ran, seen.0)
     };
-    let (root, (ran, planted)) = first_root(200, "has an engine end a GET incomplete", |root| {
-        let shape = planted_on(super::swarm::member(root), Plant::FailedBehind);
-        let (ran, seen) = observed(shape, root);
-        ran.acted.then_some((ran, seen))
+    let premise = "has an engine end a GET incomplete in a run whose member passes";
+    let (root, ((ran, planted), (plain, unplanted))) = first_root(200, premise, |root| {
+        let member = super::swarm::member(root);
+        let under = observed(planted_on(member, Plant::FailedBehind), root);
+        if !under.0.acted {
+            return None;
+        }
+        assert_ne!(
+            under.0.failure,
+            Some(super::Failure::Unsuccessful(super::UNSEEN)),
+            "swarm root {root}: the plant acted and no check caught it"
+        );
+        let plain = observed(member, root);
+        (plain.0.failure.is_none() && plain.0.judged().counts()).then_some((under, plain))
     });
     let member = super::swarm::member(root);
-    let (plain, unplanted) = observed(planted_on(member, Plant::None), root);
+    let pairs = |turns: &[Observed]| turns.iter().map(|turn| turn.seen).collect::<Vec<_>>();
     let first = (unplanted.iter().zip(&planted))
-        .position(|(plain, planted)| plain != planted)
+        .position(|(plain, planted)| plain.seen != planted.seen)
         .expect("the plant changed no turn's observation");
     assert_eq!(
-        (unplanted[first].0, planted[first]),
-        (INCOMPLETE, (FAILED, unplanted[first].1)),
+        (unplanted[first].seen.0, planted[first].seen),
+        (INCOMPLETE, (FAILED, unplanted[first].seen.1)),
         "swarm root {root}: the engine's `Failed` reaches the record of turn {first}"
+    );
+    assert_eq!(
+        (
+            planted.iter().position(|turn| turn.failed),
+            planted[first].code
+        ),
+        (Some(first), super::READ),
+        "swarm root {root}: the planted run's failure stands at the turn that collects the changed get"
     );
     assert_eq!(
         (ended_as(&ran), ran.failure),
@@ -5180,7 +5223,7 @@ fn an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check(
     assert_eq!(
         (&plain.failure, plain.report.end),
         (&None, End::Done),
-        "swarm root {root}: the sibling passes"
+        "swarm root {root}: the member passes"
     );
     assert!(plain.judged().counts(), "{:?}", plain.judged());
     let late: &'static Shape = Box::leak(Box::new(Shape {
@@ -5189,7 +5232,7 @@ fn an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check(
     }));
     let (unarmed, unchanged) = observed(late, root);
     assert!(
-        unchanged == unplanted,
+        pairs(&unchanged) == pairs(&unplanted),
         "swarm root {root}: a plant armed behind the run changed a turn's observation"
     );
     assert_eq!(
