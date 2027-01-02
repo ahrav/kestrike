@@ -8,6 +8,7 @@ mod deposed;
 mod detach_guard;
 pub(crate) mod directory;
 mod disks;
+mod end_settled;
 mod evidence;
 mod fence_steps;
 mod fence_waits;

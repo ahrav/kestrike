@@ -1934,6 +1934,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// If the witnessed host's entry binds no instance and `lookup` is an instance of another host
     /// ([`of_another`] checks the end step's volume record, `peers`, and `listing`), `end_deposed` returns
     /// [`ReconcileError::RowUnlisted`] before the end write (BIND-LISTED).
+    ///
+    /// `end_deposed` takes `listing` as it is handed. Where it shows neither the standby's instance nor the
+    /// owner's, that it is the later of two such listings `detach_settle_us` or more apart is the caller's to
+    /// hold: the zone loop's end says so of its listing and is refused [`ReconcileError::Stale`] where it does
+    /// not (END-SETTLED in `zone_loop::reclaim`).
     pub fn end_deposed(
         &mut self,
         gate: &StandbyGate,
@@ -1943,7 +1948,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         listing: &[String],
         said: (&[Peer], &[Peer]),
     ) -> Result<(), ReconcileError> {
-        self.end_deposed_over(gate, witness, lookup, (peers, listing), said, &mut || true)
+        let listed = (peers, listing, true);
+        self.end_deposed_over(gate, witness, lookup, listed, said, &mut || true)
     }
 
     pub(crate) fn end_deposed_over(
@@ -1951,7 +1957,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         witness: &Deposition,
         lookup: Option<InstanceId>,
-        (peers, listing): (&[Peer], &[String]),
+        (peers, listing, settled): (&[Peer], &[String], bool),
         (stated, last): (&[Peer], &[Peer]),
         stands: &mut dyn FnMut() -> bool,
     ) -> Result<(), ReconcileError> {
@@ -1962,6 +1968,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             lookup,
             peers,
             listing,
+            settled,
             stated,
             last,
             stands,
@@ -2045,6 +2052,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                             true => ReconcileError::RowMismatch,
                             false => ReconcileError::Stale,
                         });
+                    }
+                    // END-SETTLED: past the check above, a listing that does not show the standby's instance
+                    // omits the owner's, and ends the attach only as the later of the caller's two.
+                    let shown = || standby_shown(held, standby, rows, listing, fenced.stated);
+                    if !fenced.settled && !shown() {
+                        return Err(ReconcileError::Stale);
                     }
                     let elsewhere = |own| {
                         // `held_elsewhere` consults `last` only when the owner's entry already binds the instance.
@@ -5894,12 +5907,14 @@ fn deposes(record: &ShardRecord, witness: &Deposition) -> bool {
 
 /// [`Reconciler::end_deposed`] checks both shard reads against `witness`, [`mark_room`] checks the end's
 /// volume record with `peers` and `listing`, and [`misstated`] detects a contradiction between `stated` and the
-/// owner's row when the end binds `lookup` to that entry.
+/// owner's row when the end binds `lookup` to that entry. `settled` says that `listing` is the later of the
+/// caller's two listings that show neither the standby's instance nor the owner's.
 struct FencedEnd<'a> {
     witness: &'a Deposition,
     lookup: Option<InstanceId>,
     peers: &'a [Peer],
     listing: &'a [String],
+    settled: bool,
     stated: &'a [Peer],
     last: &'a [Peer],
     stands: &'a mut dyn FnMut() -> bool,
@@ -6101,19 +6116,18 @@ fn attach_fits(
     successors.all(fits)
 }
 
-pub(crate) fn standby_listed(
+/// Whether `listing` shows the instance of `standby`: the instance that its live entry binds or, for an entry
+/// that binds none, the instance that its own statement in `stated` names, and with no such statement the
+/// instance of its row in `peers`, where no statement contradicts that row and no other host holds the instance.
+pub(crate) fn standby_shown(
     held: &VolumeRecord,
     standby: Host,
-    own: Option<InstanceId>,
     peers: &[Peer],
     listing: &[String],
     stated: &[Peer],
 ) -> bool {
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
     let trusted = |row: &InstanceId| !misstated(stated, standby, *row);
-    let shows = |instance: Option<InstanceId>| {
-        instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
-    };
     let of_other = |instance: &InstanceId| {
         let mut entries = held.events.iter().filter(|event| event.host != standby);
         let binds = |event: &AttachmentEvent| {
@@ -6130,8 +6144,21 @@ pub(crate) fn standby_listed(
         row.filter(|instance| !of_other(instance))
     };
     let looked_up = || states(stated, standby).or_else(row);
+    let instance = bound.or_else(looked_up);
+    instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
+}
+
+pub(crate) fn standby_listed(
+    held: &VolumeRecord,
+    standby: Host,
+    own: Option<InstanceId>,
+    peers: &[Peer],
+    listing: &[String],
+    stated: &[Peer],
+) -> bool {
+    let shows_own = own.is_some_and(|own| listing.iter().any(|id| id == own.as_str()));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
-    read && (shows(bound.or_else(looked_up)) || !shows(own))
+    read && (standby_shown(held, standby, peers, listing, stated) || !shows_own)
 }
 
 pub(crate) fn standby_awaited(held: &VolumeRecord, standby: Host, listing: &[String]) -> bool {

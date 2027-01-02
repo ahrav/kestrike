@@ -3469,7 +3469,8 @@ pub(super) fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), boo
 }
 
 /// ONE-FENCE (`flip_awaits` in `zone_loop::plan`): abandoning shard 1's spare reopens the takeover fence for the
-/// owner's `End` on the next survey.
+/// owner's `End` on the next survey. The lost volume's listing shows neither the owner's instance nor the
+/// standby's, so that `End` keeps its first listing and waits `Settling` (END-SETTLED in `zone_loop::reclaim`).
 #[test]
 fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     use super::replace::{flipped, lost_zone, named};
@@ -3481,12 +3482,16 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     let unlisted = instance(lost.standby.unwrap().get());
     cell.fixture.world.detach(lost.active, unlisted);
     let host = cell.shard(1).spare.map(|(_, host)| host).unwrap();
+    let first = (lost.shard, lost.active, cell.volume(1).live(owner).unwrap());
     let mut rows = Vec::new();
+    let mut kept = Vec::new();
     while !flipped(&cell, &lost) && rows.len() < TICKS {
         let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
         let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
-        let ended = outcomes.iter().any(advanced_end(owner));
+        let end = |of: &&Outcome| matches!(of.step, Step::End { host, .. } if host == owner);
+        let ended = outcomes.iter().find(end).map(|of| of.verdict);
         rows.push((steps, awaits, replaced, ended));
+        kept.push(cell.zone.clean.contains_key(&first));
         if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&host.get()) {
             cell.lose(host.get());
         }
@@ -3511,11 +3516,15 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     }
     assert_eq!(
         (rows[abandon + 1].0, rows[abandon + 1].3),
-        ((true, false), true),
-        "the survey behind the abandon ends the owner's attach: {rows:?}"
+        ((true, false), Some(Verdict::Wait(Reason::Settling))),
+        "the survey behind the abandon runs the owner's end, which keeps its first listing: {rows:?}"
     );
     let renamed = (rows.iter().skip(abandon + 1)).position(|row| row.1);
     assert!(renamed.is_some(), "the next attempt's spare is named");
+    // The next attempt's hold on the end drops no first listing, so an end that comes back finds it.
+    let held = &kept[abandon + 1..];
+    assert!(held.len() > 4 && held.iter().all(|&kept| kept), "{kept:?}");
+    assert!(!kept[abandon], "{kept:?}");
     cell.clean();
 }
 

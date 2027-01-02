@@ -5818,6 +5818,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         if let Ok(view) = &observation.zone {
             self.turns(view, &plan.steps, now_us);
+            self.ends_nominated(view, &silent);
         }
         Survey {
             observation,

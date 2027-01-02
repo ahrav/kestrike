@@ -52,9 +52,26 @@
 //!   entry that binds none taking the instance the directory lists for its host.
 //! - FOREIGN-END: at the owner's fenced `End`, an unrecorded attachment raises `Reason::Foreign` before the
 //!   deposition check, and the owner's entry stays live.
+//! - END-SETTLED: the fenced `End` of a live entry goes out on a listing that shows the standby's instance
+//!   (`standby_shown` in `failover::reconcile`). On a listing that shows neither that instance nor the one the end
+//!   binds, it goes out only as the later of two such listings whose reads stand `detach_settle_us` or more apart,
+//!   by the rule of FLIP-FENCE. `end` keeps the first, the newest listing of its call, with no time; the start of
+//!   the next survey dates it (`Kept::date`, reached from `ZoneLoop::returned`); and the end goes out at a step
+//!   whose survey's time is `detach_settle_us` or more behind that date. A survey's time precedes its own reads,
+//!   so two listings of one call are never the pair. Until then the step waits `Settling` and returns its write.
+//!   The first listing is a kept listing of the entry's instance, so SIGHTING-RESETS drops it at a listing that
+//!   shows that instance, at an unread answer and at a row that is no instance ID. The loop holds it by the shard,
+//!   the active volume and the entry's sequence number, and `end` keeps a first listing anew under another
+//!   tenure, attempt or standby. `end` drops it where the nomination no longer stands at its step, and each survey
+//!   drops it at which that nomination does not stand ([`ZoneLoop::ends_nominated`], by `fence_ends` as the step
+//!   asks it), as where the standby's report ended the nomination, and at which the entry is live no longer. The
+//!   survey itself drops it, so one whose actuation is discarded or never asked counts as well. A survey that
+//!   reads no records of the shard keeps it, and so does one whose plan holds the end back for a loss flip.
+//!   `Reconciler::end_deposed_over` judges on the record its write replaces and refuses `Stale` a listing that
+//!   shows neither instance and is not the later of the two.
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
-//! volume or leaves the directory.
+//! volume or leaves the directory. A loop that starts anew holds none and starts each pair of listings again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,7 +80,7 @@ use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
-    mark_successor, reclaims, shows_marked, standby_awaited, unrecorded as foreign,
+    mark_successor, reclaims, shows_marked, standby_awaited, standby_shown, unrecorded as foreign,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord,
@@ -85,7 +102,8 @@ use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, Version, WatermarkLog};
 
 /// The first qualifying listing that omits an ended entry's bound instance: the time of the next survey, `None`
-/// until that survey starts, the bound instance, and every identifier the listing returned.
+/// until that survey starts, the bound instance, and every identifier the listing returned. With `ends` it is the
+/// first listing of a live entry's fenced end (END-SETTLED), and `instance` the one that end would bind.
 ///
 /// `shown` maps each instance that a later listing of the volume returned to the start time of the first survey
 /// after the most recent listing that contained it. The time is `None` until that survey starts.
@@ -96,6 +114,7 @@ pub(crate) struct Kept {
     ids: Vec<String>,
     shown: BTreeMap<InstanceId, Option<u64>>,
     attempt: Option<(Target, Host)>,
+    ends: bool,
 }
 
 /// `Clean` distinguishes kept listings of the same volume and entry sequence number by shard.
@@ -754,6 +773,56 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         views.find(|view| Some(view.entry.host) == record.standby)
     }
 
+    /// END-SETTLED: whether `newest`, a listing of a call whose survey's time is `surveyed_us`, is the later of
+    /// the two listings that the fenced end of `entry` under `attempt` asks for: the loop holds a first one for
+    /// that entry and attempt whose date lies `detach_settle_us` or more behind `surveyed_us`. Where it holds
+    /// none, it keeps `newest` as the first, with no time and with `own`, the instance the end would bind.
+    fn end_settled(
+        &mut self,
+        (surveyed_us, entry): (u64, (Shard, VolumeId, u32)),
+        (own, newest): (InstanceId, &[String]),
+        attempt: (Target, Host),
+    ) -> bool {
+        let settle_us = self.bounds.config().detach_settle_us;
+        let kept = self.clean.get(&entry);
+        let Some(first) = kept.filter(|kept| kept.ends && kept.attempt == Some(attempt)) else {
+            let first = Kept {
+                at: None,
+                instance: own,
+                ids: newest.to_vec(),
+                shown: BTreeMap::new(),
+                attempt: Some(attempt),
+                ends: true,
+            };
+            self.clean.insert(entry, first);
+            return false;
+        };
+        (first.at).is_some_and(|first| surveyed_us.saturating_sub(first) >= settle_us)
+    }
+
+    /// END-SETTLED at a survey: drops the first listing of each fenced end whose nomination does not stand at
+    /// the survey, as `end` asks it at its step (`fence_ends` with no time behind the survey), and of each whose
+    /// entry is live no longer. A survey that reads no records of the listing's shard keeps it, and so does one
+    /// whose plan holds the end back for the loss flip.
+    pub(super) fn ends_nominated(&mut self, view: &ZoneView, silent: &BTreeSet<Shard>) {
+        let bounds = &self.bounds;
+        self.clean.retain(|&(shard, volume, seq), kept| {
+            let Some(held) = records(view, shard).filter(|_| kept.ends) else {
+                return true;
+            };
+            let host = (held.active.event(seq)).map(|event| event.host);
+            let live =
+                |host: &Host| held.record.active == volume && held.active.live(*host) == Some(seq);
+            let named = |seen: &&HostView| Some(seen.entry.host) == held.record.standby;
+            let standby = view.hosts.iter().find(named);
+            let stands = |(host, standby): (Host, &HostView)| {
+                let silent = silent.contains(&shard);
+                fence_ends(bounds, view, (standby, silent), held, host, 0)
+            };
+            host.filter(live).zip(standby).is_some_and(stands)
+        });
+    }
+
     /// When `Self::binding` returns `Ok(Some(_))` and [`Self::shown`] returns `None`, `end` returns `Wait(Unlisted)`.
     /// `end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns `RowUnlisted`.
     pub(super) fn end(
@@ -793,6 +862,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 standby.zip(elapsed_us).is_some_and(aged)
             };
             if !stands(&self.bounds, tick.now_us) {
+                self.clean.remove(&(shard, volume, seq));
                 budget.return_write();
                 return (Verdict::Wait(Reason::Moved), None);
             }
@@ -818,6 +888,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(witness) => witness,
                 Err(verdict) => return (verdict, None),
             };
+            // END-SETTLED: a listing that shows neither the standby's instance nor the one this end binds ends
+            // the attach as the later of two such listings alone.
+            let unshown = !standby_shown(held, witness.standby(), &peers, newest, &stated);
+            let own = bound.or(lookup);
+            let absent = own.filter(|own| newest.iter().all(|id| id != own.as_str()));
+            let settled = match absent.filter(|_| unshown) {
+                Some(own) => {
+                    let attempt = (Target::of(&record), witness.standby());
+                    let first = (tick.surveyed_us, (shard, volume, seq));
+                    if !self.end_settled(first, (own, newest), attempt) {
+                        budget.return_write();
+                        return (Verdict::Wait(Reason::Settling), None);
+                    }
+                    true
+                }
+                None => false,
+            };
             let mut refused = None;
             let mut last = || {
                 refused = match budget.in_tick() {
@@ -832,12 +919,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 gate,
                 &witness,
                 lookup,
-                (&peers, newest),
+                (&peers, newest, settled),
                 said,
                 &mut last,
             );
             if let Some(reason) = refused {
                 if reason == Reason::Moved {
+                    self.clean.remove(&(shard, volume, seq));
                     budget.return_write();
                 }
                 return (Verdict::Wait(reason), None);
@@ -852,6 +940,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             return match ended {
                 Ok(()) => {
+                    self.clean.remove(&(shard, volume, seq));
                     self.confirmed.insert((shard, volume, seq));
                     if host != record.owner {
                         tick.ended.insert((shard, host));
@@ -1360,6 +1449,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 ids: behind.map_or_else(|| survey.to_vec(), Vec::clone),
                 shown: BTreeMap::new(),
                 attempt,
+                ends: false,
             };
             self.clean.insert((shard, volume, seq), kept);
             return (Verdict::Wait(Reason::Settling), None);
@@ -2188,6 +2278,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ids: Vec::new(),
             shown: BTreeMap::new(),
             attempt: None,
+            ends: false,
         };
         self.clean.insert((shard, volume, seq), kept);
     }

@@ -910,7 +910,11 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
             None => cell.tick(),
         };
         let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
-        let ended = [owner, third].map(|host| outcomes.iter().any(advanced_end(host)));
+        let end = |host: Host| {
+            let own = |of: &&Outcome| matches!(of.step, Step::End { host: of, .. } if of == host);
+            outcomes.iter().find(own).map(|of| of.verdict)
+        };
+        let ended = [owner, third].map(end);
         let steps = [owner, third].map(|host| fence_steps(&survey, host));
         rows.push((steps, awaits, replaced, ended));
         if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&spare.get()) {
@@ -925,10 +929,12 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
         assert_eq!(row.0, [(false, false); 2], "survey {at}: {rows:?}");
     }
     assert!(rows[..=abandon].iter().all(|row| row.1), "{rows:?}");
+    let settling = Some(Verdict::Wait(Reason::Settling));
     assert_eq!(
         (rows[abandon + 1].0, rows[abandon + 1].3),
-        ([(true, false), (false, true)], [true, false]),
-        "the survey behind the abandon ends the owner and releases the host the attempt ended: {rows:?}"
+        ([(true, false), (false, true)], [settling, None]),
+        "the survey behind the abandon runs the owner's end, which keeps its first listing of a volume that \
+         shows neither host (END-SETTLED), and releases the host the attempt ended: {rows:?}"
     );
     cell.clean();
 }

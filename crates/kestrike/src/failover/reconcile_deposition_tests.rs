@@ -4310,3 +4310,27 @@ fn a_fenced_end_beside_an_owner_with_no_entry_writes_nothing() {
         assert_eq!(volume_now(&store) == before, !present, "{present}");
     }
 }
+
+/// END-SETTLED at the writer: over a listing that shows neither the standby's instance nor the owner's, the end
+/// of a caller that does not hold it as the later of its two listings refuses `Stale` and writes nothing. The
+/// same listing held so ends the owner, and a listing that shows the standby's instance ends it with no pair.
+/// Fails where the writer takes the omission of the owner's instance alone from every caller.
+#[test]
+fn an_end_over_a_listing_that_shows_neither_instance_asks_its_caller_for_the_pair() {
+    let gate = StandbyGate::qualified();
+    let rows: [(&str, Vec<String>, bool, bool); 3] = [
+        ("neither, no pair", Vec::new(), false, false),
+        ("neither, the pair", Vec::new(), true, true),
+        ("the standby, no pair", shown().to_vec(), false, true),
+    ];
+    for (row, listing, settled, ends) in rows {
+        let (store, mut steps, read) = first_witness();
+        let before = volume_now(&store);
+        let lookup = Some(owner_instance(&store));
+        let listed = (&[][..], &listing[..], settled);
+        let ended = steps.end_deposed_over(&gate, &read, lookup, listed, (&[], &[]), &mut || true);
+        let refused = (!ends).then_some(ReconcileError::Stale);
+        assert_eq!(ended.err(), refused, "{row}");
+        assert_eq!(volume_now(&store) == before, !ends, "{row}");
+    }
+}
