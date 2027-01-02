@@ -1,7 +1,10 @@
 //! The judgment of a measured run's batches. Every root block that an `end:` line closes must
 //! be a complete run of the batch's scheduled profile, credited or not, and a `root:` line
-//! replaces a block that is still open. The run's files are written only behind
-//! the last batch, so a stopped measurement leaves none of them.
+//! replaces a block that is still open. A count that the run's record states for a profile of
+//! the run is held to the manifest that the profile's batches were given, and the judgment ends
+//! where the two differ; a count for a name that had no batch is the operand as stated. The
+//! run's files are written only behind the last batch, so a stopped measurement leaves none of
+//! them.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -88,6 +91,48 @@ fn none(value: Option<&str>) -> &str {
     value.unwrap_or("None")
 }
 
+/// The lines of the manifest at `path` by key, a later line of a key replacing the earlier one's
+/// value.
+///
+/// # Errors
+///
+/// `manifest` refuses a file it cannot read and a line without ` = `.
+fn manifest(path: &Path) -> Result<Block, Stop> {
+    let mut manifest = Block::default();
+    for line in Text::from(read(path)?.as_str()).splitlines() {
+        let line = line.to_str().expect("UTF-8");
+        let (key, value) = line
+            .split_once(" = ")
+            .ok_or_else(|| Stop::refused(format!("the manifest line {line:?} holds no ` = `")))?;
+        manifest.set(key, value);
+    }
+    Ok(manifest)
+}
+
+/// Holds the counts `stated`, an operand of `key=value` settings joined by commas, to the
+/// manifest `given` that the batches of the sweep `name` were handed, which stands at `path`.
+///
+/// # Errors
+///
+/// `compared` ends with exit 2 and one line that names the sweep, the key, the manifest's value,
+/// the setting and the manifest where the manifest states another value for a key, or none. It
+/// refuses a setting without `=`.
+fn compared(name: &str, stated: &str, given: &Block, path: &str) -> Result<(), Stop> {
+    for setting in stated.split(',') {
+        let (key, value) = setting.split_once('=').ok_or_else(|| {
+            Stop::refused(format!("the count {setting:?} of {name} names no key"))
+        })?;
+        let ran = given.get(key);
+        if ran != Some(value) {
+            let ran = ran.map_or_else(|| format!("no {key}"), |ran| format!("{key} = {ran}"));
+            return Err(stop(&format!(
+                "the sweep {name} ran under {ran} where the run states {setting} ({path})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The profiles a batch wrote: the entries of `directory` named `<profile>-<first>-<id>.profraw`
 /// whose `<id>` is hyphen-free. `profiles_of` returns an empty vector where `directory` is absent
 /// or names no directory, so that `is_dir(directory)` yields `Ok(false)`.
@@ -124,9 +169,11 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
 /// from another commit, a dirty or untracked tree or other flags, where a batch wrote another
 /// count of nonempty profiles than one, printed other roots than its own, printed a root's
 /// `code`, `terminal`, `counts` or `profile` twice, or holds a root that is no complete run of
-/// the batch's profile. It refuses operands that are no integers, a file it cannot read or
-/// write, a build record without its provenance, a manifest line without ` = ` and a manifest
-/// without `toolchain`, `build` or `executable`.
+/// the batch's profile, and where the manifest of a profile of the run states another value, or
+/// none, for a count that the record states for that profile. It refuses operands that are no
+/// integers, a file it cannot read or write, a build record without its provenance, a count of
+/// such a profile without `=`, a manifest line without ` = ` and a manifest without
+/// `toolchain`, `build` or `executable`.
 pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
     let [
         scratch,
@@ -287,37 +334,44 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
     let first_profile = profiles
         .first()
         .ok_or_else(|| Stop::refused("the run names no profile"))?;
-    let manifest_path = scratch
-        .join("manifests")
-        .join(format!("{}.manifest", utf8(first_profile)?));
-    let mut manifest = Block::default();
-    for line in Text::from(read(&manifest_path)?.as_str()).splitlines() {
-        let line = line.to_str().expect("UTF-8");
-        let (key, value) = line
-            .split_once(" = ")
-            .ok_or_else(|| Stop::refused(format!("the manifest line {line:?} holds no ` = `")))?;
-        manifest.set(key, value);
-    }
+    let manifest_of = |profile: &str| {
+        manifest(
+            &scratch
+                .join("manifests")
+                .join(format!("{profile}.manifest")),
+        )
+    };
+    let manifest = manifest_of(&utf8(first_profile)?)?;
     let stated = |key: &str| {
         manifest
             .get(key)
             .map(|value| Value::String(Text::from(value)))
             .ok_or_else(|| Stop::refused(format!("the manifest states no {key}")))
     };
-    let mut counts: Vec<(Text, Value)> = Vec::new();
-    let mut count = |profile: Text, value: Value| {
+    let mut counts: Vec<(Text, &OsString)> = Vec::new();
+    let mut count = |profile: Text, operand| {
         counts.retain(|(held, _)| *held != profile);
-        counts.push((profile, value));
+        counts.push((profile, operand));
     };
     for profile in &recovery {
-        count(profile.clone(), text(restarts));
+        count(profile.clone(), restarts);
     }
-    count(Text::from("cluster-long"), text(long));
-    count(Text::from("cluster-extent"), text(extent));
+    count(Text::from("cluster-long"), long);
+    count(Text::from("cluster-extent"), extent);
     counts.sort_by(|left, right| left.0.cmp(&right.0));
+    // A profile of the run has batches, and the pool handed each of them the profile's manifest.
+    // A count of a name outside the run has no manifest to be held to.
+    for (profile, operand) in &counts {
+        if profiles.contains(profile) {
+            let name = utf8(profile)?;
+            let path = format!("{scratch_text}/manifests/{name}.manifest");
+            let operand = utf8(&Text::from_os(operand))?;
+            compared(&name, &operand, &manifest_of(&name)?, &path)?;
+        }
+    }
     let mut sorted = Object::new();
-    for (profile, value) in counts {
-        sorted.insert(profile, value);
+    for (profile, operand) in counts {
+        sorted.insert(profile, text(operand));
     }
     let passed = |profile: &Text| {
         passes

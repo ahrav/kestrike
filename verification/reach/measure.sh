@@ -150,10 +150,18 @@ fi
 
 # The build uses the workspace lockfile the commit tracks and, under
 # `--locked`, ends with an error where the manifests ask for more than that
-# file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
+# file holds. The archive records the lockfile it used. The supervisor that
+# the script starts, for the archive and for each freeze, is the program
+# this build leaves: its target directory and its build directory are
+# `target/reach-measure` of the checkout, which no other checkout's build
+# writes to. A target directory that the environment names can be another
+# checkout's as well, whose build would replace the program between this
+# build and a later start. The `TOOL_SECONDS`
 # bound of `campaign-executable` starts after the `campaign-supervisor`
 # build finishes. `mktemp` creates the output directory with mode 0700.
-messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
+messages=$(CARGO_TARGET_DIR="$checkout/target/reach-measure" \
+  CARGO_BUILD_BUILD_DIR="$checkout/target/reach-measure" \
+  cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 
 answer=
 stop=
