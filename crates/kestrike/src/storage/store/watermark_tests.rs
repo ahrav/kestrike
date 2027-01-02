@@ -4,13 +4,13 @@ use super::watermark::Watermark;
 use super::{FileLog, Key, Version, WatermarkLog};
 use crate::bind::fixture::temp_base;
 use crate::net::ownership::Shard;
-/// A record keeps the handle of the file it wrote for in-place raises only where the path names that file at
-/// the record's look behind its directory sync, and a raise writes that file and refuses `NotFound` once the
-/// path names another: a later load of the path reads none of the raise. Here another writer renames its file
-/// over the path during the record, at the record's directory open, after the record's own rename: the record
-/// refuses `NotFound`, the path holds the other file, and the case makes no raise. The sibling renames after
-/// the record returns, and its raise refuses `NotFound` with the other file intact; the control renames
-/// nothing, and the raise is loaded.
+/// A record keeps the handle of the file it wrote for in-place raises, so a raise writes that file whatever file
+/// the path names afterwards, and refuses `NotFound` once the path names another: a later load of the path reads
+/// none of the raise. Here another writer renames its file over the path during the record, at the record's
+/// directory open, after the record's own rename. That record refuses `NotFound` at its look behind the
+/// directory's sync, and the log, which then knows its name lost, refuses the raise behind it and replaces
+/// nothing. The sibling renames after the record returns. Each raise refuses
+/// `NotFound` with the other file intact; the control renames nothing, and the raise is loaded.
 #[test]
 fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_file() {
     use std::cell::Cell;
@@ -61,6 +61,11 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         let mut log = FileLog::new(path.clone()).unwrap();
         let recorded = log.record(&ours).map_err(|error| error.kind());
         SCRIPT.set(None);
+        let refused = match during {
+            true => Err(std::io::ErrorKind::NotFound),
+            false => Ok(()),
+        };
+        assert_eq!(recorded, refused, "{case}: the record");
         assert_eq!(
             renamed.get(),
             during,
@@ -69,105 +74,151 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         if case == "after record" {
             std::fs::rename(&other, &path).unwrap();
         }
-        let raise = match during {
-            true => None,
-            false => Some(
-                log.raise(&raised, &[ours_key])
-                    .map_err(|error| error.kind()),
-            ),
-        };
-        seen.push((case, recorded, raise, load()));
+        let raise = log
+            .raise(&raised, &[ours_key])
+            .map_err(|error| error.kind());
+        seen.push((case, raise, load()));
         std::fs::remove_file(&other).ok();
     }
     std::fs::remove_dir_all(&directory).unwrap();
-    let lost = Err(std::io::ErrorKind::NotFound);
     assert_eq!(
         seen,
         [
-            ("during record", lost, None, Ok(theirs.clone())),
-            ("after record", Ok(()), Some(lost), Ok(theirs)),
-            ("control", Ok(()), Some(Ok(())), Ok(raised)),
+            (
+                "during record",
+                Err(std::io::ErrorKind::NotFound),
+                Ok(theirs.clone())
+            ),
+            (
+                "after record",
+                Err(std::io::ErrorKind::NotFound),
+                Ok(theirs)
+            ),
+            ("control", Ok(()), Ok(raised)),
         ],
-        "each case: the record, the raise where the case makes one, and a later load of the path"
+        "each case: the raise and a later load of the path"
     );
 }
 
-/// A whole record and a seed return success, and keep the file they wrote for in-place raises, only where the
-/// log's name links that file behind the directory's sync: a file the name does not link holds marks that no
-/// load of the name reads. Four rows change the name once, behind the writer's own look at the name. Three
-/// change it at the write's directory open: another log's file is renamed over it, it is unlinked, or the
-/// written file is renamed aside, which leaves that file one link. A fourth renames the other log's file over
-/// it at the step of the directory's sync, which the script reaches behind the directory's open and ahead of
-/// the sync's call: a look made ahead of that step reads the written file at the name and refuses nothing.
-/// The script has no step behind the sync's return, so no row tells a look made inside that step from one
-/// made behind it. Each of the four writes refuses `NotFound`, and the path then holds the other log's file,
-/// by inode and bytes, or names nothing. A fifth row leaves the name as it is and fails the look's read of
-/// the entry's mount, scripted at the step of the directory's sync, as where the kernel turns that read down
-/// for memory: the write refuses `InvalidData`, the look's own error as it is, with the written file at the
-/// name. The log keeps no open file behind a refusal, so the raise that follows records whole and a load of
-/// the path reads its marks. The control changes nothing: its write
-/// returns, and the path holds the written file, which a load ahead of the raise reads. The control's raise
-/// fits in place, so the path links the same file behind it: the case holds that file open across the raise,
-/// which keeps a new file from its inode number, and a log that kept no open file behind a write that
-/// returned would record whole and link another file.
+/// A whole record and a seed return success, and keep the file they wrote for in-place raises, only where, at
+/// the look behind the directory's sync, the log's name links that file and the file has its table's length: a
+/// file the name does not link holds marks that no load of the name reads, and a load refuses a file cut short.
+/// Each row changes the log's file or its name once, behind the writer's own look at the name: at the write's
+/// directory open, or at the step of the directory's sync, which the script reaches behind the directory's open
+/// and ahead of the sync's call. A look made ahead of that step reads the written file at the name and refuses
+/// nothing. The script has no step behind the sync's return, so no row tells a look made inside that step from
+/// one made behind it.
+///
+/// Five rows take the name from the written file ahead of the look, and the write refuses `NotFound`. Another
+/// log's file is renamed over the name, at the directory's open and at the step of its sync. The name is
+/// unlinked. The written file is renamed aside, which leaves it one link. And the written file is renamed
+/// aside while another log's file of the same bytes is renamed over the name: a look that took an entry at the
+/// name and a link of the written file for the written file would pass that row. The path then holds the other
+/// log's file, by inode and bytes, or names nothing. The log knows its name lost, so the raise behind the
+/// refusal answers `NotFound` and replaces nothing: the path loads what it loaded ahead of the raise and links
+/// the file it linked.
+///
+/// Two rows act behind the look's pin of the name (`bind::PINNED`, armed at the step of the directory's sync).
+/// The name unlinked there leaves the pinned file no link, and the write refuses `NotFound`. The written file
+/// renamed aside there, with the other log's file of the same bytes renamed over the name, passes: the look
+/// compares the pinned entry with the written file, reads that file's count of links and reads the name no
+/// second time. That write returns over a name that links the other file, and the raise, which fits in place,
+/// refuses `NotFound` at its own look.
+///
+/// Two rows leave the name as it is and refuse for a reason that is no lost name, so the raise behind each
+/// records whole: the path then links another file than the one the case held open across the raise, and
+/// loads the raise. One cuts the written file by one byte: the write refuses `InvalidData`, and a load of the
+/// path ahead of the raise refuses the cut file. One fails the look's read of the entry's mount, as where the
+/// kernel turns that read down for memory: the write refuses `InvalidData` that carries `Misplaced::Unread`
+/// over `ENOMEM`, the look's own error as it is, and the path loads the written marks ahead of the raise.
+///
+/// The control changes nothing: its write returns, the path loads the written marks, and its raise fits in
+/// place, so the path links the same file behind it. The case holds the path's file open across each raise,
+/// which keeps a new file from its inode number.
 #[test]
 fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_directory_s_sync_and_keep_no_open_file()
  {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::fs::File;
     use std::io::ErrorKind::{InvalidData, NotFound};
     use std::os::unix::fs::MetadataExt;
     use std::rc::Rc;
 
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    use crate::bind::{Misplaced, PINNED, UNREAD};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-lost-name", 0o700);
     let [path, other, aside] = ["mark", "other", "aside"].map(|name| directory.join(name));
     let key = Key::Page(Shard::new(1).unwrap(), 0);
     let theirs = marked(Key::Page(Shard::new(2).unwrap(), 0), 5);
     let (first, raised) = (marked(key, 1), marked(key, 2));
-    let open = RecordStep::DirectoryOpen;
+    let (open, sync) = (RecordStep::DirectoryOpen, RecordStep::DirectorySync);
+    // Each change, the step it is made at, and whether the other log's file holds the bytes of the write.
     let changes = [
-        ("renamed over", open),
-        ("unlinked", open),
-        ("renamed aside", open),
-        ("renamed over at the sync", RecordStep::DirectorySync),
-        ("placement unread at the sync", RecordStep::DirectorySync),
-        ("control", open),
+        ("renamed over", open, false),
+        ("unlinked", open, false),
+        ("renamed aside", open, false),
+        ("renamed aside and replaced", open, true),
+        ("cut by one byte", open, false),
+        ("renamed over at the sync", sync, false),
+        ("placement unread at the sync", sync, false),
+        ("unlinked behind the look's pin", sync, false),
+        (
+            "renamed aside and replaced behind the look's pin",
+            sync,
+            true,
+        ),
+        ("control", open, false),
     ];
     let mut seen = Vec::new();
-    for write in ["record", "seed"] {
-        for (change, at) in changes {
+    for (write, writes) in [("record", first.clone()), ("seed", Watermark::default())] {
+        for (change, at, equal) in changes {
             for name in [&path, &aside] {
                 std::fs::remove_file(name).ok();
             }
-            FileLog::new(other.clone())
-                .unwrap()
-                .record(&theirs)
-                .unwrap();
+            let their = if equal { &writes } else { &theirs };
+            FileLog::new(other.clone()).unwrap().record(their).unwrap();
             let held = (
                 std::fs::metadata(&other).unwrap().ino(),
                 std::fs::read(&other).unwrap(),
             );
-            let changed = Rc::new(Cell::new(false));
-            let flag = Rc::clone(&changed);
+            let (changed, own) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(None)));
+            let (flag, moved) = (Rc::clone(&changed), Rc::clone(&own));
             let (name, from, to) = (path.clone(), other.clone(), aside.clone());
+            let act: Box<dyn FnOnce()> = match change {
+                "renamed over" | "renamed over at the sync" => {
+                    Box::new(move || std::fs::rename(&from, &name).unwrap())
+                }
+                "unlinked" | "unlinked behind the look's pin" => {
+                    Box::new(move || std::fs::remove_file(&name).unwrap())
+                }
+                "renamed aside" => Box::new(move || std::fs::rename(&name, &to).unwrap()),
+                "renamed aside and replaced"
+                | "renamed aside and replaced behind the look's pin" => Box::new(move || {
+                    moved.replace(Some(File::open(&name).unwrap()));
+                    std::fs::rename(&name, &to).unwrap();
+                    std::fs::rename(&from, &name).unwrap();
+                }),
+                "cut by one byte" => Box::new(move || {
+                    let file = File::options().write(true).open(&name).unwrap();
+                    let length = file.metadata().unwrap().len();
+                    file.set_len(length - 1).unwrap();
+                }),
+                "placement unread at the sync" => Box::new(|| UNREAD.set(Some(libc::ENOMEM))),
+                _ => Box::new(|| ()),
+            };
+            let (pinned, mut act) = (change.ends_with("behind the look's pin"), Some(act));
             SCRIPT.set(Some(Script {
                 outcomes: Vec::new(),
                 reached: Vec::new(),
                 observe: Box::new(move |step| {
-                    if step != at || flag.replace(true) {
+                    let Some(act) = act.take_if(|_| step == at) else {
                         return;
-                    }
-                    match change {
-                        "renamed over" | "renamed over at the sync" => {
-                            std::fs::rename(&from, &name).unwrap()
-                        }
-                        "unlinked" => std::fs::remove_file(&name).unwrap(),
-                        "renamed aside" => std::fs::rename(&name, &to).unwrap(),
-                        "placement unread at the sync" => {
-                            crate::bind::UNREAD.set(Some(libc::ENOMEM));
-                        }
-                        _ => {}
+                    };
+                    flag.set(true);
+                    match pinned {
+                        true => PINNED.set(Some(act)),
+                        false => act(),
                     }
                 }),
             }));
@@ -177,60 +228,127 @@ fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_direc
                 _ => log.seed(),
             };
             SCRIPT.set(None);
-            // A write that made no look behind the sync leaves the scripted error untaken: no later look of
-            // the row meets it.
-            crate::bind::UNREAD.set(None);
+            // A write that made no look behind the sync leaves the scripted error or act untaken: no later
+            // look of the row meets it.
+            let met = UNREAD.take().is_none() & PINNED.take().is_none();
             assert!(
                 changed.get(),
                 "{write}, {change}: the write reached the step of its change"
             );
+            let unread = written
+                .as_ref()
+                .err()
+                .and_then(|error| match Misplaced::of(error) {
+                    Some(Misplaced::Unread(name, cause)) => {
+                        Some((name.clone(), cause.raw_os_error()))
+                    }
+                    _ => None,
+                });
             let named = std::fs::symlink_metadata(&path)
                 .map(|meta| (meta.ino(), std::fs::read(&path).unwrap()) == held)
                 .map_err(|error| error.kind());
-            let kept = (change == "control").then(|| {
-                let ahead = FileLog::new(path.clone()).unwrap().load();
-                let file = std::fs::File::open(&path).unwrap();
-                (ahead.map_err(|error| error.kind()), file)
-            });
-            let raise = log.raise(&raised, &[key]).map_err(|error| error.kind());
-            let kept = kept.map(|(ahead, file)| {
+            let moved = own.take().map(|file: File| {
                 let (own, linked) = (
                     file.metadata().unwrap(),
-                    std::fs::symlink_metadata(&path).unwrap(),
+                    std::fs::symlink_metadata(&aside).unwrap(),
                 );
-                let same = (own.dev(), own.ino()) == (linked.dev(), linked.ino());
-                (ahead, same)
+                (
+                    (own.dev(), own.ino()) == (linked.dev(), linked.ino()),
+                    own.nlink(),
+                    own.ino() != held.0,
+                    std::fs::read(&aside).unwrap() == held.1,
+                )
             });
-            let loaded = FileLog::new(path.clone()).unwrap().load();
+            let load = || {
+                let loaded = FileLog::new(path.clone()).unwrap().load();
+                loaded.map_err(|error| error.kind())
+            };
+            let (ahead, before) = (load(), File::open(&path).ok());
+            let raise = log.raise(&raised, &[key]).map_err(|error| error.kind());
+            let same = before.map(|file| {
+                let own = file.metadata().unwrap();
+                std::fs::symlink_metadata(&path)
+                    .is_ok_and(|linked| (own.dev(), own.ino()) == (linked.dev(), linked.ino()))
+            });
+            let answer = written.map_err(|error| error.kind());
             seen.push((
                 write,
                 change,
-                written.map_err(|error| error.kind()),
+                answer,
+                unread,
+                met,
                 named,
-                kept,
+                moved,
+                ahead,
                 raise,
-                loaded.map_err(|error| error.kind()),
+                same,
+                load(),
             ));
         }
     }
     std::fs::remove_dir_all(&directory).unwrap();
-    let rows = |write, written: Watermark| {
+    let rows = |write, writes: Watermark| {
+        let (theirs, writes) = (|| Ok(theirs.clone()), || Ok(writes.clone()));
+        let raised = || Ok(raised.clone());
+        let unread = Some((std::ffi::OsString::from("mark"), Some(libc::ENOMEM)));
+        let aside = Some((true, 1, true, true));
         [
-            ("renamed over", Err(NotFound), Ok(true), None),
-            ("unlinked", Err(NotFound), Err(NotFound), None),
-            ("renamed aside", Err(NotFound), Err(NotFound), None),
-            ("renamed over at the sync", Err(NotFound), Ok(true), None),
+            (
+                "renamed over",
+                (Err(NotFound), None, Ok(true), None),
+                (theirs(), Err(NotFound), Some(true), theirs()),
+            ),
+            (
+                "unlinked",
+                (Err(NotFound), None, Err(NotFound), None),
+                (Err(NotFound), Err(NotFound), None, Err(NotFound)),
+            ),
+            (
+                "renamed aside",
+                (Err(NotFound), None, Err(NotFound), None),
+                (Err(NotFound), Err(NotFound), None, Err(NotFound)),
+            ),
+            (
+                "renamed aside and replaced",
+                (Err(NotFound), None, Ok(true), aside),
+                (writes(), Err(NotFound), Some(true), writes()),
+            ),
+            (
+                "cut by one byte",
+                (Err(InvalidData), None, Ok(false), None),
+                (Err(InvalidData), Ok(()), Some(false), raised()),
+            ),
+            (
+                "renamed over at the sync",
+                (Err(NotFound), None, Ok(true), None),
+                (theirs(), Err(NotFound), Some(true), theirs()),
+            ),
             (
                 "placement unread at the sync",
-                Err(InvalidData),
-                Ok(false),
-                None,
+                (Err(InvalidData), unread, Ok(false), None),
+                (writes(), Ok(()), Some(false), raised()),
             ),
-            ("control", Ok(()), Ok(false), Some((Ok(written), true))),
+            (
+                "unlinked behind the look's pin",
+                (Err(NotFound), None, Err(NotFound), None),
+                (Err(NotFound), Err(NotFound), None, Err(NotFound)),
+            ),
+            (
+                "renamed aside and replaced behind the look's pin",
+                (Ok(()), None, Ok(true), aside),
+                (writes(), Err(NotFound), Some(true), writes()),
+            ),
+            (
+                "control",
+                (Ok(()), None, Ok(false), None),
+                (writes(), Ok(()), Some(true), raised()),
+            ),
         ]
-        .map(|(change, answer, named, kept)| {
-            let (raise, loaded) = (Ok(()), Ok(raised.clone()));
-            (write, change, answer, named, kept, raise, loaded)
+        .map(|(change, (answer, unread, named, moved), behind)| {
+            let (ahead, raise, same, loaded) = behind;
+            (
+                write, change, answer, unread, true, named, moved, ahead, raise, same, loaded,
+            )
         })
     };
     assert_eq!(
@@ -240,10 +358,159 @@ fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_direc
             rows("seed", Watermark::default())
         ]
         .concat(),
-        "each row: the write, the change at the step it is made at, the write's answer, whether the \
-         path holds the other log's file or the error of its lookup, for the control the load of the path ahead \
-         of the raise and whether the path links the same file behind it, the raise behind the write, and a \
-         later load of the path"
+        "each row: the write, the change, the write's answer, the name and the errno under a placement's \
+         refusal that was not read, whether the look met what the row scripted for it, whether the path holds \
+         the other log's file or the error of its lookup, for a written file the row moved aside whether the \
+         aside name links it, its count of links, whether it is another file than the other log's and whether \
+         it holds that file's bytes, a load of the path ahead of the raise, the raise, whether the path links \
+         the file it linked ahead of the raise, and a later load of the path"
+    );
+}
+
+/// A log that refused a whole write for a lost name replaces nothing at that name by a call that does not say
+/// so: each later raise, one that brings no durable mark included, and each later record answers `NotFound`
+/// and writes nothing, until a reload or a seed that succeeds. Each row loses the name once, at the directory
+/// open of a record, a seed or a reload: another log's file is renamed over it, or it is unlinked. Behind the
+/// refused write the case calls a raise, a record and a raise of no key, and the path holds what it held: the
+/// other log's file, by inode and bytes, or nothing. A call that says so and fails leaves the state standing,
+/// a seed that refuses `AlreadyExists` over the other log's file and a reload of a name that links nothing:
+/// the raise behind each still refuses. A reload over the other log's file, and a seed over the vacant name,
+/// leaves the state: the raise behind it returns, and the path loads that raise over the marks the call took.
+/// A new log over the path is in no such state, as a log is at each start: its raise records whole and the
+/// path loads it.
+#[test]
+fn a_log_that_lost_its_name_refuses_each_raise_and_record_until_a_reload_or_a_seed_that_succeeds() {
+    use std::cell::Cell;
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-lost-state", 0o700);
+    let (path, other) = (directory.join("mark"), directory.join("other"));
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let theirs = marked(Key::Page(Shard::new(2).unwrap(), 0), 5);
+    let (first, raised) = (marked(key, 1), marked(key, 2));
+    let mut both = theirs.clone();
+    assert_eq!(
+        both.observe(key, (Version::new(2).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let kind = |answer: std::io::Result<()>| answer.map_err(|error| error.kind());
+    let mut seen = Vec::new();
+    for write in ["record", "seed", "reload"] {
+        for over in [true, false] {
+            std::fs::remove_file(&path).ok();
+            FileLog::new(other.clone())
+                .unwrap()
+                .record(&theirs)
+                .unwrap();
+            if write == "reload" {
+                FileLog::new(path.clone()).unwrap().record(&first).unwrap();
+            }
+            let held = (
+                std::fs::metadata(&other).unwrap().ino(),
+                std::fs::read(&other).unwrap(),
+            );
+            let changed = Rc::new(Cell::new(false));
+            let (flag, name, from) = (Rc::clone(&changed), path.clone(), other.clone());
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step != RecordStep::DirectoryOpen || flag.replace(true) {
+                        return;
+                    }
+                    match over {
+                        true => std::fs::rename(&from, &name).unwrap(),
+                        false => std::fs::remove_file(&name).unwrap(),
+                    }
+                }),
+            }));
+            let mut log = FileLog::new(path.clone()).unwrap();
+            let written = match write {
+                "record" => log.record(&first),
+                "seed" => log.seed(),
+                _ => log.reload().map(drop),
+            };
+            SCRIPT.set(None);
+            assert!(
+                changed.get(),
+                "{write}, {over}: the write reached its directory open"
+            );
+            let named = || {
+                std::fs::symlink_metadata(&path)
+                    .map(|meta| (meta.ino(), std::fs::read(&path).unwrap()) == held)
+                    .map_err(|error| error.kind())
+            };
+            let refused = [
+                kind(log.raise(&raised, &[key])),
+                kind(log.record(&raised)),
+                kind(log.raise(&raised, &[])),
+            ];
+            let standing = named();
+            let failed = match over {
+                true => kind(log.seed()),
+                false => kind(log.reload().map(drop)),
+            };
+            let still = (kind(log.raise(&raised, &[key])), named());
+            let left = match over {
+                true => log.reload(),
+                false => log.seed().map(|()| Watermark::default()),
+            };
+            let mark = if over { &both } else { &raised };
+            let raise = kind(log.raise(mark, &[key]));
+            let loaded = FileLog::new(path.clone()).unwrap().load();
+            let mut new = FileLog::new(path.clone()).unwrap();
+            let opened = (kind(new.raise(&first, &[key])), new.load());
+            seen.push((
+                (write, over, kind(written)),
+                (refused, standing, failed, still),
+                left.map_err(|error| error.kind()),
+                (raise, loaded.map_err(|error| error.kind())),
+                (opened.0, opened.1.map_err(|error| error.kind())),
+            ));
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let rows = |write| {
+        let lost = [Err(NotFound); 3];
+        [
+            (
+                (write, true, Err(NotFound)),
+                (
+                    lost,
+                    Ok(true),
+                    Err(AlreadyExists),
+                    (Err(NotFound), Ok(true)),
+                ),
+                Ok(theirs.clone()),
+                (Ok(()), Ok(both.clone())),
+                (Ok(()), Ok(first.clone())),
+            ),
+            (
+                (write, false, Err(NotFound)),
+                (
+                    lost,
+                    Err(NotFound),
+                    Err(NotFound),
+                    (Err(NotFound), Err(NotFound)),
+                ),
+                Ok(Watermark::default()),
+                (Ok(()), Ok(raised.clone())),
+                (Ok(()), Ok(first.clone())),
+            ),
+        ]
+    };
+    assert_eq!(
+        seen,
+        ["record", "seed", "reload"].map(rows).concat(),
+        "each row: the write, whether another log's file was renamed over the name or the name unlinked, and \
+         the write's answer; then the raise, the record and the raise of no key behind it, whether the path \
+         holds the other log's file or the error of its lookup, the seed or the reload that fails, and the \
+         raise and the path behind that; then the reload or the seed that succeeds; then the raise behind it \
+         and a load of the path; then the raise of a new log over the path and that log's load"
     );
 }
 
