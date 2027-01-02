@@ -1692,7 +1692,8 @@ fn store_read_section(readme: &str) -> &str {
 }
 
 /// The item's request names its table by the name alone, and its reply holds no `TableId`. It rejects a text that
-/// gives the reply to the table of the `instance:` line, in the help and in each of the README's two places.
+/// gives the reply to the table of the `instance:` line, in the help and in each of the README's two places, and one
+/// that calls that line the proof of the place.
 #[test]
 fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it() {
     let readme = runbooks_readme();
@@ -1700,7 +1701,7 @@ fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it(
     let miss = "and the key the read asked for";
     let places = [
         ("the help on a miss", HELP, miss, "`item unreadable`"),
-        ("README on a miss", readme, miss, "proof of the place"),
+        ("README on a miss", readme, miss, "hold the"),
         ("README on the line", readme, "journal). Equal,", "Another"),
     ];
     for (place, page, from, to) in places {
@@ -1711,6 +1712,7 @@ fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it(
         for given in [
             "in the table whose TableId the `instance:` line prints",
             "the reply behind the line is of the zone's store",
+            "proof of the place",
         ] {
             assert!(
                 !said.contains(given),

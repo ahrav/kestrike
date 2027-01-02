@@ -1443,10 +1443,14 @@ reply names no table instance: the `instance:` line is of another request. A
 second read can show that the name has more than one, and neither two equal
 nor two different lines tell which table answered an item's request. The lines
 beside `no item:` are the same where the three values lead to an empty table of the
-same name, in another account for example, so the `instance:` line is the
-proof of the place: where it holds the `TableId` of the running reconciler's
-line `store table ... opened`, a step that states a rule for that absence
-follows it. A decoded record proves no place: a restored copy of the table
+same name, in another account for example, so hold the `instance:` line to the
+running reconciler's line `store table ... opened`. Where it holds the same
+`TableId`, the name stood for the zone's table when the tool had it described,
+and a step that states a rule for that absence follows it. This check does not
+see a table that was deleted and made or restored anew under that name around
+the read: where somebody is at such work, or was since the reconciler wrote its
+line, take the reply as a record that cannot be read. A decoded record proves
+no place: a restored copy of the table
 keeps its bytes, `namespace:` among them. Under another `TableId`, and in every
 other step, take the reply as a record that cannot be read. The scan of
 [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 and the capture of
