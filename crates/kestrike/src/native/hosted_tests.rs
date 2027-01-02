@@ -6178,9 +6178,13 @@ impl std::io::Write for Handed {
             return Ok(bytes.len());
         };
         *order.writer.lock().unwrap() = Some(std::thread::current().id());
-        let helper = own_task()?;
         EXIT.set(Some(Exit(Arc::clone(&order))));
-        order.helper.store(helper, Ordering::SeqCst);
+        // A helper that the mounted `/proc` does not name publishes no number
+        // and holds its send all the same: the starter's step fails on it by
+        // name, behind the end of the starter's wait.
+        if let Ok(helper) = own_task() {
+            order.helper.store(helper, Ordering::SeqCst);
+        }
         HANDOFF.set(Some(Box::new(move || {
             order.sending.store(true, Ordering::SeqCst);
             let began = Instant::now();
@@ -6284,7 +6288,10 @@ fn state_of(text: &str) -> std::io::Result<char> {
 /// NO NUMBER IS PUBLISHED by a helper that runs no job: it drops the
 /// job, and the stream with it, unwritten. The step ends on that drop,
 /// since no send comes; while neither a number nor the drop stands, the
-/// helper has not come to its write, and the step waits.
+/// helper has not come to its write, and the step waits. A helper that
+/// came to its send with no number is one the mounted `/proc` does not
+/// name: it holds its send as every helper does, so the starter's wait
+/// has ended ahead of that send, and the step fails on it by name.
 fn waited(
     order: &Arc<Order>,
     state: fn(i32) -> std::io::Result<Option<char>>,
@@ -6295,6 +6302,11 @@ fn waited(
         let sent = reaches(|| {
             let helper = order.helper.load(Ordering::SeqCst);
             if helper == 0 {
+                let sending = order.sending.load(Ordering::SeqCst);
+                assert!(
+                    !sending,
+                    "the helper came to its send with no number: the mounted /proc names no thread of its own"
+                );
                 return order.dropped.load(Ordering::SeqCst);
             }
             let sending = order.sending.load(Ordering::SeqCst);
@@ -6430,6 +6442,18 @@ fn a_helper_that_runs_no_job_publishes_no_number_and_ends_the_starter_s_step() {
     assert_eq!(order.helper.load(Ordering::SeqCst), 0, "no write ran");
     let dropper = drops.recv_timeout(DEADLINE).expect("the stream's drop");
     assert_ne!(dropper, starter, "the starter dropped the stream");
+}
+
+/// The control of the starter's step over a helper with no number: a
+/// helper that came to its send and published none is one the mounted
+/// `/proc` does not name, and the step fails on it by name. It does not
+/// wait to its bound for a number that never comes.
+#[test]
+#[should_panic(expected = "the helper came to its send with no number")]
+fn a_helper_that_came_to_its_send_with_no_number_fails_the_starter_s_step() {
+    let order = Arc::new(Order::default());
+    order.sending.store(true, Ordering::SeqCst);
+    waited(&order, thread_state)();
 }
 
 /// THE STATE IS ONE CHARACTER: the field behind a thread's name, which
