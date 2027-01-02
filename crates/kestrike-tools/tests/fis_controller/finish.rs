@@ -540,14 +540,18 @@ fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
     }
 }
 
-/// A death by a signal stands ahead of an unread result, and the lane's own declared kill is no
-/// such death. Each receipt holds an entry with its exit event `end` and no `summary`, as the
+/// A death by a signal stands ahead of an unread result, and an exit of -9 beside a kill the
+/// lane stored for the case disproves nothing. Each receipt holds an entry with its exit event
+/// `end` and no `summary`, as the
 /// lane leaves a case whose transcript it could not read, under a supervisor that exited 1. An
 /// exit of -6 is DISPROVEN by signal 6, with the lane's `killed` event beside it as well: a
 /// controller that reads the unread mark ahead of the exit calls it INCONCLUSIVE. An exit of -9
-/// beside the lane's `killed` event of the case is INCONCLUSIVE with the unread result's words:
-/// the lane sent that signal at the point its role declares, and a controller that reads every
-/// negative exit as a death calls the declared kill DISPROVEN. So is that exit beside the member
+/// beside the lane's `killed` event of the case is INCONCLUSIVE. Its reason opens with the
+/// words of a death by signal 9, says behind them that the lane stored a kill of that case at
+/// its declared point, and then that the result was not read: the receipt shows the death and
+/// the lane's kill and not whose signal ended the case, and a controller that reads every
+/// negative exit as a disproof calls the kill that the role asks for DISPROVEN. So is that exit
+/// beside the member
 /// the lane writes for a kill it sent and could not record, with the exit event and without
 /// it, and beside a null `killed`, which a lane with no observer log stores behind its send: a
 /// controller that takes the `killed` event alone for the lane's kill calls each DISPROVEN by
@@ -560,25 +564,31 @@ fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
 /// holds `ended`, the status of a leader that had ended ahead of the lane's send: that leader
 /// died by a signal of its own, and a controller that takes every `killed` event of the case
 /// calls it INCONCLUSIVE. So is the object that holds `ended` alone, which a lane with no
-/// observer log stores of such a kill in the null's place: a controller that reads it as that
-/// null calls it INCONCLUSIVE. An exit of -6 beside a kill the lane
+/// observer log stores of such a kill in the null's place, and the object of a kill the lane
+/// could not record that holds `ended`: a controller that reads the first as that null, or
+/// the second by its `unrecorded` alone, calls it INCONCLUSIVE. An exit of -6 beside a kill
+/// the lane
 /// could not record is DISPROVEN by signal 6. A death by signal 6 in an entry behind the
-/// declared kill is still found, and a failed summary line in one entry stands ahead of an
-/// unread second entry. The declared kill is the lane's act whether or not it read the case's
+/// stored kill is still found, and a failed summary line in one entry stands ahead of an
+/// unread second entry. The stored kill reads the same whether or not the lane read the case's
 /// transcripts: with an empty `summary` in the entry, as a killed case that printed no result
 /// line leaves it, and the lane's sentence on a witness the case lacks, the verdict is
-/// INCONCLUSIVE in words that name the kill, for the `killed` event, for a kill the lane could
-/// not record and for a null `killed` alike, where a controller that takes the kill for the
-/// lane's only beside an unread result calls it DISPROVEN by signal 9.
+/// INCONCLUSIVE in the words of the death and the stored kill, for the `killed` event, for a
+/// kill the lane could not record and for a null `killed` alike, where a controller that takes
+/// the kill for the lane's only beside an unread result calls it DISPROVEN by signal 9, and one
+/// that says `the lane killed its case as declared` names a sender the receipt cannot show. No
+/// row's verdict is a pass and none takes credit: the judge is not asked and the section holds
+/// no digest of a credit, for each receipt with a stored kill as for the others.
 #[test]
 fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_kill_is_none() {
-    let unread = "the case's lane receipt is uncredited and its test's result was not read: case \
-                  has a transcript at '/run/case.stderr' that cannot be read";
+    let unread = "the case's lane receipt is uncredited and its case died by signal 9; the lane \
+                  stored a kill of that case at its declared point and its test's result was \
+                  not read: case has a transcript at '/run/case.stderr' that cannot be read";
     let died = |signal: u8| {
         format!("the case's lane receipt is uncredited and its case died by signal {signal}")
     };
     let failed = "the case's lane receipt is uncredited and its test failed";
-    let rows: [(&str, &'static str, &str, String); 16] = [
+    let rows: [(&str, &'static str, &str, String); 17] = [
         (
             "a death by signal 6",
             r#"[{"id": "case", "exit": -6, "end": {"kind": "exit", "status": -6}}]"#,
@@ -630,6 +640,13 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
             "end": {"kind": "exit", "status": -6}}]"#,
             "DISPROVEN",
             died(6),
+        ),
+        (
+            "a kill the lane could not record behind a leader that had ended by a signal of its own",
+            r#"[{"id": "case", "exit": -9, "killed": {"unrecorded": "no room", "ended": -9},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
         ),
         (
             "a killed event of another case",
@@ -707,6 +724,7 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
         let lane = LanePlan::default();
         let plan = Plan::default();
         let told = told("end-killed", LATENCY, &[], plan, lane, close, vec![]);
+        told.uncredited(0);
         (told.ended.verdict(), told.ended.failure())
     };
     let unreadable = r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
@@ -715,8 +733,9 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
         assert_eq!(told, (verdict.to_owned(), reason), "{what}");
     }
     let lacking = r#""case lacks witnesses ['restored']""#;
-    let declared = "the case's lane receipt is uncredited and the lane killed its case as \
-                    declared: case lacks witnesses ['restored']";
+    let declared = "the case's lane receipt is uncredited and its case died by signal 9; the \
+                    lane stored a kill of that case at its declared point: case lacks witnesses \
+                    ['restored']";
     let read = [
         (
             "the declared kill of a case whose summary the lane read",

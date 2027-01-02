@@ -30,6 +30,9 @@
 //! stored it: in an entry's `summary`, or in its `transcripts`, where the lane keeps what it
 //! read of one transcript of a case whose other transcript it could not read, so one unread
 //! stream hides no failed test on the other.
+//! A negative exit of such a receipt disproves where no kill that the lane stored stands
+//! beside it; `killed_as_declared` holds the older rule, that every negative exit disproves,
+//! with the input on which it is not kept. No such receipt proves a pass or takes credit.
 //!
 //! A credited receipt is judged against the hardware manifest under one name. The finish
 //! resolves the path the invocation gives once, ahead of the judgment, and strictly, through
@@ -98,19 +101,22 @@ struct Reading {
     /// such an entry is of a case whose transcript the lane could not read, or whose exit event
     /// it could not append, which ends the case ahead of that read: no summary says whether
     /// that case's test passed, also where the entry's `transcripts` holds a passing line of
-    /// the one stream the lane read, and the lane's declared kill of such a case keeps the
-    /// words of an unread result.
+    /// the one stream the lane read, and the reason of a kill the lane stored for such a case
+    /// says that the result was not read.
     unread: bool,
     /// The receipt holds an entry, and every entry holds a summary with a line: the one
     /// receipt with no failed line that is called a passing test. A summary line alone says
     /// how a case's test ended, so an entry with none, whatever else it holds, and a receipt
     /// with no entry show no pass. Whether a line is a passing one is not read here.
     passed: bool,
-    /// An entry is of a case the lane killed as its role declares, by [`killed_as_declared`].
+    /// An entry holds an exit of `-SIGKILL` beside a kill the lane stored for its case, by
+    /// [`killed_as_declared`]: the receipt's evidence of the lane's kill, and none of whose
+    /// signal ended the case.
     killed: bool,
-    /// The first negative `exit` among the entries, a death by a signal. The lane's own declared
-    /// kill is none, whether or not the case's result was read: its `-SIGKILL` stands beside the
-    /// `killed` member the lane stores behind its send, and the scan passes it.
+    /// The first negative `exit` among the entries that stands beside no such stored kill: a
+    /// death by a signal that disproves. An exit of `-SIGKILL` beside a stored kill is a death
+    /// by a signal as well, which the reason states and which disproves nothing, as
+    /// [`killed_as_declared`] states.
     died: Option<Integer>,
     first_failure: Option<Value>,
     manifest_sha256: Option<Value>,
@@ -327,12 +333,25 @@ impl<C: Case> Episode<'_, C> {
                 self.disprove(record, reason)?;
             } else {
                 let first = reading.first_failure.as_ref();
-                let result = if reading.killed && !reading.unread {
-                    "and the lane killed its case as declared: "
+                // The death and what the lane stored of its kill stand apart: the first in the
+                // older words of a death by a signal, the second as the receipt's evidence of a
+                // kill at the role's declared point. Neither says whose signal ended the case.
+                let result = if reading.killed {
+                    let unread = match reading.unread {
+                        true => " and its test's result was not read",
+                        false => "",
+                    };
+                    text!(
+                        "and its case died by signal ",
+                        libc::SIGKILL,
+                        "; the lane stored a kill of that case at its declared point",
+                        unread,
+                        ": "
+                    )
                 } else if reading.passed {
-                    "with its test passing: "
+                    Text::from("with its test passing: ")
                 } else {
-                    "and its test's result was not read: "
+                    Text::from("and its test's result was not read: ")
                 };
                 let reason = text!(
                     "the case's lane receipt is uncredited ",
@@ -749,7 +768,19 @@ fn unread(entry: &Object) -> bool {
     entry.get("exit").is_some() && entry.get("summary").is_none()
 }
 
-/// Whether `entry` is of a case the lane killed as its role declares: its `exit` is `-SIGKILL`
+/// An uncredited receipt that holds a negative `exit` is DISPROVEN, by `the case's lane receipt
+/// is uncredited and its case died by signal <n>`.
+/// NOT KEPT on the input that
+/// `fis_controller::finish::a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_kill_is_none`
+/// plays. The case does not play a death by another SIGKILL between the lane's last read of
+/// the leader's status and its send, which leaves the same receipt: that one reads
+/// INCONCLUSIVE too, and nothing says that it may be one.
+/// An exit of `-SIGKILL` beside a kill that the lane stored for the case with no `ended`
+/// disproves nothing: the verdict is INCONCLUSIVE, and the reason opens with those words for
+/// signal 9 and says behind them that the lane stored a kill of that case at its declared
+/// point.
+///
+/// Whether `entry` holds such an exit beside such a kill: its `exit` is `-SIGKILL`
 /// and it holds `killed` in one of the three forms the lane stores behind its send of that
 /// signal, and only behind it: the `killed` event its observer appended for the entry's case,
 /// under the `episode`, the `profile` and the `role` of `hardware`, the receipt's section,
@@ -758,9 +789,10 @@ fn unread(entry: &Object) -> bool {
 /// with an error that `failure` of `crates/kestrike-tools/src/hardware_run/lane.rs` takes,
 /// which leaves no whole line of the event; and null, where the lane runs with no observer
 /// log and its kill found the leader running. An append whose unlock or close failed behind
-/// the event's whole line stores the event, the first of the three. That exit
-/// is read as the lane's own act and as no death the test caused, whether or not the lane read
-/// the case's result: a leader that another SIGKILL ended between the lane's last read of its
+/// the event's whole line stores the event, the first of the three. The members are the
+/// receipt's evidence that the lane sent its kill, whether or not the lane read
+/// the case's result, and none of whose signal ended the case: a leader that another SIGKILL
+/// ended between the lane's last read of its
 /// status and the lane's send is not told from one that the lane's kill ended. An entry with no
 /// `killed` member is none: the lane withheld its kill, or sent none.
 /// Nor is a `killed` that holds the member `ended`, the status of a leader that had ended at
