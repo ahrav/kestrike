@@ -287,7 +287,7 @@ fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     assert_eq!(null, Some((libc::makedev(1, 3), false)));
 }
 
-/// The node's type and number are read with no open for data. A file that gives its owner no permission and a link that leads nowhere are each read as the entry that stands at the name, no block device. An open for data of the first is refused to a caller other than root, and one of the second to every caller.
+/// The node's type and number are read with no open for data. A file that gives its owner no permission and a link that leads nowhere are each read as the entry that stands at the name, no block device. An open for data of the first is refused to a caller other than root, and one of the second to every caller. The read of a file that every caller can open shows no such open to the kernel's watch, so the case holds for root as well.
 #[test]
 fn a_node_is_read_with_no_open_for_data() {
     use std::os::unix::fs::PermissionsExt;
@@ -299,6 +299,10 @@ fn a_node_is_read_with_no_open_for_data() {
     assert_eq!(node_opened(&at("closed")), Some((0, false)));
     assert_eq!(node_opened(&at("link")), Some((0, false)));
     assert_eq!(node_opened(&at("absent")), None);
+    std::fs::write(at("plain"), "").unwrap();
+    let mut read = None;
+    let opened = data_opened(&at("plain"), || read = node_opened(&at("plain")));
+    assert_eq!((read, opened), (Some((0, false)), false));
 }
 
 /// Whether an open for data of the entry at `path` is seen while `act` runs. It is stated here since the start commit shows this module no such watch.
