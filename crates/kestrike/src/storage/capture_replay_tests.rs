@@ -834,7 +834,8 @@ fn content(key: &crate::index::Key, turn: i64) -> [u8; METADATA + BODY] {
 
 /// A fill of `key` that the volume of `dev` has written whole with the [`content`] of `turn`, and the checkpoint entry it
 /// stands for once it is published. Its pair is the one that the fixture's inputs give a deadline of `u64::MAX`: the
-/// lifetime at its cap, and the deadline that cap past the earliest bound of the volume's one clock reading.
+/// lifetime at its cap less the smeared scale's 49,711 ms, one part in 86,400 rounded up, and the deadline that lifetime
+/// past the earliest bound of the volume's one clock reading.
 fn streamed<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
@@ -849,13 +850,14 @@ fn streamed<'s, 'a>(
     let Held::Direct(locator) = held else {
         return Err("a fill of several extents".into());
     };
+    let lifetime_ms = u32::MAX - 49_711;
     let entry = CaptureEntry {
         key,
         allocation: fill.id().record_tag(),
         session: dev.pair().1,
         version: 0,
-        deadline_ns: TEST_EARLIEST + u64::from(u32::MAX) * 1_000_000,
-        lifetime_ms: u32::MAX,
+        deadline_ns: TEST_EARLIEST + u64::from(lifetime_ms) * 1_000_000,
+        lifetime_ms,
         tail: (fill.layout().record().record_len() % IO_UNIT as u64) as u16,
         extents: vec![locator.bits()],
     };
