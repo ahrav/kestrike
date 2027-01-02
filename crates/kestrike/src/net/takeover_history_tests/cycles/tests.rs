@@ -2197,7 +2197,7 @@ fn a_roster_that_repeats_an_object_number_is_refused_by_both_judgments() {
         assert!(clean.accounts.is_empty(), "{objects} objects");
         let failed = (clean.other, clean.retained, clean.uncaptured);
         assert_eq!(failed, (None, None, None), "{objects} objects");
-        let short = clean.inconclusive || clean.unjudged || clean.uncontained;
+        let short = clean.inconclusive || clean.unjudged || clean.uncontained || clean.unexcused;
         assert!(!short, "{objects} objects: a clean judgment");
         world.objects.push(Object {
             n: 1,
@@ -2228,6 +2228,49 @@ fn a_window_that_restores_a_live_only_entry_fails_retention_and_passes_containme
     );
 }
 
+/// The report of a run whose history is that of `world` with object `lost` neither restored nor served. The object's
+/// capture row names a unit that is neither its row unit nor its payload unit, and a fault damages that unit ahead of
+/// the successor's activation, so the oracle excuses the loss on it.
+fn excused_off_its_units(mut world: World, lost: u8) -> Report {
+    let payloads = world.objects.iter().map(|object| world.units(object.n).1);
+    let other = payloads.max().expect("premise: an object") + 1;
+    let restores = |event: &Event| matches!(event, Event::Restore { n, .. } if *n == lost);
+    world.events.retain(|event| !restores(event));
+    for event in &mut world.events {
+        match event {
+            Event::Captured { n, units, .. } if *n == lost => units.1 = other,
+            Event::Read { n, answer, .. } if *n == lost => *answer = Answer::Missing,
+            _ => {}
+        }
+    }
+    let activated = |event: &Event| matches!(event, Event::Activate { .. });
+    let activation = world.events.iter().position(activated);
+    let activation = activation.expect("premise: the successor's activation");
+    world
+        .events
+        .insert(activation, Event::Damaged { unit: other });
+    let config = small(1);
+    let mut run = Run::new(&config, &world);
+    run.injected.push(other);
+    run.report(&world)
+}
+
+/// Holds `report` of [`excused_off_its_units`] to what its key group gave. A group that failed by `rule` withholds its
+/// account, which leaves containment undecided, and a group that passed names object `lost` in it, which fails
+/// containment.
+fn assert_loss_not_hidden(report: &Report, lost: u8, rule: Option<&str>) {
+    let misplaced = "a loss was excused on a unit no fault was injected on";
+    let containment = match rule {
+        None => Verdict::Fail(misplaced, format!("object {lost}")),
+        Some(_) => Verdict::Inconclusive(
+            "a group of keys that a live-only restore or an unserved entry failed gave no account of its losses \
+             under damage",
+        ),
+    };
+    assert_eq!(report.containment, containment, "failed by {rule:?}");
+    assert_eq!(report.retention.rule(), rule);
+}
+
 /// A live-only restore hides no loss that was excused on a unit no fault was injected on. The companion of the
 /// live-only object in its key group is lost, and its capture row names a damaged unit that is neither its row unit
 /// nor its payload unit, so the oracle excuses the loss. Where the successor omits the live-only object, the
@@ -2235,45 +2278,41 @@ fn a_window_that_restores_a_live_only_entry_fails_retention_and_passes_containme
 /// live-only rule and gives no account, and containment is inconclusive for want of it.
 #[test]
 fn a_live_only_restore_hides_no_loss_excused_on_a_unit_its_object_does_not_hold() {
-    let live_only_rule = "a recovery restored a live-only entry";
     for restored in [false, true] {
-        let mut world = live_only::run(true, restored).world;
+        let world = live_only::run(true, restored).world;
         let groups = world.key_groups();
         let group = groups.iter().find(|g| g.contains(&live_only::LIVE_ONLY));
         let companion = |n: &&u8| **n != live_only::LIVE_ONLY;
         let companion = group.and_then(|g| g.iter().find(companion));
         let companion = *companion.expect("premise: a companion in the key group");
-        let payloads = world.objects.iter().map(|object| world.units(object.n).1);
-        let other = payloads.max().expect("premise: an object") + 1;
-        let lost = |event: &Event| matches!(event, Event::Restore { n, .. } if *n == companion);
-        world.events.retain(|event| !lost(event));
+        let report = excused_off_its_units(world, companion);
+        let rule = restored.then_some("a recovery restored a live-only entry");
+        assert_loss_not_hidden(&report, companion, rule);
+    }
+}
+
+/// A restored entry that misses, as [`Plant::RestoredEntryMiss`] makes one of a tenure's miss, hides no such loss
+/// either. One object of a key group of two retained ones is lost under that excuse, and the successor restores the
+/// other. Where the other is served, the group's account names the lost object and containment fails. Where its read
+/// answers missing, the group fails by the rule on unserved entries and gives no account, and containment is
+/// inconclusive for want of it.
+#[test]
+fn a_restored_entry_that_misses_hides_no_loss_excused_on_a_unit_its_object_does_not_hold() {
+    for missed in [false, true] {
+        let mut world = live_only::run(true, false).world;
+        let &[lost, kept] = &world.key_groups()[0][..] else {
+            panic!("premise: a key group of two objects");
+        };
+        assert!(![lost, kept].contains(&live_only::LIVE_ONLY), "premise");
         for event in &mut world.events {
             match event {
-                Event::Captured { n, units, .. } if *n == companion => units.1 = other,
-                Event::Read { n, answer, .. } if *n == companion => *answer = Answer::Missing,
+                Event::Read { n, answer, .. } if *n == kept && missed => *answer = Answer::Missing,
                 _ => {}
             }
         }
-        let activated = |event: &Event| matches!(event, Event::Activate { .. });
-        let activation = world.events.iter().position(activated);
-        let activation = activation.expect("premise: the successor's activation");
-        world
-            .events
-            .insert(activation, Event::Damaged { unit: other });
-        let config = small(1);
-        let mut run = Run::new(&config, &world);
-        run.injected.push(other);
-        let report = run.report(&world);
-        let misplaced = "a loss was excused on a unit no fault was injected on";
-        let containment = match restored {
-            false => Verdict::Fail(misplaced, format!("object {companion}")),
-            true => Verdict::Inconclusive(
-                "a group of keys that a live-only restore failed gave no account of its losses under damage",
-            ),
-        };
-        assert_eq!(report.containment, containment, "restored {restored}");
-        let failed = matches!(&report.retention, Verdict::Fail(rule, _) if *rule == live_only_rule);
-        assert_eq!(failed, restored, "{:?}", report.retention);
+        let report = excused_off_its_units(world, lost);
+        let rule = "a retained entry outside every damage set was never served after host loss";
+        assert_loss_not_hidden(&report, lost, missed.then_some(rule));
     }
 }
 
