@@ -8,10 +8,15 @@ that states that road, and its own sentence on a changed `invariant` says
 that a row is not enough for a weaker one. The section "Ownership and
 autonomy" keeps every byte.
 
-The text that states the road is still to come: it enters `AGENTS.md`,
-behind the list "Beside the section, three rules hold:", with the change
-that follows this one. Until it stands there, the three texts point at a
-place that holds the room and not yet the words.
+The text that states the road stands in `AGENTS.md`, behind the list
+"Beside the section, three rules hold:", as the owner's order of 2 January
+2027 in his words: it says what a change of plans, of a requirement that
+agents wrote and of such a requirement loosened or removed takes and who
+decides it, what holds where something that the owner asked for looks
+impossible, and that a frozen line, test, bar or definition changes on one
+road, with both forms, the evidence and what is lost in the decision
+record, signed by two reviewers of two other model families and by a frozen
+path's judges.
 
 ## The four places
 

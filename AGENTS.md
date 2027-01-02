@@ -74,6 +74,25 @@ Beside the section, three rules hold:
 - Where what broke is a commit, the section's "Revert first" is a `git revert` of your own commit, never a reset or a restore over edits you do not own.
 - A route around something blocked on purpose stays outside what was withheld. Do not create or widen a credential, a role or a permission to pass a deliberate block.
 
+**A campaign corrects its own mistakes and keeps the owner's goals.** His order of 2 January 2027, in his words:
+
+| What changes | What it takes | Who decides |
+|---|---|---|
+| Plans, architecture, implementation, assumptions | Evidence that the current choice is wrong or another is materially better | The campaign lead, on the record |
+| A requirement, specification or acceptance criterion that agents added, made clearer or stricter | Independent review | The campaign's normal reviewers |
+| The same, loosened or removed | Proof or a reproducible counterexample that it is impossible, contradictory, or rests on something false | Reviewers from other model families who wrote neither the requirement nor the change |
+
+"If something I asked for explicitly looks impossible, my words stay as written. Reviewers from at least two other model families, who wrote neither side, check the proof.
+- All agree: mark it "not kept, proven impossible" with the exact cases. Build the strongest version that can be kept and judge the gate on that, on its own evidence.
+- Any disagree: my words stand, the gate stays shut, work continues.
+Difficulty, cost and time are never grounds. If it is disputed whether a requirement is mine, treat it as mine."
+
+"Difficulty, cost, time or a gate that will not open is never a reason to loosen anything." "What counts as mine: the words I typed or signed, and the correctness, durability and quality standards they set. A document agents wrote is derived, even if it sits in the request folder or was approved in my place. If reviewers cannot agree whose a requirement is, treat it as mine."
+
+"Without new evidence, a frozen decision stands."
+
+A frozen line, test, bar or definition changes on one road: both forms whole, the evidence with its command, and what is lost, in the decision record, signed by two reviewers of two other model families and by a frozen path's judges. The old form stays in sight as superseded; what rested on it is open again. Until it lands, the old line binds.
+
 ## Rules for a change
 
 - Never stash or discard working changes. Preserve concurrent user edits.
