@@ -1,12 +1,12 @@
-//! A start that fails behind the library's initialization gives back each range it took, by address, behind the function's reset read back, and gives back none where that reset is not shown. A start that holds its pages by files gives each file back so as well, by name and length.
+//! A start that fails behind the library's initialization gives back each range it took, by address, behind the function's reset read back, and gives back none where that reset is not shown: two sweeps hold that of a scripted start. Two further cases lay three ordinary files in a start's directory beside such a start, hold the ranges of that same start as the sweeps do, and hold the clear that a start's caller makes behind the bring-up's return: it takes each file, by name and length, behind a release that ran to its end, and takes none behind a release that is held. The start's arena is a heap arena, so no range of it lies in a file.
 //!
-//! The cases read one trace. Each double writes into it inside the call in which the thing happens, so the order of its entries is the order of the calls and no reader's. The scripted stages write the entry of each acquisition stage, with whether the script refuses it, and of each release stage. The made kernel writes its pins, its unpins and its ring's end. The port's double writes each call with the address, the length and the device addresses it was given and with its result, and behind each call the trace takes what the port answers for the arena's pages, by value, for DPDK's table and for SPDK's map. The card's double writes each control write, each read with its value, its two activations and the driver's stop. The platform's double writes that an unmap was entered, by its own hook; it has no hook at a map and hands its hook no result, so the arena's two scripted stages write the mapping and the unmap's result inside their own calls, from the platform's log and from what the arena's release returned. Each case runs in a child of its own, since the pin's table is the process's.
+//! The cases read one trace. Each double writes into it inside the call in which the thing happens, so the order of its entries is the order of the calls and no reader's. The scripted stages write the entry of each acquisition stage, with whether the script refuses it, and of each release stage. The made kernel writes its pins, its unpins and its ring's end. The port's double writes each of its six calls that change a registration or a container's map, with the address, the length and the device addresses it was given and with its result, and writes no other call. Behind each such call the trace takes what the port answers for the arena's pages and for the page behind them, by value, for DPDK's table and for SPDK's map; the cases ask the port again at their own readings. Those answers are read at those places: a translation that moved and moved back between two of them shows nowhere. The card's double writes each control write, each read with its value, its two activations and the driver's stop. The platform's double writes that an unmap was entered, by its own hook; it has no hook at a map and hands its hook no result, so the arena's two scripted stages write the mapping and the unmap's result inside their own calls, from the platform's log and from what the arena's release returned: that result is the arena's word of its unmap, and no second reading of the kernel. Beside the trace the cases keep the start's own log of its calls and, for a start under a lock, the steps of its mark with the count of the stages entered at each. Each case runs in a child of its own, since the pin's table is the process's.
 //!
-//! What a case expects comes from outside the trace: the arena's address from the platform's one mapping, the library's two pages and each page's device address from the fixture, the six queue address registers by name, and the stages of a release from the acquisitions up to the refusing one.
+//! What a case expects comes from outside the trace: the arena's address from the platform's one mapping, the library's two pages by the fixture's two addresses, the arena's page's device address from the fixture's frame, the six queue address registers by name, the stages of a release from the acquisitions up to the refusing one, and the count and the bytes of the three files by hand. Of the library's two pages the cases hold the address and the length, and no frame.
 //!
-//! No double records a file. The files of a held start are entries of its directory in the pool, so each write into the trace of such a start lists that directory first, by name and length: a file that came to stand there was taken, and one that stands there no more was given back. Those cases do not show three things: the files are laid by the case and not by a scripted stage, which takes no directory; the order between the card's reset and the clear is the case's own, since the case clears behind the bring-up's return; and the line of the owner's program that joins the release's report to the clear is run by no case here.
+//! No double records a file. The three files are entries of the start's directory in the pool, so each write into the trace of such a start lists that directory first, by name, length and inode: a file that came to stand there was taken, and one that stands there no more was given back. A listing is a reading at one place: a file that went and came back between two listings under the same name, length and inode shows nowhere. A file counts as gone once the pool holds it no more, so behind a proven clear the cases walk the whole pool for a regular file. Those cases do not show four things: the files are laid by the case and not by a scripted stage, which takes no directory; the order between the card's reset and the clear is the case's own, since the case clears behind the bring-up's return; the boolean that the clear is given is the case's own reading of the release's end; and the decision of the owner's program over the release's report, with the line that joins it to the clear, is run by no case here.
 //!
-//! The cases do not show: a hosted start, a start under an IOMMU, device rings and unwinds; a refusal inside a stage, as SPDK's registration failing behind the external memory's with its own undo, since the registration's stage refuses ahead of both calls; of a held release, any act that is no stage's call, no call of a double and no entry of the trace; of the next start, whether it reads the posture ahead of the mark, whether it took a reservation and gave it back, and a mark lifted and laid again with the same bytes between the two starts; and the card, the kernel and the two libraries themselves, each of which is a double. The platform's double writes the entry of an unmap entered and no other: the map's entry and the unmap's range and result are the scripted stages', so the platform's own order shows for the unmap's entry alone, and the cases hold the counts of the platform's log against the trace for the rest.
+//! The cases do not show: a hosted start, a start under an IOMMU, device rings and unwinds; a refusal inside a stage, as SPDK's registration failing behind the external memory's with its own undo, since the registration's stage refuses ahead of both calls; of a held release, any act that is no stage's call, no call of a double and no entry of the trace, as the arming of a watchdog; of the next start, whether it reads the posture ahead of the mark, and a mark lifted and laid again with the same bytes between the two starts; and the card, the kernel and the two libraries themselves, each of which is a double. The next start and the one behind it are two starts of one fresh scripted process in the held start's child: they share that child's pin table with the held start, and not its scripted process, whose one reservation the held start keeps. The platform's double writes the entry of an unmap entered and no other: the map's entry and the unmap's range and result are the scripted stages', so the platform's own order shows for the unmap's entry alone, and the cases hold the counts of the platform's log against the trace for the rest.
 
 use std::fmt;
 use std::os::unix::fs::MetadataExt;
@@ -89,7 +89,7 @@ enum Entry {
     Unmapped(usize, usize, Option<OsCode>),
     /// The made kernel: a pin, an unpin, a frame read or the ring's end.
     Kernel(Event),
-    /// A call of the port, with its arguments and its result.
+    /// One of the six calls that the port's double writes, with its arguments and its result.
     Port(Asked),
     /// What the port answers behind that call.
     Answers(Answers),
@@ -101,7 +101,7 @@ enum Entry {
     GaveFile(File),
 }
 
-/// What a trace holds: its entries, and for a start that holds its pages by files the start's directory with the files that stood in it at the last write, each with its inode.
+/// What a trace holds: its entries, and for a start with files laid beside it the start's directory with the files that stood in it at the last write, each with its inode.
 #[derive(Default)]
 struct Written {
     entries: Vec<Entry>,
@@ -129,7 +129,7 @@ impl Written {
 struct Trace(Arc<Mutex<Written>>);
 
 impl Trace {
-    /// The trace of a start that holds its pages by the files of `directory`, where it holds them so.
+    /// The trace of a start, which lists `directory` where the case lays files there beside the start.
     fn of(directory: Option<&Path>) -> Self {
         let trace = Self::default();
         trace.written().files = directory.map(|start| (start.to_owned(), Vec::new()));
@@ -140,7 +140,7 @@ impl Trace {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes `entry`, behind what a listing of the start's directory shows where the start holds its pages by files.
+    /// Writes `entry`, behind what a listing of the start's directory shows where the case lays files there.
     fn write(&self, entry: Entry) {
         let mut written = self.written();
         written.list();
@@ -232,7 +232,7 @@ fn release_through(stage: Stage, last: ReleaseStage) -> Vec<ReleaseStage> {
 /// The name of the file the cases lay for the made library's pages.
 const LIBRARY: &str = "library-0";
 
-/// The files of a held start of the cases' configuration, written out by hand in the order such a start takes them, each with its length: the arena's file at the arena's length, which stands from the arena's stage on; the start's list at one page of the pool, which the check lays where the environment's initialization begins, ahead of the library's first page; and the library's file at the two pages the made library takes inside that initialization. No stage behind the environment's takes a file, so a start that refuses behind its registration has taken the three.
+/// The files that a start of the cases' configuration takes where it holds its pages by files, written out by hand in the order such a start takes them, each with its length: the arena's file at the arena's length, which stands from the arena's stage on; the start's list at one page of the pool, which the check lays where the environment's initialization begins, ahead of the library's first page; and the library's file at the two pages the made library takes inside that initialization. No stage behind the environment's takes a file, so a start that refuses behind its registration has taken the three.
 const FILES: [(&str, usize); 3] = [
     ("arena", ARENA),
     ("held-pages", PAGE),
@@ -242,7 +242,7 @@ const FILES: [(&str, usize); 3] = [
 /// What a clear that took the three files of [`FILES`] answers, written out by hand: three files, and the sum of their lengths, 2 MiB, 2 MiB and 4 MiB.
 const CLEARED: (u64, u64) = (3, 8 << 20);
 
-/// The stages at which the cases of a start held by files fail it: the first stage behind the registration, and the last stage.
+/// The stages at which the cases that lay files beside a start fail it: the first stage behind the registration, and the last stage.
 const FILED: [Stage; 2] = [Stage::CallerAttach, Stage::Burst];
 
 /// The files of one held start: its directory under the start's lock, in a pool of ordinary files that reads as a pool of 2 MiB pages.
@@ -341,13 +341,13 @@ struct Failed {
     mark: Option<Taken>,
     /// The start's trace. The made kernel writes into it while its ring stands, which a held start's does behind the start's return.
     trace: Trace,
-    /// What the trace held where this value was made: behind the bring-up's return and, for a start that holds its pages by files, behind its caller's clear.
+    /// What the trace held where this value was made: behind the bring-up's return and, for a start with files laid beside it, behind the clear that the case makes.
     order: Vec<Entry>,
     /// How many entries the trace held where the bring-up returned: what stands behind them came behind the release's end.
     returned: usize,
     /// What the port answers behind the start.
     answered: Answers,
-    /// For a start that holds its pages by files, what its caller's clear returned: the count of the files it took with the sum of their lengths, none where it took nothing, or its error.
+    /// For a start with files laid beside it, what the clear returned: the count of the files it took with the sum of their lengths, none where it took nothing, or its error.
     cleared: Option<std::io::Result<Option<(u64, u64)>>>,
 }
 
@@ -361,7 +361,7 @@ impl Failed {
     ///
     /// With `older`, the case makes a whole reset of the card by its own hand where the start enters its port's start, ahead of the activation of the card's receive queue.
     ///
-    /// With `files`, the start holds its pages by files. The scripted stages take no directory, so the files come to stand by this function's own hand, each where a held start takes it: the arena's file inside the arena's stage, and, where the environment's stage begins, the start's list, which the check's own making lays, and then the library's file. No range of this start passes that check, since the scripted arena lies in no file. Behind the bring-up's return this function makes the clear of the start's caller ([`HeldStart::clear_behind`]), told which of its two ends the release took ([`through_the_stop`]).
+    /// With `files`, three files come to stand in the start's directory beside the start. The scripted stages take no directory, so the files come to stand by this function's own hand, each where a start that holds its pages by files takes it: the arena's file inside the arena's stage, and, where the environment's stage begins, the start's list, which the check's own making lays, and then the library's file. No range of this start passes that check, since the scripted arena lies in no file. Behind the bring-up's return this function makes the clear of the start's caller ([`HeldStart::clear_behind`]), told by the case's own reading which of its two ends the release took ([`through_the_stop`]).
     fn over(
         mut process: Process,
         stage: Stage,
@@ -500,7 +500,7 @@ impl Failed {
                             panic!("a container call with no IOMMU: {asked:?}")
                         }
                     };
-                    // A call the port refused takes nothing and gives nothing back.
+                    // The cases read a call the port refused as one that takes nothing and gives nothing back. What a refused call leaves in the double is each call's own rule; the one refused call of these cases is SPDK's unregistration under the first control's plant, which leaves the double's registration standing.
                     if asked.result.is_err() {
                         continue;
                     }
@@ -700,7 +700,7 @@ impl Failed {
     /// Asserts what the trace holds of the port for a start that gave the port its arena (`registered`) or was refused ahead of that, and whose release took the arena from the port again (`undone`) or was held, each value written out by hand from the arena's address and the fixture's frame:
     ///
     /// - behind the registration, ahead of the release's first stage, the port answers for the arena's one page with that page's frame in DPDK's table and in SPDK's map, and for no page behind it: DPDK's table is asked for two pages and gives the second none, and SPDK's map is asked for the page behind the arena in a call of its own and gives none, behind each call of the port and at the end;
-    /// - the port's calls are DPDK's registration of the arena with that frame and then SPDK's of the arena, and behind a release that ran, SPDK's unregistration of the arena and then DPDK's, each once, each passed, and no other call;
+    /// - the port's calls are DPDK's registration of the arena with that frame and then SPDK's of the arena, and behind a release that ran, SPDK's unregistration of the arena and then DPDK's, each once, each passed, and no other of the six calls that the double writes;
     /// - a call of one holder leaves the other holder's answer as it stood, and the answers at the end are those behind the last call;
     /// - at the end the port answers for no page and its double holds no registration under either holder, or, behind a held release, answers as behind the registration and holds the two registrations.
     fn port_by_hand(&self, stage: Stage, registered: bool, undone: bool) {
@@ -1247,9 +1247,9 @@ const WHOLE: &str = concat!(
     "a_start_failed_behind_the_library_s_initialization_gives_back_each_range_behind_the_reset",
 );
 
-/// Record `b-failed-start-gives-back-what-it-took`: one owner's start on a host without an IOMMU, failed once at each of the fourteen stages from the registration to the burst, took the ranges written out by hand for that stage, each at its address, and its release gave each of them back once, by address and length, and nothing else, with the card's reset written and read back, its begin and its end, behind the card's last activation and the driver's stop and ahead of the first of them, and the card writing no more, as [`gives_back_whole`] reads it. Each stage runs once with no lock and once under the lock of a directory, whose mark the start lifts behind its proven stop. The four stages from the port's start on run once more over a card that the case reset by its own hand ahead of that stage.
+/// Record `b-failed-start-gives-back-what-it-took`: one owner's start on a host without an IOMMU, failed once at each of the fourteen stages from the registration to the burst, took the ranges written out by hand for that stage, each at its address, and its release gave each of them back once, by address and length, and nothing else, with the card's reset written and read back, its begin and its end, behind the card's last activation and the driver's stop and ahead of the first of them, and the card writing no more, as [`gives_back_whole`] reads it. Each stage runs once with no lock and once under the lock of a directory, whose mark the start lays ahead of its first stage and lifts behind its last release stage. The four stages from the port's start on run once more, with no lock, with a whole reset of the card by the case's own hand where the start enters its port's start. At the three stages behind the port's start the card's receive queue is activated behind that reset. At the port's start itself the stage refuses ahead of that activation: that row holds a reset made ahead of the driver's stop, with no activation behind it.
 ///
-/// The case rejects a release that keeps a range it took, as one that ends its run with the arena mapped; one that gives a range back twice or gives back a range the start never took; one that unregisters, unpins or unmaps ahead of the function's reset; one that rests on a reset older than the card's last activation or than the driver's stop; one whose stop returns behind the zero write with the reset's end unread, or reads one queue address twice and another never; one that skips a stage of its sequence, as an arena unmapped past its stage; a registration at another device address than each page's frame or at another range than the arena; an undo that registers where it owes an unregistration, or unregisters once more; and a start that pins or registers another range than the arena and the library's two pages.
+/// The case rejects a release that keeps a range it took, as one that ends its run with the arena mapped; one that gives a range back twice or gives back a range the start never took; one that unregisters, unpins or unmaps ahead of the function's reset; one that rests on a reset older than the card's last activation or than the driver's stop; one whose stop returns behind the zero write with the reset's end unread, or reads one queue address twice and another never; one that skips a stage of its sequence, as an arena unmapped past its stage; a registration at another device address than the frame of the arena's page or at another range than the arena; an undo that registers where it owes an unregistration, or unregisters once more; a start that pins or registers another range than the arena and the library's two pages; an activation of the card or a stop of the driver behind the first range given back; a report of the release that names another list of stages than the start's log holds; a call on the stages that is no stage of that list, as an ask of a function's stop; a map of SPDK that answers for the page behind the arena; and a mark laid behind the first stage or lifted ahead of the last release stage.
 #[cfg_attr(
     miri,
     ignore = "starts the test executable as a child, which Miri's isolation refuses"
@@ -1293,9 +1293,9 @@ const UNSHOWN: &str = concat!(
     "a_start_whose_reset_is_not_shown_gives_back_no_range_and_keeps_its_mark",
 );
 
-/// Record `b-failed-start-gives-back-what-it-took`: over a card whose reset does not begin, over one whose reset begins and does not end, over one that ends its reset and reads ready clear, and over one that ends it with the event queue's high address left, the same start failed at each of the same fourteen stages gives back none of the ranges it took, each of which still stands; its release calls no stage behind the port's stop and is held there as unproven; its mark stays; the boot's next start, of the same posture and policy, is turned back by the mark's name ahead of every stage, and leaves each range standing and the held start's ring unended; and a start of the same process under a directory with no mark is turned back by no mark, as [`gives_nothing_back_unshown`] reads it. Over the first two cards each stage runs once more with no lock, and the release is held alike. Over a card that leaves each of the other five queue addresses in its turn, the start fails at the registration and at the burst, and the release is held alike.
+/// Record `b-failed-start-gives-back-what-it-took`: over a card whose reset does not begin, over one whose reset begins and does not end, over one that ends its reset and reads ready clear, and over one that ends it with the event queue's high address left, the same start failed at each of the same fourteen stages, under a lock, gives back none of the ranges it took, each of which still stands; its release calls no stage behind the port's stop, is held there as unproven and names as run the stages ahead of that stop; its mark, laid ahead of its first stage, stays and is never lifted; the boot's next start, which a scripted process of its own makes in the same child, of the same posture and policy, is turned back by the mark's name ahead of every stage, with its process's reservation asked once and left free, and leaves each range standing, the port's answers as they were and the held start's ring unended; and the next start of that scripted process, under a directory with no mark, is turned back by no mark and leaves the same, as [`gives_nothing_back_unshown`] reads it. Over the first two cards each stage runs once more with no lock, and the release is held alike; the other two cards run under a lock alone. Over a card that leaves each of the other five queue addresses in its turn, the start fails at the registration and at the burst, under a lock, and the release is held alike.
 ///
-/// The case rejects a release that goes on behind a reset it asked and did not read back, to its begin, to its end, to a status of ready alone or to each queue address; one that holds only under a lock; one that calls a later stage behind the unproven stop and still reports itself held there; a start that lifts its mark behind such a release, or that admits the next start of its own policy; a next start that ends the ring of pins the held start keeps; and one that is turned back for what the process holds and not for the mark.
+/// The case rejects a release that goes on behind a reset it asked and did not read back, to its begin, to its end, to a status of ready alone or to each queue address; one that holds only under a lock, over a card whose reset does not begin or does not end; one that calls a later stage behind the unproven stop and still reports itself held there; a held release that names the stop or a later stage as run; an ask of a function's stop behind the held stop; a start that lifts its mark behind such a release, that lays it behind its first stage, or that admits the next start of its own policy; a next start that ends the ring of pins the held start keeps; one that is turned back for what the process holds and not for the mark; and one that the mark turns back ahead of its process's reservation.
 #[cfg_attr(
     miri,
     ignore = "starts the test executable as a child, which Miri's isolation refuses"
@@ -1336,7 +1336,7 @@ const KEPT_RANGES: &str = concat!(
     "negative_control_a_release_that_ends_at_its_undo_fails_the_case_at_a_range_not_given_back",
 );
 
-/// The control of the ranges given back: under [`Plant::Refuse`] of the undo, the release ends there with every range standing, and the case fails at the first range that was taken and not given back.
+/// The control of the ranges given back: under [`Plant::Refuse`] of the undo, the release ends there with every range standing, and the case fails at the first range that was taken and not given back. Under the plant the case's check expects the release's stages up to the refused undo and not the whole release, so the control shows that the accounting of the ranges fails under a release that keeps them, and not that the unchanged case would fail there first.
 #[cfg_attr(
     miri,
     ignore = "starts the test executable as a child, which Miri's isolation refuses"
@@ -1404,9 +1404,9 @@ const FILES_WHOLE: &str = concat!(
     "a_start_failed_with_its_pages_held_by_files_gives_back_each_file_behind_the_reset",
 );
 
-/// Record `b-failed-start-gives-back-what-it-took`: one owner's start that holds its pages by files, on a host without an IOMMU, failed once at the first stage behind its registration and once at its last stage, took the three files written out by hand; each of them, by name and length, stands at every listing until the start's release has ended; and behind that release, which ran to its end through the port's proven stop, the clear leaves none of them and no directory of the start, as [`gives_back_each_file`] reads it.
+/// Record `b-failed-start-gives-back-what-it-took`: one owner's start on a host without an IOMMU, under a lock, with three files laid beside it in its directory as a start that holds its pages by files takes them, failed once at the first stage behind its registration and once at its last stage: the three files written out by hand came to stand; each of them, by name, length and inode, stands at every listing until the start's release has ended; behind that release, which ran to its end through the port's proven stop, the clear takes the three, answers with their count and their bytes, and leaves no directory of the start and no regular file anywhere below the case's pool; and the six ranges of that same start are taken and each given back once, behind the reset, as the sweep of the ranges reads them, as [`gives_back_each_file`] reads it.
 ///
-/// The case does not show three things: the files are laid by the case and not by a scripted stage; the order between the card's reset and the clear is the case's own; and the line of the owner's program that joins the release's report to the clear is run by no case here. It rejects a stage of the start or of its release that removes a file of the start's directory; a clear that keeps a file of the start or its directory behind a proven stop; a release that reports its end through the port's stop with the card's reset unwritten or unread; and a file in the start's directory that the case did not lay, or one of the three at another length.
+/// The case does not show four things: the files are laid by the case and not by a scripted stage, and no range of the start lies in one; the order between the card's reset and the clear is the case's own; the boolean that the clear is given is the case's own reading of the release's end; and the decision of the owner's program over the release's report, with the line that joins it to the clear, is run by no case here. It rejects a stage of the start or of its release that removes a file of the start's directory or lays one anew under its name; a clear that keeps a file of the start or its directory behind a proven stop, that moves the directory aside within the pool, or that answers with another count or sum; a release that reports its end through the port's stop with the card's reset unwritten or unread; a range given back ahead of that reset; and a file in the start's directory that the case did not lay, or one of the three at another length.
 #[cfg_attr(
     miri,
     ignore = "starts the test executable as a child, which Miri's isolation refuses"
@@ -1431,9 +1431,9 @@ const FILES_UNSHOWN: &str = concat!(
     "a_start_held_by_files_whose_reset_is_not_shown_gives_back_no_file_and_keeps_its_mark",
 );
 
-/// Record `b-failed-start-gives-back-what-it-took`: over a card whose reset does not begin, and over one whose reset begins and does not end, the same start failed at the same two stages ends with its release held at the port's stop as unproven; behind it each of the three files still stands, by name and length, with the mark; and the boot's next start is turned back by the mark's name ahead of every stage, behind which each file still stands, as [`keeps_each_file_unshown`] reads it.
+/// Record `b-failed-start-gives-back-what-it-took`: over a card whose reset does not begin, and over one whose reset begins and does not end, the same start with the same three files laid beside it, failed at the same two stages, ends with its release held at the port's stop as unproven; behind it the clear takes nothing and each of the three files still stands, by name and length, with the mark; none of the start's six ranges is given back and each still stands; and the boot's next start is turned back by the mark's name ahead of every stage, behind which, and again behind the start under a directory with no mark that follows it, each file and each range still stands, as [`keeps_each_file_unshown`] reads it.
 ///
-/// The case does not show the three things that the case of the proven stop does not show. It rejects a release that reports its end behind a reset it asked and did not read back, behind which the clear runs; a clear that takes a file where it is told that the release is held; and a start that lifts its mark behind such a release, or that admits the next start.
+/// The case does not show the four things that the case of the proven stop does not show. It rejects a release that reports its end behind a reset it asked and did not read back, behind which the clear runs; a held release that names the stop or a later stage as run; a clear that takes a file where it is told that the release is held; a start that lifts its mark behind such a release, or that admits the next start; and a next start that sets a file of the held start aside, also where the start behind it puts the file back.
 #[cfg_attr(
     miri,
     ignore = "starts the test executable as a child, which Miri's isolation refuses"

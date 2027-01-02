@@ -332,7 +332,7 @@ impl Steps {
 pub(super) enum Watched {
     /// The script recorded the step: the entry of an acquisition stage or of a release stage. `true` where the script refuses that stage.
     Step(Step, bool),
-    /// A mapping the platform made for the arena's stage, handed over behind that stage's initialization, from the platform's log, since the platform has no hook at a map: the address and the length.
+    /// A mapping the platform's log holds behind the arena's stage's initialization, handed over there, from that log, since the platform has no hook at a map: the address and the length. On a platform that no earlier start used it is a mapping of that stage.
     MapLogged(usize, usize),
     /// The arena's release stage returned from an unmap: `None` where the kernel unmapped the arena, or the code it refused with.
     Unmapped(Option<OsCode>),
@@ -787,7 +787,7 @@ impl Stages<TestPlatform> for Scripted {
         }
         let log = platform.log();
         let arena = self.initialized(config, platform, budget);
-        // The platform has no hook at a map, so the stage hands its watch each mapping the platform made for it, from the platform's log, whatever the stage then returns.
+        // The platform has no hook at a map, so the stage hands its watch each mapping the platform's log holds behind the initialization, whatever the stage then returns. On a platform that no earlier start used, as each case of a watch makes one, those are the mappings of this stage; a mapping that stood in the log ahead of the stage would be handed over as well.
         for (base, len) in log.mapped() {
             self.script.tell(Watched::MapLogged(base, len));
         }

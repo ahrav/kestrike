@@ -61,7 +61,7 @@ impl Journal {
         }
     }
 
-    /// Hands each later event to `write` as well, inside the call that records it, so a case's one trace of several doubles holds the kernel's and the library's events in the order of the calls. The writer stands while the journal does: a ring that outlives its start writes its end there.
+    /// Hands each later event to `write` as well, inside the call that records it, so a case's one trace of several doubles holds the kernel's and the library's events in the order of the calls where one thread makes them, as the cases of one start do. The journal's record and the writer are two locks taken in turn, so two threads that record at once can reach the writer in the other order than the journal's. The writer stands while the journal does: a ring that outlives its start writes its end there.
     pub(crate) fn write_to(&self, write: impl Fn(Event) + Send + 'static) {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         *writer = Some(Box::new(write));
