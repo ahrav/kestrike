@@ -965,7 +965,7 @@ fn claims<'r>(
                 activation: index,
                 entry,
                 restored,
-                excused: (!held && removed(rows, counted, live, log, activation, entry).is_some())
+                excused: (!held && removed(rows, counted, live, log, activation, entry))
                     || excused(rows, log, activation, entry, &captured),
             });
         }

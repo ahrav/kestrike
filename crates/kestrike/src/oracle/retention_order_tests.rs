@@ -287,8 +287,9 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // Another key's sample orders the two as the hit does.
         ("(1x* (2A2?@7 )1 C1?@5 )2 0<A x2? T<0", unknown(6)),
         // That sample can also put the one landing without the witness past its
-        // deadline, and the entry is live-only.
-        ("C1?@5 A2?<5 A3w? 0<A x2? T<0", members(0)),
+        // deadline, and the entry is live-only. It stays unknown, as it is without the
+        // sample: nobody answered the one effect that can have taken it out.
+        ("C1?@5 A2?<5 A3w? 0<A x2? T<0", unknown(4)),
         ("C1? A2?<5 A3w? 0<A x2? T<0", unknown(4)),
         // Or it puts the one with the witness past its deadline. Then the other one landed,
         // a member that the damage excuses, and without the sample either can have.
@@ -322,6 +323,14 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // A was superseded where B at version 9 landed, and is owed where B at 8 did.
         ("B8? A1? B9? 0<A 0<B T<0 rB hB", unknown(4)),
         ("B8? A1? B9? 0<A T<0", unknown(4)),
+        // B's hit shows that its attempt landed and took A out. Nobody answered it, so A is
+        // unknown as it is with no hit. An acknowledged invalidation behind it takes A out.
+        ("A1 0<A B2? hB T<0", unknown(2)),
+        ("A1 0<A B2? T<0", unknown(2)),
+        ("A1 0<A B2? hB x1 T<0", members(0)),
+        // A's first attempt landed, since the cut captured A ahead of the second one, and the
+        // acknowledged invalidation names it. The binding speaks of the other one alone.
+        ("A1? 0<A x1 A2? x2? bA T<0 m", members(0)),
         ("B8? A1? 0<A B9 T<0", members(0)),
         // Two acknowledged publications that overlap: either may have superseded.
         ("(1A1 (2B2 )1 )2 0<A T<0", unknown(5)),
@@ -777,7 +786,9 @@ fn misses_that_overlap_leave_each_word_exact_within_the_bound() {
 /// Invalidations of unknown outcome that overlap multiply the states of a key, so
 /// enough of them stop a search that reads every order. The account reads every
 /// order of a key with such an outcome, and the check stops at one that breaks no
-/// rule.
+/// rule. A is restored and never served in the last two histories. In the first none of the
+/// invalidations names a version of it, so no order is asked whether it is a member, and the
+/// account fails it. In the second one of them does, and the stopped search is the reason.
 #[test]
 fn a_search_that_stops_gives_its_reason_and_hides_no_failure_of_the_other_key() {
     let covers = (1..=9).map(|name| format!("({name}x{}?", 20 + name));
@@ -798,8 +809,14 @@ fn a_search_that_stops_gives_its_reason_and_hides_no_failure_of_the_other_key() 
     assert_eq!(word(&steps(&format!("{landed} {wide}"))), Err(stopped));
     let restored = covered("", "rA rC");
     assert_eq!(word(&restored), Ok(None));
-    let account = preserved(&stored(&rows(&restored).expect("a script")));
-    assert_eq!(account, Err(Verdict::Inconclusive(stopped)));
+    let account = |steps: &[Step]| preserved(&stored(&rows(steps).expect("a script")));
+    let Err(Verdict::Violation(failed)) = account(&restored) else {
+        panic!("{:?}", account(&restored));
+    };
+    let unserved = (failed.rule.text(), step_of(&restored, failed.op));
+    assert_eq!(unserved, (NEVER_SERVED, 4));
+    let doubtful = covered("x1-2? uC", "rA rC");
+    assert_eq!(account(&doubtful), Err(Verdict::Inconclusive(stopped)));
 }
 
 /// A tenure that starts from a cut that no row recorded fails at its activation, and

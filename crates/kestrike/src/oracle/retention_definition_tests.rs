@@ -17,6 +17,7 @@ use super::checker::{check, check_keeping, in_order};
 use super::golden::{A, B, J, K};
 use super::history::History;
 use super::ids::{KeyId, Label, OpId, Tenure};
+use super::outcome::Outcome;
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention::sparing;
 use super::retention_alphabet::{each, each_edit};
@@ -802,9 +803,64 @@ impl Accounts {
     }
 }
 
+/// Whether an effect that nobody answered is all that can have taken out the entry of `label`
+/// that the row at `of.at` captured, ahead of the load of activation `of.by`: each row of the
+/// key that threatens the entry got no answer, and there is one. An end of the label threatens it
+/// between the capture and the activation, and one that is open across the activation got no answer
+/// ahead of it. An invalidation of a version that an attempt of the label
+/// carried threatens it where it was sent ahead of the activation or got no answer, and a publication of the other
+/// label unless it ended ahead of the first attempt. An entry whose every attempt has the witness is
+/// live-only, and no row takes it out.
+fn left_unanswered(rows: &[Row], (key, label): (KeyId, Label), of: &Membership) -> bool {
+    let of_key = || rows.iter().filter(|row| row.key() == Some(key));
+    let is_attempt = |row: &&Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+    let attempts = || {
+        of_key()
+            .filter(is_attempt)
+            .filter(|row| row.label == Some(label))
+    };
+    let mut starts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
+    let started = of.by.checked_sub(1).and_then(|by| starts.nth(by));
+    let started = started.and_then(|row| row.responded).map_or(0, |at| at.0);
+    let is_end = |row: &Row| {
+        let ends = [
+            ActionKind::Evict,
+            ActionKind::Expire,
+            ActionKind::VisibilityEnded,
+        ];
+        ends.contains(&row.kind)
+    };
+    let refused = |row: &Row| {
+        let effect = is_attempt(&row) || row.kind == ActionKind::Invalidate;
+        effect && !row.pending_effect() && row.outcome != Some(Outcome::Acknowledged)
+    };
+    let threats: Vec<&Row> = of_key()
+        .filter(|row| !refused(row))
+        .filter(|row| match row.kind {
+            ActionKind::Publish | ActionKind::Replace => {
+                let first = attempts().map(|row| row.interval().0).min();
+                row.label != Some(label) && (row.pending_effect() || Some(row.interval().1) > first)
+            }
+            ActionKind::Invalidate => {
+                let named = |of: &Row| row.covers.is_none_or(|covers| covers.contains(of.version));
+                attempts().any(named) && (row.pending_effect() || row.interval().0 < started)
+            }
+            _ if is_end(row) => {
+                row.label == Some(label) && row.interval().1 > of.at && row.interval().0 < started
+            }
+            _ => false,
+        })
+        .collect();
+    attempts().any(|row| row.provider.is_none())
+        && !threats.is_empty()
+        && (threats.iter())
+            .all(|row| row.pending_effect() || (is_end(row) && row.interval().1 >= started))
+}
+
 /// Whether the account of `rows` tells what the definition does, where a binding of `bound`
 /// settles the invalidations invoked ahead of it: the members and the dropped entries of each
-/// activation, an unknown exclusion where a membership is open, and an unserved member only
+/// activation, an unknown exclusion where a membership is open or where an entry that no order
+/// holds can have left by nothing that got an answer ([`left_unanswered`]), and an unserved member only
 /// where there is a member. An activation that dropped its cut has no member, and no doubt
 /// either.
 fn tells(rows: &[Row], bound: Option<Label>) -> bool {
@@ -823,7 +879,10 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
         for of in memberships(rows, key, None).unwrap_or_default() {
             let named = |row: &&Row| row.responded.is_some_and(|at| at.0 == of.at);
             let label = rows.iter().find(named).and_then(|row| row.label);
-            let doubt = of.ever && !of.always;
+            let doubt = match of.ever {
+                true => !of.always,
+                false => label.is_some_and(|label| left_unanswered(rows, (key, label), &of)),
+            };
             let (member, doubt) = match &spared {
                 Some((bound, _)) if of.always || Some(*bound) != label => (of.always, doubt),
                 Some((_, None)) => (false, true),

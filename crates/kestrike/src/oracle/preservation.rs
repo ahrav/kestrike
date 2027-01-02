@@ -32,7 +32,10 @@
 //! history that applies such an effect to a member serves the member first.
 //! An entry that some of those orders keep and others take out is an unknown
 //! exclusion: it makes the judgment inconclusive where no fact row settles it,
-//! since the history records no evidence that the entry left. An order in which a
+//! since the history records no evidence that the entry left. So is one that none of
+//! them keeps where nothing but an effect that nobody answered can have taken it out,
+//! by the rows of its key: another row can show that the effect took hold, and that
+//! says no more of the load. An order in which a
 //! capture stands ahead of every landing of its label counts only where each order
 //! has such a capture, since the capture shows that its label landed.
 //! Under a live cancelled or timed-out invalidation of the entry's key
@@ -69,11 +72,11 @@
 //! invalidation may have landed for another version of the key. Where the key's
 //! other rows admit no such order, they contradict the binding, and an entry that
 //! not every order keeps is an unknown exclusion, also where none keeps it. A
-//! binding that speaks of an unanswered invalidation, read
-//! at the exclusion's fence or at a later one, disputes the exclusion, and an entry that
-//! at least one order keeps is then
-//! unknown, also where no interval holds its version. One of an earlier fence
-//! does not, since what removed the entry can have landed behind that fence. An
+//! binding that speaks of an unanswered invalidation disputes the exclusion,
+//! whichever of the two was read first, and an entry that
+//! at least one order keeps, or that nothing but an unanswered effect can have taken
+//! out, is then
+//! unknown, also where no interval holds its version. An
 //! entry that
 //! unknown outcomes alone remove stays inconclusive with no row that decides,
 //! with a binding that leaves an unknown removal of it standing, and with an
@@ -139,8 +142,10 @@
 use std::collections::HashSet;
 
 use super::action::ActionKind;
+use super::bounds::SEARCH_BOUND;
 use super::candidates::landings;
 use super::checker::{check_keeping, implied_ends, in_order};
+use super::coverage::Cover;
 use super::evidence::DurableFact;
 use super::history::History;
 use super::ids::{KeyId, Label, Ordinal, Tenure};
@@ -196,17 +201,24 @@ pub(crate) struct Preserved {
 /// naming the first member of a retained set that was neither served nor
 /// excused, in any activation; then `UnknownExclusion` naming the first
 /// captured entry that is a member in some orders of its key alone and that no
-/// fact row settles ([`observed`]), or that at least one order keeps where a
-/// binding that speaks of the unanswered invalidation, read at the exclusion's
-/// fence or at a later one, disputes its exclusion, or that not every order keeps
+/// fact row settles ([`observed`]), or that none keeps and nothing but an effect that
+/// nobody answered can have taken out, or that is either of these where a
+/// binding that speaks of the unanswered invalidation
+/// disputes its exclusion, or that not every order keeps
 /// where a binding counts for it, no exclusion does, and either no legal order
 /// bears the binding out or the search for one stopped at its bound. The last
 /// holds also where no order keeps the entry.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
-/// an unserved member.
+/// an unserved member. Where the search of a key's orders stopped at its bound, an entry
+/// that nothing can have taken out by the rows of its key is a member all the same, so the
+/// one that is neither served nor excused fails ahead of that reason.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let (verdict, joined) = check_keeping(history);
-    let (Verdict::Pass(_), Some(joined)) = (verdict, joined) else {
+    let spent = Inconclusive::SearchBound {
+        limit: SEARCH_BOUND,
+    };
+    let stopped = verdict == Verdict::Inconclusive(spent);
+    let (true, Some(joined)) = (stopped || matches!(verdict, Verdict::Pass(_)), joined) else {
         return Err(verdict);
     };
     let all = in_order(history.rows().iter());
@@ -235,7 +247,8 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.retained_set().find(named);
             let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
-            let doubt = (ever && !always).then_some(entry.op);
+            let removal = removal_by_rows(&live, entry, activation.at);
+            let doubt = (ever || removal == Removal::Unanswered).then_some(entry.op);
             if forbids.next().is_some()
                 && speaks(activation.at)
                 && let Some(row) = revived(&live, &log, activation, entry)
@@ -246,12 +259,11 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     rule: rule!(EXCLUSION_REVIVED),
                 }));
             }
-            if let Some(removed) = removed_by {
-                let disputes = |bound: Observed| bound.fence >= removed.fence && speaks(bound.at);
-                if bound_by.is_some_and(disputes) {
-                    unknown = unknown.or(ever.then_some(entry.op));
+            if removed_by {
+                if bound_by.is_some_and(|bound| speaks(bound.at)) {
+                    unknown = unknown.or(doubt);
                 }
-            } else if always {
+            } else if always || (stopped && removal == Removal::None) {
                 members.push(entry);
             } else {
                 match bound_by.map(|read| bound(&rows, &live, &log, index, entry, read)) {
@@ -297,6 +309,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         judged.push(account);
     }
     match unknown {
+        _ if stopped => Err(verdict),
         Some(op) => Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })),
         None => Ok(judged),
     }
@@ -304,6 +317,64 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
 
 fn among(set: &[&Row], row: &Row) -> bool {
     set.iter().any(|of| std::ptr::eq(*of, row))
+}
+
+/// What the rows of a captured entry's key say, with no order of them read, of the effects that can have taken the
+/// entry out ahead of a load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// Nothing can have, and the entry's landing has no witness that would make it live-only.
+    None,
+    /// Nothing can have but an invalidation, a publication or a replacement that nobody answered, or an end of the
+    /// entry that is open across the activation.
+    Unanswered,
+    /// An end of the entry or an acknowledged effect ahead of the activation can have, or its landing can be live-only.
+    Answered,
+}
+
+/// The [`Removal`] of captured `entry` ahead of the load of the activation at `at`, by the `live` rows of its key: an
+/// end of its label behind the capture, an invalidation that names a version of one of its publications, or a
+/// publication of another label
+/// that can stand behind its first one. An end counts as answered where it was answered ahead of the activation, and an
+/// acknowledged invalidation where it was sent ahead of it. An invalidation that nobody answered counts wherever it was
+/// sent. A refused effect counts for nothing.
+fn removal_by_rows(live: &[&Row], entry: &Row, at: Ordinal) -> Removal {
+    let of_key = || live.iter().copied().filter(|row| row.key() == entry.key());
+    let publishes = |row: &Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+    let own = || of_key().filter(|row| publishes(row) && row.label == entry.label);
+    let first = own().map(|row| row.interval().0).min();
+    let names =
+        |cover: Option<Cover>| own().any(|of| cover.is_none_or(|cover| cover.contains(of.version)));
+    let ahead = |row: &Row| row.interval().0 < at.0;
+    let ends = |row: &Row| {
+        let end = matches!(
+            row.kind,
+            ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+        );
+        let behind = Some(Ordinal(row.interval().1)) > entry.responded;
+        end && row.label == entry.label && behind && ahead(row)
+    };
+    let answered = of_key().any(|row| match row.kind {
+        _ if ends(row) => row.interval().1 < at.0,
+        _ if row.outcome != Some(Outcome::Acknowledged) => false,
+        ActionKind::Invalidate => names(row.covers) && ahead(row),
+        _ => publishes(row) && row.label != entry.label && Some(row.interval().1) > first,
+    });
+    let unanswered = of_key().any(|row| match row.kind {
+        _ if !row.pending_effect() => ends(row),
+        ActionKind::Invalidate => names(row.covers),
+        _ => row.label != entry.label,
+    });
+    let witnessed = |row: &Row| row.provider.is_some();
+    if answered || own().all(witnessed) {
+        Removal::Answered
+    } else if unanswered {
+        Removal::Unanswered
+    } else if own().any(witnessed) {
+        Removal::Answered
+    } else {
+        Removal::None
+    }
 }
 
 /// The `fact` rows of captured `entry`'s key and label among `rows` that were
@@ -328,7 +399,7 @@ fn facts<'r>(
 /// and the fence that it was read behind, which is the first tenure activated behind
 /// the row.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Observed {
+struct Observed {
     at: Ordinal,
     fence: Tenure,
 }
@@ -352,10 +423,10 @@ pub(super) fn removed(
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
-) -> Option<Observed> {
+) -> bool {
     let fact = DurableFact::RecoveryExclusion;
-    observed(rows, counted, log, activation, entry, fact)
-        .filter(|_| !unanswered(live, entry, activation.at).is_empty())
+    observed(rows, counted, log, activation, entry, fact).is_some()
+        && !unanswered(live, entry, activation.at).is_empty()
 }
 
 /// The latest observation of `fact` on captured `entry` that is evidence of

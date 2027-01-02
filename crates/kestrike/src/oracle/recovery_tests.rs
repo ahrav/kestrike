@@ -2145,7 +2145,7 @@ enum Step {
 /// capture: with no fact, with a binding, with an exclusion of another hypothesis, and
 /// with the exclusion where a lookup finds the entry, a hit or an expired one, or where
 /// the entry ends in the tenure. Each is a loss but an eviction, which is a stale
-/// refusal. Beside a binding of the same fence that was read behind the invalidation the
+/// refusal. Beside a binding that was read behind the invalidation the
 /// exclusion is in dispute, so `check` passes and the entry is unknown. A binding that was
 /// read ahead of the invalidation disputes nothing.
 ///
@@ -2463,8 +2463,8 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             ],
             Err(None),
         ),
-        // The latest exclusion stands behind the fence of the binding, which disputes the
-        // earlier one alone. The first load is from another cut, so it owes nothing.
+        // The binding disputes each exclusion of the entry, the latest one too, which was read
+        // behind a later fence. The first load is from another cut, so it owes nothing.
         (
             &[
                 InvalidatedAt(7),
@@ -2475,7 +2475,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 ActivatedAbove,
                 Missed,
             ],
-            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+            Err(None),
         ),
         (
             &[
@@ -3042,13 +3042,15 @@ fn a_capture_behind_a_removal_read_from_the_media_is_owed_to_the_load_of_it() {
     }
 }
 
-/// Each fact is read behind the fence of the first tenure activated behind its row. A
-/// binding of the first load says nothing of a removal that landed behind that fence, so
-/// it disputes no exclusion of the second load. Two facts of one fence dispute each
-/// other in either order of their rows, and a binding of a later fence disputes an
-/// earlier exclusion, since what removed an entry stays.
+/// A binding says that no cover and no removal of the entry stood when it was read, and an
+/// exclusion says that one did. With both facts nobody knows which of them speaks of the
+/// judged load, so the entry is unknown, in either order of their rows and of their fences.
+/// That holds as well where the product did right: the first load serves the entry, the
+/// INVALIDATE comes again with no answer and its page write commits, and the second load
+/// leaves the entry out. No row shows that the exclusion is the later truth, and a load that
+/// lost the entry by itself beside a false exclusion would give the same rows.
 #[test]
-fn a_binding_disputes_an_exclusion_of_its_own_fence_or_of_an_earlier_one() {
+fn a_binding_disputes_an_exclusion_whichever_of_the_two_was_read_first() {
     use super::evidence::DurableFact::{Binding, RecoveryExclusion};
     let (cut, t1, t2) = (CutId(1), Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
@@ -3056,7 +3058,7 @@ fn a_binding_disputes_an_exclusion_of_its_own_fence_or_of_an_earlier_one() {
     let cases: [(Loads<'_>, _); 5] = [
         (
             [(&[Binding], true), (&[RecoveryExclusion], false)],
-            Ok(vec![(1, 1), (0, 0)]),
+            Err(None),
         ),
         (
             [(&[Binding], true), (&[Binding], true)],
