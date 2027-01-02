@@ -3122,6 +3122,81 @@ fn the_events_a_chain_is_walked_over_stand_in_the_log_in_the_order_of_their_ordi
     );
 }
 
+/// The lane writes an observation under `observed`, a kill under `killed` and a readiness under
+/// `ready`, each with the name of the case it appended it for, and kills a case only in a role
+/// whose declaration holds `kill`. The order judge finds an event of those three places by its
+/// name alone. The paired set credits. Its client is then refused by its own files in three
+/// forms, in both orders of the receipts. With its `pressure` observation copied under `killed`
+/// in the receipt alone, the log as the run left it: the client's role declares no kill. With
+/// that observation given the owner's case as its `case`, and then the kind `ready`, in the
+/// receipt and in the log alike: the event is no observation of the client's case. A judge
+/// that holds each such event to the log by equality alone credits all three, one that reads
+/// a kill in any role credits the first, and one that holds the kind and not the case, or the
+/// case and not the kind, credits one of the other two.
+#[test]
+fn an_event_fills_a_place_of_an_entry_only_with_the_place_s_kind_and_the_case_s_name() {
+    let (_written, head, [owner, client]) = laid_once(&pair());
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(judged_over(&head, [&owner, &client]), credited);
+    let log = log_beside(&client);
+    let events = planted_log(&log);
+    let observation = |case: &Object| match case.get("observed") {
+        Some(Value::Array(observed)) => observed[0].clone(),
+        _ => panic!("the client's case records its observations"),
+    };
+    let given = |case: &mut Object, key: &str, value: &str| {
+        let Some(Value::Array(observed)) = case.get_mut("observed") else {
+            panic!("the client's case records its observations")
+        };
+        let Value::Object(event) = &mut observed[0] else {
+            panic!("an observation is an object")
+        };
+        assert_eq!(string(member(event, "name")), "pressure");
+        event.insert(key, Value::String(Text::from(value)));
+    };
+    let judged = |change: &dyn Fn(&mut Object)| {
+        let mut receipt = pair()[1].clone();
+        let Value::Object(case) = &mut cases_mut(&mut receipt)[0] else {
+            panic!("a recorded case is an object")
+        };
+        let before = json::line_sorted(&observation(case));
+        change(case);
+        let after = json::line_sorted(&observation(case));
+        assert!(events.contains(&before), "the log holds the observation");
+        fs::write(&client, json::text(&receipt)).expect("the receipt is written");
+        fs::write(&log, events.replacen(&before, &after, 1)).expect("the log is written");
+        [
+            judged_over(&head, [&owner, &client]),
+            judged_over(&head, [&client, &owner]),
+        ]
+    };
+    let refused = |defect: &str| {
+        let refused = refused_by(&[uncredited("client", CLIENT_CASE, defect)]);
+        [refused.clone(), refused]
+    };
+    let copied = |case: &mut Object| {
+        let copy = observation(case);
+        case.insert("killed", copy);
+    };
+    assert_eq!(
+        judged(&copied),
+        refused("records a kill in a role for which the manifest declares none"),
+        "the observation stands under killed as well, in the receipt alone"
+    );
+    let misplaced = "records under observed the event 'pressure', which is no event of that kind \
+                     for the case";
+    assert_eq!(
+        judged(&|case| given(case, "case", OWNER_CASE)),
+        refused(misplaced),
+        "the observation names the owner's case, in the receipt and in the log"
+    );
+    assert_eq!(
+        judged(&|case| given(case, "kind", "ready")),
+        refused(misplaced),
+        "the observation is of the kind ready, in the receipt and in the log"
+    );
+}
+
 /// The judge's reason for the receipt `receipt` of the role `role`, whose log holds a start event
 /// of the role `other` for `case` that is not the start event the receipt of that role records.
 fn restarted(role: &str, receipt: &Path, other: &str, case: &str) -> String {

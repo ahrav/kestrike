@@ -598,12 +598,16 @@ impl Events {
 ///    that records a text as its `mappings.sha256` beside an event that holds none of the
 ///    three members, or a null as its `mappings_unread` and neither of the other two, has a
 ///    defect: the lane writes one of them behind each case whose file it
-///    read ahead of the case, and its word of an unread path is a text. Each event of the entry that the order judge reads, each item of
-///    its `observed` and its `killed` and its `ready` where each is truthy, must equal, in
+///    read ahead of the case, and its word of an unread path is a text. A truthy `killed` in
+///    the entry of a role for which the manifest declares no `kill` is a defect, since the
+///    lane kills a case of no other role. Each event of the entry that the order judge reads,
+///    each item of its `observed` and its `killed` and its `ready` where each is truthy, must
+///    be of the kind of its place, `observed`, `killed` or `ready`, and hold the case's `id`
+///    as its `case`, and the defect names the place and the event; and it must equal, in
 ///    every member, an event of the log under the section's episode and profile that stands
 ///    ahead of that exit event and, where the log holds the case's `start`, behind it, and the
 ///    defect names the case, the event by the name the order judge finds it by, and the log.
-///    For a case that is a release by its declaration this defect stands behind those of
+///    For a case that is a release by its declaration these defects stand behind those of
 ///    items 7 to 9, which state the defects of its two observations in words of their own.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
@@ -742,7 +746,7 @@ impl Whole {
                 id: str_of(member(case, "id")),
                 start: member(case, "start").clone(),
                 ack: ack.cloned(),
-                read: chained(case).cloned().collect(),
+                read: chained(case).map(|(_, event)| event.clone()).collect(),
                 end: member(case, "end").clone(),
             }
         });
@@ -1390,7 +1394,33 @@ fn case_defect<'a>(
         held.any(|(at, _, event)| within(*at) && copied(event, copy))
     };
     let lost = || {
-        let lost = chained(case).find(|copy| !logged(copy))?;
+        // The lane kills a case only in a role whose declaration holds `kill`, so a kill that
+        // the entry of another role records is no kill of the lane.
+        let kills = held.role.is_some_and(|role| role.get("kill").is_some());
+        if !kills && truthy(keyed(entry, "killed")) {
+            return Some(text!(
+                name,
+                " records a kill in a role for which the manifest declares none"
+            ));
+        }
+        // The lane writes a kill under `killed`, a readiness under `ready` and an observation
+        // under `observed`, each with the name of the case it appended it for, so an event of
+        // another kind or of another case fills no such place of the entry.
+        let fits = |slot: &str, copy: &Value| {
+            let kind = matches!(member(copy, "kind"), Value::String(kind) if *kind == slot);
+            kind && equal(member(copy, "case"), id)
+        };
+        if let Some((slot, other)) = chained(case).find(|(slot, copy)| !fits(slot, copy)) {
+            return Some(text!(
+                name,
+                " records under ",
+                slot,
+                " the event ",
+                repr(chain_name(other)),
+                ", which is no event of that kind for the case"
+            ));
+        }
+        let (_, lost) = chained(case).find(|(_, copy)| !logged(copy))?;
         Some(text!(
             name,
             " records the event ",
@@ -1764,14 +1794,16 @@ fn chain_name(event: &Value) -> &Value {
 }
 
 /// The events of the recorded case `case` that the order judge reads, in its order: the items
-/// of its `observed` and then its `killed` and its `ready`, each where it is truthy.
-fn chained(case: &Value) -> impl Iterator<Item = &Value> {
+/// of its `observed` and then its `killed` and its `ready`, each where it is truthy, and each
+/// with the member of the entry it stands under.
+fn chained(case: &Value) -> impl Iterator<Item = (&'static str, &Value)> {
     let observed: &[Value] = match member(case, "observed") {
         Value::Array(observed) => observed,
         _ => &[],
     };
-    let marked = ["killed", "ready"].map(|key| member(case, key));
-    observed.iter().chain(marked).filter(|event| truthy(event))
+    let observed = observed.iter().map(|event| ("observed", event));
+    let marked = ["killed", "ready"].map(|key| (key, member(case, key)));
+    observed.chain(marked).filter(|(_, event)| truthy(event))
 }
 
 /// The word of the run whose directory is `run`: the text of the file [`INVOCATION`] there,
