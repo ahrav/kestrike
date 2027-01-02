@@ -380,7 +380,8 @@ impl Pairing {
     }
 
     /// `unmet` is why the former's records give no pass, where they do not. The arm `control` gives none: the standing rules
-    /// ask the former for nothing there. Nor do records that do not read, a silence that decides nothing, and a pending
+    /// ask the former for nothing there. Nor do records that do not read, a boundary that states a refused reading of the
+    /// former's end, a silence that decides nothing, and a pending
     /// record that states no one reading of the ledger or another one than the boundary, that has no end on record, that is
     /// another one than `mark` read, that is of a further stream of its tenure than the first, as a boundary of an older
     /// `mark` can name one, whose end shows no sign that the preempt met the stream ([`Pending::in_flight`]), or
@@ -400,6 +401,14 @@ impl Pairing {
             ));
         }
         let read = self.carried.as_ref().map_err(String::clone);
+        // `probe` states this where it exited 1 behind replies that it kept: the second host sees the record and no exit.
+        let refused = read.as_ref().ok();
+        let refused = refused.and_then(|carried| carried.boundary.former_end_refused.as_ref());
+        if let Some(why) = refused {
+            return Some(format!(
+                "the boundary record states that the reading of the former's end was refused: {why}"
+            ));
+        }
         let read = read.and_then(|carried| match &carried.pending {
             Ok(stream) => Ok((carried, stream)),
             Err(why) => Err(why.clone()),

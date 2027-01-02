@@ -89,6 +89,7 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
         replies: replies.to_vec(),
         silent: None,
         former_end: None,
+        former_end_refused: None,
     }
 }
 
@@ -466,6 +467,7 @@ fn former_s_cell(replies: &[(Op, Outcome)]) -> (Cell, Mem) {
         replies: replies.to_vec(),
         silent: None,
         former_end: None,
+        former_end_refused: None,
     };
     given(&mut cell, &record);
     (cell, mem)

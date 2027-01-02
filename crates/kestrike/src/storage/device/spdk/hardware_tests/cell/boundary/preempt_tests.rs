@@ -59,6 +59,7 @@ fn marked() -> Record {
             Some("Exit::Retire(Target { generation: ShardGeneration(2), owner: Host(1), attempts: 1 })".to_owned()),
             "2026-12-30T10:00:03Z".to_owned(),
         )),
+        former_end_refused: None,
     }
 }
 

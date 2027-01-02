@@ -881,8 +881,11 @@ with what `mark` read. It reads the ledger once more and writes that
 reading into the record, so a copy of the ledger that was taken ahead of it does not fit. A second `mark` and a second
 `probe` exit 2. An owner that listened as it began and that left an ask without a reply, or whose channel ended ahead of
 the first, is `unanswered`, whatever a later look finds, and so is the record that stands while it asks. A boundary with
-no end on record has `probe` read the end record. Where an entry under that name is none of that start or does not read,
-`probe` keeps the replies, states no end and exits 1.
+no end on record has `probe` read the end record. Where an entry under that name is none of that start, names another
+launch than the start's open record or does not read, `probe` exits 1. Behind an ask it keeps the replies, states no end
+and states the reason as `former_end_refused`: two replies alone would pass the check of the second host, which sees the
+record and no exit, so `check` gives no result over a record with that member. Where `probe` asked nothing it leaves the
+record as `mark` wrote it.
 
 `cell-boundary.<start>` of these forms is one line of JSON:
 
@@ -898,6 +901,7 @@ no end on record has `probe` read the end record. Where an entry under that name
 | `last_seq`, `last_acknowledged` | the last row inside `pending`, its key, and the ledger file's modification time as `at`, which no rule reads |
 | `ledger` | null until `probe`, and then `bytes` and `sha256` of the ledger as `probe` closed it |
 | `former_end` | `cause` and `at` of the former's end record, null until one is known. No rule reads `at` |
+| `former_end_refused` | absent, or the reason for which `probe` stated no end behind the replies that it kept: an entry stood at the end record's name, and its reading was refused or failed. It stands in a probed record beside a null `former_end` alone |
 | `limits` | `store-carried`, `one-store-writer`, `no-invalidation-asked`, `no-write-ruled-out`, `ended-former-unasked`, `mark-made`, `no-detach` and `no-common-clock`: the first five as in that record; the exercise made the mark that the takeover started from; the former stayed attached; and no time of the one host is compared with a time of the other |
 
 The record says nothing of the preempt itself: it states what the former's host knows. A record that holds a member or a
@@ -937,6 +941,7 @@ report.
 | a key whose last row inside `pending` is a fill answers no hit | `check:missed-fill` |
 | the former gave fewer than two replies, and its end states a cause that is no loss of its registration | `check:6-silent` |
 | an extent of an `overwrite` or `readback` record failed | `check:overwrite` or `check:readback`, as in the form `self`, and no result where none failed and a command was never tried, or a whole read states no other byte and is not equal |
+| the boundary states `former_end_refused` | no result, with the reason that the record states: `probe` exited 1 behind the replies that it kept, and the former's end is not known |
 | the former gave fewer than two replies, and its silence decides nothing: the boundary states no end of it, one with no cause or one behind a requested stop; or its end is one of the two below, and it had left an ask of `probe` unanswered, had given one reply or still listened when `mark` looked | no result, with the case named. A stop ends any tenure, an owner that still runs can still answer, and the other three can befall a former that the preempt deposed a moment later |
 | the pending record does not read, contradicts itself, is one of another run or cycle or another one than `mark` read, is of a further stream of its tenure, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream. `mark` refuses a further stream, so the check meets one only beside a boundary that an older `mark` wrote. A record contradicts itself also where more than four writes met a status that deposes or have no terminal: the stream submits nothing behind the first such status |
 | the pending record names other extents than the `overwrite` and `readback` records | no result |

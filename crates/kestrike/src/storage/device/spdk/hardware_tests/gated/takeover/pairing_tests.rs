@@ -2020,7 +2020,8 @@ fn a_cycle_whose_records_contradict_themselves_or_show_no_kept_fill_is_no_result
 
 /// `probe` asks the former nothing and leaves the record as it stands where that is one of another cycle or start, and
 /// where the ledger that it holds is not the one that `mark` read. A hit with no bytes is a get that the owner served.
-/// Where the former's end does not read behind its replies, the replies are kept.
+/// Where the former's end does not read behind its replies, the replies are kept, and the record states that the reading
+/// was refused: the check gives no pass over it, also behind two replies that pass by themselves.
 #[test]
 fn probe_asks_nothing_over_another_start_s_record_and_keeps_each_reply() {
     let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
@@ -2126,6 +2127,7 @@ fn probe_asks_nothing_over_another_start_s_record_and_keeps_each_reply() {
                 json!([["fill", "acked"], ["get", "miss"]])
             );
             assert_eq!(record["former_end"], Value::Null);
+            assert!(record["former_end_refused"].is_string(), "{record}");
             assert_eq!(told(&crossing.checks(|_| {})), "check:6");
             assert_eq!(crossing.probes().0, 2, "a second probe");
         });
@@ -2135,6 +2137,80 @@ fn probe_asks_nothing_over_another_start_s_record_and_keeps_each_reply() {
         }
         std::fs::write(&end, &ended).unwrap();
     }
+    // `mark` saw no end, the former answers `refused` and `miss`, and the end that then stands is another launch's. The two
+    // replies alone pass the check, and `probe`'s exit stays on the former's host: the record says that the reading of the
+    // end was refused, and the check gives no result over it.
+    let other = Base {
+        launch: Some(Launch {
+            id: "b".repeat(32),
+            state: (1, 1),
+        }),
+        ..crossing.former().base().clone()
+    };
+    let other = caused_end_record(&other, 1, &crossing.cause()).unwrap();
+    let listening = |_: &Path| {
+        std::fs::write(&end, &other).unwrap();
+        Ok(true)
+    };
+    let owner = |session| Ok(Owner(session, vec![Replied::Refused, Replied::Miss]));
+    without(dir, ("boundary", 1), &unended, || {
+        let marked = crossing.boundary().unwrap();
+        let ran = crossing.probes_by(Some(crossing.form), (&listening, owner));
+        assert_eq!(ran, (1, String::new()), "the end is another launch's");
+        let record = crossing.boundary().unwrap();
+        let why = "cell-end.1 is of another launch than the open record of start 1";
+        assert_eq!(
+            (
+                &record["replies"],
+                &record["former_end"],
+                record.get("silent")
+            ),
+            (
+                &json!([["fill", "refused"], ["get", "miss"]]),
+                &Value::Null,
+                None
+            )
+        );
+        assert_eq!(record["former_end_refused"], json!(why));
+        let judged = crossing.checks(|_| {});
+        withheld(&judged, "the reading of the former's end was refused");
+        withheld(&judged, why);
+        let unsaid = crossing.checks(|all| {
+            let members = all.boundary.as_object_mut().unwrap();
+            assert!(members.remove("former_end_refused").is_some());
+        });
+        assert_eq!(told(&unsaid), "pass", "the two replies with no such word");
+        // The word is a text, and stands in a probed record that states no end.
+        let read = |mut record: Value, change: &dyn Fn(&mut Value)| {
+            change(&mut record);
+            let read = boundary::Record::parse(&format!("{record}\n"));
+            read.map(|record| record.former_end_refused)
+        };
+        let member = "the boundary record's former_end_refused";
+        let placed = format!(
+            "{member}: it stands in a probed record of a preempt that states no former_end, and nowhere else"
+        );
+        let clean = json!({"cause": null, "at": "2026-12-24T10:00:03Z"});
+        assert_eq!(read(record.clone(), &|_| {}), Ok(Some(why.to_owned())));
+        for (change, refusal) in [
+            (json!(""), member),
+            (json!(7), member),
+            (Value::Null, member),
+        ] {
+            let changed = read(record.clone(), &|record| {
+                record["former_end_refused"] = change.clone();
+            });
+            assert_eq!(changed, Err(refusal.to_owned()), "{change}");
+        }
+        let beside = read(record.clone(), &|record| {
+            record["former_end"] = clean.clone()
+        });
+        assert_eq!(beside, Err(placed.clone()), "beside an end");
+        let unprobed = read(marked, &|record| record["former_end_refused"] = why.into());
+        assert_eq!(unprobed, Err(placed), "in the record that mark left");
+        assert_eq!(crossing.probes().0, 2, "a second probe");
+    });
+    std::fs::write(&end, &ended).unwrap();
     // An owner that listened and whose channel ended at the connect was asked nothing, and did not end ahead of `probe`.
     let looks = Cell::new(0);
     let listening = |_: &Path| Ok(looks.replace(looks.get() + 1) == 0);

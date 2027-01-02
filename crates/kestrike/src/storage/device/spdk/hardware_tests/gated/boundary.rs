@@ -13,7 +13,7 @@ use super::super::cell::channel::{Call, Replied, Reply, outcome};
 use super::super::cell::commands::{
     self, Var, answering, last_open, outside_state, own_euid, roomed, stated_as, told,
 };
-use super::super::cell::exercise::{Exercise, ended, opened_launch, record_name};
+use super::super::cell::exercise::{CAUSE_LIMIT, Exercise, ended, opened_launch, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Header, LEDGER, Ledger};
 use super::super::cell::measure::{clock_us, persisted_by, tagged};
@@ -257,6 +257,7 @@ pub(super) fn marking(
         replies: Vec::new(),
         silent: None,
         former_end: None,
+        former_end_refused: None,
     };
     lodged(dir, last, &record, (book, admitted, hold), out)
 }
@@ -710,6 +711,7 @@ pub(super) fn refusing<C: Call>(
         replies: Vec::new(),
         silent: None,
         former_end: None,
+        former_end_refused: None,
     };
     match state::lodged_first(dir, &name, record.line().as_bytes()) {
         Ok(()) => {}
@@ -895,12 +897,13 @@ pub(super) fn probing<C: Call>(
         }
     }
     let name = record_name(KIND, last);
-    let publish = |replies, silent, former_end| {
+    let publish = |replies, silent, (former_end, former_end_refused)| {
         let mut probed = Record {
             successor: (record.successor.0.clone(), Some(session)),
             replies,
             silent,
             former_end,
+            former_end_refused,
             ..record.clone()
         };
         if let Some(ledger) = probed.excluded.closed_mut() {
@@ -934,7 +937,7 @@ pub(super) fn probing<C: Call>(
         Some(call) => publish(
             Vec::new(),
             Some(Silent::Unanswered),
-            record.former_end.clone(),
+            (record.former_end.clone(), None),
         )
         .and_then(|_| asked(call, &pattern, key, &mut read)),
         None => Ok((Vec::new(), true)),
@@ -970,13 +973,20 @@ pub(super) fn probing<C: Call>(
         _ => Ok(None),
     };
     // A read of the end that fails behind the pending publication keeps the replies that came: they are published with no
-    // end, and the failure is told behind them.
+    // end, and the failure is told behind them. A preempt's record then states that the reading was refused, and why: the
+    // two replies alone would pass the check of the second host, which sees no exit of this command.
     let (former_end, unread) = match former_end {
         Ok(former_end) => (former_end, None),
         Err(why) if pending => (None, Some(why)),
         Err(why) => return failed(&why),
     };
-    let published = publish(replies, silent, former_end);
+    let preempted = matches!(record.excluded, Excluded::Preempt(_));
+    let refused = unread.as_deref().filter(|_| preempted).map(|why| {
+        let cut = (0..=why.len().min(CAUSE_LIMIT)).rev();
+        let end = cut.into_iter().find(|at| why.is_char_boundary(*at));
+        why[..end.unwrap_or(0)].to_owned()
+    });
+    let published = publish(replies, silent, (former_end, refused));
     drop((ledger, admitted, hold));
     match (published, unseen.or(unread)) {
         (Ok(line), None) => printed(out, &line),

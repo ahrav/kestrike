@@ -117,6 +117,7 @@ fn recorded(cell: &Cell, replies: &[(Op, Outcome)]) -> Record {
         replies: replies.to_vec(),
         silent: None,
         former_end: None,
+        former_end_refused: None,
     }
 }
 

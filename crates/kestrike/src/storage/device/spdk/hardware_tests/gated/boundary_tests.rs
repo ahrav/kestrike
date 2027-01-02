@@ -198,6 +198,7 @@ fn marked(former: &Former, last: Option<(u64, u64)>, invalidated: Vec<(u64, u64)
         replies: Vec::new(),
         silent: None,
         former_end: None,
+        former_end_refused: None,
     }
 }
 
@@ -1173,6 +1174,12 @@ fn probe_states_no_end_of_another_launch_than_the_start_s_open_record_names() {
         *expected.ledger_mut() = Some(closed(&former));
         let probed = former.record().unwrap();
         assert_eq!((exit, Record::parse(&probed)), (0, Ok(expected)), "{what}");
+        // The record of a listing states no refused reading of the end: its probe states none.
+        let mut refused: serde_json::Value = serde_json::from_str(&probed).unwrap();
+        refused["former_end_refused"] = "the end record was not read".into();
+        let rule = "the boundary record's former_end_refused: it stands in a probed record of a preempt that states no former_end, and nowhere else";
+        let read = Record::parse(&format!("{refused}\n"));
+        assert_eq!(read, Err(rule.to_owned()), "{what}");
     }
 }
 

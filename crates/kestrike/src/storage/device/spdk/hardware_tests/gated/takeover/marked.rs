@@ -266,6 +266,7 @@ fn marked<'e>(
         replies: Vec::new(),
         silent: None,
         former_end,
+        former_end_refused: None,
     };
     Ok((record, book))
 }

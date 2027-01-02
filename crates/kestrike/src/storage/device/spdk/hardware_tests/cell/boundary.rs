@@ -68,7 +68,7 @@ impl Silent {
     }
 }
 
-/// `former` and `successor` pair each cell's instance ID with its open's session. The successor's session is `None` until `probe` records it. `asked` and `detached` are the instants at which the detach was asked and at which its call returned, and `at` holds the instants of the two listings. `former_end` is the cause and the modification time of the former's end record. In the record of a listing `probe` states it where nobody listened at the former's socket and an end record of the last start stands. In a preempt's `mark` states it once it is known, and else `probe`, whoever answered.
+/// `former` and `successor` pair each cell's instance ID with its open's session. The successor's session is `None` until `probe` records it. `asked` and `detached` are the instants at which the detach was asked and at which its call returned, and `at` holds the instants of the two listings. `former_end` is the cause and the modification time of the former's end record. In the record of a listing `probe` states it where nobody listened at the former's socket and an end record of the last start stands. In a preempt's `mark` states it once it is known, and else `probe`, whoever answered. `former_end_refused` is why a preempt's `probe` states no end behind the replies that it got: its reading of the entry at the end record's name was refused or failed, as for an end of another launch. The check that knows the preempt gives no pass over a record that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) run: String,
@@ -81,6 +81,7 @@ pub(crate) struct Record {
     pub(crate) replies: Vec<(Op, Outcome)>,
     pub(crate) silent: Option<Silent>,
     pub(crate) former_end: Option<(Option<String>, String)>,
+    pub(crate) former_end_refused: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,7 +316,17 @@ impl Record {
         let Some((members, laid)) = form else {
             return Err(refused("excluded_by, store or limits"));
         };
-        if object.len() != members + usize::from(silent.is_some()) {
+        // An older record holds no such member and reads as it did.
+        let former_end_refused = match object.get("former_end_refused") {
+            None => None,
+            Some(why) => {
+                let why = why.as_str();
+                let why = why.filter(|why| !why.is_empty() && why.len() <= CAUSE_LIMIT);
+                Some(why.ok_or_else(|| refused("former_end_refused"))?.to_owned())
+            }
+        };
+        let optional = usize::from(silent.is_some()) + usize::from(former_end_refused.is_some());
+        if object.len() != members + optional {
             return Err(refused("members"));
         }
         let run = word("run").filter(|run| super::ledger::named(run));
@@ -432,6 +443,12 @@ impl Record {
                 "former_end: it stands beside silent as ended and no reply, and nowhere else",
             ));
         }
+        let preempted = matches!(excluded, Excluded::Preempt(_));
+        if former_end_refused.is_some() && !(preempted && probed && former_end.is_none()) {
+            return Err(refused(
+                "former_end_refused: it stands in a probed record of a preempt that states no former_end, and nowhere else",
+            ));
+        }
         Ok(Self {
             run: run.to_owned(),
             cycle,
@@ -443,6 +460,7 @@ impl Record {
             replies,
             silent,
             former_end,
+            former_end_refused,
         })
     }
 
@@ -512,6 +530,9 @@ impl Record {
         }
         if let Some(silent) = self.silent {
             value["silent"] = silent.word().into();
+        }
+        if let Some(why) = &self.former_end_refused {
+            value["former_end_refused"] = why.as_str().into();
         }
         format!("{value}\n")
     }

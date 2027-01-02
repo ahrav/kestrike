@@ -54,6 +54,7 @@ pub(crate) fn probed() -> Record {
         replies: vec![(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Miss)],
         silent: None,
         former_end: None,
+        former_end_refused: None,
     }
 }
 
