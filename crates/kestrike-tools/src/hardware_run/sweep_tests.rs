@@ -1542,3 +1542,58 @@ fn a_receipt_the_sweep_cannot_read_holds_the_host_and_its_open_waits_for_no_writ
         assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{behind:?}");
     }
 }
+
+/// A custody directory whose status does not read behind the preflight that listed it starts
+/// no role. The sweep's boot identity stands at a FIFO, so its reading of the markers waits
+/// in its read of the identity, behind the preflight and the reservation. A second thread
+/// then takes the search permission from the directory's parent and answers the identity.
+/// The status of the directory does not read, which is no reading of a directory with no
+/// marker: the sweep is refused with the directory's name and starts no role, while a
+/// fence of this boot stands in that directory.
+///
+/// The case rejects an admission that takes a directory whose status does not read for
+/// one that holds no marker: the sweep then starts its role.
+#[test]
+fn a_custody_directory_whose_status_does_not_read_behind_the_preflight_starts_no_role() {
+    use crate::hardware_run::kill::tests::{alone, answered, fifo, writer};
+    const NAME: &str =
+        "a_custody_directory_whose_status_does_not_read_behind_the_preflight_starts_no_role";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
+    let place = Place::new();
+    fs::remove_file(place.at("boot")).unwrap();
+    fifo(&place.at("boot"));
+    let fence = format!(
+        r#"{{"boot":"{BOOT}","case":"the::case","custody":"unknown: an earlier case","episode":"e0","pgid":null,"profile":"spdk-volume","role":"owner","supervisor":7}}"#
+    );
+    let fence = json::text(&Value::String(Text::from(fence.as_str())));
+    let laid = format!(
+        r#""files": {{"guard/custody/starting-7.json": {fence}}},
+            "roles": {{"spdk-volume/owner": {{"says": "started\n"}}}}"#
+    );
+    let custody = json::text(&Value::String("{root}/guard/custody".into()));
+    let row = parsed(&format!(
+        r#"{{"args": ["--manifest", "{{root}}/manifest", "--custody", {custody}, "--artifacts",
+            "{{root}}/artifacts", "--platform", "x86_64-nitro-ebs"], "env": {OWNER}, {laid}}}"#
+    ));
+    place.lay(&row);
+    let (guard, boot) = (place.at("guard"), place.at("boot"));
+    let closed = |mode: u32| fs::set_permissions(&guard, fs::Permissions::from_mode(mode));
+    let (code, text) = thread::scope(|scope| {
+        scope.spawn(|| {
+            let identity = writer(&boot);
+            closed(0o000).unwrap();
+            answered(identity, format!("{BOOT}\n").as_bytes());
+        });
+        place.swept(&row, &place.run(), place.heard(None))
+    });
+    closed(0o755).unwrap();
+    assert!(place.started(&[]).is_empty(), "no role starts: {text}");
+    let shown = place.shown(&text, &[]);
+    assert_eq!(code.unwrap(), 2, "{shown}");
+    assert!(
+        shown.starts_with("rejected input: ") && shown.contains("the custody directory"),
+        "{shown}"
+    );
+}

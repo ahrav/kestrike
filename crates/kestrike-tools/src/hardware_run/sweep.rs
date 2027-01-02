@@ -50,8 +50,8 @@ use crate::environ::{self, Environ};
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
 use crate::hardware_host::{
-    POLL, RECEIPT_BYTES, Reservation, bytes_within, held_custody, mark_dead_supervisor,
-    reserve_host,
+    CustodyError, POLL, RECEIPT_BYTES, Reservation, bytes_within, held_custody_strict,
+    mark_dead_supervisor, reserve_host,
 };
 use crate::hardware_lane as hl;
 use crate::host_stop_controller::os_error_class;
@@ -462,7 +462,9 @@ impl Sweep<'_> {
 
     /// `reserve` makes the custody directory with its missing parents, lists it, checks that this
     /// account may write and search it, takes the host's reservation and reads the markers under
-    /// it. A reservation another process holds and a marker that still holds the host each give
+    /// it by the strict reading: a directory whose status or listing does not read behind the
+    /// reservation refuses the sweep as one that is unusable, and is no directory with no
+    /// marker. A reservation another process holds and a marker that still holds the host each give
     /// [`Refusal::Held`].
     fn reserve(&self) -> Result<Reservation, Refusal> {
         let rejected = Refusal::Rejected;
@@ -494,8 +496,15 @@ impl Sweep<'_> {
                 &lock
             )));
         };
-        let held = held_custody(custody, self.host.proc_root, self.host.boot)
-            .map_err(|error| rejected(Text::from(error.to_string())))?;
+        let held =
+            held_custody_strict(custody, self.host.proc_root, self.host.boot).map_err(|error| {
+                match error {
+                    // A directory whose status or listing does not read behind the preflight is
+                    // no reading of a directory with no marker.
+                    CustodyError::Listing(cause) => unusable(cause),
+                    other => rejected(Text::from(other.to_string())),
+                }
+            })?;
         if !held.is_empty() {
             let held = Value::Array(held.into_iter().map(Value::String).collect());
             return Err(Refusal::Held(text!(
