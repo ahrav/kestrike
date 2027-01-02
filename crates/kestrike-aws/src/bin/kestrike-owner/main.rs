@@ -16,13 +16,15 @@
 //! behind a line that was written.
 //! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
 //! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `page`. Beside them it answers `--version`
-//! and `-V`, each only as the command line's one word: behind the lab line it prints one line on standard output,
+//! and `-V`, each only as the command line's one word: behind the lab line it writes one line to standard output,
 //! `kestrike-owner` and the source revision its build command recorded in `KESTRIKE_SOURCE_REVISION`, through the
-//! kernel crate's `version::answer` with no format line, and exits with status 0. A build whose command recorded
+//! kernel crate's `version::answer` with no format line. Its status is 0 behind a complete write of a recorded
+//! revision's line, and not for the option alone. A build whose command recorded
 //! none exits with status 1 behind one of three ends: where the answer cannot block `SIGXFSZ`, it writes neither
-//! of its lines; where standard output takes `unrecorded` in the revision's place whole, a line on standard error
-//! names the variable; and where that write fails, the line on standard error states the write's error in its
-//! place.
+//! of its lines; behind a complete write of the line with `unrecorded` in the revision's place, it tries a line
+//! on standard error that names the variable; and where it cannot make its own handle of standard output, or
+//! the write on that handle fails, it tries a line on standard error that states that error in the other's
+//! place. The first and the third end are a recorded revision's as well, at status 1.
 //! With a word behind it, or behind another word, the option is read as any other word at that place, so it
 //! changes the answer of no command line. For an empty argument list, an unknown
 //! first argument, a version option with a word behind it among them, or `format-set` with trailing arguments, it
@@ -130,7 +132,7 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 #[cfg(kestrike_lab)]
 const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them";
 
-/// The source revision the build command recorded in `KESTRIKE_SOURCE_REVISION`, which a lab build prints for
+/// The source revision the build command recorded in `KESTRIKE_SOURCE_REVISION`, which a lab build writes for
 /// a version option: `None` where the command gave no value or the empty one. A nonempty value outside the
 /// kernel crate's REVISION-FORM fails the build here, in the constant's evaluation.
 #[cfg(kestrike_lab)]

@@ -3413,16 +3413,53 @@ fn unprotected() {
 /// and not `format-set`.
 const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them\n";
 
-/// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
-/// child's own stands in that stream's place.
-fn answered_over_a_pipe(line: &[OsString]) -> (Option<u8>, String) {
+/// What `act` returns, and what it writes to standard output and to standard error while a pipe of the
+/// child's own stands in the place of each: the return, standard output whole and standard error whole.
+fn over_pipes(act: impl FnOnce() -> Option<u8>) -> (Option<u8>, String, String) {
+    let (printed, printing) = io::pipe().expect("a pipe");
     let (said, saying) = io::pipe().expect("a pipe");
     let answer = {
+        let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
         let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-        crate::answered(line)
+        act()
     };
-    drop(saying);
-    (answer, heard(said))
+    drop((printing, saying));
+    (answer, heard(printed), heard(said))
+}
+
+/// What the binary's entry answers for `line`, with its standard output whole and its standard error whole
+/// ([`over_pipes`]).
+fn answered_over_pipes(line: &[OsString]) -> (Option<u8>, String, String) {
+    over_pipes(|| crate::answered(line))
+}
+
+/// Runs `act` with the soft descriptor limit of this one-case child at the number its next descriptor would
+/// take, and sets the limit back behind it. Every number below that one is in use, so `act` opens and
+/// duplicates no descriptor: the kernel answers each attempt with `EMFILE`.
+fn with_no_descriptor_left<T>(act: impl FnOnce() -> T) -> T {
+    one_case_child();
+    let next = io::stdout().as_fd().try_clone_to_owned();
+    let next = next.expect("a descriptor").as_raw_fd();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the call to fill.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+    assert_eq!(read, 0, "the descriptor limit is read");
+    let lowered = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(next).expect("a descriptor's number"),
+        ..limit
+    };
+    // SAFETY: `lowered` is a valid limit for the call to read, and the call lowers the soft limit of this
+    // one-case child alone.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lowered) };
+    assert_eq!(set, 0, "the soft descriptor limit is set");
+    let done = act();
+    // SAFETY: `limit` is the limit the child held, and the call sets its soft limit back.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    assert_eq!(set, 0, "the soft descriptor limit is set back");
+    done
 }
 
 /// The full device, opened for writing with no entry created, no byte cut and no link followed, and held on
@@ -3443,9 +3480,10 @@ fn full_device() -> std::fs::File {
     full
 }
 
-/// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
-/// reads for each call but the last two, which go over the full device and over a pipe whose reader has
-/// gone. For a first word that is none of the lab words, with a
+/// A lab build's answers, as `main` gives them, in a child whose standard output and standard error are each
+/// a pipe that the child reads, but for the calls at the end, whose standard error is the full device and
+/// then a pipe whose reader has gone. Each answer that the child reads leaves standard output empty. For a
+/// first word that is none of the lab words, with a
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
@@ -3456,7 +3494,8 @@ fn full_device() -> std::fs::File {
 /// option only as the command line's one word, so the option changes the answer of no command line that
 /// holds another word. An entry that took the option at any place among the words, as the kernel crate's
 /// `version::asked` reads it for the other programs, answers the version for each of the seven and fails
-/// here. For `reset` with no further word it is the same status and,
+/// here, and so does one that writes the version's line to standard output and then refuses the command
+/// line. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
 /// configuration. For each of nine of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
@@ -3476,7 +3515,10 @@ fn full_device() -> std::fs::File {
 /// its kind on the opened descriptor ([`full_device`]), and then with
 /// a pipe whose reading end is closed, neither of which takes a byte of either line, the answer to no word
 /// is still that status: a refusal that its stream refuses
-/// changes no status and ends no process.
+/// changes no status and ends no process. Each of the nine command lines that the entry itself refuses,
+/// the six with a version option among them, is sent over each of the two as well, with a pipe in standard
+/// output's place: the status is that of a refused command line and standard output stays empty, so a
+/// refusal that standard error does not take is written nowhere else.
 fn unanswered() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
     let lab_line = format!("{}{pair}\n", crate::LAB);
@@ -3493,12 +3535,13 @@ fn unanswered() {
         words(&["format-set", "-V"]),
     ];
     for line in &lines {
-        let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
-        assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
+        let refusal = (Some(2), String::new(), format!("{lab_line}{UNANSWERED}"));
+        assert_eq!(answered_over_pipes(line), refusal, "{line:?}");
     }
     let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
-    let answer = answered_over_a_pipe(&words(&["reset"]));
-    assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
+    let answer = answered_over_pipes(&words(&["reset"]));
+    let expected = (Some(2), String::new(), format!("{lab_line}{usage}"));
+    assert_eq!(answer, expected, "`reset`");
     let run: Vec<&str> = std::iter::once("run")
         .chain(line(Path::new("relative.conf"), "1", "none"))
         .collect();
@@ -3535,15 +3578,15 @@ fn unanswered() {
             "the status descriptor is refused: a status descriptor stands above the standard streams",
         ),
     ];
-    let answers = forms.map(|(form, _)| answered_over_a_pipe(&words(form)));
-    let optioned = answered_over_a_pipe(&words(&["run", "--version"]));
+    let answers = forms.map(|(form, _)| answered_over_pipes(&words(form)));
+    let optioned = answered_over_pipes(&words(&["run", "--version"]));
     drop(std::panic::take_hook());
-    let used = (Some(2), format!("{lab_line}kestrike-owner: {USAGE}\n"));
-    assert_eq!(optioned, used, "`run --version`");
+    let used = format!("{lab_line}kestrike-owner: {USAGE}\n");
+    assert_eq!(optioned, (Some(2), String::new(), used), "`run --version`");
     for ((form, said), answer) in forms.into_iter().zip(answers) {
         let word = form[0];
         let refused = format!("{lab_line}kestrike-owner: {word}: {said}\n");
-        assert_eq!(answer, (Some(2), refused), "{form:?}");
+        assert_eq!(answer, (Some(2), String::new(), refused), "{form:?}");
     }
     let full = full_device();
     let (gone, unread) = io::pipe().expect("a pipe");
@@ -3558,6 +3601,17 @@ fn unanswered() {
             crate::answered(&[])
         };
         assert_eq!(answer, Some(2), "no word, over {named}");
+        for line in &lines {
+            let (printed, printing) = io::pipe().expect("a pipe");
+            let answer = {
+                let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
+                let _refusing = swapped(stream, io::stderr().as_fd());
+                crate::answered(line)
+            };
+            drop(printing);
+            let refusal = (Some(2), String::new());
+            assert_eq!((answer, heard(printed)), refusal, "{line:?}, over {named}");
+        }
     }
 }
 
@@ -3567,26 +3621,27 @@ fn unanswered() {
 /// `option_env!`, with the empty value read as none. For a recorded revision the answer is status 0, the one
 /// line `kestrike-owner REVISION` on standard output and the lab line alone on standard error. For none it is
 /// status 1, the line `kestrike-owner unrecorded` on standard output and, behind the lab line on standard
-/// error, the line that names the variable the build command left out. `--version` is then sent twice more,
-/// with the full device ([`full_device`]) and then a pipe whose reading end is closed in standard output's
-/// place, neither of which takes a byte of the line: for either build the answer is status 1 and, behind the
-/// lab line on standard error, one line, which opens `kestrike-owner: the version text: ` ahead of the
-/// write's error and so is not the line that names the variable. The lab line is put together as
-/// [`unanswered`] puts it together.
+/// error, the line that names the variable the build command left out. `--version` is then sent with the
+/// full device ([`full_device`]) and then with a pipe whose reading end is closed in standard output's
+/// place, neither of which takes a byte of the line: for either build the answer is status 1 and standard
+/// error whole is the lab line and one line behind it, `kestrike-owner: the version text: `, the system's
+/// words for the write's error as `io::Error::from_raw_os_error` gives them, no space left on the full
+/// device and a broken pipe on the pipe, and the line feed. That line is not the one that names the
+/// variable. With each of those two streams in standard error's place, which then takes no byte of either
+/// line, the status and standard output's line are those of the first answer, and with one of the two in
+/// standard output's place as well the status is 1: a line that standard error refuses changes no status.
+/// With no descriptor left for the answer's own handle of standard output ([`with_no_descriptor_left`]) the
+/// answer is status 1, an empty standard output and that line with the words for too many open files. Over
+/// a regular file that its size limit lets grow by eight bytes ([`file_at_its_limit`], cut by eight), the
+/// answer of either build is status 1, the file holds the line's first eight bytes behind its own, and
+/// that line says that the file is too large: a write that takes a part of the line is no write of the
+/// line. The lab line is put together as [`unanswered`] puts it together.
 fn versioned() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
     let lab_line = format!("{}{pair}\n", crate::LAB);
     let recorded = option_env!("KESTRIKE_SOURCE_REVISION").filter(|given| !given.is_empty());
     for option in ["--version", "-V"] {
-        let (printed, printing) = io::pipe().expect("a pipe");
-        let (said, saying) = io::pipe().expect("a pipe");
-        let answer = {
-            let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
-            let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-            crate::answered(&words(&[option]))
-        };
-        drop((printing, saying));
-        let answer = (answer, heard(printed), heard(said));
+        let answer = answered_over_pipes(&words(&[option]));
         match recorded {
             Some(revision) => assert_eq!(
                 answer,
@@ -3615,10 +3670,14 @@ fn versioned() {
     let (gone, unread) = io::pipe().expect("a pipe");
     drop(gone);
     let refusing = [
-        (full.as_fd(), "the full device"),
-        (unread.as_fd(), "a pipe whose reader has gone"),
+        (full.as_fd(), libc::ENOSPC, "the full device"),
+        (unread.as_fd(), libc::EPIPE, "a pipe whose reader has gone"),
     ];
-    for (stream, named) in refusing {
+    let unwritten = |errno| {
+        let error = io::Error::from_raw_os_error(errno);
+        format!("{lab_line}kestrike-owner: the version text: {error}\n")
+    };
+    for (stream, errno, named) in refusing {
         let (said, saying) = io::pipe().expect("a pipe");
         let answer = {
             let _refusing = swapped(stream, io::stdout().as_fd());
@@ -3626,17 +3685,64 @@ fn versioned() {
             crate::answered(&words(&["--version"]))
         };
         drop(saying);
-        let said = heard(said);
-        let refused = said.strip_prefix(lab_line.as_str()).map(|line| {
-            let opens = line.starts_with("kestrike-owner: the version text: ");
-            (opens, line.lines().count())
-        });
         assert_eq!(
-            (answer, refused),
-            (Some(1), Some((true, 1))),
-            "`--version` over {named}: {said}"
+            (answer, heard(said)),
+            (Some(1), unwritten(errno)),
+            "`--version` over {named}"
         );
     }
+    let line = format!("kestrike-owner {}\n", recorded.unwrap_or("unrecorded"));
+    let status = u8::from(recorded.is_none());
+    for (stream, _, named) in refusing {
+        let (printed, printing) = io::pipe().expect("a pipe");
+        let answer = {
+            let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
+            let _refusing = swapped(stream, io::stderr().as_fd());
+            crate::answered(&words(&["--version"]))
+        };
+        drop(printing);
+        assert_eq!(
+            (answer, heard(printed)),
+            (Some(status), line.clone()),
+            "`--version` with standard error over {named}"
+        );
+        for (unwriting, _, other) in refusing {
+            let answer = {
+                let _unwriting = swapped(unwriting, io::stdout().as_fd());
+                let _refusing = swapped(stream, io::stderr().as_fd());
+                crate::answered(&words(&["--version"]))
+            };
+            assert_eq!(
+                answer,
+                Some(1),
+                "`--version` with standard output over {other} and standard error over {named}"
+            );
+        }
+    }
+    let answer = over_pipes(|| with_no_descriptor_left(|| crate::answered(&words(&["--version"]))));
+    assert_eq!(
+        answer,
+        (Some(1), String::new(), unwritten(libc::EMFILE)),
+        "`--version` with no descriptor left for the answer's own handle"
+    );
+    let (path, file, size) = file_at_its_limit("version");
+    file.set_len(size - 8).expect("the file's cut");
+    let mut held = std::fs::read(&path).expect("the file's bytes");
+    held.extend(&line.as_bytes()[..8]);
+    let (said, saying) = io::pipe().expect("a pipe");
+    let answer = {
+        let _filed = swapped(file.as_fd(), io::stdout().as_fd());
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+        crate::answered(&words(&["--version"]))
+    };
+    drop(saying);
+    let filed = std::fs::read(&path).expect("the file's bytes");
+    assert_eq!(
+        (answer, filed, heard(said)),
+        (Some(1), held, unwritten(libc::EFBIG)),
+        "`--version` over a file whose size limit takes the line's first bytes"
+    );
+    std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
 /// Starts a child of this target while no case holds an owner lock.
@@ -4089,7 +4195,9 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 /// one that writes the refusal ahead of the lab line or for a lab word
 /// as well, one that hands a lab word to no module or hands its module less than the whole command line,
 /// and one whose refusal, where its stream refuses the
-/// line, panics or gives another status. So does an entry that answers a version option beside another word.
+/// line, panics or gives another status. So does an entry that answers a version option beside another word,
+/// one that writes a line to standard output for a command line it refuses, and one that writes its refusal
+/// to standard output where standard error does not take it.
 /// An entry that decodes a first word with loss and compares the
 /// whole of what it decoded answers the refusal as this entry does and passes. The child's deadline runs
 /// from its start.
@@ -4099,7 +4207,8 @@ fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_
     child::run_through(alone, UNANSWERED_CASE, deadline, unanswered);
 }
 
-/// `--version` and `-V`, each as the command line's one word, are answered behind the lab line with one line
+/// `--version` and `-V`, each as the command line's one word, are answered behind the lab line, where both
+/// streams take their lines, with one line
 /// on standard output, the binary's name and the source revision its build command recorded, and status 0,
 /// or, for a build whose command recorded none, with `unrecorded` in the revision's place, a line on
 /// standard error that names the variable, and status 1 ([`versioned`]). No format line follows the first
@@ -4110,7 +4219,10 @@ fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_
 /// line on standard error is that of the failed text, not the line that names the variable: an entry that
 /// returns 0 for the option whatever the write gave fails there in a build that records a revision, and one
 /// that gives the unrecorded build's line behind a write that failed fails there in a build that records
-/// none. The build of a run records one of the
+/// none. An answer whose line on standard error ends behind `the version text: `, with no error's words or
+/// no line feed, fails there in either build. So does an answer whose status changes where standard error
+/// refuses its line, one that writes the line through another handle where it cannot make its own, and one
+/// that takes a write of the line's first bytes for the line's write. The build of a run records one of the
 /// two, so a run holds the one answer its build gives: the other is held by a run of a build whose command
 /// gave the other value. The child's deadline runs from its start.
 #[test]

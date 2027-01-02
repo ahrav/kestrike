@@ -5,18 +5,22 @@ startup sequence, including the attempted lab line on standard error,
 before answering a sole `--version` or `-V`. Once that sequence
 succeeds, it calls `answer` of `crates/kestrike/src/version.rs` with the
 name `kestrike-owner`, its recorded revision and no format rows. With a
-recorded revision and successful output, standard output is exactly
-`kestrike-owner REVISION` followed by a newline, and the process exits
-0. The program reads `KESTRIKE_SOURCE_REVISION` through `option_env!` and
+recorded revision it writes exactly `kestrike-owner REVISION` followed
+by a newline to standard output, and the process exits 0 behind a
+complete write of that line, not for the option alone. The program
+reads `KESTRIKE_SOURCE_REVISION` through `option_env!` and
 validates it with `revision` in a constant compiled only under the lab
 cfg. The existing revision form remains 40 or 64 lowercase hexadecimal
 digits with an optional `-dirty`; any other nonempty value fails the lab
 build. An absent or empty value gives an unrecorded revision, and such a
 build's answer exits 1 behind one of three ends: where `answer` cannot
-block `SIGXFSZ`, it writes neither of its lines; where standard output
-takes `kestrike-owner unrecorded` and its newline whole, the diagnostic
-on standard error names the variable; and where that write fails, the
-diagnostic states the write's error in its place. Startup failures
+block `SIGXFSZ`, it writes neither of its lines; behind a complete write
+of `kestrike-owner unrecorded` and its newline to standard output, it
+tries one diagnostic on standard error, which names the variable; and
+where it cannot make its own handle of standard output, or the write on
+that handle fails, it tries one diagnostic on standard error, which
+states that error in the other's place. A build with a recorded
+revision meets the first and the third end as well. Startup failures
 retain their existing handling, and the caller returns `answer`'s
 status, including 1 when its signal preparation or output fails.
 
@@ -55,6 +59,12 @@ What it changes in `docs/DECISIONS.md`:
   alone. A lab build links them already, and its answer does name the
   crate, so a lab build's sole `--version` or `-V` is an exception to
   that entry's words.
+- The entry of 2026-12-23 that opens "The command line of
+  `kestrike-soak` takes the one word `format-set`" says that `--version`
+  "states the source revision and the formats a program itself reads or
+  writes". That sentence describes `kestrike-soak`, which keeps it. The
+  lab owner's version answer holds no format line, as the paragraph
+  above that opens "It prints no format line" states.
 - The entry of 2026-12-17 that opens "A build of the kernel crate that
   received the lab cfg `kestrike_lab` fails at the lab guard" says that a
   lab build answers its words "and refuses every other invocation behind

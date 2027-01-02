@@ -1414,7 +1414,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
 /// prints nothing here and is left to the binary's entry, which
 /// answers `run`, `supervise`, `status`, `launch` and `page` through their own modules, `format-set` through the lab
-/// module's `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
+/// module's `format_set`, the exercise's four words through the module `exercise` and a version option that is
+/// the command line's one word through the kernel crate's `version::answer`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();

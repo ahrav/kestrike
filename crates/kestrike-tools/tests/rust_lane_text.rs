@@ -2050,7 +2050,9 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// attribute and, directly below it, the one line that hands the `option_env!` of `KESTRIKE_SOURCE_REVISION`
 /// to the kernel crate's `version::revision` and ends the item. A definition that reads `None` always fails
 /// here, and so does one that takes the variable's text with no call of `revision`, under which a build with a
-/// value outside the revision's form compiles.
+/// value outside the revision's form compiles. The root's code, each line ahead of its comment, holds no
+/// second declaration of a constant of that name, whatever white space stands in one: a comment that names
+/// the constant is none, and neither is a constant whose name only opens with it.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -2139,10 +2141,17 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "#[cfg(kestrike_lab)]\n",
         "const REVISION: Option<&str> = kestrike::version::revision(option_env!(\"KESTRIKE_SOURCE_REVISION\"));\n",
     );
+    // The root's code with no white space: of each line the text ahead of a `//`. A declaration of exactly
+    // `REVISION` holds the colon behind the name.
+    let code: String = main
+        .lines()
+        .filter_map(|line| line.split("//").next())
+        .flat_map(str::split_whitespace)
+        .collect();
     assert_eq!(
         (
             main.matches(revision).count(),
-            main.matches("const REVISION").count()
+            code.matches("constREVISION:").count()
         ),
         (1, 1),
         "{main}"
