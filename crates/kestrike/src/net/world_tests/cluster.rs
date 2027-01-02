@@ -87,6 +87,13 @@
 //! complete and whose terminal
 //! names no such endpoint is judged under the endpoint whose engine
 //! handed it bytes, or, with neither, under the partition that tracks it.
+//! Each endpoint is read at its full width: a number that no owner of the
+//! run has names no owner, and a GET whose terminal names another
+//! endpoint than the one whose engine handed it bytes, by the driver's
+//! record of its own takes, is judged under no owner. Such a GET could
+//! read no upload, and where it ended complete it fails the routing
+//! rule. The turn's record holds the endpoint as the terminal gives it,
+//! and names no owner where a complete read or a publication names none.
 //! A complete read, a publication or an
 //! acknowledged INVALIDATE that another owner than the contract names for
 //! its key decided, or whose terminal names no owner of the run, fails the
@@ -94,7 +101,8 @@
 //! earns no count. A complete read and a publication are held to the
 //! contract's owner by two comparisons in one order: the owner the upload
 //! was sent to, as the checker recorded it, first, and the endpoint the
-//! terminal names second. The checker keeps, beside the run's first
+//! terminal names second. A publication whose upload the checker holds
+//! no record of fails the first. The checker keeps, beside the run's first
 //! failure and outside the trace, which of the two raised the rule's
 //! violation and at which judgment ([`Checker::raised`]). Every uploaded
 //! object's
@@ -153,7 +161,14 @@
 //! endpoint of its slot admitted ([`Ended::Unadmitted`]) is held apart
 //! from those: no step of it ran at an engine, so a byte or the mark of
 //! a take under it fails as a byte does under an outcome that hands none
-//! out. The bytes the
+//! out. Each of these endings, and the driver's refusal of an object an
+//! engine completed, counts only where its cause stands: the cancel is
+//! the one the GET's issuer asked for, the deadline is the one the GET
+//! was submitted with, a GET that no endpoint admitted has no admission
+//! time and names no endpoint, and the refused object's manifest named
+//! allocation zero, by one more fact of the driver's test record. A
+//! terminal whose cause does not stand contradicts that record or the
+//! issuer, and ends the run unsuccessful under [`UNCAUSED`]. The bytes the
 //! checker judges have these two sources: a complete GET's are its
 //! terminal's, and every other GET's are the record of the fragments its
 //! steps took. Where the driver's mark says a step took a fragment of a

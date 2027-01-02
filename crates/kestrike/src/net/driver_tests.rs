@@ -4536,7 +4536,7 @@ fn a_get_s_two_limits_are_inclusive_and_the_owner_refuses_an_object_above_either
     }
 }
 
-/// The outcome an engine gave a get stands with that get, whatever buffer it holds. Under limits of (0, 0) a get's buffer holds no byte, and buffers that hold none share one address. The wrong form is a record of the engines' outcomes that names a get by the place of its buffer. Two gets stand with their terminals untaken: one of a key the volume does not hold, which its engine ended `Missing`, and one of an object of one byte, which its engine failed for size. Read the later one first, each holds its own engine's outcome, by its operation's id, until its terminal is taken. Under a record by the buffer's place the second get's note takes the first's, and the first get reads none.
+/// The outcome an engine gave a get stands with that get, whatever buffer it holds. Under limits of (0, 0) a get's buffer holds no byte, and buffers that hold none share one address. The wrong form is a record of the engines' outcomes that names a get by the place of its buffer. Two gets stand with their terminals untaken: one of a key the volume does not hold, which its engine ended `Missing`, and one of an object of one byte, which its engine failed for size. Read the later one first, each holds its own engine's outcome, by its operation's id, ahead of the take of its terminal. The outcome lasts as long as the operation's entry of the table: the take of each of these two releases its entry, and the outcome reads none behind it, while a get whose engine request still waits to retire keeps its entry, and the outcome with it, behind the take. Under a record by the buffer's place the second get's note takes the first's, and the first get reads none.
 #[test]
 fn two_gets_with_empty_buffers_each_hold_the_outcome_their_engine_gave() {
     use super::fetch::Outcome as Fetched;
@@ -4575,7 +4575,11 @@ fn two_gets_with_empty_buffers_each_hold_the_outcome_their_engine_gave() {
                 panic!("an ended get has its terminal");
             };
             assert!(terminal.into_buffer().is_empty(), "a buffer of no byte");
-            assert_eq!(scene.driver.engine_outcome(id), None, "a taken operation");
+            assert_eq!(
+                scene.driver.engine_outcome(id),
+                None,
+                "an operation whose entry its take released"
+            );
         }
         scene.drain();
     });

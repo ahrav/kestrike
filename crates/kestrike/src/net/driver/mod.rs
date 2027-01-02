@@ -1079,7 +1079,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         &mut self.clients[endpoint]
     }
 
-    /// The outcome an engine gave the get of operation `id`, as the get's step read it from the engine's terminal, ahead of the driver's own terminal, which names `Failed` and `Incomplete` alike. `None` for a get whose step read no terminal of an engine, as one the driver ended at its deadline, by the caller's cancel or where no endpoint of its slot admitted it, for a put and an invalidate, and for an operation the table holds no more. The outcome stands with its operation, under the operation's entry and generation, so a case reads it ahead of its take of the operation's terminal, whatever buffer the operation holds.
+    /// The outcome an engine gave the get of operation `id`, as the get's step read it from the engine's terminal, ahead of the driver's own terminal, which names `Failed` and `Incomplete` alike. `None` for a get whose step read no terminal of an engine, as one the driver ended at its deadline, by the caller's cancel or where no endpoint of its slot admitted it, for a put and an invalidate, and for an operation the table holds no more. The outcome stands with its operation, under the operation's entry and generation, so a case reads it ahead of its take of the operation's terminal, whatever buffer the operation holds. It lasts as long as that entry: a take releases the entry of an operation whose engine request retired, and an operation whose request waits to retire keeps its entry, and this outcome, behind the take.
     #[cfg(test)]
     pub(super) fn engine_outcome(&self, id: OperationId) -> Option<super::fetch::Outcome> {
         (self.operations.get(id.entry, id.generation)).and_then(Operation::decided)

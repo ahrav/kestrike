@@ -467,9 +467,14 @@ outcome supplied under that outcome, which the driver keeps in test builds
 ahead of its own terminal: a complete GET against the bytes its terminal
 carries, and every other GET against the bytes its steps took from the
 engine, which the driver's test record holds. A GET whose terminal the driver wrote with no outcome of an engine,
-at its deadline, by a cancel or where no endpoint admitted it, is judged as
+at its deadline or by a cancel, is judged as
 the driver's: the checker makes up no outcome for it and holds the bytes
-its steps took to a prefix of one upload. A GET that took a fragment, did
+its steps took to a prefix of one upload. It counts so only where the
+cancel is the one its issuer asked for and the deadline is the one it was
+submitted with; a terminal whose cause does not stand ends the run
+unsuccessful. A GET that no endpoint admitted is held apart: it took
+nothing, so a byte or a take under it fails the run, and so does such a
+terminal that holds an admission time or names an endpoint. A GET that took a fragment, did
 not end complete and left no record of the bytes it took fails the run. A
 complete read, a publication or an acknowledged INVALIDATE that another
 owner than the key's
