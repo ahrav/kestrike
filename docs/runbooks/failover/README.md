@@ -2153,8 +2153,8 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
   names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or
   `unknown variant`. Where the word written for `{config}` names another file, that text can be key material. Record
-  the exit status and the fixed label `diagnostic withheld`, and send the file whole to `{escalation_security}` alone,
-  by a protected channel, or withhold it where none is at hand, as
+  the exit status and the fixed label `diagnostic withheld`, and send what the run printed on standard error, whole
+  and unread, to `{escalation_security}` alone, by a protected channel, or withhold it where none is at hand, as
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage) rules
   for a run of `verdict`.
 
