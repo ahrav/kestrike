@@ -351,10 +351,17 @@ fn a_kept_report_names_its_generation_its_persistence_state_and_its_registrants(
 /// A directory a rig made is removed where a symbolic link names the directory above it, as where the
 /// temporary directory is given by a link: the directory and its file are gone from the linked directory. A
 /// link at the rig's own name is never taken for the rig's directory: the tree it leads to stands whole.
+/// The link and the directory it names stand side by side in one directory of the case's own, under the base the
+/// rig's directories take, so the case puts no entry into a directory it shares.
 #[test]
 fn a_rig_made_directory_is_removed_below_a_link_to_the_directory_above_it() {
-    let real = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-linked", 0o700);
-    let link = beside(&real, "-link");
+    let own = crate::scratch::own_dir(
+        &crate::bind::fixture::temp_base(),
+        "fence-premise-linked",
+        0o700,
+    );
+    let (real, link) = (own.join("real"), own.join("link"));
+    std::fs::create_dir(&real).unwrap();
     std::os::unix::fs::symlink(real.file_name().unwrap(), &link).unwrap();
     let dir = link.join("rig");
     std::fs::create_dir(&dir).unwrap();
@@ -378,6 +385,7 @@ fn a_rig_made_directory_is_removed_below_a_link_to_the_directory_above_it() {
     std::fs::remove_dir_all(&kept).unwrap();
     std::fs::remove_file(&link).unwrap();
     std::fs::remove_dir(&real).unwrap();
+    std::fs::remove_dir(&own).unwrap();
 }
 
 /// A rig removes only the directory it made: with that directory moved away and another tree put at its name,
