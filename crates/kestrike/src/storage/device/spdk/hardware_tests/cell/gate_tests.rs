@@ -372,6 +372,15 @@ fn processors_of(name: &str) -> Option<Vec<u32>> {
     Some(listed(line))
 }
 
+/// The body of the child that attaches with no gate: it raises the count as an attach line does, and tells
+/// what the process then holds of a gate.
+fn attached_with_no_gate() {
+    gate::attaching();
+    let (live, thread) = (gate::live(), processors_of("cell-gate").is_some());
+    let handled = gate::holds(libc::SIGTERM);
+    exact_child::report(&format!("live {live}, the gate's thread {thread}, the gate's handler {handled}"));
+}
+
 /// The body of the child that makes the gate's thread as a start does: ahead of the seat that the library's
 /// start gives its caller. The child names the processor it runs on as the owner's, makes the thread, seats
 /// itself on that processor alone, arms the gate, and tells the processors it had and those of the thread.
@@ -847,9 +856,9 @@ fn a_drive_whose_ranges_all_showed_their_proofs_stands_until_the_holder_s_own_st
 }
 
 /// The gate's thread is made ahead of the seat that the library's start gives its caller, and leaves the
-/// owner's processor out of its own: it has each other processor that the process had, so a cycle whose stop
-/// is shown shares no processor with it. The case turns down a thread that is made behind that seat, which has
-/// the owner's processor alone and wakes there.
+/// owner's processor out of its own: it has each other processor that the process had, so it does not wake on
+/// the owner's. The case turns down a thread that is made behind that seat, which has the owner's processor
+/// alone and wakes there.
 #[test]
 fn the_gate_s_thread_keeps_off_the_owner_s_processor() {
     const NAME: &str = "the_gate_s_thread_keeps_off_the_owner_s_processor";
@@ -869,6 +878,26 @@ fn the_gate_s_thread_keeps_off_the_owner_s_processor() {
     }
     let kept = format!("{had}: the thread has {}, the owner's among them: false", had - 1);
     assert_eq!(told, kept);
+}
+
+/// In a process whose gate is not armed an attach counts nothing and goes on: the count stays at zero, no
+/// thread of the gate is made, no signal has the gate's handler, and the process ends by itself. A process that
+/// builds the cell's rig over an environment of another start is such a one. The case turns down a gate that
+/// arms itself at the first attach, which would make its thread behind the library's start and so on the
+/// owner's processor.
+#[test]
+fn an_attach_in_a_process_with_no_armed_gate_counts_nothing_and_goes_on() {
+    const NAME: &str = "an_attach_in_a_process_with_no_armed_gate_counts_nothing_and_goes_on";
+    if is_child(NAME, attached_with_no_gate) {
+        return;
+    }
+    let Supervised { child, .. } = supervised(NAME);
+    let (outcome, _) = child.finish_observed(Instant::now() + DEADLINE);
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("the child did not end by itself: {outcome:?}");
+    };
+    let told = "live false, the gate's thread false, the gate's handler false";
+    assert!(reports.iter().any(|line| line == told), "{reports:#?}");
 }
 
 /// A stop mark whose first lay fails, since a directory stands at its name: the gate's thread says so once and
@@ -930,10 +959,10 @@ fn tokens(source: &str) -> String {
     crate::oracle::guard_tests::tokens(source).concat()
 }
 
-/// The process's count is raised ahead of each line of the cell that can attach a controller, and taken back
+/// The process's count is raised ahead of five lines of the cell that attach a controller, and taken back
 /// at the proof of a stop and where an attach that answered an error left no device counted: at these lines
-/// and at no other. A range's proof takes nothing back. Each line that lets go of the environment or the arena
-/// asks the count first. The rig's own marks stand at the places this case names, and decide nothing at the
+/// and at no other. A range's proof takes nothing back. Five lines that let go of the environment or the arena
+/// ask the count first. The rig's own marks stand at the places this case names, and decide nothing at the
 /// gate. The case turns down a later line that attaches with the count not raised, one that takes the count
 /// back on another answer than a proof of the controller's own stop, a teardown that asks a rig's bit alone,
 /// and a stop of the rig that parks or answers no cut of its three.

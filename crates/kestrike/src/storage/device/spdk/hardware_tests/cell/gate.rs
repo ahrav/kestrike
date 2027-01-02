@@ -1,8 +1,8 @@
 //! The gate at the end of a process of the rig: a process that may still have a live controller does not end by
 //! itself.
 //!
-//! - LIVE: [`attaching`] raises the process's count ahead of each line of the cell that can attach a controller,
-//!   once the gate is armed.
+//! - LIVE: [`attaching`] raises the process's count ahead of a line that attaches a controller, in a process
+//!   whose gate is armed; five lines of the cell call it. A process with no armed gate counts nothing.
 //!   [`unattached`] takes it back where that line answered an error and the registration's own count of devices
 //!   stands where it stood, and [`shown`] takes it back at the proof of a stop. A step that fails behind the
 //!   proof leaves it taken back, and every other answer leaves it raised.
@@ -19,7 +19,8 @@
 //! - THREAD: [`threaded`] makes one thread, ahead of the library's start, which seats its caller on the owner's
 //!   processor: the thread keeps the processors that the process had ahead of that and leaves the owner's out
 //!   of them, and it waits a second between two looks at its words unless a unit's bound is shorter than a
-//!   half minute, so a cycle whose stop is shown shares no processor with it. It acts behind a stand, and
+//!   half minute, so it does not wake on the owner's processor; it may wake on another that a run names. It
+//!   acts behind a stand, and
 //!   behind a stop that the owner took and that is not shown at half of the unit's stop bound. It asks the unit's manager for more time, lays the stop
 //!   mark by `mark_written` until it stands, and writes [`PARKED`] beside it until it stands. Once it has asked,
 //!   [`cut`] ends the cycle as a cut, also where the stop is shown later.

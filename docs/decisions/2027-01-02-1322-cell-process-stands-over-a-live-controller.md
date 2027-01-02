@@ -7,8 +7,8 @@ process, and no guard at a single stop.
 **What the tree holds.**
 
 - `cell/gate.rs` holds one count of the process: the controllers it may have attached and has not seen stopped.
-  Each line of the cell that can attach a controller raises it first: `start_by` of `cell/device.rs`, `connected`
-  of `gated/owner.rs`, the connect and the withheld attach of `cell/shipped.rs`, and the whole drive's attach of
+  Five lines of the cell raise it ahead of their attach, in a process whose gate is armed: `start_by` of
+  `cell/device.rs`, `connected` of `gated/owner.rs`, the connect and the withheld attach of `cell/shipped.rs`, and the whole drive's attach of
   `cell/lent.rs`. It falls at the proof of a stop, and where an attach answered an error and the registration's
   own count of devices stands where it stood. A held drive counts once, for its controller, and the proof of a
   range, which shows the range's own commands drained, takes nothing back.
@@ -17,14 +17,16 @@ process, and no guard at a single stop.
   return. The same handler takes `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` where their default action
   stands, ahead of the owner's own handler of the stop request, whose drop puts it back: with the count raised
   it stands, and otherwise it sets the default action again and raises the signal.
-- The lines that let go of the environment, the arena or the product's storage ask the count first, beside the
+- Five lines that let go of the environment, the arena or the product's storage ask the count first, beside the
   bit of their own rig: `tenure_stopped_by` of `cell/commands.rs`, `driven` of `cell/measure.rs` and of
   `cell/shipped.rs`, and `unbound` and `finish_by` of `cell/device.rs`. With the count raised they forget what
   they hold.
 - One thread, made ahead of the library's start and so ahead of the seat that the start gives its caller on
-  the owner's processor, which the thread leaves out of its own, acts behind a stand and behind a stop that is
-  half of the unit's stop bound old: it asks the unit's manager for more time, lays the stop mark `cell-unstopped` by `mark_written` until it
-  stands, and writes `cell-parked` beside it. A cycle whose owner asked for more time ends as a cut.
+  the owner's processor, which the thread leaves out of its own (it may wake once a second on another that a
+  run names), acts behind a stand and behind a stop that is
+  half of the unit's stop bound old: it asks the unit's manager for more time, lays the stop mark
+  `cell-unstopped` by `mark_written` until it stands, and writes `cell-parked` beside it. A cycle whose owner
+  asked for more time ends as a cut.
 - `start`, `check` and `stop` end as a cut where `cell-parked` names the running boot, ahead of anything else.
 - The cell's stop loops, their patience, their cuts and the rig's own mark stay as they were.
 

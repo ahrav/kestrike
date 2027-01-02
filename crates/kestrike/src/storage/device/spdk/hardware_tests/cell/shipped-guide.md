@@ -171,20 +171,20 @@ store's failure. The case that ends a life with a fault drains at its teardown, 
 ## 6. An owner that stands at its end
 
 Read this before you act on a cell whose owner did not end, and before you change `gate.rs` in this directory or a
-line that it names. It holds for every owner of the cell: the fixture owner, the gated owner and the product's owner.
+line that it names. It holds for the cell's owners: the fixture owner, the gated owner and the product's owner.
 
 **The rule.** A process of the rig that may still have a live controller does not end by itself. The process counts the
-controllers it may have attached: the count rises ahead of each line that can attach one, and falls at the proof of a
-stop, or where an attach answered an error and left no device counted in its registration. A step that fails behind
-the proof (the record of the stop, the undo of the registration, the detach) leaves the count fallen, so such a tenure
-ends as an unproven one, with the stop mark and status 1, and its process ends. Every other answer leaves the count
-raised: a patience that ends, a driver that gives no proof, a driver that was kept or dropped with no stop, an unwind
+controllers it may have attached: once its gate is armed the count rises ahead of a line that attaches one, and
+falls at the proof of a stop, or where an attach answered an error and left no device counted in its
+registration. A step that fails behind the proof (the record of the stop, the undo of the registration, the
+detach) leaves the count fallen, so such a tenure ends as an unproven one, with the stop mark and status 1, and its
+process ends. Every other answer leaves the count raised: a patience that ends, a driver that gives no proof, a driver that was kept or dropped with no stop, an unwind
 that something caught. A held drive counts once, for its controller: the proof of a range shows that the range's own
 commands are drained, and takes nothing back.
 
-While the count is raised no line of the cell lets go of the environment, the arena or the product's storage: the end
-of a tenure, of a measured run and of the product's owner each ask the count beside their own bit, and forget what
-they hold in the place of finishing it.
+While the count is raised the cell's own teardown lets go of nothing: the end of a tenure, of a measured run and of
+the product's owner each ask the count beside their own bit, `unbound` and `finish_by` ask it first, and each forgets
+what it holds in the place of finishing it.
 
 **The gate.** `started` of `device.rs` arms it behind the library's start and ahead of the first attach: one exit
 function and one handler of `SIGABRT`. With the count raised the exit function parks the thread that ends the
@@ -196,12 +196,14 @@ teardown at the end of a process, `rte_eal_cleanup` by the destructor of its env
 
 The gate's one thread is made ahead of the library's start, which seats its caller on the owner's processor. The
 thread keeps the processors that the process had and leaves the owner's out of them, and it waits a second between two
-looks at its words, so it does not wake on a processor of a measured owner.
+looks at its words: it wakes once a second on a processor that is not the owner's, and may share one that the run
+names for a client, a check or the lane.
 
-Every process that starts its environment by the cell's own `started` has the gate: the cell's owner and the gated
+A process that starts its environment by the cell's own `started` has the gate: the cell's owner and the gated
 owner, the measured run, the product's owner under the cell, the batch's measure, the damage exercise and the io2
-stand. The warm cycle's hardware cases and the bootstrap deadline's case start their environment by the hardware
-cases' own `started` and build the cell's rig over it: they arm no gate, count nothing, and end as they do with none.
+stand. The three hardware cases of the warm cycle and the case of the bootstrap deadline attach through the cell's rig
+from the hardware cases' own start: they arm no gate, count nothing, and a stop of such a process ends as it did
+with no gate.
 
 The same handler takes `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`, each where its default action stands: an owner
 gives them to it ahead of its own handler of the stop request, which keeps its place for the time of the serving and
