@@ -4942,9 +4942,13 @@ fn record_fed() -> Vec<String> {
 /// the control once more fire once, at the original control's firing time, and with the row's count of clean ticks
 /// that read their store behind that record the second control fires again, each firing at the place that the
 /// input gives it. Behind clean ticks under a hold flag the same count of clean ticks that read their store ends
-/// the firing as well, and the control behind them fires again. The histories of the store gap inside a run, of
-/// the clear and of the clean ticks ahead of a store-false one, and those of the hold flags, carry rising ticks
-/// of one boot throughout. A control whose every tick reads the store flag false fires once, on the record that
+/// the firing as well, and the control behind them fires again. The histories of the store gap inside a run and
+/// those of the hold flags carry rising ticks of one boot throughout. The histories of the clear, of the tick
+/// whose store flag reads false behind a firing, of the clean ticks ahead of such a tick and of the twin with no
+/// guard run twice with one expectation: as their parts join, where the part's tick goes back inside one boot at
+/// each join and the store-false clean tick carries tick 1, and with rising ticks of one boot. So an evaluator
+/// that reads a part tick that falls beside a store-false clean value as a reset fails the first reading. A
+/// control whose every tick reads the store flag false fires once, on the record that
 /// fills the row's window and on none before.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
@@ -5021,12 +5025,14 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         }
         let again = usize::try_from(row[AGAIN]["reports"].as_u64().unwrap_or(1).max(1)).unwrap();
         let clean = vec![whole.clone(); again].concat();
-        let ended = rising([control.clone(), clean, control.clone()].concat());
-        assert_eq!(
-            fired(row, &ended).len(),
-            2,
-            "{signal}: the row's count of clean ticks that read their store ends the firing"
-        );
+        let joined = [control.clone(), clean, control.clone()].concat();
+        for ended in [joined.clone(), rising(joined)] {
+            assert_eq!(
+                fired(row, &ended).len(),
+                2,
+                "{signal}: the row's count of clean ticks that read their store ends the firing"
+            );
+        }
         for guard in filters(&row["guard"]) {
             let field = guard["field"].as_str().unwrap();
             let Some(flag) =
@@ -5117,18 +5123,23 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         }
         let short = vec![whole.clone(); again.saturating_sub(1)].concat();
         let ahead = [control.clone(), short, gap].concat();
-        let steps = rising([ahead.clone(), control.clone()].concat());
-        assert_eq!(
-            fired(row, &steps).len(),
-            1,
-            "{signal}: a tick whose store flag reads false counts as no clean tick"
-        );
-        let resumed = rising([ahead, whole, control.clone()].concat());
-        assert_eq!(
-            fired(row, &resumed).len(),
-            2,
-            "{signal}: the clean ticks ahead of a tick whose store flag reads false stay counted"
-        );
+        let fallen = [ahead.clone(), control.clone()].concat();
+        let steps = rising(fallen.clone());
+        for history in [&fallen, &steps] {
+            assert_eq!(
+                fired(row, history).len(),
+                1,
+                "{signal}: a tick whose store flag reads false counts as no clean tick"
+            );
+        }
+        let rejoined = [ahead, whole, control.clone()].concat();
+        for resumed in [rejoined.clone(), rising(rejoined)] {
+            assert_eq!(
+                fired(row, &resumed).len(),
+                2,
+                "{signal}: the clean ticks ahead of a tick whose store flag reads false stay counted"
+            );
+        }
         let mut partial = control.clone();
         for step in &mut partial {
             if let controls::Step::Status(parts) = step {
@@ -5151,7 +5162,9 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             .cloned()
             .collect();
         unguarded["guard"] = Value::Array(kept);
-        assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
+        for history in [&fallen, &steps] {
+            assert_eq!(fired(&unguarded, history).len(), 2, "{signal} unguarded");
+        }
         covered.push(row["id"].as_str().unwrap());
     }
     assert_eq!(covered.len(), 22, "{covered:?}");

@@ -6,12 +6,14 @@ on one predicate over two documents of the reconciler's status and
 escalates every other case to the escalation owner. It reads the receipt
 and the shard record of each listed shard as the escalation's evidence
 and judges no attempt from two such replies: it records neither that an
-attempt ended nor that a replacement completed. This amends the entry of
-2026-12-29 in `docs/DECISIONS.md` that opens "The alarm catalog holds
-the row `replacement-created-past-window`": that entry gave the catalog
+attempt ended nor that a replacement completed. This amends the decision
+of 2026-12-29 in
+[its own file](2026-12-29-1412-row-for-a-receipt-created-past-its-window.md),
+which opens "The alarm catalog holds
+the row `replacement-created-past-window`": that decision gave the catalog
 the row and named its runbook, and this one decides what the step that
-the entry names does with what it reads. It replaces nothing else of
-that entry.
+it names does with what it reads. It replaces nothing else of
+that decision.
 
 Reason: earlier drafts of the step held a list, in prose, of pairs of
 reads that it took for an end: a receipt at another attempt, a shard
