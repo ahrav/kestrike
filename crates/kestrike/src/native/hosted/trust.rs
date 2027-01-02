@@ -58,7 +58,7 @@ pub(super) struct Admitted {
     pub(super) held: std::io::Result<HeldDirectory>,
 }
 
-/// A refusal of the walk or of the pinned entry. It prints as its sentence, and a caller that returns a line takes it as one.
+/// A refusal of the walk or of the pinned entry. It prints as its sentence prints, under a caller's width and precision as well, and a caller that returns a line takes it as one.
 pub(super) struct Faulted {
     /// Whether the refused entry is one of a proc file system, the one fault that the linked start names as a kind of its own.
     pub(super) proc: bool,
@@ -67,7 +67,7 @@ pub(super) struct Faulted {
 
 impl std::fmt::Display for Faulted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.sentence)
+        std::fmt::Display::fmt(&self.sentence, f)
     }
 }
 

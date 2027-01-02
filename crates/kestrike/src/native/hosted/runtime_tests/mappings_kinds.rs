@@ -12,6 +12,7 @@ use super::super::super::bringup_tests::{self, Script, hosted_public_start};
 use super::super::super::dataplane_tests::{BOOT, mappings};
 use super::super::config::{ConfigError, MappingsKind, MappingsRefusal};
 use super::super::runtime::{PLANT, Plant, Runtime, StartError};
+use super::super::trust::{private, trust};
 use super::{BIND_WRITES, Bound, Scripted};
 use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
@@ -204,8 +205,8 @@ fn states_the_start_refuses_ahead_of_its_claim_name_their_kinds() {
     );
     let other = directory("other", 0o700);
     let other = file(&other, "mappings", "format=3\nany text\n", 0o600);
-    // The walk refuses a path at or below `/proc` by its name, ahead of any read of it: here the directory as the case names it.
-    let proc = Path::new("/proc/self/cwd");
+    // The walk refuses a path at or below `/proc` by its name. The judgment of the name stands ahead of the lookup's own answer, so a child of `/proc` that does not stand is refused as a proc entry, by the name alone, and not as a directory that names no entry.
+    let proc = Path::new("/proc/kestrike-absent");
     let rows = [
         (
             "a directory that does not stand",
@@ -426,7 +427,7 @@ fn states_the_start_refuses_at_and_behind_its_claim_name_their_kinds() {
     states_at_and_behind_the_claim_name_their_kinds(None);
 }
 
-/// The control of `hosted-start-names-the-kind-of-its-refused-mappings-path`: a start whose refusals of an inventory all name the kind of a record that is not current refuses an exchanged function as `NotCurrent`.
+/// The control of `hosted-start-names-the-kind-of-its-refused-mappings-path`: a start whose refusals of an inventory all name the kind of a record that is not current refuses an exchanged function as `NotCurrent`. The case fails at the assertion of that row's kind, whose message is the kind's alone: a start that kept the kind and changed the sentence would fail the sentence's assertion and not earn the control.
 #[cfg_attr(
     miri,
     ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
@@ -436,4 +437,31 @@ fn states_the_start_refuses_at_and_behind_its_claim_name_their_kinds() {
 fn negative_control_a_start_that_names_every_refused_inventory_not_current_misnames_an_exchanged_function()
  {
     states_at_and_behind_the_claim_name_their_kinds(Some(Plant::EveryInventoryNotCurrent));
+}
+
+/// The refusal of the walk, from which the start makes its sentence of a refused directory, prints as its sentence prints: under a precision and under a width it is cut and padded as the sentence as a string is.
+///
+/// The case rejects a refusal that writes its whole sentence whatever its formatter asks.
+#[cfg_attr(
+    miri,
+    ignore = "reads /proc/thread-self for the rule of owner, which Miri's isolation refuses"
+)]
+#[test]
+fn the_walk_s_refusal_prints_as_its_sentence_prints_under_a_width_and_a_precision() {
+    let trusted = trust().expect("the case's own thread reads its rule of owner");
+    let absent = Path::new("/kestrike-absent");
+    let faulted = private(absent, trusted).err();
+    let faulted = faulted.expect("a directory that does not stand is refused");
+    let sentence = faulted.to_string();
+    assert_eq!(sentence, format!("{absent:?} names no entry"));
+    assert_eq!(
+        format!("{faulted:.19}"),
+        format!("{sentence:.19}"),
+        "a precision"
+    );
+    assert_eq!(
+        format!("{faulted:>72}"),
+        format!("{sentence:>72}"),
+        "a width"
+    );
 }

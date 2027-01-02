@@ -907,6 +907,10 @@ fn a_linked_start_holds_its_directory_by_its_lock_alone_where_it_reads_the_inven
 /// A linked start whose thread cannot read the kernel's overflow user ID is refused as `RuleUnread`, by what could not be read, ahead of its walk of the directory and of its lock: the rule of owner has no user to hold an entry to. The stand-in of the file stands on the thread that starts, the one that reads the rule.
 ///
 /// The case rejects a start that names a failed read of the rule as the directory's or the lock's, and one that walks or locks the directory with no rule read.
+#[cfg_attr(
+    miri,
+    ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
+)]
 #[test]
 fn a_linked_start_that_cannot_read_the_overflow_user_id_is_refused_as_rule_unread() {
     let _live = Live::enter();
