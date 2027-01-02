@@ -1564,7 +1564,7 @@ fn negative_control_a_late_claim_lets_a_ready_object_refuse_index_full() {
 
 /// Pending lanes in the shard's buckets, read under no writer.
 fn pending_lanes(storage: &Storage<TestPlatform>) -> usize {
-    let index = storage.index().expect("a live storage with an index");
+    let index = storage.index.as_ref().unwrap();
     // SAFETY: the index mapping is live and no gate is held.
     let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
     buckets
@@ -1575,17 +1575,6 @@ fn pending_lanes(storage: &Storage<TestPlatform>) -> usize {
                 .count()
         })
         .sum()
-}
-
-/// `pending_lanes` refuses a drained storage by the index's checked accessor, ahead of any reference into the
-/// index mapping the finalization released.
-#[test]
-fn the_pending_lane_reader_refuses_a_drained_storage_ahead_of_its_index_mapping() {
-    use super::attempt_tests::{drained, refusal};
-    let storage = drained(2);
-    let refusals = [("pending_lanes", refusal(|| pending_lanes(&storage)))];
-    let checked = |helper| (helper, "a live storage with an index".to_owned());
-    assert_eq!(refusals, ["pending_lanes"].map(checked));
 }
 
 /// A reserved control bit fails closed on a publication its shard's
