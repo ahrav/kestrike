@@ -16,7 +16,7 @@ use crate::tui::theme::{Theme, marker};
 
 pub(super) fn header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let room = usize::from(area.width.saturating_sub(4));
-    let (top, error_shown) = summary(app, t, room);
+    let (top, error_shown) = summary(app, t, room, Clocks::now());
     let titles: Vec<Line> = Tab::ALL.iter().map(|tab| Line::from(tab.title())).collect();
     frame.render_widget(
         Tabs::new(titles)
@@ -45,7 +45,7 @@ pub(super) fn cause(app: &App) -> Option<&str> {
 /// snapshot age and PAUSED. `short` leaves out the words that the markers and
 /// the place of the age stand for, and `note` says whether PAUSED names
 /// another snapshot held.
-fn required(app: &App, t: &Theme, short: bool, note: bool) -> Vec<Span<'static>> {
+fn required(app: &App, t: &Theme, now: Clocks, short: bool, note: bool) -> Vec<Span<'static>> {
     let word = |word: &'static str| if short { "" } else { word };
     let mut kept: Vec<Span<'static>> = Vec::new();
     if let Some(d) = app.derived() {
@@ -60,7 +60,7 @@ fn required(app: &App, t: &Theme, short: bool, note: bool) -> Vec<Span<'static>>
         kept.push(count(Severity::Critical, d.critical, word(" critical")));
         kept.push(count(Severity::Warning, d.warnings, word(" warning")));
     }
-    if let Some((age, stale)) = app.age(Clocks::now()) {
+    if let Some((age, stale)) = app.age(now) {
         let (style, mark) = if stale {
             (t.error, " STALE")
         } else {
@@ -84,7 +84,7 @@ fn required(app: &App, t: &Theme, short: bool, note: bool) -> Vec<Span<'static>>
 
 /// The summary bar in `room` columns, and whether it shows the fetch
 /// error.
-pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool) {
+pub(super) fn summary(app: &App, t: &Theme, room: usize, now: Clocks) -> (Line<'static>, bool) {
     let joined = |spans: &[Span]| {
         spans
             .iter()
@@ -97,9 +97,9 @@ pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool
     let forms = [(false, true), (true, true), (true, false)];
     let mut kept = forms
         .into_iter()
-        .map(|(short, note)| required(app, t, short, note))
+        .map(|(short, note)| required(app, t, now, short, note))
         .find(|kept| joined(kept) <= room + 3)
-        .unwrap_or_else(|| required(app, t, true, false));
+        .unwrap_or_else(|| required(app, t, now, true, false));
     let mut optional: Vec<(Span<'static>, bool)> = Vec::new();
     if let Some(d) = app.derived() {
         let state = |state: JobState| d.totals.by_state.get(&state).copied().unwrap_or(0);

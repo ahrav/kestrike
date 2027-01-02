@@ -7,8 +7,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::panes::{
-    SELECTED, SELECTED_WIDTH, bound, fill, paths_title, selection, table_rows, title, title_room,
-    window_note,
+    SELECTED, SELECTED_WIDTH, bound, fill, paths_title, rows, rows_of, selection, table_rows,
+    title, title_room, window_note,
 };
 use crate::outcome::Outcome;
 use crate::signals::{Severity, Signal, duration};
@@ -302,8 +302,10 @@ pub(super) fn jobs(
 /// the last row counts both lists whole. A held job shows its reason and the
 /// place of its id's record before its id: the entry that is held can be
 /// another one of that id, and the id can have no record. A job without a
-/// [`Job::shard`] shows no path. An attempt shows the directory of its
-/// artifacts, since the files in it depend on the command that ran.
+/// [`Job::shard`] shows no path, and a held one leaves it out where the id would
+/// not fit beside it, with a notice where that fits. An attempt shows the
+/// directory of its artifacts, since the files in it depend on the command that
+/// ran.
 pub(super) fn job_detail<'a>(
     job: &Job,
     naming: impl Iterator<Item = &'a Signal>,
@@ -313,12 +315,22 @@ pub(super) fn job_detail<'a>(
 ) -> Vec<Line<'static>> {
     let id = &job.id;
     if let Some(held) = &job.held {
-        let mut lines = vec![Line::from(format!("held: {held}")).style(t.error)];
+        let mut lines = vec![
+            Line::from(format!("held: {held}")).style(t.error),
+            Line::from(format!("job {id}")).style(t.heading),
+        ];
         if let Some(shard) = job.shard() {
             let record = format!("record of this id, if any: jobs/{shard}/{id}.json");
-            lines.push(Line::from(record).style(t.muted));
+            let record = Line::from(record).style(t.muted);
+            let notice = "enlarge the pane for the path of its record";
+            let notice = Line::from(notice).style(t.muted);
+            let room = height.saturating_sub(rows_of(&lines, width));
+            if rows(&record, width) <= room {
+                lines.insert(1, record);
+            } else if rows(&notice, width) <= room {
+                lines.push(notice);
+            }
         }
-        lines.push(Line::from(format!("job {id}")).style(t.heading));
         return bound(lines, height, width, "enlarge the pane for the job id", t);
     }
     let mut lines = vec![

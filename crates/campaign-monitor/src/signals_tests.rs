@@ -23,8 +23,7 @@ fn space_facts(free_bytes: u64) -> Value {
 
 fn job(id: &str, profile: &str, run: u64, class: &str, cause: Option<&str>) -> Value {
     json!({
-        "id": id, "profile": profile, "campaign": "c", "run": run, "seed": 70 + run,
-        "build": "b1", "variant": "v1",
+        "id": id, "profile": profile, "campaign": "c", "run": run, "build": "b1", "variant": "v1",
         "state": "settled",
         "result": {"attempt": 1, "class": class},
         "attempts": [{
@@ -40,11 +39,10 @@ fn detectors(signals: &[Signal]) -> Vec<&'static str> {
     signals.iter().map(|signal| signal.detector).collect()
 }
 
-/// `row` as it stands where `seeded`, and else without its seed, as a row of a
-/// snapshot that names none.
+/// `row` with a seed of its run's own where `seeded`, and else as it stands.
 fn with_seed(seeded: bool, mut row: Value) -> Value {
-    if !seeded {
-        row.as_object_mut().unwrap().remove("seed").unwrap();
+    if seeded {
+        row["seed"] = json!(70 + row["run"].as_u64().unwrap());
     }
     row
 }
@@ -457,24 +455,28 @@ fn a_finished_attempt_count_is_recorded_from_rows_with_a_finish_time() {
     assert_eq!(Sample::of(&shown).attempts, 1);
 }
 
+/// Each run has a seed of its own, and then none has: the signal stays, and its
+/// detail then says that the seeds tell nothing.
 #[test]
 fn a_profile_that_passes_under_one_seed_and_fails_under_another_is_a_service_warning() {
-    let shown = snapshot(json!({"jobs": [
-        job("a", "get", 0, "violation", None),
-        job("b", "get", 1, "pass", None),
-        job("c", "put", 0, "pass", None),
-        job("d", "put", 1, "pass", None),
-    ]}));
-    let signals = detect(&shown, &[]);
-    let signals = of(&signals, "seed-sensitive");
-    assert_eq!(signals.len(), 1);
-    assert_eq!(signals[0].severity, Severity::Warning);
-    assert_eq!(signals[0].domain, Domain::Service);
-    assert_eq!(
-        signals[0].detail,
-        "campaign c, build b1, variant v1: pass in runs 1; violation in runs 0"
-    );
-    assert_eq!(signals[0].subjects, vec![r#"["c","get","b1","v1"]"#]);
+    let untold = ". A run without a seed does not tell whether the seed made the difference.";
+    for (seeded, beside) in [(true, ""), (false, untold)] {
+        let jobs = [
+            job("a", "get", 0, "violation", None),
+            job("b", "get", 1, "pass", None),
+            job("c", "put", 0, "pass", None),
+            job("d", "put", 1, "pass", None),
+        ];
+        let shown = snapshot(json!({"jobs": jobs.map(|row| with_seed(seeded, row))}));
+        let signals = detect(&shown, &[]);
+        let signals = of(&signals, "seed-sensitive");
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].severity, Severity::Warning);
+        assert_eq!(signals[0].domain, Domain::Service);
+        let ends = "campaign c, build b1, variant v1: pass in runs 1; violation in runs 0";
+        assert_eq!(signals[0].detail, format!("{ends}{beside}"));
+        assert_eq!(signals[0].subjects, vec![r#"["c","get","b1","v1"]"#]);
+    }
 }
 
 /// Each comparison stands with a seed in each row and with none. Rejects one over
@@ -625,9 +627,8 @@ fn two_outcomes_of_one_seed_are_no_change_with_the_seed() {
             .zip(&runs)
             .map(|(run, (seed, end))| {
                 let mut row = job(&format!("j{run}"), "get", run, end, None);
-                match seed {
-                    Some(seed) => row["seed"] = json!(seed),
-                    None => drop(row.as_object_mut().unwrap().remove("seed")),
+                if let Some(seed) = seed {
+                    row["seed"] = json!(seed);
                 }
                 row
             })
@@ -1676,7 +1677,6 @@ fn a_control_that_fails_otherwise_under_another_seed_is_no_seed_change() {
         let mut row = job(id, profile, run, end, None);
         row["class"] = json!(class);
         row["campaign"] = json!("calibration");
-        row["seed"] = json!(70 + run);
         row
     };
     let mut idle = ended("a", "cluster-wrong-owner", "control", 1, "unsuccessful");

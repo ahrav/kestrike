@@ -375,6 +375,27 @@ fn a_held_job_shows_only_its_identity_and_reason() {
     assert!(row.contains(" - "), "{row}");
 }
 
+/// A pane of three rows at 80 columns, where the reason, the record's place and
+/// the id of a held job take four, and a larger one. The table cuts the id, so the
+/// pane alone gives it whole. Rejects a pane that drops the id for the place, and
+/// one that leaves the place out and does not say so.
+#[test]
+fn a_short_pane_keeps_the_id_of_a_held_job_ahead_of_its_record_s_place() {
+    let id = format!("3f{:062x}", 0xa9);
+    let held = json!({"id": id, "held": "unknown job entry"});
+    let mut app = app(vec![held], json!({}));
+    app.tab = Tab::Jobs;
+    let record = format!("jobs/3f/{id}.json");
+    let notice = "enlarge the pane for the path of its record";
+    for (height, place, other) in [(16, notice, &*record), (24, &*record, "enlarge")] {
+        let shown = screen(&app, 80, height);
+        for part in ["held: unknown job entry", &format!("job {id}"), place] {
+            assert!(shown.contains(part), "lacks {part:?}: {shown}");
+        }
+        assert!(!shown.contains(other), "{shown}");
+    }
+}
+
 /// The guide of the supervisor and the head of its `layout.rs` give the layout
 /// of a state directory in the same words. The case lays two jobs of two
 /// directories out by these words, one that ran and one that took a branch: the
@@ -911,7 +932,7 @@ fn a_snapshot_taken_within_the_poll_schedule_is_not_stale() {
     app.fetch_ms = Some(60_000);
     app.fetched_at = Some(Clocks::now() - Duration::from_secs(298));
     let stale = |app: &App| {
-        let line = header::summary(app, &theme(), 200).0;
+        let line = header::summary(app, &theme(), 200, Clocks::now()).0;
         line.spans
             .iter()
             .find(|span| span.content.contains("old"))
@@ -2039,7 +2060,7 @@ fn the_header_names_the_controller_the_lock_reports() {
         let mut row = job(0, "get", "pass");
         row["state"] = json!(state);
         let app = app(vec![row], json!({"lock": lock}));
-        header::summary(&app, theme, 200).0
+        header::summary(&app, theme, 200, Clocks::now()).0
     };
     let shown = |lock: Value, state: &str| {
         summary(lock, state, &theme())
@@ -2096,7 +2117,7 @@ fn the_header_names_the_controller_the_lock_reports() {
         assert_eq!(shown(lock, "queued").unwrap().0, "controller unknown");
     }
     let app = app(vec![job(0, "get", "pass")], json!({}));
-    let line = header::summary(&app, &theme(), 200).0;
+    let line = header::summary(&app, &theme(), 200, Clocks::now()).0;
     assert!(
         line.spans
             .iter()
@@ -2114,7 +2135,7 @@ fn the_header_drops_the_controller_before_the_counts_and_a_pending_refresh() {
     app.refresh_asked
         .get_or_insert_with(std::time::Instant::now);
     let texts = |room: usize| -> Vec<String> {
-        header::summary(&app, &theme(), room)
+        header::summary(&app, &theme(), room, Clocks::now())
             .0
             .spans
             .iter()
@@ -2151,7 +2172,7 @@ fn a_failed_fetch_does_not_add_its_duration_to_the_snapshot_age() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
     app.fetched_at = Some(Clocks::now() - Duration::from_secs(20));
     app.fail("timed out", Duration::from_secs(300));
-    let line = header::summary(&app, &theme(), 200).0;
+    let line = header::summary(&app, &theme(), 200, Clocks::now()).0;
     let age = line
         .spans
         .iter()
@@ -2221,16 +2242,20 @@ fn a_group_targets_its_first_unresolved_finding() {
     assert!(shown.contains("<id> = a-0002"), "{shown}");
 }
 
-/// The host slept for three minutes behind a fetch: the boot clock and the wall
-/// clock went on, and the monotonic clock did not. A wall clock that is ahead or
-/// back by itself leaves the age and `STALE` as they were. Without a boot clock
-/// the larger of the two others counts. Rejects an age by the monotonic clock
-/// alone, and one that takes the wall clock where there is a boot clock.
+/// A fetch returned, and the header is drawn at a reading that the case gives,
+/// as is the one of the return. Behind three minutes of sleep the boot clock and
+/// the wall clock went on, and the monotonic clock did not. A wall clock that is
+/// set ahead or back by itself leaves the age and `STALE` as they were. Where one
+/// of the two readings lacks the boot clock, or both do, the larger of the two
+/// others counts, and the next draw that has both gives the age by the boot clock
+/// again, with the same observation shown. Rejects an age by the monotonic clock
+/// alone, one that takes the wall clock where there is a boot clock, and one that
+/// is kept from draw to draw.
 #[test]
 fn the_header_age_counts_from_fetch_completion_on_either_clock() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
-    let age = |app: &App| {
-        header::summary(app, &theme(), 200)
+    let age = |app: &App, now: Clocks| {
+        header::summary(app, &theme(), 200, now)
             .0
             .spans
             .iter()
@@ -2239,37 +2264,51 @@ fn the_header_age_counts_from_fetch_completion_on_either_clock() {
             .content
             .to_string()
     };
-    let mut returned = |completed: Clocks| {
+    let mut returned = |completed: Clocks, draws: &[(Clocks, &str)]| {
         let mut next = app.shown();
         next.observed_ms += 1;
         let mut fetch = Fetch::now(Ok(app.derive(next)), Duration::ZERO);
         fetch.completed = completed;
         app.apply(fetch);
-        age(&app)
+        for (draw, (now, shown)) in draws.iter().enumerate() {
+            assert_eq!(age(&app, *now), *shown, "draw {draw}");
+        }
     };
-    let (now, step) = (Clocks::now(), Duration::from_secs(180));
-    let aged = returned(Clocks {
-        awake: now.awake - Duration::from_secs(120),
-        boot: None,
-        ..now
-    });
-    assert!(aged.contains("2m"), "{aged}");
-    let aged = returned(Clocks {
-        wall: now.wall - step,
-        boot: None,
-        ..now
-    });
-    assert!(aged.contains("3m"), "{aged}");
-    let slept = returned(Clocks {
-        awake: now.awake,
-        ..now - step
-    });
-    assert!(slept.contains("3m"), "{slept}");
-    assert!(slept.contains("STALE"), "{slept}");
-    for wall in [now.wall - step, now.wall + step] {
-        let set = returned(Clocks { wall, ..now });
-        assert!(set.ends_with("s old"), "{set}");
+    let (second, step) = (Duration::from_secs(1), Duration::from_secs(180));
+    let both = Clocks {
+        boot: Some(50_000 * second),
+        ..Clocks::now()
+    };
+    let lacks = Clocks { boot: None, ..both };
+    let awake = Clocks {
+        awake: lacks.awake + 120 * second,
+        ..lacks
+    };
+    returned(lacks, &[(awake, "snapshot 2m old STALE")]);
+    let (ahead, back) = (both.wall + step, both.wall - step);
+    for (from, to) in [(lacks, lacks), (both, lacks), (lacks, both)] {
+        let (ahead, back) = (Clocks { wall: ahead, ..to }, Clocks { wall: back, ..to });
+        let (aged, young) = ("snapshot 3m old STALE", "snapshot 0s old");
+        returned(from, &[(ahead, aged), (back, young)]);
     }
+    let slept = Clocks {
+        awake: both.awake,
+        ..both + step
+    };
+    returned(both, &[(slept, "snapshot 3m old STALE")]);
+    for wall in [ahead, back] {
+        returned(both, &[(Clocks { wall, ..both }, "snapshot 0s old")]);
+    }
+    let failed = Clocks {
+        wall: ahead,
+        ..lacks + 2 * second
+    };
+    let read = Clocks {
+        wall: ahead,
+        ..both + 3 * second
+    };
+    let draws = [(failed, "snapshot 3m old STALE"), (read, "snapshot 3s old")];
+    returned(both, &draws);
 }
 
 #[test]
@@ -2611,7 +2650,7 @@ fn the_header_summary_keeps_counts_and_age_and_adds_the_error_when_it_fits() {
             assert!(top.contains(part), "{tab:?} lacks {part:?}: {top}");
         }
     }
-    let (narrow, shown) = header::summary(&app, &theme(), 50);
+    let (narrow, shown) = header::summary(&app, &theme(), 50, Clocks::now());
     assert!(!shown, "{narrow}");
     let header = screen(&app, 60, 16)
         .lines()

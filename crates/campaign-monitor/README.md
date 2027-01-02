@@ -43,8 +43,9 @@ forward can end it early. The duration that the header shows as `fetch` is
 the time awake. The header shows the snapshot age and turns `STALE` when the
 next snapshot is overdue. The age counts from the fetch, and as the interval
 does: where both reads of that clock succeed, a sleep counts and a step of the
-wall clock does not, and else a step forward makes it read older until a fresh
-observation is shown.
+wall clock does not, and else a step forward can raise it. The age is worked out
+anew at each draw, from the clocks of the observation shown, so an age that falls
+is no mark that a new observation came.
 Where a source gives one observation several times with no other between, it
 counts from the first of them. Behind a pause it counts from the first of the
 reads in a row that gave the snapshot which the resume shows; where that is the
@@ -156,19 +157,26 @@ interruption or an admitted count ended and those that are held. Silence here
 is no verdict of a calibration, also where a control passed in each of its
 runs: `calibrate` alone gives it.
 
-A profile whose settled runs in one campaign, on one build and with equal
-counts end in more than one outcome has a signal, and the title says what the
-seeds tell of it. It reads `changes outcome with the seed` only where two
-outcomes lie under two seeds. A seed that has two outcomes comes ahead of
-that, also where a third outcome lies under another seed: the title names that
-seed with its runs. The seed is then not what differs, and the monitor names no
-cause: it compares neither the input of a target nor the host nor the form of a
-fork. A run whose row holds no seed counts for neither, and where the other runs
-have a seed for fewer than two outcomes the title says that a run lacks its seed.
-A control keeps its own titles, and a seed of two outcomes stands in the detail.
+For a contrast that the monitor shows, among the runs that count above, the title
+says what the seeds tell of it. Such a contrast is between two outcomes or more of
+one profile in one campaign, on one build and with equal counts. Its title reads
+`changes outcome with the seed` only where two outcomes lie under two seeds. A
+seed that has two outcomes comes ahead of that, also where a third outcome lies
+under another seed: the title names that seed with its runs. The seed is then not
+what differs, and the monitor names no cause: it compares neither the input of a
+target nor the host nor the form of a fork. A run whose row holds no seed counts
+for neither, and where the other runs have a seed for fewer than two outcomes the
+title says that a run lacks its seed.
 
-On Jobs, an attempt shows the directory of its artifacts. A held row shows where
-the record of its id belongs: what is held can be another entry of that id, as a
+A contrast of a control's runs alone keeps titles of its own, and a seed of two
+outcomes stands in its detail. Two failures of a control are no contrast that the
+monitor shows.
+
+On Jobs, an attempt whose row holds its name shows the directory of its
+artifacts, and a held entry shows where the record of its id belongs, if the pane
+has room for that beside the id. Both are for a whole id, where the current layout
+keeps it: they are not looked up, and a snapshot saved from a state of another
+layout does not say so. What is held can be another entry of that id, as a
 manifest or a stray file, and an id can have no record.
 
 The warning that jobs are unsettled and no controller runs reads the same

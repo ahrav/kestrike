@@ -835,6 +835,18 @@ fn configure_names_each_key_that_is_missing_or_not_known() {
     assert_eq!(shown(), present);
 }
 
+/// The words and the command of the step of the guide that configures a state.
+fn setup_step() -> (String, &'static str) {
+    let guide = include_str!("../../README.md");
+    let (_, step) = guide
+        .split_once("\n3. **Configure capacity.**")
+        .expect("the guide configures a state");
+    let (words, block) = step.split_once("```sh\n").expect("the step has a command");
+    let (block, _) = block.split_once("```").expect("the command ends");
+    let words = words.split_whitespace().collect::<Vec<_>>();
+    (words.join(" "), block)
+}
+
 /// The setup block of the guide gives the required keys alone, and `configure`
 /// replaces the whole map, so a state that holds the two corpus limits loses
 /// them where the block runs again. The words ahead of the block say what is
@@ -843,14 +855,8 @@ fn configure_names_each_key_that_is_missing_or_not_known() {
 /// one setting alone, and a count of the required settings that is not the block's.
 #[test]
 fn the_guide_s_setup_step_carries_the_optional_pair_of_a_state_that_stands() {
-    let guide = include_str!("../../README.md");
-    let (_, step) = guide
-        .split_once("\n3. **Configure capacity.**")
-        .expect("the guide configures a state");
-    let (words, block) = step.split_once("```sh\n").expect("the step has a command");
-    let (block, _) = block.split_once("```").expect("the command ends");
+    let (words, block) = setup_step();
     assert!(block.contains("campaign configure") && !block.contains("corpus_"));
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let (_, standing) = words
         .split_once("for a state that stands, ")
         .expect("the step speaks of a state that stands");
@@ -870,6 +876,50 @@ fn the_guide_s_setup_step_carries_the_optional_pair_of_a_state_that_stands() {
                     `corpus_bytes` go together or not at all, and each value is positive.";
     assert!(words.starts_with(required), "{words}");
     assert_eq!(block.matches("--set ").count(), 14);
+}
+
+/// The guide says which budgets a configuration has to pass. Worked by hand for
+/// the command's two shares of 64 MiB of output and 1,000 inodes, with 15 MiB and
+/// 17 inodes of records each: 2 x (2 x 64 + 15) is 286 MiB, and 2 x (2 x 1,000 +
+/// 17) is 4,034 inodes. Rejects a guide with another charge, a budget that equals
+/// its charge and installs, and one that leaves the corpus's reservation out.
+#[test]
+fn the_guide_s_setup_step_gives_the_budgets_that_a_configuration_has_to_pass() {
+    use crate::record::{Configuration, Text};
+    let (words, block) = setup_step();
+    let charged = "the two shares of the command charge 286 MiB and 4,034 inodes";
+    assert!(words.contains(charged), "{words}");
+    let given = block.split_whitespace().filter_map(|word| {
+        let (key, value) = word.split_once('=')?;
+        value.parse::<u64>().ok().map(|value| (key, value))
+    });
+    let given: Vec<_> = given.collect();
+    assert_eq!(given.len(), 14);
+    let (bytes, inodes) = (286 << 20, 4_034);
+    let corpus = [("corpus_count", 1), ("corpus_bytes", 1_000)];
+    for (changed, installs) in [
+        (vec![], true),
+        (vec![("cores", 2), ("memory", 4 << 30)], true),
+        (vec![("cores", 1)], false),
+        (vec![("memory", (4 << 30) - 1)], false),
+        (vec![("artifact_bytes", bytes)], false),
+        (vec![("artifact_bytes", bytes + 1)], true),
+        (vec![("artifact_inodes", inodes)], false),
+        (vec![("artifact_inodes", inodes + 1)], true),
+        (
+            [&corpus[..], &[("artifact_bytes", bytes + 1_000)]].concat(),
+            false,
+        ),
+        (
+            [&corpus[..], &[("artifact_bytes", bytes + 1_001)]].concat(),
+            true,
+        ),
+    ] {
+        let settings = given.iter().chain(&changed);
+        let settings = settings.map(|&(key, value)| (Text::new(key).unwrap(), value));
+        let installed = Configuration::new(settings.collect());
+        assert_eq!(installed.is_ok(), installs, "{changed:?}: {installed:?}");
+    }
 }
 
 /// A sweep whose totals carry a verdict exits 1 where its standard output

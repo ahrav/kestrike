@@ -2121,14 +2121,19 @@ SIM=/data/dst/sim           # run artifacts of sim commands
 
 3. **Configure capacity.** The fourteen settings of the command below are
    required, `corpus_count` and `corpus_bytes` go together or not at all, and
-   each value is positive. A configuration installs when its budgets cover its
-   slots, as the table states for `cores`, `memory` and the `artifact_*` keys.
-   Custody enforces one CPU, `tree_memory` bytes and `processes` pids on each
-   attempt, so an attempt that exceeds its share ends in its own limit class.
-   This command is the first setup; for a state that stands, take the verified
-   map that `campaign show` prints at `config.verified.config`, carry every
-   setting on, the optional `corpus_count` and `corpus_bytes` with them where it
-   holds the two, and change the one that is meant.
+   each value is positive. The state has `slots + reserve_slots` shares, and a
+   configuration is refused unless they are at most `cores`, `tree_memory` for
+   each of them fits in `memory`, `artifact_bytes` is greater than the bytes that
+   they charge and `corpus_bytes` together, and `artifact_inodes` is greater than
+   the inodes that they charge. The table gives the charge; the two shares of the
+   command charge 286 MiB and 4,034 inodes. Custody enforces one CPU,
+   `tree_memory` bytes and `processes` pids on a one-share attempt. An attempt of
+   more shares has the CPU and the memory once for each share, and one pid more for
+   each share behind the first. An attempt that exceeds its bound ends in its own
+   limit class. This command is the first setup; for a state that stands, take the
+   verified map that `campaign show` prints at `config.verified.config`, carry
+   every setting on, the optional `corpus_count` and `corpus_bytes` with them
+   where it holds the two, and change the one that is meant.
 
    ```sh
    campaign configure --state "$STATE" \
@@ -2148,7 +2153,7 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    | `cpu`, `wall` | per-attempt CPU and wall-clock seconds |
    | `tree_memory`, `processes` | per-attempt cgroup memory bytes and pid limit |
    | `attempt_output`, `attempt_inodes` | per-attempt output bytes and files (inodes at most 4094) |
-   | `artifact_bytes`, `artifact_inodes` | budget for the charged census of `jobs/`, `attempts/` and `probes/`; `dispatch` stops starting attempts before exceeding it, and each must cover `slots + reserve_slots` fork shares at twice `attempt_output` and twice `attempt_inodes` plus record overhead (15 MiB and 17 inodes per share); a targeted attempt consumes its job's fork shares |
+   | `artifact_bytes`, `artifact_inodes` | budget for the charged census of `jobs/`, `attempts/` and `probes/`; `dispatch` stops starting attempts before exceeding it. `artifact_bytes` must be greater than what `slots + reserve_slots` fork shares charge and `corpus_bytes` together, and `artifact_inodes` greater than what they charge: each share twice `attempt_output` and twice `attempt_inodes` plus record overhead (15 MiB and 17 inodes per share); a targeted attempt consumes its job's fork shares |
    | `backlog` | `dispatch` and `calibrate` hold when this many failure pins have findings without a latest `resolved` disposition |
    | `retained_builds` | distinct queued archive builds `dispatch` serves at once; `admit` does not check it, and jobs from further builds wait behind a `retained_builds` pause |
 

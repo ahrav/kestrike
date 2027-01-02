@@ -48,7 +48,8 @@ pub struct Clocks {
     /// Stands still while the host sleeps, on Linux and Apple targets.
     pub awake: Instant,
     /// The time since the host started: goes on while the host sleeps, and
-    /// nobody sets it. `None` where the system has no such clock known here.
+    /// nobody sets it. `None` where the system has no such clock known here, or
+    /// the read of it failed.
     pub boot: Option<Duration>,
     /// The wall clock: goes on while the host sleeps, and can be set.
     pub wall: SystemTime,
@@ -377,8 +378,10 @@ mod tests {
 
     /// The kernel gives the time since its start, its sleep included, in whole
     /// seconds rounded up through a call of its own. Rejects a reading of the wall
-    /// clock, and none. On a host that has not slept the monotonic clock reads the
-    /// same, and the case does not tell the two apart.
+    /// clock, and none where the kernel gives one to the case itself. On a host
+    /// that has not slept the monotonic clock reads the same, and the case does not
+    /// tell the two apart. Where the kernel refuses that clock there is no reading,
+    /// and nothing to hold.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_pause_reads_the_time_since_the_host_started() {
@@ -390,8 +393,14 @@ mod tests {
             Duration::from_secs(u64::try_from(info.uptime).unwrap())
         };
         let before = uptime();
-        let read = Clocks::now().boot.unwrap();
+        let read = Clocks::now().boot;
         let after = uptime();
+        // SAFETY: a null result pointer asks for nothing to be written.
+        if unsafe { libc::clock_getres(libc::CLOCK_BOOTTIME, std::ptr::null_mut()) } != 0 {
+            assert_eq!(read, None);
+            return;
+        }
+        let read = read.unwrap();
         assert!(
             before <= read + Duration::from_secs(1) && read <= after,
             "{before:?} {read:?} {after:?}"
