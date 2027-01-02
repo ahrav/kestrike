@@ -1320,10 +1320,10 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
 - **Expected invariant:** the standby takes the shard over once: the record then names the standby owner at a later `E`
   with no standby.
 - **Timeout:** `{takeover_wait}`.
-- **Deviation:** the standby suspects itself (`self-suspect-host`) or at least `self_suspect` hosts declare at
-  once, the standby's own host among them: the brake holds, and a correlated declaration nominates only with a
-  second observer class; the only
-  production observer class is the host agents' (`PROBER_CLASS`, `host/agent.rs`). Escalate to
+- **Deviation:** the standby suspects itself (`self-suspect-host`) or its own host's `health` reads
+  `unhealthy`: it nominates nobody while either holds. Or at least `self_suspect` hosts other than the standby's
+  declare at once: the brake holds, and a correlated declaration nominates only with a second observer class; the
+  only production observer class is the host agents' (`PROBER_CLASS`, `host/agent.rs`). Escalate to
   `{escalation_owner}`, and name in the escalation each declaring host whose held shard the record shows moved:
   the section's second paragraph gives the two acts that end such a host's count. The record names no standby: no takeover ends the hold. The shard's need reads standby, not
   fresh, while the owner's host reads live with a live attach of the active volume (`need_of` in
