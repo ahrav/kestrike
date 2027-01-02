@@ -1486,6 +1486,19 @@ fn an_including_file_that_its_own_gate_leaves_out_meets_none_of_the_build_s_chec
     assert_eq!(refused.path(), path);
     let told = refused.error().to_string();
     assert!(told.contains("an outer attribute on the include"), "{told}");
+    // The root of another package that reaches the file: behind its gate the file is none
+    // of that build either, and in the build the other package's root is refused.
+    let reach = live.replace("tools/mod.rs", "../../kestrike-tools/src/tools/mod.rs");
+    written(&top.0, &[("crates/reach/src/lib.rs", &reach)]);
+    let other = |text: &str| {
+        fs::write(&path, text).unwrap();
+        let mut reader = Reader::new(&top.0);
+        reader.declares_test_from("a::t", OsStr::new("reach"), Start::Library)
+    };
+    assert!(other(&format!("#![cfg(any())]\n{TOOLS_INCLUDE}")).unwrap());
+    let refused = other(TOOLS_INCLUDE).unwrap_err();
+    let told = refused.error().to_string();
+    assert!(told.contains("for the build of another package"), "{told}");
     fs::remove_file(package.join("build.rs")).unwrap();
     let refused = read(&format!("#![cfg(any())]\n{TOOLS_INCLUDE}")).unwrap_err();
     assert_eq!(refused.path(), path);
