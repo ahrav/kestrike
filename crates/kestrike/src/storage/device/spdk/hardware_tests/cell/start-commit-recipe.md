@@ -2565,8 +2565,8 @@ built from this tree under a list with such a row is no run of record: the owner
 inputs anew at a seal first. `workload-io2.json` names a file of this directory too, and the table of later
 digests in `io2_journal/sealed_tests.rs` holds its rows.
 
-Of `workload-ebs.json` the tool prints fourteen rows. One of them is the row of `cell/mod.rs`, and three lines of
-that file are the reason for it: `#[cfg(test)]`, `#[macro_use]` and `pub(super) mod over_support;`, which name
+One of the rows that the tool prints for `workload-ebs.json` is that of `cell/mod.rs`, and three lines of that
+file are the reason for it: `#[cfg(test)]`, `#[macro_use]` and `pub(super) mod over_support;`, which name
 `cell/over_support.rs`, the file of the macro `over`. But for those three lines the file holds the bytes that the
 row states.
 
