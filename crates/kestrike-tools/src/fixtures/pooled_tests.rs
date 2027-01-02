@@ -1110,8 +1110,9 @@ fn the_close_of_a_gate_s_last_writer_releases_a_member_that_opens_the_gate_behin
 /// the case starts the leader as a job of the pool starts, pins the member within [`setup`] and
 /// only then waits for the leader under the limit through `led`, as `limited_with` does behind a
 /// start: the limit spans no start.
-/// [`a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took`] holds that the pool
-/// hands a job's limit to that wait.
+/// [`a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took`] holds, for a job whose
+/// start was held, that the stop is decided no sooner than the limit behind the pool's last
+/// reading of the cut's clock, which stands at or ahead of the start's return.
 ///
 /// The wait's signal record is [`rescued`], so a wait that lost its limit ends at the case's
 /// own bound with a signal as its cause, and the case fails on the stop's sentence. The case
@@ -1159,10 +1160,11 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     );
 }
 
-/// The pool gives a job's limit to the wait behind the job's start, whatever the start took: a
-/// stand-in that sleeps an hour is stopped no sooner than two seconds behind the return of its
-/// start, with the limit as the cause. On a timely host the case also tells that limit from
-/// twice the limit.
+/// A job whose start the case holds until the host's clock stands past the job's limit is
+/// stopped with that limit as the cause, and the stop is decided no sooner than the limit behind
+/// the pool's last reading of the cut's clock, which the pool takes while the start is out: two
+/// seconds, for a stand-in that sleeps an hour. On a timely host the case also tells that limit
+/// from twice the limit.
 ///
 /// The case holds the start on the start's own thread, ahead of the fork, until the host's clock
 /// stands more than the limit behind the case's first reading, and then releases it. The cut's
@@ -1177,23 +1179,28 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
 /// decides the stop, ahead of the stop's first signal. The decision stands no sooner than the
 /// limit behind the cut's last reading: a job that was stopped sooner had less than its limit,
 /// as where the limit counts from the job's entry or the stop follows the start at once,
-/// whatever cause the stop reports. And the decision stands sooner than twice the limit, less a
-/// quarter of it, behind the record's first reading of the run's wait: a wait that goes on for
-/// twice the limit decides no sooner than twice the limit behind its own start, which that
-/// reading follows at once, whatever limit it reports.
+/// whatever cause the stop reports. The span counts from that reading and not from the start's
+/// return, which the case does not read: a job that had less than its limit by no more than the
+/// start took behind the reading is not told apart. And the decision stands sooner than twice
+/// the limit, less a quarter of it, behind the record's first reading of the run's wait: a wait
+/// that goes on for twice the limit decides no sooner than twice the limit behind its own
+/// start, whatever limit it reports, and fails the case unless that first reading comes a
+/// quarter of the limit or more behind the wait's start, which the case does not read either.
 ///
 /// The case's own bounds rest on no limit of the pool's. The held start waits [`RESCUE`] for
 /// its release and fails its thread there, so a pool that reads no clock while the start is out
 /// gets no start, and the case fails on the sentence of the start that gave no answer. Once
 /// [`STARTED`] has passed behind the case's first reading, which spans the held start, its
-/// return beside other cases, the limit and the stop, the case's record returns a signal. The
-/// pool then stops a job that a lost limit left running, and the case fails on the stop's
-/// sentence.
+/// return beside other cases, the limit and the stop, the case's record returns a signal. A
+/// pool that still reads the record then stops a job that a lost limit left running, and the
+/// case fails on the stop's sentence. The case runs in no role, so a wait that reads the record
+/// no more has no bound of the case's.
 ///
-/// The start was held only where the release was sent and the start's setter took it. The
-/// setter answers the release with a word of its own, and the case requires both: a pool that
-/// starts its job before the clock stands past the limit got no release, and a pool that never
-/// runs the setter gives no answer to one.
+/// The case requires that the release was sent and that the start's setter took it, which the
+/// setter answers with a word of its own: a pool that starts its job before the clock stands
+/// past the limit got no release, and a pool that never runs the setter gives no answer to one.
+/// The two words show no wait of the setter's: a release that was sent ahead of the setter's
+/// entry lies ready for it, and such a start was held for no time.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {

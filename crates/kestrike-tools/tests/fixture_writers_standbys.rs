@@ -392,16 +392,17 @@ const REQUESTED: u64 = 20;
 #[cfg(target_os = "linux")]
 const OWN_END: u64 = REQUESTED * 3 / 2;
 
-/// The case's own cutoff for the writer's run: its start behind the spawn, the requested limit
-/// and the stop of its job, beside other cases. `bounded` holds the writer to it once the
-/// writer's spawn has returned, so the watch begins behind that spawn. It rests on no limit of
-/// the writer's.
+/// The case's own cutoff for the writer's run: the writer's spawn, its start behind the spawn,
+/// the requested limit and the stop of its job, beside other cases. `bounded` counts the cutoff
+/// from a reading ahead of the writer's spawn and acts on it once that spawn has returned, so a
+/// spawn that does not return is held to nothing. It rests on no limit of the writer's.
 #[cfg(target_os = "linux")]
 const WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
 
-/// The writer gives its job the limit it was asked for, whole, and the stop at that limit ends
-/// the job's process group. On a timely host the case also tells the requested limit from twice
-/// that limit.
+/// The writer's run lasts no less than the limit it was asked for, from a reading ahead of the
+/// writer's spawn to the return of `bounded` with the writer collected, and the stop of its job
+/// ends the job's process group. On a timely host the case also tells the requested limit from
+/// twice that limit.
 ///
 /// The stand-in starts a descendant in the job's process group and becomes a sleeper that ends
 /// by itself [`OWN_END`] seconds behind its start. The descendant carries the case's token,
@@ -410,15 +411,18 @@ const WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
 /// descendant, and it lives until the case has looked. The case pins it through a process
 /// descriptor while the job runs. It waits for the descendant's marker until the writer has
 /// ended, so a writer that starts its job late is pinned as a prompt one is. The writer then
-/// runs into its limit. It returns no sooner than the requested seconds behind a reading taken
-/// ahead of its start, with the sentence of that limit, and the pinned descendant has ended,
-/// which the SIGKILL of the group's stop alone brings about.
+/// runs into its limit. `bounded` returns with the writer collected no sooner than the
+/// requested seconds behind a reading taken ahead of the writer's spawn, with the sentence of
+/// that limit, and the pinned descendant has ended, which the SIGKILL of the group's stop alone
+/// brings about.
 ///
-/// A writer that gives its job a shorter limit than it was asked for returns inside the
-/// requested seconds. A writer that waits for twice the limit, or for any span past
-/// [`OWN_END`] seconds, meets a leader that has ended by itself: it stops no group, whatever
-/// sentence it writes, and the descendant lives at the case's look. A wait that overruns the
-/// limit by less than that is not told apart.
+/// That span holds more than the job's own time: the writer's spawn, its set-up ahead of the
+/// job, its stop of the job and its collection. A writer whose whole run ends inside the
+/// requested seconds fails the case; one that gives its job a limit shorter than the requested
+/// one by less than those four take is not told apart. A writer that waits for twice the limit,
+/// or for any span past [`OWN_END`] seconds, meets a leader that has ended by itself: it stops
+/// no group, whatever sentence it writes, and the descendant lives at the case's look. A wait
+/// that overruns the limit by less than that is not told apart.
 ///
 /// The writer runs under `bounded` with the case's cutoff [`WITHIN`], so a writer that has
 /// started and never returns fails the case there, ahead of any look at the descendant. The job
