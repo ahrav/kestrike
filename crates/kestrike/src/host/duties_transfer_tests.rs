@@ -1939,7 +1939,9 @@ fn a_running_roll_reads_roll_due_and_roll_active_and_the_restarted_tenure_clears
 /// plain tenure. Each tenure draws a planned request: a transfer to the record's standby, after which the standby's
 /// restart activates through its lineage arm, or a same-host restart. Before each tenure the reconciler's
 /// designation names the other host standby when the record names none. Every tenure first serves exactly the
-/// objects the earlier tenures acknowledged and answers missing for every other key; a transfer leaves the record
+/// objects the earlier tenures acknowledged and answers missing for every other key, beside the fixture's supply:
+/// the function holds the acknowledged objects as a set of its own, apart from the warm volume's four objects, of
+/// which a tenure serves those that no tenure removed or filled again. A transfer leaves the record
 /// naming the target owner at `E + 1` with no standby, and a restart keeps the owner and the standby. A control's
 /// [`FLIP_AT`] puts one object of that expectation back to the warm volume's before the tenure it names: a warm
 /// object is kept with its warm bytes, and any other is dropped. A control's [`CERTIFY_PAST`] rewrites the shard
@@ -1950,7 +1952,7 @@ pub(crate) fn handoff_cycles(
     cycles: usize,
 ) -> Result<Vec<String>, String> {
     use super::roll_tests::Trigger;
-    use super::step_tests::{Choices, Reached, run_cycle_as, warm_objects};
+    use super::step_tests::{Choices, Held, Reached, run_cycle_as, warm_objects};
     use crate::failover::planned::ExitKind;
     use crate::host::recover_tests::Identity;
     let (a, c) = (Identity::owner(), Identity::standby());
@@ -1960,7 +1962,20 @@ pub(crate) fn handoff_cycles(
     for seed in seeds.clone() {
         let _run = crate::storage::device::sim::Run::hold(seed);
         let mut choices = Choices::of(seed);
-        let mut held = warm_objects();
+        // Two sets, held apart: what the fixture supplied, and what the seed's earlier tenures acknowledged. The
+        // fixture supplies the warm volume's objects 1 to 4, each its key's four bytes and a body of forty bytes of
+        // its number, but object 2, whose body the predecessor's suffix replaced with forty bytes 0xee.
+        let mut supplied = warm_objects();
+        let mut acknowledged = Held::new();
+        let body = |n: u8| [if n == 2 { 0xee } else { n }; 40];
+        let four: Held = (1..=4)
+            .map(|n| (n, [&[n, 0, 0, 0][..], &body(n)[..]].concat()))
+            .collect();
+        if supplied != four {
+            return Err(format!(
+                "seed {seed}: the fixture supplies other objects than its four: {supplied:?}"
+            ));
+        }
         let mut reached = Reached::default();
         let mut volume = warm();
         let registry = own_alone();
@@ -1983,6 +1998,10 @@ pub(crate) fn handoff_cycles(
                 [Trigger::Transfer, Trigger::Requested][draw]
             });
             super::roll_tests::reset();
+            // The tenure's first serving is held to both sets: each object that an earlier tenure acknowledged, each
+            // object of the fixture's supply that no tenure removed or filled again, and missing for every other key.
+            let mut held = supplied.clone();
+            held.extend(acknowledged.clone());
             if let Some((planted_seed, planted_cycle, n)) = FLIP_AT.with(Cell::get)
                 && (planted_seed, planted_cycle) == (seed, at)
             {
@@ -2008,6 +2027,20 @@ pub(crate) fn handoff_cycles(
                 AT_BOUNDARY.with(|cell| cell.borrow_mut().take());
             }
             let (next, _, _) = cycled.map_err(failed)?;
+            // What the tenure leaves, set by set: an object of the fixture's supply stays in that set while the tenure
+            // leaves it with the fixture's bytes; every other object that the tenure leaves is one that a FILL
+            // published with the owner's acknowledgment, in this tenure or an earlier one, and a key that the tenure
+            // leaves out is one that an INVALIDATE removed. A FILL of the cycle writes a body that opens with 0xa5,
+            // which no object of the fixture's supply holds.
+            supplied.retain(|n, bytes| held.get(n) == Some(&*bytes));
+            acknowledged.retain(|n, _| held.contains_key(n));
+            let filled = (held.iter()).filter(|(n, bytes)| supplied.get(*n) != Some(*bytes));
+            acknowledged.extend(filled.map(|(n, bytes)| (*n, bytes.clone())));
+            if let Some((n, bytes)) = (acknowledged.iter()).find(|(_, bytes)| bytes[4] != 0xa5) {
+                return Err(failed(format!(
+                    "object {n}: the tenure leaves {bytes:?}, which neither the fixture supplied nor a FILL wrote"
+                )));
+            }
             let started = super::roll_tests::started_kind();
             let after = record_of(&next.0);
             let kept = |record: &ShardRecord| (record.generation, record.active);
