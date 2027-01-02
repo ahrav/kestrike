@@ -469,6 +469,7 @@ fn each_conservation_fault_maps_to_its_obligation_and_text() {
         (Fault::FreeSlots { slot: 1 }, resources(rule!(LEDGER))),
         (Fault::RawFree, resources(rule!(LEDGER))),
         (Fault::RawHeld, resources(rule!(LEDGER))),
+        (Fault::TailHolds { unit: 1 }, resources(rule!(LEDGER))),
         (
             Fault::DuplicateBinding { slot: 1 },
             history(rule!("two bindings name one slot")),

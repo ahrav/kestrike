@@ -143,7 +143,7 @@ fn unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units() 
 /// passing.
 #[test]
 fn each_edited_snapshot_fails_by_its_own_fault() {
-    let cases: [(&str, Edit, Fault); 40] = [
+    let cases: [(&str, Edit, Fault); 41] = [
         (
             "an unreadable snapshot",
             |holdings, _| holdings.unreadable = Some(GATE),
@@ -188,6 +188,13 @@ fn each_edited_snapshot_fails_by_its_own_fault() {
                 }
             },
             Fault::Overlap { slot: 1 },
+        ),
+        (
+            "a tail unit that more slots name than it counts holds",
+            |holdings, _| {
+                holdings.tail_holds.insert(4, -1);
+            },
+            Fault::TailHolds { unit: 4 },
         ),
         (
             "a unit held by no slot and absent from the free runs",
