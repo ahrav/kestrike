@@ -178,6 +178,17 @@
         "workers::kept_model::negative_control_a_drop_that_lets_a_busy_worker_go_drops_its_handle_unjoined"
       ]
     },
+    "link_model": {
+      "target": "kestrike",
+      "tests": [
+        "host::link::link_model::a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither",
+        "host::link::link_model::a_take_beside_a_first_slot_that_its_publisher_empties_gives_what_one_lock_gives",
+        "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
+        "host::link::link_model::negative_control_a_relaxed_clear_lets_a_take_give_a_superseded_final_status",
+        "host::link::link_model::negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status",
+        "host::link::link_model::two_takes_beside_a_publisher_give_what_one_lock_gives"
+      ]
+    },
     "lookup_model": {
       "target": "kestrike",
       "tests": [
@@ -4454,11 +4465,12 @@
             "host::agent::tests::a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_takes_it",
             "host::agent::tests::a_forged_or_unrequested_reply_never_reaches_the_detector",
             "host::agent::tests::a_full_heartbeat_holds_every_listed_role_before_an_unlisted_one",
-            "host::agent::tests::a_full_report_seals_every_listed_role_before_an_unlisted_one",
+            "host::agent::tests::a_full_report_seals_every_listed_row_s_entry_before_an_unlisted_row_s",
             "host::agent::tests::a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry",
-            "host::agent::tests::a_held_restart_s_entry_missed_by_the_first_seal_after_its_hand_over_reaches_the_next",
+            "host::agent::tests::a_held_restart_s_entry_handed_over_with_no_report_due_reaches_the_next_seal_past_its_freshness_bound",
             "host::agent::tests::a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry",
             "host::agent::tests::a_held_restart_s_latch_keeps_its_listed_pass_once_its_row_is_stale",
+            "host::agent::tests::a_held_restart_s_latch_that_adds_a_listing_takes_no_place_of_its_own_pass_in_a_full_report",
             "host::agent::tests::a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape",
             "host::agent::tests::a_host_with_no_tenure_seals_one_valid_empty_report_per_period",
             "host::agent::tests::a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit",
@@ -4486,7 +4498,7 @@
             "host::agent::tests::a_reply_naming_a_request_the_agent_did_not_send_never_reaches_the_detector",
             "host::agent::tests::a_reply_to_a_request_of_an_earlier_boot_never_binds",
             "host::agent::tests::a_report_before_any_accepted_sync_reads_its_producer_gauge_unavailable_and_a_held_host_unhealthy",
-            "host::agent::tests::a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key",
+            "host::agent::tests::a_report_holds_one_entry_per_fresh_status_with_an_admissible_entry_and_verifies_under_its_report_key",
             "host::agent::tests::a_report_states_the_clock_trust_that_a_nomination_at_its_seal_reads",
             "host::agent::tests::a_full_report_counts_a_refused_entry_behind_its_last_entry",
             "host::agent::tests::a_report_counts_each_entry_its_codec_refuses_and_holds_the_others",
@@ -4551,7 +4563,7 @@
             "host::agent::tests::the_held_restart_predicate_refuses_each_departure_from_its_shape",
             "host::agent::tests::the_report_sums_each_process_s_frames_of_another_version_and_the_heartbeat_counts_none",
             "host::agent::tests::the_report_sums_the_statuses_refused_for_their_link_version_beside_no_entry_of_their_process",
-            "host::agent::tests::the_restart_grace_is_the_constant_unless_a_test_sets_it_and_the_set_value_moves_all_three_reads",
+            "host::agent::tests::the_restart_grace_defaults_to_the_constant_and_a_set_one_dates_silence_a_missing_status_and_eviction",
             "host::agent::tests::two_suspects_probed_in_the_same_windows_each_ask_every_partition",
             "host::agent::tests::wire::a_lost_owner_is_nominated_on_the_vote_of_a_late_prober",
             "host::agent::tests::wire::a_prober_that_does_not_hear_the_owner_still_votes_dead",
@@ -5999,7 +6011,7 @@
             "failover::rollout::tests::rules::a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_entry_and_halts_the_gate",
             "host::agent::tests::a_starting_status_whose_label_is_not_held_ends_a_latch_whose_successor_the_cell_lost",
             "host::agent::tests::a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latch_and_no_row",
-            "host::agent::tests::a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_moves_no_health",
+            "host::agent::tests::a_latch_carried_by_a_later_starting_status_ends_past_the_restart_grace_of_the_first_and_moves_no_health",
             "host::agent::tests::a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_entry",
             "host::agent::tests::a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_status",
             "host::agent::tests::a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agent_behind_it",
@@ -11321,6 +11333,7 @@
     "kestrike-c": {
       "targets": [
         "abi",
+        "c_abi",
         "c_client",
         "header",
         "load"
@@ -11347,6 +11360,21 @@
             "table::c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header",
             "table::the_table_holds_every_number_the_header_defines_and_every_exported_name_s_call",
             "table::control_a_planted_row_reads_red_in_each_reader"
+          ]
+        },
+        "c_abi": {
+          "modules": [
+            "exports",
+            "records"
+          ],
+          "tests": [
+            "exports::shipped_exports_match_the_declared_names",
+            "exports::a_lost_definition_is_reported_as_missing",
+            "exports::one_more_export_is_an_extra_definition",
+            "records::c_records_match_the_committed_rows",
+            "records::a_missing_or_extra_last_row_is_reported",
+            "records::a_wider_lifetime_changes_the_member_row",
+            "records::exchanging_presence_members_changes_the_offset"
           ]
         },
         "c_client": {

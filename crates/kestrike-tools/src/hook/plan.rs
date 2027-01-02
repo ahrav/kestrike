@@ -15,8 +15,8 @@ use crate::text::{Text, words};
 use super::guard::{pushed_records, read_records, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
-    destination_refs, git, holds_check, holds_links_registry, links, main_base, null_id,
-    sent_commits, sources,
+    destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits,
+    sources,
 };
 use super::table::{
     JUDGES_SOURCES, cell_starts_input, cell_starts_own, chaos_change, gameday_input,
@@ -56,14 +56,6 @@ pub struct Plan {
     seen: HashSet<Text>,
     sent: Vec<Text>,
     sent_once: HashSet<Text>,
-    lines: Vec<Line>,
-}
-
-/// One ref line of the push whose tip exists: its comparison base and its tip.
-#[derive(Clone, Debug)]
-pub struct Line {
-    pub base: Option<Text>,
-    pub tip: Text,
 }
 
 /// The destination ref and commit against which one selected chaos check runs.
@@ -129,7 +121,6 @@ impl Plan {
             seen: HashSet::new(),
             sent: Vec::new(),
             sent_once: HashSet::new(),
-            lines: Vec::new(),
         })
     }
 
@@ -157,22 +148,6 @@ impl Plan {
     /// an annotated tag at one or an object that is no commit.
     pub fn sent(&self) -> &[Text] {
         &self.sent
-    }
-
-    /// `lines` returns the push's ref lines in their order, each one whose tip exists.
-    pub fn lines(&self) -> &[Line] {
-        &self.lines
-    }
-
-    /// `main_fork` returns the merge base of `refs/remotes/origin/main` and `tip`, and `None` in a clone
-    /// without that ref and where the two share no history.
-    ///
-    /// # Errors
-    ///
-    /// A failed Git read is its error. An answer of `git merge-base` where `git for-each-ref` lists no ref of
-    /// that full name is [`Failure::Form`].
-    pub fn main_fork(&self, tip: &Text) -> Result<Option<Text>, Failure> {
-        main_base(self.reads(), tip)
     }
 
     /// `checks` returns each tip that needs a check, in first-seen order, with its checks in run order.
@@ -341,10 +316,6 @@ impl Plan {
                     });
             }
         }
-        self.lines.push(Line {
-            base: base.clone(),
-            tip: local.clone(),
-        });
         if let Some(base) = base {
             let pair = (base, local.clone());
             if !self.scans.contains(&pair) {
