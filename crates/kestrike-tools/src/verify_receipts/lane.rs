@@ -916,16 +916,23 @@ impl<'a> LaneRoot<'a> {
 
     /// The id of the first test the lane's test build on a host of `arch` compiles at or below
     /// `module`, or `None` if the search finds none. The search visits scopes breadth first from
-    /// `module` and skips paths for which `scope_views` returns a [`no_scope`] fault. In item
-    /// index order, a `mod` joins the scopes to read, and a `fn` is a candidate where one of its
+    /// `module`: a scope's own tests are tried ahead of every module it declares, and the
+    /// modules of one scope are read in the order it declares them, ahead of the modules
+    /// that they declare. Within a scope the names are taken in the order of their first
+    /// item in its source: a `mod` joins the scopes to read, and a `fn` is a candidate where one of its
     /// items, outside every delimiter group and under no unbuilt attribute, carries the whole
-    /// `#[test]` as a direct attribute. The search skips a candidate when `lane_compiles`
-    /// returns an [`unweighed`] fault. The search examines function declarations in the
-    /// unexpanded source.
+    /// `#[test]` as a direct attribute. The witness is the first candidate in that order that
+    /// `lane_compiles` answers for: the search skips a candidate when `lane_compiles`
+    /// returns an [`unweighed`] fault. It skips a path whose scope read returns a
+    /// [`no_scope`] or an [`unweighed`] fault, and a path whose scope the build leaves out:
+    /// such a path gives no candidate and no further path. The search examines function
+    /// declarations in the unexpanded source.
     ///
     /// # Errors
     ///
-    /// A scope read can return a fault other than [`no_scope`]. The search also returns a fault
+    /// Every other fault of a scope read ends the search: a module file that the walk fails
+    /// to read, a path of 128 names or more and a block comment that never closes. The search
+    /// also returns a fault
     /// where a scope declares the module that would be path number [`WITNESS_SCOPES`] + 1 of
     /// the search, counting `module` first: a path is charged where it is enqueued, ahead of
     /// any test of the scope that declares it. The search
