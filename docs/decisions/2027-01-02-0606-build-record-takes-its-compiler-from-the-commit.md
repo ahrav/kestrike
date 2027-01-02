@@ -17,12 +17,15 @@ Four choices, each with its reason:
    names the commit as the source, and the file on the disk can hold another
    pin while Git's status reads clean.
 2. **Another `RUSTUP_TOOLCHAIN` of the caller is refused and not overridden.**
-   The run ends at status 2 ahead of any start of Cargo by the tool. Reason: a
+   After the initial clean-commit and pin checks the run ends at status 2
+   ahead of any start of Cargo by the tool. Reason: a
    caller who names a toolchain wants that one, and a release built with
    another in silence would be a surprise whichever of the two the tool took.
 3. **What Cargo said of a build that it ended with an error is kept** in
-   `cargo-PACKAGE.txt` of the run's directory, a new file of mode 0600 at
-   most, and the line names the file. Reason: the run dropped both of Cargo's
+   `cargo-PACKAGE.txt` of the run's directory. The run attempts an exclusive
+   0600-at-most save; the diagnostic distinguishes saved, existing entry
+   untouched, creation failure, and possibly partial write. Reason: the run
+   dropped both of Cargo's
    streams, and a second build in another directory, which the line advised,
    passes where the run's own directory was the cause. The output goes into a
    file and into no line, since a build script can print what a line should
@@ -35,6 +38,9 @@ Four choices, each with its reason:
 Choice (3) of the amended entry says that the two reads of the revision are
 made "ahead of the builds and again behind them". They are made ahead of
 Cargo's configuration read, again behind it, and again behind the builds.
+Pin selection and caller mismatch extend choice (3); log retention adds
+failure handling to the builds in choices (1) and (2), which did not specify
+diagnostic retention. The later amendments to (5) and (6) stand.
 Every other word of that entry stands. Of its limits, the record still names
 no toolchain: it names the commit whose pin the tool gave to rustup, and a
 `cargo` that is not rustup's need not honor the variable.

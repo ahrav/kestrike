@@ -315,7 +315,7 @@ impl Case {
     /// read shows neither.
     fn noted(&self, name: &str) -> Option<Vec<String>> {
         match fs::read_to_string(self.path(&format!("state/{name}"))) {
-            Ok(noted) => Some(noted.lines().map(str::to_owned).collect()),
+            Ok(noted) => Some(noted.split_terminator('\n').map(str::to_owned).collect()),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => panic!("the stand-in's {name} does not read: {error}"),
         }
@@ -326,9 +326,14 @@ impl Case {
         self.noted("words")
     }
 
-    /// The record's bytes, and none where the build's directory holds no record.
+    /// The record's bytes, and none where no entry stands at its path. A record that does not read
+    /// shows neither.
     fn record(&self) -> Option<Vec<u8>> {
-        fs::read(self.path("built/build-record")).ok()
+        match fs::read(self.path("built/build-record")) {
+            Ok(record) => Some(record),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("the record does not read: {error}"),
+        }
     }
 }
 
@@ -693,14 +698,17 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     let behind = format!("{differs} behind the build: source");
     assert_eq!(changing.written(), refused(&[&behind]));
     let moving = Case::new("moving");
-    let commit = "printf 'a later source\\n' > source\ngit add source\ngit -c \
-                  maintenance.auto=false -c user.name=Builder -c \
-                  user.email=builder@example.invalid commit -q -m later\n";
-    moving.write("state/during", commit);
+    let commit = format!(
+        "printf 'a later source\\n' > source\nsed -i s/1.99.0/1.97.2/ {WORKFLOW_PATH}\n\
+         git add source {WORKFLOW_PATH}\ngit -c maintenance.auto=false -c user.name=Builder -c \
+         user.email=builder@example.invalid commit -q -m later\n"
+    );
+    moving.write("state/during", &commit);
     let said = moving.written();
-    let later = moving.git(&["rev-parse", "--verify", "HEAD"]);
-    let later = later.trim_end();
+    let later = moving.head();
     assert_ne!(later, COMMIT, "premise: the stand-in made a second commit");
+    let pin = moving.git(&["show", &format!("{later}:{WORKFLOW_PATH}")]);
+    assert!(pin.contains("1.97.2"), "premise: of another pin: {pin}");
     let moved =
         format!("refused: the checkout's commit moved from {COMMIT} to {later} during the build");
     assert_eq!(said, refused(&[&moved]));
@@ -712,6 +720,8 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         );
         let given = case.noted("revisions");
         assert_eq!(given, Some(vec![COMMIT.to_owned(); 3]), "each build's own");
+        let under = case.noted("toolchains");
+        assert_eq!(under, Some(vec!["1.99.0".to_owned(); 4]), "the first pin");
         assert_eq!(case.record(), None);
     }
 }
@@ -743,11 +753,10 @@ fn the_pin_is_the_root_s_where_the_work_tree_begins_above_the_checkout() {
 }
 
 /// A checkout that changes while the run reads Cargo's configuration is refused ahead of the
-/// builds: one that moves to another commit, with another pin, and one whose tracked file changes
-/// there and is put back by the first build. The stand-in makes each change and lays programs that
-/// state the commit a writer would record. A writer that read the checkout ahead of the
-/// configuration and behind the builds alone would see the same commit with no change at both, and
-/// write a record of a build over another source.
+/// builds: one whose tracked file changes there, which the first build would put back, and one
+/// that moves to another commit with another pin. A writer that read the checkout ahead of the
+/// configuration and behind the builds alone would see one commit with no change at both reads of
+/// the first, and write a record of a build over another source.
 #[test]
 fn a_checkout_that_changes_at_the_configuration_read_is_refused_ahead_of_the_builds() {
     let restoring = Case::new("restoring");
@@ -775,10 +784,12 @@ fn a_checkout_that_changes_at_the_configuration_read_is_refused_ahead_of_the_bui
 
 /// The pin is the one of the blob that the commit names, also where a replacement ref names
 /// another blob with another pin in its place. A writer that let Git follow such a ref would
-/// build with a toolchain that no commit pins.
+/// build with a toolchain that no commit pins. The repository's own configuration turns such
+/// refs on, over a host's that turns them off.
 #[test]
 fn the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_blob() {
     let case = Case::new("replaced");
+    case.git(&["config", "core.useReplaceRefs", "true"]);
     case.write("other", &WORKFLOW.replace("1.99.0", "1.97.2"));
     let blob = |words: &[&str]| case.git(words).trim_end().to_owned();
     let other = blob(&["hash-object", "-w", &case.text("other")]);

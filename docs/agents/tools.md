@@ -6953,9 +6953,11 @@ was made from and the format set that each output but the owner's printed. The p
 `bash scripts/tool.sh build-record -h` states each step, the record's lines, each refusal, the exit
 statuses 0, 1, 2 and 120 and what a record does not show. The entry of 2026-12-30 under "Failover
 rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons, and
-`docs/decisions/2026-12-31-1058-build-record-syncs.md` amends its choices (5) and (6), on the two syncs
+[the decision on the two syncs](../decisions/2026-12-31-1058-build-record-syncs.md) amends its choices (5)
+and (6), on the two syncs
 of the record's write and on a last line that no line feed ends.
-`docs/decisions/2027-01-02-0606-build-record-takes-its-compiler-from-the-commit.md` amends its choice (3)
+[The decision on the compiler's pin](../decisions/2027-01-02-0606-build-record-takes-its-compiler-from-the-commit.md)
+amends its choice (3)
 and says why the pin is the commit's, why another `RUSTUP_TOOLCHAIN` is refused and why the output of a
 failed build is kept.
 
@@ -6991,8 +6993,9 @@ build's inspector under both digests and says `because=it-prints-none`. Where th
 is refused the run prints a line that opens with `refused:` for each cause, writes no record and exits
 1; the directory, where it was made, then holds what Cargo built. The line of a checkout that differs
 names the first entry of Git's status, in Git's own spelling, and counts the others: a rename's entry is
-two names. Where the commit moved during the run the line names the old commit and the last one, or
-`none`, and no entry. The last
+two names. If either later checkout read finds a different commit (or none), the writer names both
+revisions and refuses: before creating `DIRECTORY` on the middle read, or after the builds on the last.
+Moves between samples or after the last sample need not be noticed. The last
 step of
 `crates/spdk-sys/native/install.sh build` changes one tracked file on most kinds of host, the install
 record under `crates/spdk-sys/src/generated/installs/`: put it back ahead of the run, and do not commit it
