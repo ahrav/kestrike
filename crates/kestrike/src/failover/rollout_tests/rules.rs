@@ -233,14 +233,7 @@ fn a_latched_halt_refuses_a_start_and_a_handoff_and_a_rollback_clears_it() {
     let rollback = Command::Rollback {
         order: mint(),
         release: release(3, OLD),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: OLD,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, OLD, u64::MAX),
     };
     let busy = tick(&mut gate, &mut world, vec![rollback.clone()]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
@@ -254,37 +247,11 @@ fn a_latched_halt_refuses_a_start_and_a_handoff_and_a_rollback_clears_it() {
 #[test]
 fn a_start_names_its_zone_target_color_and_validity() {
     let mut world = solo();
-    let base = || Authorization {
-        wave: Wave {
-            zone: ZONE,
-            color: A,
-        },
-        target: NEW,
-        until_us: u64::MAX,
-    };
     let cases = [
-        Authorization {
-            wave: Wave {
-                zone: Zone(9),
-                color: A,
-            },
-            ..base()
-        },
-        Authorization {
-            target: OLD,
-            ..base()
-        },
-        Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: Color(7),
-            },
-            ..base()
-        },
-        Authorization {
-            until_us: world.now_us,
-            ..base()
-        },
+        authorized(Zone(9), A, NEW, u64::MAX),
+        authorized(ZONE, A, OLD, u64::MAX),
+        authorized(ZONE, Color(7), NEW, u64::MAX),
+        authorized(ZONE, A, NEW, world.now_us),
     ];
     for authorization in cases {
         let mut gate = gate();
@@ -402,14 +369,7 @@ fn a_retry_waits_for_its_admission_checks_and_its_authorization() {
         let mut gate = gate();
         let command = Command::Start {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
-                },
-                target: NEW,
-                until_us: world.now_us + validity,
-            },
+            authorization: authorized(ZONE, A, NEW, world.now_us + validity),
             release: release(1, NEW),
         };
         let first = tick(&mut gate, &mut world, vec![command]);
@@ -854,14 +814,7 @@ fn a_finished_release_latches_no_later_halt_input() {
     only.colors = vec![A];
     let command = Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, NEW, u64::MAX),
         release: only,
     };
     run_to_done(&mut gate, &mut world, command);
@@ -3268,14 +3221,7 @@ fn an_unreleased_action_is_deliverable_only_while_its_standby_evidence_and_the_g
         let mut gate = super::gate();
         let command = Command::Start {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
-                },
-                target: NEW,
-                until_us: world.now_us + 50,
-            },
+            authorization: authorized(ZONE, A, NEW, world.now_us + 50),
             release: release(1, NEW),
         };
         let first = tick(&mut gate, &mut world, vec![command]);
@@ -3887,14 +3833,7 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
     let rollback = Command::Rollback {
         order: mint(),
         release: release(2, OLD),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: OLD,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, OLD, u64::MAX),
     };
     let busy = tick(&mut gate, &mut world, vec![rollback.clone()]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
@@ -4162,14 +4101,7 @@ fn a_finished_host_of_the_running_color_that_gains_a_shard_holds_no_slot_before_
     let renewed = Command::Start {
         order: mint(),
         release: release(1, NEW),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: 2_000_000_000,
-        },
+        authorization: authorized(ZONE, A, NEW, 2_000_000_000),
     };
     let resumed = tick(&mut gate, &mut world, vec![resumption(), anew(renewed)]);
     assert_eq!(
@@ -4726,14 +4658,7 @@ fn a_refused_rollback_leaves_the_halt_latched() {
     let expired = Command::Rollback {
         order: mint(),
         release: release(1, NEW),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: world.now_us,
-        },
+        authorization: authorized(ZONE, A, NEW, world.now_us),
     };
     let refused = tick(&mut gate, &mut world, vec![expired]);
     assert_eq!(
@@ -6078,14 +6003,7 @@ fn a_changed_descriptor_under_a_finished_color_s_release_id_takes_none_of_its_ev
     world.later(1);
     let renewed = Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: 2_000_000_000,
-        },
+        authorization: authorized(ZONE, A, NEW, 2_000_000_000),
         release: release(1, NEW),
     };
     let kept = tick(&mut gate, &mut world, vec![renewed]);
@@ -7319,14 +7237,7 @@ fn rollback_to_old(id: u64) -> Command {
     Command::Rollback {
         order: mint(),
         release: release(id, OLD),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: OLD,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, OLD, u64::MAX),
     }
 }
 

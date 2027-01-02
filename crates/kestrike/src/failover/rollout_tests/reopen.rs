@@ -26,11 +26,7 @@ fn rebuilt(bounds: Bounds) -> Gate {
 fn rollback(color: Color, until_us: u64) -> Command {
     Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: NEW,
-            until_us,
-        },
+        authorization: authorized(ZONE, color, NEW, until_us),
         release: release(1, NEW),
     }
 }
@@ -667,11 +663,7 @@ fn the_gate_of_a_reopen_installs_no_earlier_color_of_the_release_it_carries_behi
     let last = Color(3);
     let colored = |color: Color| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, color, NEW, u64::MAX),
         release: Release {
             colors: vec![A, B, last],
             ..release(1, NEW)
@@ -1079,10 +1071,8 @@ fn unreleased_canary() -> Halted {
 /// admitted one; a move of host 4 and its end; and a removal of a listed and of an unlisted shard.
 fn commands(halted: &Halted) -> Vec<Command> {
     let world = &halted.world;
-    let granted = |release: &Release, color: Color, until_us: u64| Authorization {
-        wave: Wave { zone: ZONE, color },
-        target: release.target,
-        until_us,
+    let granted = |release: &Release, color: Color, until_us: u64| {
+        authorized(ZONE, color, release.target, until_us)
     };
     let mut out = vec![resumption(), installed()];
     let other_policy = Release {

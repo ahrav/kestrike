@@ -615,14 +615,25 @@ pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
     }
 }
 
+/// The one construction of an [`Authorization`] in the crate's tests: the wave of `color` in `zone` toward `target`,
+/// valid while the gate's clock reads below `until_us`.
+pub(crate) fn authorized(
+    zone: Zone,
+    color: Color,
+    target: [u8; 32],
+    until_us: u64,
+) -> Authorization {
+    Authorization {
+        wave: Wave { zone, color },
+        target,
+        until_us,
+    }
+}
+
 pub(crate) fn start(color: Color, release: Release) -> Command {
     Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: release.target,
-            until_us: 1_000_000_000,
-        },
+        authorization: authorized(ZONE, color, release.target, 1_000_000_000),
         release,
     }
 }
@@ -630,11 +641,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 pub(crate) fn renewal(color: Color, release: Release, by: u64) -> Command {
     Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: release.target,
-            until_us: 1_000_000_000 + by,
-        },
+        authorization: authorized(ZONE, color, release.target, 1_000_000_000 + by),
         release,
     }
 }

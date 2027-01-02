@@ -35,12 +35,7 @@ fn grant(send: Sent) -> (Release, Authorization) {
         Formatless => (3, [0x33; 32], A, 1_000_000_000),
     };
     let zone = if send == Foreign { Zone(2) } else { ZONE };
-    let wave = Wave { zone, color };
-    let authorization = Authorization {
-        wave,
-        target,
-        until_us,
-    };
+    let authorization = authorized(zone, color, target, until_us);
     (release(id, target), authorization)
 }
 

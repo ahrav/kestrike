@@ -159,15 +159,7 @@ fn a_presumed_gate_notes_no_owner_change_ahead_of_its_first_rebuild() {
 }
 
 fn granted(until_us: u64) -> Authorization {
-    let wave = Wave {
-        zone: ZONE,
-        color: A,
-    };
-    Authorization {
-        wave,
-        target: NEW,
-        until_us,
-    }
+    authorized(ZONE, A, NEW, until_us)
 }
 
 fn start_until(until_us: u64) -> Command {

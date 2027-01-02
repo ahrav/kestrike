@@ -289,17 +289,7 @@ fn a_rollback_restarts_each_owner_whose_roll_outlasted_its_longest_time() {
     let command = |target| {
         let mut release = release(3, target);
         release.formats.push((fix, FormatSet::current()));
-        let (release, authorization) = (
-            release,
-            Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
-                },
-                target,
-                until_us: u64::MAX,
-            },
-        );
+        let (release, authorization) = (release, authorized(ZONE, A, target, u64::MAX));
         match target == OLD {
             true => Command::Rollback {
                 release,

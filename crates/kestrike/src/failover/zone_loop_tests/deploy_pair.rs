@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::failover::report::{Ended, Metadata};
+use crate::failover::rollout::Release;
 use crate::failover::rollout::tests::{Plant, changed, with_plant};
-use crate::failover::rollout::{Authorization, Release};
 
 const CANARY: u32 = 1;
 const PAIRED: u32 = 2;
@@ -282,10 +282,12 @@ fn returned(shape: Shape) -> (Seen, Vec<(usize, u32)>, Seen) {
     };
     let rollback = Command::Rollback {
         order,
-        authorization: Authorization {
-            target: OLD,
-            ..authorization
-        },
+        authorization: authorized(
+            authorization.wave.zone,
+            authorization.wave.color,
+            OLD,
+            authorization.until_us,
+        ),
         release: Release {
             id: 2,
             target: OLD,

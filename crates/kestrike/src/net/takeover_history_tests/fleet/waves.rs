@@ -27,9 +27,10 @@ use std::rc::Rc;
 
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
+use crate::failover::rollout::tests::authorized;
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Order, Reason,
-    Release, State, Versions, Wave,
+    Action, Bounds, Command, Decision, Detail, Family, FormatSet, Order, Reason, Release, State,
+    Versions,
 };
 use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
@@ -872,14 +873,7 @@ impl<'c> Fleet<'c> {
         let Some(next) = next else {
             return;
         };
-        let authorization = Authorization {
-            wave: Wave {
-                zone,
-                color: COLORS[next],
-            },
-            target: DIGEST,
-            until_us,
-        };
+        let authorization = authorized(zone, COLORS[next], DIGEST, until_us);
         controller.sent += 1;
         let started = zone_loop.command(Command::Start {
             release: self.sealing.map_or_else(release, release_sealing),

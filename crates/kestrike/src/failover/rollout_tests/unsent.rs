@@ -6,14 +6,7 @@ fn back() -> Command {
     Command::Rollback {
         order: mint(),
         release: release(3, OLD),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: OLD,
-            until_us: 1_000_000_000,
-        },
+        authorization: authorized(ZONE, A, OLD, 1_000_000_000),
     }
 }
 

@@ -1449,14 +1449,7 @@ fn an_explained_change_a_change_under_a_takeover_and_an_install_leave_no_takeove
     let (mut gate, mut world, _) = changed_under_a_store_halt(Where::Live, &[2]);
     let renewed = Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, NEW, u64::MAX),
         release: release(1, NEW),
     };
     let installed = tick(&mut gate, &mut world, vec![renewed]);
@@ -1580,14 +1573,7 @@ fn an_owner_change_on_the_tick_that_latches_another_halt_halts_behind_the_resume
 fn a_copy_of_the_replaced_gate_s_rollback_leaves_the_carried_halt_on_the_gate_of_a_reopen() {
     let rollback = |id: u64| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, NEW, u64::MAX),
         release: release(id, NEW),
     };
     let installed = rollback(1);
@@ -1628,14 +1614,7 @@ fn a_rollback_that_is_no_copy_of_the_replaced_gate_s_installs_on_the_gate_of_a_r
  {
     let rollback = |id: u64, until_us: u64| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us,
-        },
+        authorization: authorized(ZONE, A, NEW, until_us),
         release: release(id, NEW),
     };
     let mut world = solo();
@@ -1680,11 +1659,7 @@ fn a_rollback_of_an_earlier_color_of_the_replaced_gate_s_release_leaves_the_carr
  {
     let rollback = |color: Color| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, color, NEW, u64::MAX),
         release: release(1, NEW),
     };
     let standing = (State::Halted, Some(Reason::StoreRegression));
@@ -1718,11 +1693,7 @@ fn a_rollback_of_an_earlier_color_that_read_accepted_installs_nothing_behind_the
  {
     let rollback = |id: u64, color: Color, until_us: u64| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: NEW,
-            until_us,
-        },
+        authorization: authorized(ZONE, color, NEW, until_us),
         release: release(id, NEW),
     };
     let standing = (State::Halted, Some(Reason::StoreRegression));
@@ -1739,14 +1710,7 @@ fn a_rollback_of_an_earlier_color_that_read_accepted_installs_nothing_behind_the
         }
         let started = Command::Start {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave {
-                    zone: ZONE,
-                    color: A,
-                },
-                target: NEW,
-                until_us: 3_500_000_000,
-            },
+            authorization: authorized(ZONE, A, NEW, 3_500_000_000),
             release: release(1, NEW),
         };
         let earlier = rollback(1, A, 3_000_000_000);
@@ -1800,14 +1764,7 @@ fn a_rollback_of_an_earlier_color_that_read_accepted_installs_nothing_behind_the
 pub(super) fn rollback_of(release: Release) -> Command {
     Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: release.target,
-            until_us: u64::MAX - 1,
-        },
+        authorization: authorized(ZONE, A, release.target, u64::MAX - 1),
         release,
     }
 }
@@ -2374,11 +2331,7 @@ fn the_gate_of_a_second_reopen_carries_the_pair_that_the_gate_it_replaces_carrie
     let deadline = 1_000_000_000;
     let granted = |color: Color| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: NEW,
-            until_us: deadline,
-        },
+        authorization: authorized(ZONE, color, NEW, deadline),
         release: release(1, NEW),
     };
     let rows = [
@@ -2464,14 +2417,7 @@ fn a_second_reopen_rebuilt_from_the_first_reopen_s_export_answers_a_renewed_roll
     world.later(1);
     let renewed = Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, NEW, u64::MAX),
         release: release(1, NEW),
     };
     let on_first = tick(&mut first, &mut world.clone(), vec![renewed.clone()]);
@@ -2718,14 +2664,7 @@ fn a_refused_rollback_leaves_the_noted_change_for_the_resume() {
     let (mut gate, mut world, _) = changed_under_a_store_halt(Where::Live, &[2]);
     let later_color = Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: B,
-            },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, B, NEW, u64::MAX),
         release: release(1, NEW),
     };
     let refused = tick(&mut gate, &mut world, vec![later_color]);
@@ -2884,14 +2823,7 @@ fn an_install_on_the_tick_that_reads_an_owner_change_leaves_its_note_behind_anot
     held_at(&mut world, 1, true);
     let renewed = Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us: u64::MAX,
-        },
+        authorization: authorized(ZONE, A, NEW, u64::MAX),
         release: release(1, NEW),
     };
     let installed = tick(&mut gate, &mut world, vec![renewed]);
@@ -3190,14 +3122,7 @@ fn an_owner_change_with_no_kept_baseline_is_not_noted_once_the_halted_gate_is_en
 fn a_copy_of_a_rollback_under_an_authorization_that_a_renewal_replaced_installs_nothing() {
     let rollback = |until_us: u64| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: NEW,
-            until_us,
-        },
+        authorization: authorized(ZONE, A, NEW, until_us),
         release: release(1, NEW),
     };
     let granted = |gate: &Gate| gate.installed().map(|(_, held)| held.until_us);
