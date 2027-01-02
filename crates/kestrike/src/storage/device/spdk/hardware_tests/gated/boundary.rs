@@ -960,11 +960,12 @@ pub(super) fn probing<C: Call>(
     };
     // The former's end is read only where nobody listened at either look, so it is the end of an owner
     // that this probe asked nothing. A preempt's record states the end once it is known, whoever answered.
+    // Behind a detach an end of another launch is no end of the start, as an end of another start is none.
     let former_end = match (&record.excluded, &heard, silent) {
         (Excluded::Preempt(_), ..) if record.former_end.is_some() => Ok(record.former_end.clone()),
         (Excluded::Preempt(_), ..) => former_ended(base, last),
         (_, Ok(false), Some(Silent::Ended)) => {
-            former_end(dir, last, base).map(|end| end.map(|(end, _)| end))
+            former_end(base, last).map(|end| end.and_then(Result::ok))
         }
         _ => Ok(None),
     };
@@ -986,37 +987,32 @@ pub(super) fn probing<C: Call>(
 /// What an end record states of the former: the cause or none, and its modification time in whole seconds.
 type FormerEnd = (Option<String>, String);
 
-/// `former_end` is what the end record of the start `last` states, with the launch that it names, and `None` where no end record of that start stands.
-fn former_end(
-    dir: &Path,
-    last: u64,
-    base: &Base,
-) -> Result<Option<(FormerEnd, Option<String>)>, String> {
-    let Some((cause, launch, written)) = ended(dir, last, base)? else {
+/// `former_end` is what the end record of the start `last` states, and `None` where no end record of that start stands.
+/// The `Err` within is an end of another launch than the open record of that start states, with the words that name it.
+/// Each reader of an end takes it behind this one comparison, so none takes such an end for the start's own: an ordinal and
+/// a session can repeat in a restored directory.
+///
+/// Limit: an end that names no launch, as an owner of an earlier build leaves one, is taken by its ordinal alone.
+fn former_end(base: &Base, last: u64) -> Result<Option<Result<FormerEnd, String>>, String> {
+    let Some((cause, launch, written)) = ended(&base.state, last, base)? else {
         return Ok(None);
     };
     let at = dated(written).ok_or("the end record's modification time is unread")?;
-    Ok(Some(((cause, at), launch)))
+    if launch.is_some() && launch != opened_launch(&base.state, last, base)? {
+        let name = record_name("end", last);
+        return Ok(Some(Err(format!(
+            "{name} is of another launch than the open record of start {last}"
+        ))));
+    }
+    Ok(Some(Ok((cause, at))))
 }
 
 /// `former_ended` is [`former_end`] of the start `last`, with an error for an entry at the end record's name that is none of
 /// that start: read as no end it would leave a boundary that no second `mark` mends. An end that names another launch than
 /// the start's open record is none of that start: an entry that stands at the name keeps the start's own end out.
-///
-/// Limit: an end that names no launch, as an owner of an earlier build leaves one, is taken by its ordinal alone.
 pub(super) fn former_ended(base: &Base, last: u64) -> Result<Option<FormerEnd>, String> {
     let name = record_name("end", last);
-    let end = || {
-        let Some((end, launch)) = former_end(&base.state, last, base)? else {
-            return Ok(None);
-        };
-        match launch.is_none() || launch == opened_launch(&base.state, last, base)? {
-            true => Ok(Some(end)),
-            false => Err(format!(
-                "{name} is of another launch than the open record of start {last}"
-            )),
-        }
-    };
+    let end = || former_end(base, last)?.transpose();
     if let Some(end) = end()? {
         return Ok(Some(end));
     }

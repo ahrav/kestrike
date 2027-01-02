@@ -3462,7 +3462,8 @@ handed back; the words `Exit::Rerun(ControllerEvent)` alone stand for each of th
 the request. The end record does not say whether the driver's stop was proven. The case states `former_end`: `cause`, that member or null where the end record states
 none, and `at`, the end record's modification time in whole seconds by this host's clock. `former_end` is
 null where no end record of the last start stands, as behind a killed owner, where the entry at that name is
-an end record of another run, cycle or number, and where an owner listened at either look. The case exits 2 for
+an end record of another run, cycle or number or names another launch than the start's open record, and where an
+owner listened at either look. An end record that names no launch is taken by its number. The case exits 2 for
 a session at or below the former's or one no tenure activated, for no record, a record of another host or
 open, a record that already names a successor session, a held lock, and a ledger with no fill at or below
 `last_seq`.

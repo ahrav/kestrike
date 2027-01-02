@@ -1127,6 +1127,55 @@ fn probe_states_no_end_for_an_end_record_of_another_start_run_or_cycle_and_for_a
 const ASKED_AT: &str = "2026-12-24T10:00:00Z";
 const ATTACHED: &str = "vol-0123456789abcdef0";
 
+/// Behind a detach `probe` states no end for an end record that names another launch than the start's open record: an
+/// ordinal and a session can repeat in a restored directory, and the other launch's lost device would stand for a former
+/// that fell silent. It states the end of the open record's own launch, and one that names no launch, as an owner of an
+/// earlier build leaves it, also beside an open record that names one. A `probe` that read the cause and dropped the
+/// launch would state each of them.
+#[test]
+fn probe_states_no_end_of_another_launch_than_the_start_s_open_record_names() {
+    let at = dated(UNIX_EPOCH + Duration::from_secs(ENDED)).unwrap();
+    let named = |id: &str| format!("\"form\":1,\"launch\":\"{}\",", id.repeat(32));
+    let rows: [(&str, Option<&str>, Option<&str>, bool); 5] = [
+        (
+            "another launch than the open's",
+            Some("a"),
+            Some("b"),
+            false,
+        ),
+        ("a launch beside an open of none", None, Some("b"), false),
+        ("the open's own launch", Some("a"), Some("a"), true),
+        ("no launch beside an open of one", Some("a"), None, true),
+        ("no launch in either", None, None, true),
+    ];
+    for (what, opened, ended, stated) in rows {
+        let (former, line) = unheard();
+        if let Some(id) = opened {
+            let open = former.dir().join(record_name("open", 1));
+            let text = std::fs::read_to_string(&open).unwrap();
+            let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
+            record["launch"] = id.repeat(32).into();
+            std::fs::write(open, format!("{record}\n")).unwrap();
+        }
+        let own = end_line(&former, Some(LOST), 1);
+        let end = ended.map_or(own.clone(), |id| own.replacen("\"form\":1,", &named(id), 1));
+        assert_eq!(end != own, ended.is_some(), "{what}");
+        lodged(&former, &end);
+        let mut owner = Owner::answering([]);
+        let probe = Probe::over(&former, &[false, false]);
+        let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+        let mut expected = Record {
+            successor: (B.to_owned(), Some(TAKEN)),
+            silent: Some(Silent::Ended),
+            former_end: stated.then(|| (Some(LOST.to_owned()), at.clone())),
+            ..Record::parse(&line).unwrap()
+        };
+        *expected.ledger_mut() = Some(closed(&former));
+        let probed = former.record().unwrap();
+        assert_eq!((exit, Record::parse(&probed)), (0, Ok(expected)), "{what}");
+    }
+}
+
 /// `alone` is a former owner of the fixture composition under an open of `open`, whose state directory holds
 /// the soak store its own draw makes over a mappings record of `kind`, with the tenancy that keeps that
 /// store. Under `DeviceKind::Hdd` the shard record is of `Attached` reach.
