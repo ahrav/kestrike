@@ -73,6 +73,7 @@ test_module! { mod purge_above; }
 mod readmitted;
 mod report_match;
 mod second_load;
+mod spent_page;
 mod stale_owner;
 mod store_fault;
 
@@ -736,6 +737,8 @@ struct World {
     /// [`open`] starts and no other: a tenure started beside it, as a fleet's is ([`Serving::started`]), keeps
     /// its device's own bound.
     capture_bound: Option<usize>,
+    /// Whether the client of each tenure [`open`] starts holds the owner's PUT grant and a buffer to upload from.
+    uploads: bool,
     untrusted: bool,
 }
 
@@ -1036,6 +1039,7 @@ impl World {
             repairs: Vec::new(),
             image,
             capture_bound: None,
+            uploads: false,
             untrusted: false,
         }
     }
@@ -1740,7 +1744,10 @@ impl World {
     /// # Panics
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
-    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks.
+    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When,
+    /// behind the lies, a read that the history records holds an owner's reply as none ([`Answer::Unanswered`] with
+    /// `Decider::Owner`), when a witness ([`Event::Untrusted`]) that the history records has no `Publish` of its
+    /// object behind it, and when a second witness stands ahead of that `Publish`.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),
@@ -1915,15 +1922,16 @@ impl World {
     ///
     /// In the order the checks run:
     ///
-    /// - Ahead of every verdict and of every other check of this list, when an event other than a read names an
-    ///   object the world does not list, or a read of such an object found a label
+    /// - Ahead of every verdict and of every other check of this list, when an event other than a read or a witness
+    ///   ([`Event::Untrusted`]) names an object the world does not list, or a read of such an object found a label
     ///   ([`World::only_missed_or_refused_reads_name_unlisted_objects`], which [`World::judged_history`] runs
     ///   first).
     /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds the history. Its
     ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
     ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
     ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and, behind the
-    ///   lies, a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
+    ///   lies, a read that records an owner's reply as none ([`Answer::Unanswered`] with `Decider::Owner`), and
+    ///   a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
     ///   witness ahead of that `Publish`.
     /// - Behind the client judgment, which returns first where it fails, and ahead of every group's verdict: when
     ///   the world lists one object number more than once ([`World::key_groups`]).
@@ -1983,13 +1991,18 @@ impl World {
     ///
     /// # Panics
     ///
-    /// In the order the checks run. When an event other than a read names an object the world does not list, or a
-    /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
-    /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
+    /// In the order the checks run. When an event other than a read or a witness ([`Event::Untrusted`]) names an
+    /// object the world does not list, or a read of such an object found a label
+    /// ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a read of an unlisted object that missed or
+    /// was refused passes, and no key group's history holds its row.
     /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
-    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). Behind
-    /// the client judgment, when the world lists one object number more than once ([`World::key_groups`]). When
-    /// two groups' accounts of one activation name different tenures ([`add_account`]).
+    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When a
+    /// read records an owner's reply as none ([`Answer::Unanswered`] with `Decider::Owner`), at its turn as the rows
+    /// are recorded ([`World::history`]). When a
+    /// witness ([`Event::Untrusted`]) has no `Publish` of its object behind it, or a second witness stands ahead of
+    /// that `Publish` ([`World::history`]). Behind the client judgment, when the world lists one object number more
+    /// than once ([`World::key_groups`]). When two groups' accounts of one activation name different tenures
+    /// ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
         self.damage_outside_reads();
@@ -3088,11 +3101,11 @@ impl<'w> Serving<'w> {
         let writing = (&mut recorded, &mut line as &mut dyn std::io::Write);
         let exit =
             crate::host::incarnation::turn(&gate, &mut self.owner, &stop, now, &mut duty, writing);
-        if let Ok(mut line) = String::from_utf8(line)
-            && line.ends_with('\n')
-        {
-            line.pop();
-            self.recovery_line = Some(line);
+        // The turn can write a line on the enrolled standby to the same sink.
+        let written = String::from_utf8(line).unwrap_or_default();
+        let recovery = (written.split_inclusive('\n')).find(|line| line.starts_with("recovery "));
+        if let Some(line) = recovery.and_then(|line| line.strip_suffix('\n')) {
+            self.recovery_line = Some(line.to_owned());
         }
         self.note_flip(self.owner.authority_report().flip);
         exit
@@ -3734,6 +3747,8 @@ struct Grounds {
     buffers: crate::storage::BufferArena<TestPlatform>,
     packets: [crate::storage::BufferArena<TestPlatform>; 2],
     releases: Releases,
+    /// The buffer a client uploads from, for a tenure whose client may PUT ([`World::uploads`]).
+    uploads: Option<crate::storage::BufferArena<TestPlatform>>,
     /// The clock a fleet tenure's recovery fencer times its device steps on, which outlives the tenure as its arena
     /// does.
     fencer: fleet::owners::FencerClock,
@@ -3769,6 +3784,7 @@ impl Grounds {
                 super::packet::test_arena(32, 16384),
             ],
             releases: Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
+            uploads: None,
             fencer: fleet::owners::FencerClock::default(),
         }
     }
@@ -3883,7 +3899,8 @@ fn serve_rounds<R>(
     mut round: impl for<'w> FnMut(&mut World, &mut Serving<'w>),
     body: impl for<'w> FnOnce(&mut World, &mut Serving<'w>, MetadataOutcome) -> R,
 ) -> R {
-    let grounds = Grounds::over(storage(1));
+    let mut grounds = Grounds::over(storage(1));
+    grounds.uploads = (world.uploads).then(|| crate::storage::owner_fixture::arena(1));
     let pools = Pools::new(&grounds);
     let mut serving = open(world, (&grounds, &pools), taken, source, 0);
     // Every tenure's bootstrap, a nested one's included, runs unarmed; the guard is armed once the loop ends, and
@@ -3979,7 +3996,7 @@ fn open<'w>(
         principals: &PRINCIPALS[..1],
         entries: &entries()[..1],
         epoch: 1,
-        put: &[],
+        put: &PRINCIPALS[..usize::from(grounds.uploads.is_some())],
     };
     // Each successor's owner and client take their boot nonces from the count of successors served.
     world.served += 1;
@@ -4054,13 +4071,16 @@ impl<'w> Serving<'w> {
             scripted,
             "the owner's boot nonce is the one scripted for the world's count of successors served"
         );
+        let sources = grounds.uploads.as_ref().map_or_else(Box::default, |arena| {
+            super::sources(arena, 1, &mut EngineBudget::new(1 << 20)).expect("a source slot")
+        });
         let client = super::owner_tests::configured_client(
             0,
             super::owner_tests::client_config(0),
             &pools.client,
             &grounds.releases,
             client_end,
-            Box::default(),
+            sources,
             boot_nonce(world.served, 2),
             Arc::clone(&world.routes),
         );

@@ -816,3 +816,55 @@ fn a_line_whose_two_readings_differ_reads_marked_under_a_mild_header() {
     let found = stated_effect(&format!("{mild}\nRead [the note] and `<dir>` now.\n"));
     assert_eq!(found.expect("it reads"), Some(Effect::Mild));
 }
+
+/// The mild header of the row `the mild header over plain text`, and a decision table that links one
+/// procedure to `volume-impaired`. A mark of a figure above either table changes neither the effect nor the
+/// route. A comment that resembles a mark, a mark with a word behind it and a mark between two rows stay what
+/// any comment is: above the header the page states no effect, and elsewhere it reads marked, and each of them
+/// gives back every file.
+#[test]
+fn a_mark_of_a_figure_above_a_table_changes_neither_the_effect_nor_a_route() {
+    let rows = documents_support::rows(&RECORDED);
+    let mild = rows
+        .iter()
+        .find(|row| row.used == "stated_effect" && row.name == "the mild header over plain text")
+        .expect("the mild header is recorded")
+        .input;
+    let decision = "| Alarm | Procedure |\n| --- | --- |\n\
+                    | `volume-impaired` | [Hold](hold-device.md) |\n| `other` | [Other](other.md) |\n";
+    let header = "| Row | Content |\n";
+    let page = format!("{mild}\n## Decision table\n\n{decision}");
+    let all: BTreeSet<Text> = files().into_iter().collect();
+    let hold = BTreeSet::from([files().swap_remove(0)]);
+    let read = |page: &str| {
+        let reached = routed(page, &Text::from("volume-impaired"), &files());
+        (
+            stated_effect(page).expect("it reads"),
+            reached.expect("it reads"),
+        )
+    };
+    let above = |table: &str, line: &str| page.replacen(table, &format!("{line}\n{table}"), 1);
+    let plain = (Some(Effect::Mild), hold);
+    assert_eq!(read(&page), plain);
+    for mark in [
+        "<!-- figures: bound -->",
+        "<!-- figures: simulated host::a_case -->",
+    ] {
+        assert_eq!(read(&above(header, mark)), plain, "{mark}");
+        assert_eq!(read(&above(decision, mark)), plain, "{mark}");
+    }
+    for other in [
+        "<!-- figure: bound -->",
+        "<!-- figures: measured -->",
+        "<!-- figures: bound --> so",
+    ] {
+        assert_eq!(read(&above(header, other)), (None, all.clone()), "{other}");
+        let marked = (Some(Effect::Marked), all.clone());
+        assert_eq!(read(&above(decision, other)), marked, "{other}");
+    }
+    let mark = "<!-- figures: bound -->";
+    let held = above("| Revision | x |", mark);
+    assert_eq!(read(&held), (None, all.clone()));
+    let held = above("| `other` |", mark);
+    assert_eq!(read(&held), (Some(Effect::Marked), all));
+}

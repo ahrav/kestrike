@@ -292,6 +292,7 @@ fn a_frame_of_an_entry_another_session_holds_is_held_and_answered_with_it() {
 /// a repeat of an acknowledged entry of that page on receipt, and holds a frame of a key the page value lacks.
 #[test]
 fn a_repeat_on_a_page_saturated_in_memory_is_answered_while_the_store_is_away() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(4_096));
     scene(&PRINCIPALS, |mut scene| {
         let (store, mut client) = fenced(&mut scene);
         let pages = record().pages;
