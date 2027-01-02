@@ -1246,7 +1246,8 @@ pub(crate) fn open_row(base: &Base, ordinal: u64, mut value: serde_json::Value) 
         (value["clock"], value["load"]) = (clock, load);
     }
     // The cell's own owner states its clock on its thread; no other writer of an open row holds such a statement.
-    if let Some(members) = super::hosted::open_members() {
+    let refused = value["open"] == "refused";
+    if let Some(members) = super::hosted::open_members(refused) {
         for (name, member) in members {
             value[name] = member;
         }

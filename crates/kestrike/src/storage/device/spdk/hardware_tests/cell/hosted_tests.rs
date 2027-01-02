@@ -565,8 +565,15 @@ fn an_untrusted_reading_ahead_of_the_first_write_ends_the_owner_with_nothing_wri
     assert_eq!(listed(dir), before, "nothing written");
 
     host.trusted.set(true);
-    let owned = hosted::owning(&shipped, &exercise(dir), 1, hosted);
-    assert!(owned.is_ok_and(|owned| owned.clocks().shipped()));
+    let owned = hosted::owning(&shipped, &exercise(dir), 1, hosted).ok();
+    let owned = owned.expect("a trusted reading ahead");
+    assert!(owned.clocks().shipped());
+    // A refused open that the owner's command layer writes attached no volume and states no reading.
+    let stated = hosted::stating(&owned);
+    let line = open_row(&base(dir), 1, super::commands::refusal("host").json());
+    let refused = Opening::parse(&line).expect("the refused record parses");
+    assert_eq!(refused.clock, Clock::Segment(Said::Unread, None));
+    drop(stated);
     assert_eq!(
         host.reads(),
         [1, 1],
@@ -1393,13 +1400,12 @@ fn the_restart_word_gives_no_pass_over_an_untrusted_warm_open_whose_keys_were_wr
         (0, (false, "check:clock-untrusted"))
     );
 
-    // A judged open that is no warm open.
+    // A judged open that is no warm open: behind an owner that left no end record the cell's rules admit a cold
+    // open and the check writes each key again.
     let mut cycle = restarted(SEGMENT);
+    std::fs::remove_file(cycle.saved.held().join(record_name("end", 1))).unwrap();
     let cold = OpenRecord {
         session: Some(OWN + 2),
-        owner_file: true,
-        fallback: true,
-        reason_code: "Installed".to_owned(),
         ..open_of(Opened::Cold)
     };
     let line = super::exercise::open_record(&cycle.saved.exercise.base, 2, &cold);

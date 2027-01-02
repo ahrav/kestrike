@@ -1192,8 +1192,30 @@ fn a_fixture_start_hands_its_unit_the_words_it_admits_and_has_it_unset_each_name
         "KESTRIKE_CELL_ARM".to_owned(),
         "KESTRIKE_CELL_INSTANT".to_owned(),
         "KESTRIKE_CELL_EXERCISE".to_owned(),
+        "KESTRIKE_CELL_CLOCK".to_owned(),
+        "KESTRIKE_CELL_LIFETIME".to_owned(),
     ];
     assert_eq!(made(&[]), Ok((Vec::new(), names.clone())));
+    // The clock's word reaches the unit as segment alone, with the lifetime it names; the made clock hands none.
+    let shipped = vec![(names[3].clone(), "segment".to_owned())];
+    assert_eq!(
+        made(&[("CLOCK", "segment")]),
+        Ok((shipped.clone(), names.clone()))
+    );
+    assert_eq!(
+        made(&[("CLOCK", "scripted")]),
+        Ok((Vec::new(), names.clone()))
+    );
+    let lived = [shipped, vec![(names[4].clone(), "3:60".to_owned())]].concat();
+    assert_eq!(
+        made(&[("CLOCK", "segment"), ("LIFETIME", "3:60")]),
+        Ok((lived, names.clone()))
+    );
+    for (name, word) in [("CLOCK", ""), ("CLOCK", "host"), ("LIFETIME", "3:60")] {
+        let refused = made(&[(name, word)]).unwrap_err();
+        let named = format!("KESTRIKE_CELL_{name}: ");
+        assert!(refused.starts_with(&named), "{word:?}: {refused}");
+    }
     let exercise = vec![(names[2].clone(), "volume-in-service".to_owned())];
     assert_eq!(
         made(&[("EXERCISE", "volume-in-service")]),

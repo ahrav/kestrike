@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
-use super::clocked::{Clocked, Provider};
+use super::clocked::Provider;
 use super::device::{
     Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, reported,
     state_of, unbound,
@@ -26,7 +26,7 @@ use super::exercise::{
     start_reading, start_record, started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
-use super::hosted::Owned;
+use super::hosted::{self, Owned};
 use super::inputs::{Base, Launch, Reader};
 use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, Link, MAX_LEDGER, Unread, streamed,
@@ -1844,8 +1844,7 @@ fn tenure(
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
     shape: &Shape,
-    (binder, in_service): (&dyn Owner, bool),
-    owned: &Owned,
+    (binder, in_service, owned): (&dyn Owner, bool, &Owned),
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut put);
@@ -1935,22 +1934,28 @@ fn tenure(
     let mut clock = clock_us;
     let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);
     windowed.in_service = in_service;
-    let (record, tenure) =
-        super::hosted::opened(&mut rig, owned, dir, shape, &storages, &mut windowed);
+    let (record, tenure) = hosted::opened(&mut rig, owned, dir, shape, &storages, &mut windowed);
     reported(&mut rig.started);
     let row = opened_row(&record, tenure.as_ref());
     let noted = announced_row(base, ordinal, row, workload_sha256);
     let parting = hand.looked();
-    let (announced, attending) = (noted.is_ok(), (exercise, shape, &hand, &parting));
-    // Under the shipped provider each turn of the serve feeds the storage the owner's clock, as the open's
-    // attach did; under the made clock the rig serves as it does with no word.
-    let served = match owned.clocks().shipped() {
-        true => {
-            let mut clocked = Clocked::over(&mut rig, owned.clocks());
-            attended(&mut clocked, tenure, announced, attending)
-        }
-        false => attended(&mut rig, tenure, announced, attending),
-    };
+    let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
+        hosted::served_under(
+            (rig, owned),
+            dir,
+            (shape, exercise.seed),
+            (&base.run, base.cycle),
+            tenure,
+            || hand.asked(&parting),
+            (
+                clock_us,
+                || in_host_time(Path::new("/proc")).unwrap_or(false),
+                base.limit_s,
+            ),
+        )
+        .map_err(|cut| told(format_args!("{}", cut.what)))
+        .is_ok()
+    });
     let idle = rig.idle();
     drop(rig);
     drop(unwound);
@@ -1963,34 +1968,6 @@ fn tenure(
     let (Ok(deferred) | Err(deferred)) = noted;
     deferred.tell();
     parted && served
-}
-
-/// `attended` serves `tenure` over `rig` until the owner's stop request, as [`tended`] does behind a made
-/// announcement, and tells the cut of a serve that ends with one.
-fn attended<'s, 'a, R: super::owner::CellRig<'a>>(
-    rig: &mut R,
-    tenure: Option<super::owner::Tenure<'s, 'a, R::Disk>>,
-    announced: bool,
-    (exercise, shape, hand, parting): (&Exercise, &Shape, &Hand<'_>, &Parting),
-) -> bool {
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    tended(rig, tenure, announced, |rig, tenure| {
-        serve(
-            rig,
-            dir,
-            (shape, exercise.seed),
-            (&base.run, base.cycle),
-            tenure,
-            || hand.asked(parting),
-            (
-                clock_us,
-                || in_host_time(Path::new("/proc")).unwrap_or(false),
-                base.limit_s,
-            ),
-        )
-        .map_err(|cut| told(format_args!("{}", cut.what)))
-        .is_ok()
-    })
 }
 
 /// When `idle` is false, `tenure_stopped_by` suppresses destruction of `pair` because the driver's stop is unproven.
@@ -2049,11 +2026,16 @@ pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'
         let armed = in_service(var, binder).and_then(|in_service| {
             let hold = super::holds::arm(var, exercise, (ordinal, loaded))?;
             let clocked = clocked(exercise.base.limit_s);
-            let owned = super::hosted::owning(var, exercise, ordinal, clocked)?;
+            let owned = hosted::owning(var, exercise, ordinal, clocked)?;
             Ok((hold, in_service, owned))
         });
         match armed {
-            Ok((_hold, in_service, owned)) => served(exercise, given, (binder, in_service), &owned),
+            Ok((_hold, in_service, owned)) => {
+                // The owner's thread states its clock for the length of the tenure, so the records that the
+                // tenure writes hold the clock's members.
+                let _stated = hosted::stating(&owned);
+                served(exercise, given, (binder, in_service, &owned))
+            }
             Err(reason) => usage(&reason),
         }
     })
@@ -2062,7 +2044,7 @@ pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'
 /// The clocks of an owner whose waits take `limit_s` seconds, for the provider its word names: the readers of its
 /// attaches, its own reader of the shipped provider, and the monotonic clock in nanoseconds that its storage and a
 /// lifetime's deadline share. An error is the words of a provider that does not open.
-fn clocked(limit_s: u64) -> impl FnOnce(Provider) -> Result<super::hosted::Hosted, String> {
+fn clocked(limit_s: u64) -> impl FnOnce(Provider) -> Result<hosted::Hosted, String> {
     move |provider| {
         let limit_us = window(&mut clock_us, limit_s);
         let late = move || !limit_us.is_some_and(|limit_us| inside(clock_us(), limit_us));
@@ -2128,17 +2110,13 @@ pub(crate) fn owner_by(
     })
 }
 
-/// `served` runs the tenure of the cell's own owner with `owned` as the clock its thread states, so its open,
-/// ready and end records hold the clock's word.
 fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
-    launch: (&dyn Owner, bool),
-    owned: &std::rc::Rc<Owned>,
+    launch: (&dyn Owner, bool, &Owned),
 ) -> i32 {
-    let _stated = super::hosted::stating(owned);
     owner_held(&exercise.base, ordinal, None, |lock| {
-        tenure(exercise, (ordinal, lock), loaded, shape, launch, owned)
+        tenure(exercise, (ordinal, lock), loaded, shape, launch)
     })
 }
 
@@ -2849,8 +2827,7 @@ pub(crate) fn submitted(
         .and_then(|opened| {
             // The owner's open record states the clock it ran under, which is the one this start named.
             let held = opened.as_ref().map_or(Ok(()), |(open, _)| {
-                super::hosted::provider(var)
-                    .and_then(|provider| super::hosted::held_to(provider, open))
+                hosted::provider(var).and_then(|provider| hosted::held_to(provider, open))
             });
             held.map(|()| opened)
         });
@@ -3358,14 +3335,14 @@ pub(crate) fn fill_as<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
-        let words = super::hosted::words(var, exercise.keys)
-            .and_then(|words| super::hosted::held_last(words.provider, &exercise).map(|()| words));
+        let words = hosted::words(var, exercise.keys)
+            .and_then(|words| hosted::held_last(words.provider, &exercise).map(|()| words));
         let words = match words {
             Ok(words) => words,
             Err(reason) => return usage(&reason),
         };
-        let (faulted, now) = (std::cell::Cell::new(false), super::hosted::provider_now());
-        let connect = super::hosted::filling(words, connect, (&faulted, &now));
+        let (faulted, now) = (std::cell::Cell::new(false), hosted::provider_now());
+        let connect = hosted::filling(words, connect, (&faulted, &now));
         let mut out = super::holds::Lined(exercise.base.limit_s);
         let exit =
             super::holds::filled(var, (&exercise, owner), connect, (&mut out, &mut clock_us));
@@ -3704,8 +3681,8 @@ pub(crate) fn check_with<'p, C: Call>(
         let held = (owner, &seen);
         let instant = super::holds::checked_ahead(var, &exercise);
         let checking = instant.as_ref().map_err(Clone::clone).and_then(|instant| {
-            let checking = super::hosted::checking(var, &exercise, instant.is_some())?;
-            super::hosted::held_last(checking.words.provider, &exercise)?;
+            let checking = hosted::checking(var, &exercise, instant.is_some())?;
+            hosted::held_last(checking.words.provider, &exercise)?;
             Ok(checking)
         });
         let checking = match checking {
@@ -3713,13 +3690,13 @@ pub(crate) fn check_with<'p, C: Call>(
             Err(reason) => return usage(&reason),
         };
         if checking.judges() {
-            let now = super::hosted::provider_now();
+            let now = hosted::provider_now();
             let clocks = (clock, &now as &dyn Fn() -> Option<(u64, u64)>);
-            return super::hosted::checked(&checking, exercise, held, seams, clocks, out);
+            return hosted::checked(&checking, exercise, held, seams, clocks, out);
         }
         let faulted = std::cell::Cell::new(false);
         let (listening, connect) = seams;
-        let connect = super::hosted::agreeing(checking.words.provider, connect, &faulted);
+        let connect = hosted::agreeing(checking.words.provider, connect, &faulted);
         let seams = (listening, connect);
         let exit = match instant {
             Ok(None) => super::holds::plain_check(var, seams, |seams| {

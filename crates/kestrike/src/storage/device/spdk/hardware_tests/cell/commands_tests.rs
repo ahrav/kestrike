@@ -8900,7 +8900,9 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     let arm = &arm[..arm.find("            hold(dir);\n").unwrap()];
     assert_eq!(arm.matches("told(format_args!(").count(), 2, "{arm}");
     let tenure = body("\nfn tenure(");
-    let tenure = &tenure[tenure.find("    let (record, tenure) = open(").unwrap()..];
+    let tenure = &tenure[tenure
+        .find("    let (record, tenure) = hosted::opened(")
+        .unwrap()..];
     let spans = [
         arm,
         tenure,
@@ -22003,7 +22005,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     assert_eq!(source.matches(" owner_held(").count(), 1, "commands.rs");
     let tenure = body("\nfn tenure(");
     let order = [
-        "open(&mut rig, dir, shape, &storages",
+        "hosted::opened(&mut rig, owned, dir, shape, &storages",
         "reported(&mut rig.started);",
         "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
@@ -25089,12 +25091,24 @@ fn an_exercise_open_whose_warm_load_outlasts_the_rig_s_patience_inside_its_windo
         "let mut clock = clock_us;",
         "let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);",
         "windowed.in_service = in_service;",
-        "let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);",
+        "let (record, tenure) = hosted::opened(&mut rig, owned, dir, shape, &storages, &mut windowed);",
     ];
     let places = order.map(|step| tenure.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
-    let opens = tenure.matches("open(&mut rig, ").count();
+    let opens = tenure.matches("opened(&mut rig, ").count();
     assert_eq!(opens, 1, "the tenure's one open takes these hooks");
+    // The open under the owner's clock hands the owner's open the same hooks, under each of the two clocks.
+    let hosted = include_str!("hosted.rs");
+    let opened = &hosted[hosted.find("\npub(crate) fn opened<").unwrap()..];
+    let opened = &opened[..opened.find("\n}\n").unwrap()];
+    let hooked = [
+        "return open(rig, dir, shape, storages, attach);",
+        "let (record, tenure) = open(&mut clocked, dir, shape, storages, attach);",
+    ];
+    for open in hooked {
+        assert_eq!(opened.matches(open).count(), 1, "{open}");
+    }
+    assert_eq!(opened.matches(" open(").count(), 2, "{opened}");
 }
 
 #[test]

@@ -34,13 +34,15 @@ use super::clocked::{Clocked, Clocks, Provider, VARIABLE};
 use super::commands::{
     self, Publish, Put, Seam, Seen, Var, inputs, outside_state, pinned, state_held,
 };
-use super::exercise::{self, Exercise, USAGE, last_start, opening, ordinals, record_name};
+use super::exercise::{self, Exercise, USAGE, last_start, opening, ordinals, record_name, serve};
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Ledger};
 use super::measure::tagged;
 use super::ops::{Op, Request};
-use super::owner::{Attach, CellRig, Cut, OpenRecord, Opened, Shape, Storages, Tenure, open};
-use super::pattern::Pattern;
+use super::owner::{
+    Attach, CellRig, Cut, OpenRecord, Opened, OwnerFile, Shape, Storages, Tenure, open,
+};
+use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{CLOCK_MARK, Clock, Composition, Event, Opening, Said};
 use super::state;
 use crate::storage::warm_cycle::RigVolume;
@@ -512,13 +514,18 @@ pub(crate) fn stated(ended: bool) -> Option<Stated> {
 
 /// `open_members` is the four members the calling thread's owner adds to its open record: `clock` and `load` as
 /// the gated owner's record holds them, `clock_ahead`, the reading ahead of the owner's first write, and `host`.
+/// A `refused` open attached no volume, so under the shipped provider its record states the reading `unread`.
 /// `None` on a thread with no such owner.
-pub(crate) fn open_members() -> Option<[(&'static str, Value); 4]> {
+pub(crate) fn open_members(refused: bool) -> Option<[(&'static str, Value); 4]> {
     OWNED.with_borrow(|owned| {
         let owned = owned.as_deref()?;
         let ahead = owned.clocks.shipped().then_some("trusted");
+        let clock = match owned.clock() {
+            Clock::Segment(..) if refused => Clock::Segment(Said::Unread, None),
+            clock => clock,
+        };
         Some([
-            ("clock", clock_object(&owned.clock())),
+            ("clock", clock_object(&clock)),
             ("load", owned.load.borrow().clone()),
             ("clock_ahead", json!(ahead)),
             ("host", owned.host.borrow().clone()),
@@ -621,13 +628,8 @@ pub(crate) fn opened<'s, 'a, R: CellRig<'a>>(
         };
         return (record, None);
     }
-    let (record, tenure) = open(
-        &mut Clocked::over(rig, clocks),
-        dir,
-        shape,
-        storages,
-        attach,
-    );
+    let mut clocked = Clocked::over(rig, clocks);
+    let (record, tenure) = open(&mut clocked, dir, shape, storages, attach);
     if let Some(tenure) = &tenure {
         owned.read();
         if record.open == Opened::Warm {
@@ -635,6 +637,31 @@ pub(crate) fn opened<'s, 'a, R: CellRig<'a>>(
         }
     }
     (record, tenure)
+}
+
+/// `served_under` is the owner's [`serve`] under `owned`'s clock. Under the made clock the rig serves as it does
+/// with no word. Under the shipped provider it serves through [`Clocked`], so each turn feeds the storage the
+/// owner's clock, as the open's attach did.
+///
+/// # Errors
+///
+/// `served_under` returns the cut of [`serve`].
+pub(crate) fn served_under<'a, R: CellRig<'a>>(
+    (rig, owned): (&mut R, &Owned),
+    dir: &Path,
+    pattern: (&Shape, u64),
+    cycle: (&str, u64),
+    tenure: Tenure<'_, 'a, R::Disk>,
+    requested: impl FnMut() -> bool,
+    clocks: (impl FnMut() -> Option<u64>, impl FnMut() -> bool, u64),
+) -> Result<OwnerFile, Cut> {
+    match owned.clocks.shipped() {
+        true => {
+            let mut clocked = Clocked::over(rig, &owned.clocks);
+            serve(&mut clocked, dir, pattern, cycle, tenure, requested, clocks)
+        }
+        false => serve(rig, dir, pattern, cycle, tenure, requested, clocks),
+    }
 }
 
 /// `owning` is the clock of the owner of start `ordinal`: the words of `var`, held to the state directory's
@@ -670,14 +697,15 @@ pub(crate) fn owning(
 }
 
 /// `starting` is what a start of the cell's own owner hands its unit of the clock: the words of `var`, held to
-/// the mark of `state`, the state directory the start holds ([`held`]).
+/// the mark of `state`, the state directory the start holds ([`held`]). A lifetime's key is held to the key count
+/// `var` names, which the start's own read of its exercise admitted, or to the pattern's default count.
 ///
 /// # Errors
 ///
-/// `starting` returns the errors of [`Exercise::read`], of [`words`] and of [`held`].
+/// `starting` returns the errors of [`words`] and of [`held`].
 pub(crate) fn starting(var: Var<'_>, state: &Path) -> Result<Vec<(String, String)>, String> {
-    let exercise = Exercise::read(var)?;
-    let words = words(var, exercise.keys)?;
+    let keys = Reader(var).number("KEYS").unwrap_or(DEFAULT_KEYS);
+    let words = words(var, keys)?;
     held(words.provider, state, None)?;
     Ok(words.passed())
 }
