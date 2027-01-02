@@ -70,7 +70,7 @@ pub(crate) enum Unopened {
     Busy,
     /// The step named did not pass. `group`, `node` and `status` are the steps of the bind module's guard, which hands on no error. `container`, `set-container`, `set-iommu`, `device` and `region` are this module's own open and requests, with the kernel's error where the kernel refused one: a `device` whose address holds a NUL byte and a `region` that is not readable and writable or ends past a `u64` carry none.
     Refused(&'static str, Option<io::Error>),
-    #[cfg(any(test, kestrike_lab))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     Exchanged,
 }
 
@@ -80,7 +80,7 @@ impl std::fmt::Display for Unopened {
             Self::Busy => f.write_str("the group has another holder"),
             Self::Refused(step, None) => write!(f, "{step} was refused"),
             Self::Refused(step, Some(error)) => write!(f, "{step} was refused: {error}"),
-            #[cfg(any(test, kestrike_lab))]
+            #[cfg(any(test, feature = "measure", kestrike_lab))]
             Self::Exchanged => f.write_str(
                 "the function behind the open shows another instance mark than its bind recorded",
             ),

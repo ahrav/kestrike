@@ -49,9 +49,10 @@ struct Place {
 
 const _: () = assert!(MARK == port::MARK);
 
-struct Exchanging<'a, F> {
-    function: &'a F,
-    exchange: Option<(&'a Host, &'a str)>,
+/// A controller whose function another takes the place of at the open of its device file: where `exchange` names the host and the address, the host shows another instance mark there from that open on.
+pub(crate) struct Exchanging<'a, F> {
+    pub(crate) function: &'a F,
+    pub(crate) exchange: Option<(&'a Host, &'a str)>,
 }
 
 impl<F: Controller> Controller for Exchanging<'_, F> {

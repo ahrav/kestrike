@@ -167,6 +167,8 @@ mod statistics_tests;
 test_module! { mod stop_register_tests; }
 #[cfg(test)]
 mod stop_tests;
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+mod unexchanged;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) mod withheld;
 #[cfg(test)]

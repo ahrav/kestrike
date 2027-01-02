@@ -19,11 +19,11 @@ use std::time::Duration;
 use super::disk::{BoundClaim, PortClaim};
 use super::quiet::{self, Certificate, Controller, OnHost, Refusal};
 use super::quiet_port;
+use super::unexchanged::{Bound, Unexchanged};
 use crate::bind::{
     BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, MappingsError, OwnerLock,
     SysfsKernel, recorded_owners,
 };
-use crate::native::Unopened;
 
 /// Each refusal line of [`quiet_boot`] ends with these words.
 const REBOOT: &str = "reboot the host before the next start";
@@ -184,27 +184,6 @@ fn handed<C, R>(
     Ok(kept.take())
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Bound<'a> {
-    host: &'a Host,
-    bdf: &'a str,
-    mark: InstanceMark,
-}
-
-impl<'a> Bound<'a> {
-    pub(crate) fn on<F>(self, function: impl FnOnce(&'a str) -> F) -> Unexchanged<'a, F> {
-        Unexchanged {
-            function: function(self.bdf),
-            bound: self,
-        }
-    }
-}
-
-pub(crate) struct Unexchanged<'a, F> {
-    function: F,
-    bound: Bound<'a>,
-}
-
 impl<F: Controller> Unexchanged<'_, F> {
     pub(crate) fn admitted(
         &self,
@@ -220,24 +199,6 @@ impl<F: Controller> Unexchanged<'_, F> {
                 _proof: proof,
             })
         })
-    }
-}
-
-impl<F: Controller> Controller for Unexchanged<'_, F> {
-    type Config = F::Config;
-    type Registers = F::Registers;
-
-    fn config(&self) -> io::Result<F::Config> {
-        self.function.config()
-    }
-
-    fn registers(&self) -> Result<F::Registers, Unopened> {
-        let opened = self.function.registers()?;
-        let Bound { host, bdf, mark } = self.bound;
-        match host.instance_mark(bdf) == Some(mark) {
-            true => Ok(opened),
-            false => Err(Unopened::Exchanged),
-        }
     }
 }
 
