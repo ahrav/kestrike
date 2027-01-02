@@ -316,8 +316,8 @@ fn placed_under(place: Place<'_>, unlisted: Option<&[&str]>, record: bool) -> (u
 
 /// `reported_under` is [`placed_under`] with, between the exit status and the lines, the
 /// member `saved-join-only` of the report that the run prints on standard output, as one line
-/// of JSON, and `None` where standard output holds no report with that member: a run that
-/// ends at exit 0 is held to its report as well as to its lines.
+/// of JSON, and `None` where standard output is no UTF-8 text or holds no report with that
+/// member: a run that ends at exit 0 is held to its report as well as to its lines.
 fn reported_under(
     place: Place<'_>,
     unlisted: Option<&[&str]>,
@@ -354,8 +354,9 @@ fn reported_under(
     made.expect("the declaration's place is made");
     let environ = [("PATH".into(), "/usr/bin:/bin".into())];
     let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
-    let listed = match json::parse(&String::from_utf8_lossy(&stdout)) {
-        Ok(Value::Object(report)) => report.get("saved-join-only").map(json::line),
+    let report = str::from_utf8(&stdout).ok();
+    let listed = match report.map(json::parse) {
+        Some(Ok(Value::Object(report))) => report.get("saved-join-only").map(json::line),
         _ => None,
     };
     (code, listed, said(&top, stderr))
@@ -485,10 +486,12 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
 
 /// A run with no Quint record and no declaration ends with no error under a glob spelling of
 /// the directory of the shard runs, `shards/**`, with no entry at the file and with none at
-/// its directory, and its report lists no record under `saved-join-only`. The admission expands no glob, so that list names no shards directory: over
+/// its directory, and its report lists no record under `saved-join-only`. The admission
+/// expands no glob, so that list names no shards directory: over
 /// the fixture's one Quint record, which the emptied `blocked` mapping of a declaration that
 /// stands does not withhold, it ends at the same exit status with the one `saved-join-only`
-/// notice and with that record under `saved-join-only` in its report. A declaration that stands is held to the lane's validation also where no Quint
+/// notice and with that record under `saved-join-only` in its report. A declaration that
+/// stands is held to the lane's validation also where no Quint
 /// record asks for it: an empty gate ends the run over no record in that validation's crash.
 /// An admission that required the declaration under such a list whatever the count of Quint
 /// records would end the first two runs in the crash of an absent file, one that took the

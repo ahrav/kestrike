@@ -113,3 +113,58 @@ of one program, which the selection judge refuses. The refusal that
 decides a tool failure names the first row that did not exit 0, as
 `credit` gives it, also where another gap of the record stands behind it.
 A report that states `credited` twice is read by its last statement.
+
+## The admission's reading of a credit step
+
+This changes the entry of 2026-12-24 that opens "`verify-receipts admit`
+refuses as `uncovered-lane` a lane that no record names where a step of
+its job starts the credit command".
+
+**For the job that must not credit, more is turned away and nothing
+less.** That entry has `workflow_jobs` of
+`crates/kestrike-tools/src/verify_receipts/catalog.rs` record "whether any
+step of a job holds the credit words (`starts_credit`)". That stands: the
+words count on every line of a step, its name and a comment among them.
+`starts_credit` also holds where the lines of a folded `run`, read as the
+one line they are, hold the words, and where a step's `run` is written in
+a form that can bring a command the reader does not see: a quoted value,
+one that goes on over deeper lines or opens behind its key's line, a
+block header that states an indent, a tag, an anchor, an alias and a flow
+value. Reason: a credit command folded over two lines stood on no line,
+so a lane with no record passed.
+
+**For the job that has to credit, the words count in its step's `run`.**
+That entry says that "`credit`, the credit words under the one exact text
+`if: always()`, stays what the gate's structure check reads". `credit` now
+holds where one line of the step's `run` holds the words, in a form that
+`Step::read` knows, and a line of the step holds `if: always()`: a text on
+the key's line, less a comment behind a blank and `#`, a line of a literal
+block, or a line of a folded block. The key is `run` with blanks or none
+ahead of its colon, as the step's first key or a later one.
+NOT KEPT: a step named `verify-receipts credit` under `if: always()` whose
+`run` is `true`, in a job that a record names; the admission refuses the
+job's structure, "lacks a verify-receipts credit step under if: always()";
+case
+`verify_receipts::catalog_tests::each_form_of_a_credit_step_gets_the_answer_that_turns_away_where_the_reader_does_not_know`.
+Reason: a step's name, a comment or a value of another key credited a job
+whose step runs no credit command.
+
+**A job that starts the credit command and declares no module is an
+uncovered lane.** `Catalog::refusals` refuses it by the job's name, "the
+credited lane <job> declares no module for a record to name; its credit
+step would credit nothing". Reason: the check asked a record of each
+declared lane, so a keyed job whose declaration names no profile was
+checked for nothing.
+
+What a caller sees: each answer is the one that turns a workflow away
+where the reader does not know. The repository's workflow states each
+credit command on the line of its `run` or on the first line of a folded
+block, so its admission does not change.
+
+Limits. The reader reads lines, no YAML and no shell: a line of a `run`
+that prints the words, or holds them behind a `#` of the script, counts as
+the command, and a step that is written at another indent than six blanks,
+`- ` and keys at eight, as a flow mapping or an alias, with a quoted key
+or with a merge is read by its lines alone, as before. A step that only
+prints and is named like the credit command, in a job that no record
+names, stays turned away.
