@@ -67,7 +67,7 @@ pub(crate) enum Input {
         directory: PathBuf,
     },
     Unknown,
-    /// A declaration by a header that the reader of a line's start does not take: the
+    /// A declaration by a header that the walk counts and does not read: the
     /// build holds it, and the walk reads no scope from it.
     Unseen,
 }
@@ -648,8 +648,8 @@ pub(super) fn listing_walk(
 /// root that holds its checkout's top it returns the error of [`in_checkout`] for a module
 /// file that resolves outside that checkout, and `InvalidData` with the file that holds the
 /// declarations for a module on the way that the build declares twice, and for the last
-/// module beside a declaration of it by a header that the reader of a line's start does not
-/// take. A fault
+/// module beside a declaration of it by a header that the walk counts and does not
+/// read. A fault
 /// checking or reading a module file reports its path. The count of [`counted`] covers this
 /// walk's module files, its inline modules and its splices into inline modules.
 pub(crate) fn gated_listing_walk(

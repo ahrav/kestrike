@@ -1182,12 +1182,16 @@ mod tests {
     }
 
     /// A declaration counts among those of a constant's name as the compiler names it: by
-    /// the identifier behind the keyword, across the lexer's blanks, without its `r#` and in
-    /// its normal form. A `static` or a second `const` written `r#NAME`, one whose name
+    /// the identifier behind the keyword, without its `r#` and in its normal form, across
+    /// blanks that include the lexer's white space. A `static` or a second `const` written
+    /// `r#NAME`, one whose name
     /// U+200E or U+200F parts from its keyword or from `mut`, and one whose name U+212A
     /// spells, which the normal form reads as `K`, each stand beside the plain constant as a
-    /// second declaration: the compiler refuses such a text for the name defined twice, so
-    /// the constant binds no case. A reader that takes the name as ASCII letters behind a
+    /// second declaration. In the constant's own scope the compiler refuses such a text for
+    /// the name defined twice, so the constant binds no case. The count is of the whole text,
+    /// so the `static` of a nested module counts as well: that text is legal to the
+    /// compiler, and its refusal is the reader's policy. A reader that takes the name as
+    /// ASCII letters behind a
     /// space reads `r`, or no name, behind those keywords and binds the constant beside
     /// them. A raw declaration of another name leaves the constant bound.
     #[test]

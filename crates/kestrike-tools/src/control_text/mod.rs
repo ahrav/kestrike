@@ -37,14 +37,17 @@
 //! attribute or by a link at the file's own place; a module with no path
 //! attribute for which both of its default files stand; a module on the way that the
 //! lookup's build declares twice, and the last module of an id that it declares twice where one
-//! declaration gives no scope, for an absent file or for a header that the reader of a line's
-//! start does not take; a module or a scope on the way
+//! declaration gives no scope, for an absent file or for a header that the walk counts and
+//! does not read; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a module on the way that opens with an inner
 //! `path` attribute; a walk past its bounds of depth, of
 //! states or of bytes, and a lookup that takes its reader past the bound on the source it
 //! retains over its walks; an including file of a tools package whose package holds no
-//! regular file `build.rs` at its top, whose code holds a macro name that its include writes
-//! with no path at another place, or `macro_use`, or that a root of another package reaches;
+//! regular file `build.rs` at its top, or that a root of another package reaches; such a file
+//! whose include names its macros with no path, as the list of `src/tools` does and the
+//! list of `tests` does not, where its code holds one of those names at another place than a
+//! call of the list, or `macro_use` or `macro_escape`, or a glob in a `use` of its own scope;
+//! the including file of a list by `::core` that another root declares as a module;
 //! a sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that opens with an inner attribute,

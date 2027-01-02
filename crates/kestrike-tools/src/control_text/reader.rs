@@ -155,8 +155,8 @@ fn leaf(test: &str) -> Option<&str> {
 ///   declarations of one module that the lookup's build both compiles or one of them with a
 ///   path the reader does not read, names no test and gives no text: no declaration answers
 ///   in another's place. Where one of two declarations gives no scope, for an absent file or
-///   for a header that opens no line or that a mark of the lexer's white space parts from its
-///   name, the lookup is an error with the file that holds the declarations.
+///   for a header that the walk counts and does not read, as one that opens no line, the
+///   lookup is an error with the file that holds the declarations.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,

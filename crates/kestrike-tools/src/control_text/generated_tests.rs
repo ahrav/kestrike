@@ -1340,11 +1340,12 @@ fn an_include_whose_tokens_a_direction_mark_parts_is_an_include() {
 }
 
 /// A glob at the including file's own scope can bring a macro of any name into that scope,
-/// `include`, `concat` or `env` among them, with no spelling of the name in the file. The
-/// compiler refuses the bare call beside such a glob as ambiguous between the glob's name
+/// `include`, `concat` or `env` among them, with no spelling of the name in the file. Where
+/// it brings one, the compiler refuses the bare call as ambiguous between the glob's name
 /// and the standard library's, so that text builds nowhere, and a reader that lists the
-/// directory for it answers for a test of no build. The reader refuses the including file
-/// whose code holds a glob in a `use` at its outer depth, with the glob's line. A glob
+/// directory for it answers for a test of no build. The reader resolves no name, so it
+/// refuses the including file whose code holds any glob in a `use` at its outer depth,
+/// with the glob's line, as it refuses the word `env` of `std::env::var`. A glob
 /// inside an inline module or a function's body binds nothing at the file's scope, a
 /// `use<..>` of a return type is no import, and a `*` outside a `use` is no glob. The
 /// rooted call of `tests/tools.rs` names no macro that a glob can take.
