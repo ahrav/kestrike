@@ -118,6 +118,19 @@
     "command": "the row's values for its copy of detect.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/detect.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
    },
    {
+    "commit": "450f2e70aa244ed9935f256db2c40d5b28e3de83",
+    "paths": [
+     "quint/detect.qnt"
+    ],
+    "blobs": {
+     "quint/detect.qnt": "c3ffa4b7dead17370052f749564a2a176cd47464"
+    },
+    "rows": [
+     "the-detect-family-runs-a-case"
+    ],
+    "command": "the row's values for its copy of detect.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/detect.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
     "commit": "bd11d0512c2e360bf1f37c9596553b8e4e9caf1b",
     "paths": [
      "quint/window.qnt"
