@@ -1282,7 +1282,9 @@ impl Watch {
             }
         }
         let (suspects, renews) = self.suspected();
-        let renewed = renews && self.suspect_until.is_some_and(|until| now <= until);
+        // A demand stands up to its deadline, unless an earlier tick at the deadline let it end.
+        let stands = |until| last < Some(until) && now <= until;
+        let renewed = renews && self.suspect_until.is_some_and(stands);
         if suspects >= self.bounds.self_suspect || renewed {
             // Invariant: `fits(now)` above covers the dwell.
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
