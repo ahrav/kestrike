@@ -44,7 +44,8 @@ The name in KESTRIKE_CELL_DEVICE is looked at once more behind fio-run. Where th
 RECORD's cut says that the writes may have reached another device.
 KESTRIKE_CELL_LIMIT_S lies above the seconds of the raw run's five timed sections, three of durations.steady_s
 and two of durations.saturation_s; the job that fills the span ahead of them takes its own time on top.
-The state directory is of mode 0700 and root's, and holds no cell-owner and no cell-identity: the cell's pass that
+The state directory is of mode 0700 and root's. Its path holds no ';', no '#' and no control character, since
+fio-run takes no device name with one. The directory holds no cell-owner and no cell-identity: the cell's pass that
 empties it comes first, behind the proof that a device which was bound under it is handed back. A pass can take an
 entry cell-unstopped away as well, and one that reads the entry refuses over it, so look for that entry ahead of the
 pass and keep to what stands below on it. The run holds the directory's owner lock and takes no cell-lifecycle.lock.
