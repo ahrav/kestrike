@@ -29,7 +29,7 @@ assignment, and the service holds neither and cannot read them as its user
 stands. The service holds each host's report key in its directory file, so
 it can check a seal of each host of its zone.
 
-Four choices stand with it:
+Five choices stand with it:
 
 - The host's number comes from the maker's command line. The assignment
   states none. The judgment holds the number: a word verifies under the key
@@ -43,6 +43,12 @@ Four choices stand with it:
   gives a word for each.
 - A word has no age. The directory takes it back: the host's entry goes out
   first, and from the next directory on the word names no listed host.
+- A word whose volume field is zero throughout says that its host holds no
+  volume. It holds for its host and names no volume, so a listed host that
+  only probes can give its word. The maker makes the full word of a host
+  whose assignment verifies, or none: which key a host with no volume holds,
+  and which command makes its word, is not decided here, and no code of this
+  tree makes that word.
 
 Not taken: a word the service reads from the host's own assignment. The
 service's user cannot read an owner's state directory, and no mode and no

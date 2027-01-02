@@ -7,7 +7,8 @@
 //! under the host key beside it, sealed under that key's report key. `N` is the number under which the zone's
 //! directory lists this host. A number of another host harms nothing: the service reads such a word as a seal
 //! that does not hold for that host and finds no word for this one. The command gets the word's bytes alone:
-//! the host key and the assignment stay in the kernel crate's call and leave the host in no form.
+//! the host key and the assignment stay in the kernel crate's call and leave the host in no form. It makes the
+//! full word, with the assignment's volume, or none: the word that states no volume is no word of this command.
 //!
 //! Behind the lock's release it writes the bytes to `PATH` as one new file and syncs it. It puts nothing in
 //! the place of an entry that stands there, a link among them, and the file's mode is the process's own for a

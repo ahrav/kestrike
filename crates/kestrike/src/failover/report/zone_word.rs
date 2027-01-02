@@ -12,13 +12,14 @@
 //! | 4 | 2 | the version, 1 |
 //! | 6 | 8 | the host's number in the zone's directory, nonzero |
 //! | 14 | 64 | the instance of the host's verified assignment |
-//! | 78 | 64 | the volume of that assignment |
+//! | 78 | 64 | the volume of that assignment, or zero bytes throughout for a host that holds no volume |
 //! | 142 | 64 | the zone's name in that assignment |
 //! | 206 | 32 | the seal |
 //!
 //! Each of the three texts stands as the assignment's codec holds a text: ASCII identifier bytes, at most 63,
-//! with zero bytes to the field's end. A word holds no key, no assignment, no time, no sequence and no boot, so
-//! its reader keeps no state and a service that starts again takes the word it took before.
+//! with zero bytes to the field's end. A volume field of zero bytes throughout is the one field that may hold no
+//! text: it says that the host holds no volume. A word holds no key, no assignment, no time, no sequence and no
+//! boot, so its reader keeps no state and a service that starts again takes the word it took before.
 //!
 //! Invariants owned here:
 //!
@@ -35,7 +36,12 @@
 //!   reason. A word that names a host the directory does not list gives no volume and changes no answer, and so
 //!   do bytes that name no host: bytes under 14 bytes, with another magic or with the host number 0.
 //! - YES-NAMES-VOLUMES: [`ZoneWords::names`] is true only for a volume that a word of a zone whose answer is yes
-//!   states. The caller carries out no plan that holds a volume for which it is false.
+//!   states. The caller carries out no plan that holds a volume for which it is false. A word that states no
+//!   volume holds for its host and names none. The judgment does not see whether such a host holds a volume
+//!   after all: a volume of that host is then named by nobody, and no plan that holds it is carried out.
+//! - FULL-WORD-OR-NONE: the maker of this module makes the word of a host whose assignment verifies, with that
+//!   assignment's volume, or no word. It never makes the word that states no volume, and nothing in this tree
+//!   does.
 //! - WORD-ENDS-WITH-ITS-ENTRY: a word carries no age, and no age would be right. What takes a word back is the
 //!   directory: the host's entry goes out of the directory first, ahead of any change on the host, and from the
 //!   next directory on the word names no listed host, so it gives no volume and opens nothing. A number that
@@ -60,8 +66,10 @@ const VERSION: u16 = 1;
 const LABEL: &[u8; 16] = b"ebs-zone-word-01";
 /// The magic, the version and the host's number.
 const HEAD: usize = 4 + 2 + 8;
+/// One text's field, the width of a text in the assignment's codec.
+const TEXT: usize = 64;
 /// The head and the three texts, which the seal covers.
-const BODY: usize = HEAD + 3 * 64;
+const BODY: usize = HEAD + 3 * TEXT;
 /// The bytes of a word of version 1.
 pub const WORD_LEN: usize = BODY + TAG_LEN;
 
@@ -110,7 +118,8 @@ impl ZoneWord {
 /// instance, the volume and the zone of the state directory's assignment, which verifies under the host key of
 /// the lock's one read, sealed under the report key of that host key. The key and the assignment stay in this
 /// call: the caller gets the word's bytes alone. The evidence `_here` is the host's answer that it built the
-/// program (BUILT-HERE). The call writes nothing and constructs no gate (WORDS-OPEN-NO-DOOR).
+/// program (BUILT-HERE). The call writes nothing and constructs no gate (WORDS-OPEN-NO-DOOR), and it makes the
+/// full word or none (FULL-WORD-OR-NONE).
 ///
 /// # Errors
 ///
@@ -182,13 +191,15 @@ fn named(bytes: &[u8]) -> Option<Host> {
     Host::new(u64::from_be_bytes(rest[2..].try_into().ok()?))
 }
 
-/// The volume that `bytes`, which name `listed`'s host, state for it in `zone`.
+/// The volume that `bytes`, which name `listed`'s host, state for it in `zone`, or `None` where they state that
+/// the host holds no volume.
 ///
 /// # Errors
 ///
 /// In order: [`Unheld::Bytes`] for another version or length, [`Unheld::Seal`], [`Unheld::Bytes`] for a text
-/// outside its rule, [`Unheld::Instance`] and [`Unheld::Zone`]. No text is read ahead of the seal.
-fn held(bytes: &[u8], listed: &Listed, zone: &str) -> Result<String, Unheld> {
+/// outside its rule, a volume field that is neither a text nor zero throughout among them, [`Unheld::Instance`]
+/// and [`Unheld::Zone`]. No text is read ahead of the seal.
+fn held(bytes: &[u8], listed: &Listed, zone: &str) -> Result<Option<String>, Unheld> {
     if bytes.len() != WORD_LEN || bytes[4..6] != VERSION.to_be_bytes() {
         return Err(Unheld::Bytes);
     }
@@ -196,9 +207,14 @@ fn held(bytes: &[u8], listed: &Listed, zone: &str) -> Result<String, Unheld> {
     if !bool::from(tag(&listed.key.0, LABEL, body).ct_eq(seal)) {
         return Err(Unheld::Seal);
     }
-    let mut texts = assignment::Reader(&body[HEAD..]);
-    let mut text = || texts.text().map_err(|_| Unheld::Bytes);
-    let (instance, volume, stated) = (text()?, text()?, text()?);
+    let (instance, rest) = body[HEAD..].split_at(TEXT);
+    let (volume, stated) = rest.split_at(TEXT);
+    let text = |field| assignment::Reader(field).text().map_err(|_| Unheld::Bytes);
+    let (instance, stated) = (text(instance)?, text(stated)?);
+    let volume = match assignment::is_zero(volume) {
+        true => None,
+        false => Some(text(volume)?),
+    };
     if instance != listed.instance.as_str() {
         return Err(Unheld::Instance);
     }
@@ -220,12 +236,12 @@ pub fn judge(words: &[&[u8]], listed: &[Listed], zone: &str) -> ZoneWords {
             let own = words
                 .iter()
                 .filter(|bytes| named(bytes) == Some(listed.host));
-            let stated: Result<Vec<String>, Unheld> =
+            let stated: Result<Vec<Option<String>>, Unheld> =
                 own.map(|bytes| held(bytes, listed, zone)).collect();
             let answer = match stated {
                 Ok(stated) if stated.is_empty() => Err(Unheld::None),
                 Ok(stated) => {
-                    volumes.extend(stated);
+                    volumes.extend(stated.into_iter().flatten());
                     Ok(())
                 }
                 Err(unheld) => Err(unheld),
