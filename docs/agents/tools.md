@@ -7402,7 +7402,7 @@ Where `configure`, `make` or `make install` fails and the script itself took no 
 scratch tree, since a step can write its cause to a file there alone. It prints
 `install.sh: the build failed with status N, and its tree PATH stays with the logs of its steps: [SIZE MiB; ]remove it once you have read them`
 on standard error, or on standard output where standard error does not take the line. The size stands there where
-`du` ends 0. The tree holds the SPDK clone and what was built, and the user removes it.
+`du -sm` succeeds and gives a count. The tree holds the SPDK clone and what was built, and the user removes it.
 The stop
 reaches the recorded group: a process of the build that leads a group of its own, as a compile
 that Ninja starts, is ended by its starter. A starter that ignores TERM takes the stop's KILL,
@@ -7557,9 +7557,14 @@ discrepancy is stated as
 `FILE records patch digest P; the checkout measures Q: build into another empty PREFIX`.
 After validating the input install record's output, flags and header-digest field, a patch discrepancy replaces
 the header-mismatch remedy. If headers agree and measurement succeeds, `record` compares the full receipt under
-today's recipe. It reports just the patch discrepancy if substituting P makes the receipts equal; otherwise it
-reports the measurement difference and both patch digests. Earlier refusals retain their own diagnostics. Where
-the measurement reads P again, the first read still refuses.
+today's recipe, with the digest that the measurement itself read of the patches. Where that digest, the receipt's
+or a recipe that asks for an option that the build was not given is the whole difference, it reports those facts
+alone, the last one as
+`the recipe of this script asks for an option that PREFIX/share/spdk-sys/build-inputs.txt lacks`; otherwise it
+reports the measurement difference and those facts behind it. Earlier refusals retain their own diagnostics.
+Where the two reads of the patches differ, the line reads
+`FILE records patch digest P; the checkout measures Q and then R, so it changes while it is read: run install.sh record PREFIX again once it stands still`,
+and it refuses also where the second read finds P.
 Under `build` and called alone it requires that
 the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
 stops with

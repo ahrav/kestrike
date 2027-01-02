@@ -88,7 +88,8 @@
 # job fails and the script itself took no signal, `build` exits with the step's
 # status and keeps the scratch tree, which holds the logs that the steps wrote,
 # as the one of ISA-L's `configure` that SPDK names on the screen. The line that
-# it prints names the status, the tree and, where `du` ends 0, its size. The user
+# it prints names the status, the tree and, where `du -sm` succeeds and gives a
+# count, its size. The user
 # removes the tree. The removal of the
 # scratch tree, and of the scratch directory of `record`, runs with HUP, INT
 # and TERM ignored. The copy into PREFIX ignores HUP, INT and TERM so those
@@ -389,7 +390,7 @@ normalize_include_root() {
 # it, and that shell's EXIT trap disposes of the build tree according to the job result.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice built
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
@@ -482,33 +483,55 @@ record() (
   # end, so it compares other bytes than the build reads.
   recorded=$("${TOOL[@]}" header-digest "$scratch/read") \
     || die "$install holds no header digest that the crate's build reads, so it stays as it is"
+  # `$1` is what helps an install whose headers differ. It is a positional parameter, as what follows it is: a
+  # startup file can make a new local name read-only, and `record` would end there.
   # The headers of an x86-64 install made for `-march=native` name the features of the CPU it was built on, and so
   # does the record of one: a regeneration would put this host's in the place of another's. The install is made for
   # it where that is the one machine flag of its flags: behind another one the last of them decides.
-  advice="run regenerate.sh against this install, then install.sh record $prefix"
+  set -- "run regenerate.sh against this install, then install.sh record $prefix"
   [[ $target != x86_64-* || $(printf '%s\n' "${cflags[@]}" | sed -n '/^-m\(cpu\|arch\)=/p') != -march=native ]] \
-    || advice="an install made for -march=native holds the features of the CPU it was built on: build into another empty PREFIX with --target-arch=x86-64-v2${sanitizer:+ --enable-asan}"
-  # `Patches` is of this checkout and every other line of the measurement is of the install. So where the two patch
-  # digests differ, `answer` states both, in the place of an advice to regenerate the record, and in the place of a
-  # refusal that names a changed install where no other line of the measurement differs. The measurement reads the
-  # patches once more: where that read finds the recorded ones again, the first one still refuses.
+    || set -- "an install made for -march=native holds the features of the CPU it was built on: for deployment CPUs supporting x86-64-v2, and for no others, build into another empty PREFIX with --target-arch=x86-64-v2${sanitizer:+ --enable-asan}"
+  # `Patches` is of this checkout and every other line of the measurement is of the install, under today's recipe. So
+  # where the receipt's patch digest is not this checkout's, the two digests stand in the place of an advice to
+  # regenerate the record. `$2` is the receipt's digest, or empty where the receipt holds none.
   patchset=$("${TOOL[@]}" patches "$CRATE/native") || exit
-  built=$(printf '%s\n' "$snapshot" | sed -n 's/^Patches: //p') || die "reading $build"
-  answer=
-  [[ ! $built =~ ^[0123456789abcdef]{64}$ || $built = "$patchset" ]] \
-    || answer="$build records patch digest $built; the checkout measures $patchset"
-  [ -z "$answer" ] || advice="$answer: build into another empty PREFIX"
+  answer=$(printf '%s\n' "$snapshot" | sed -n 's/^Patches: //p') || die "reading $build"
+  [[ $answer =~ ^[0123456789abcdef]{64}$ ]] || answer=
+  set -- "$1" "$answer"
+  [[ -z $2 || $2 = "$patchset" ]] \
+    || set -- "$build records patch digest $2; the checkout measures $patchset: build into another empty PREFIX" "$2"
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest $recorded, and this install's headers digest $headers; $advice"
+    || die "$install records headers with digest $recorded, and this install's headers digest $headers; $1"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
+  # The measurement read the patches once more, and its own digest is the one that is compared. `$1` becomes what the
+  # digests say, or empty, and `$3` what helps. Where the two reads differ, the checkout changes while it is read: that
+  # refuses also where the second read finds the receipt's digest again.
+  answer=${measured%%$'\n'*}
+  answer=${answer#Patches: }
+  if [[ -z $2 || ( $2 = "$patchset" && $2 = "$answer" ) ]]; then
+    set -- '' "$2" 'build into another empty PREFIX'
+  elif [ "$patchset" = "$answer" ]; then
+    set -- "$build records patch digest $2; the checkout measures $answer" "$2" 'build into another empty PREFIX'
+  else
+    set -- "$build records patch digest $2; the checkout measures $patchset and then $answer, so it changes while it is read" \
+      "$2" "run install.sh record $prefix again once it stands still"
+  fi
   printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" || {
-    [ -z "$answer" ] || ! printf '%s\n%s' "$source" "${measured/#"Patches: $patchset"/"Patches: $built"}" | cmp -s - "$text" \
-      || die "$advice"
-    die "$prefix measures other than its controlled build recorded in $build${answer:+; $answer}"
+    # What is left of the difference once the digests, and a recipe that asks for more than the build was given, are
+    # taken out of it is the install's.
+    [ -z "$2" ] || measured="Patches: $2"$'\n'${measured#*$'\n'}
+    if [[ $measured == *$'\n''Build inputs: stale'$'\n'* ]]; then
+      answer=$(printf '%s\n' "$snapshot" | sed -n 's/^Build inputs: //p') || die "reading $build"
+      measured=${measured/$'\n''Build inputs: stale'$'\n'/$'\n'"Build inputs: $answer"$'\n'}
+      set -- "${1:+$1; }the recipe of this script asks for an option that $prefix/share/spdk-sys/build-inputs.txt lacks" \
+        "$2" 'build into another empty PREFIX'
+    fi
+    ! printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" || die "$1: $3"
+    die "$prefix measures other than its controlled build recorded in $build${1:+; $1}"
   }
-  [ -z "$answer" ] || die "$advice"
+  [ -z "$1" ] || die "$1: $3"
   [[ $measured =~ ^(Patches:\ [0-9a-f]{64})$'\n'Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$'\n' ]] \
     || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
   patchset=${BASH_REMATCH[1]}
@@ -553,9 +576,9 @@ record() (
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
 
-# `kept STATUS TREE` names the tree that a failed step of the build leaves, with its size where `du` ends 0. The line
-# goes to standard output where standard error does not take it. It assigns no name, so a start-up file that makes a
-# name read-only does not stop it.
+# `kept STATUS TREE` names the tree that a failed step of the build leaves, with its size where `du -sm` succeeds and
+# gives a count. The line goes to standard output where standard error does not take it. It assigns no name, so a
+# start-up file that makes a name read-only does not stop it.
 kept() {
   set -- "$1" "$2" "$(du -sm -- "$2" 2>/dev/null && echo .)"
   if [[ $3 =~ ^([0123456789]+)[[:blank:]].*$'\n'\.$ ]]; then set -- "$1" "$2" "${BASH_REMATCH[1]} MiB; "; else set -- "$1" "$2" ''; fi

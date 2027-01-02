@@ -521,8 +521,8 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
 
 /// A newcomer's first command is the README's build of the native install. With no option it makes, on
 /// x86-64, an install for the CPU of the host, and the tree's record of such an install fits the host it was
-/// taken on. The paragraph that gives the command says for which CPUs to add the option whose install has a
-/// record for every host.
+/// taken on. In the paragraph that gives the command the sentence that names the option says for which CPUs it is,
+/// and the paragraph says what CPU the build targets without it.
 #[test]
 fn the_readme_names_the_portable_option_beside_the_build_of_the_native_install() {
     let readme = read("README.md");
@@ -531,9 +531,18 @@ fn the_readme_names_the_portable_option_beside_the_build_of_the_native_install()
         .find(|section| section.contains("`crates/spdk-sys/native/install.sh build PREFIX`"))
         .expect("the README gives the command of the build");
     let section = section.split_whitespace().collect::<Vec<_>>().join(" ");
-    let asked = ". For deployment CPUs supporting x86-64-v2, add `--target-arch=x86-64-v2` behind `PREFIX` to \
-                 select the recorded baseline;";
-    assert!(section.contains(asked), "{section}");
+    let option = section
+        .split(". ")
+        .find(|sentence| sentence.contains("`--target-arch=x86-64-v2`"))
+        .expect("a sentence names the option");
+    assert!(
+        option.contains("deployment CPUs supporting x86-64-v2"),
+        "{option}"
+    );
+    assert!(
+        section.contains("the build targets the CPU of the build host"),
+        "{section}"
+    );
 }
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive

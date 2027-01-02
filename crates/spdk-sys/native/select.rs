@@ -799,7 +799,8 @@ pub fn other_headers(install: &Install) -> String {
         _ => "",
     };
     std::format!(
-        "an install made for -march=native holds the features of the CPU it was built on: build one with \
+        "an install made for -march=native holds the features of the CPU it was built on: for deployment CPUs \
+         supporting x86-64-v2, and for no others, build one with \
          `crates/spdk-sys/native/install.sh build NEW_EMPTY_PREFIX --target-arch=x86-64-v2{sanitized}` and name it \
          by SPDK_PKG_CONFIG_PATH=NEW_EMPTY_PREFIX/lib/pkgconfig"
     )

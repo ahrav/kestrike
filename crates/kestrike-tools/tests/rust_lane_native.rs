@@ -2946,6 +2946,8 @@ impl Recorder {
         asked_over(&self.lane, &self.install.join("lib/pkgconfig"));
         let mut command = self.lane.command("bash");
         command.arg(&self.script).arg("record").arg(&self.install);
+        // A host without the locale that its caller names gets a line of Bash's own on standard error.
+        command.env("LC_ALL", "C");
         command.envs(variables.iter().copied());
         self.lane.run(command)
     }
@@ -2980,6 +2982,11 @@ impl Recorder {
         assert_eq!(step.code, Some(0), "{}", step.stderr);
         written(&self.further(), "--- a/f\n+++ b/f\n");
         built
+    }
+
+    /// The patch digest that the checkout measures now.
+    fn patches(&self) -> String {
+        patches_of(&lineage_of(&self.lane, &self.install, &self.script))
     }
 
     fn discrepancy(&self, built: &str, measured: &str) -> String {
@@ -3201,30 +3208,45 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     recorder.refused_keeping(reason);
 }
 
-/// The `Patches` line of a measurement is of the checkout, and every other line is of the install. Behind a
-/// further patch of the checkout `record` states both patch digests and what helps, and neither calls the
-/// install another one nor asks to regenerate the record. That holds as well where the change brought a record
-/// of other headers. An install that changed beside the patches keeps its refusal, with both digests behind
-/// it, and a link in the record's place keeps its own. Each refusal is its whole standard error.
+/// The `Patches` line of a measurement is of the checkout, and every other line is of the install under the recipe of
+/// this script. Behind a further patch of the checkout `record` states both patch digests and what helps, and
+/// neither calls the install another one nor asks to regenerate the record. That holds as well where the change
+/// brought a record of other headers, and where the recipe asks for one more option besides. An install that changed
+/// beside the patches keeps its refusal, with the facts of the checkout behind it, and a link in the record's place
+/// keeps its own. Each refusal is its whole standard error.
 #[test]
 fn record_tells_another_patch_set_of_the_checkout_from_a_changed_install() {
     let recorder = Recorder::new();
     let built = recorder.patched();
     let held = read(&recorder.record);
-    let measure = lineage_of(&recorder.lane, &recorder.install, &recorder.script);
-    let stated = recorder.discrepancy(&built, &patches_of(&measure));
-    let helps = format!("{stated}: build into another empty PREFIX");
-    recorder.refused_with(&helps);
+    let stated = recorder.discrepancy(&built, &recorder.patches());
+    let helps = "build into another empty PREFIX";
+    recorder.refused_with(&format!("{stated}: {helps}"));
     let other = recorder.head.replace(HEADER_DIGEST, &"1".repeat(64));
     written(&recorder.record, other);
-    recorder.refused_with(&format!("{}; {helps}", recorder.other_headers()));
+    recorder.refused_with(&format!("{}; {stated}: {helps}", recorder.other_headers()));
     written(&recorder.record, &held);
+    let recipe = read(&recorder.script);
+    let asking = recipe.replacen("CONFIGURE=(", "CONFIGURE=(--with-a-later-option ", 1);
+    assert_ne!(asking, recipe, "the script sets CONFIGURE");
+    written(&recorder.script, &asking);
+    let lacks = format!(
+        "the recipe of this script asks for an option that {}/share/spdk-sys/build-inputs.txt lacks",
+        recorder.install.display()
+    );
+    recorder.refused_with(&format!("{stated}; {lacks}: {helps}"));
+    fs::rename(recorder.further(), recorder.lane.path("further")).expect("the patch is moved");
+    recorder.refused_with(&format!("{lacks}: {helps}"));
+    fs::rename(recorder.lane.path("further"), recorder.further()).expect("the patch is back");
     rebuilt(&recorder.lane, &recorder.install.join("lib/librte_eal.a"));
-    recorder.refused_with(&format!(
+    let changed = format!(
         "{} measures other than its controlled build recorded in {}; {stated}",
         recorder.install.display(),
         recorder.build().display()
-    ));
+    );
+    recorder.refused_with(&format!("{changed}; {lacks}"));
+    written(&recorder.script, &recipe);
+    recorder.refused_with(&changed);
     let aside = recorder.lane.path("aside");
     fs::rename(&recorder.record, &aside).expect("the record is moved");
     std::os::unix::fs::symlink(&aside, &recorder.record).expect("the link is made");
@@ -3234,50 +3256,73 @@ fn record_tells_another_patch_set_of_the_checkout_from_a_changed_install() {
     ));
 }
 
-/// `record` reads the checkout's patches for its own comparison and once more for the measurement. A checkout that
-/// is put back between the two reads measures as the receipt does, and the first read still refuses the record.
+/// `record` reads the checkout's patches for its own comparison and once more for the measurement. Where the checkout
+/// changes between the two, the refusal names the receipt's digest and both of the checkout's, in the order of the
+/// reads, and blames no install: for a further change, for one behind a first read that found the receipt's digest,
+/// and for a checkout that is put back and measures as the receipt does.
 #[test]
-fn record_refuses_a_checkout_that_is_put_back_behind_its_first_read_of_the_patches() {
-    let recorder = Recorder::new();
-    let built = recorder.patched();
-    let measure = lineage_of(&recorder.lane, &recorder.install, &recorder.script);
-    let helps = recorder.discrepancy(&built, &patches_of(&measure));
-    let tool = recorder.krate.join("../../scripts/tool.sh");
-    let launcher = fs::canonicalize(&tool).expect("the scratch crate holds the launcher");
-    fs::remove_file(&tool).expect("the link leaves");
-    let further = recorder.further();
-    let restoring = format!(
-        "#!/usr/bin/env bash\nstatus=0\nbash {} \"$@\" || status=$?\n\
-         case $2 in patches) rm -f -- {} ;; esac\nexit \"$status\"\n",
-        shell_word(&launcher),
-        shell_word(&further)
-    );
-    executable(&tool, &restoring);
-    recorder.refused_with(&format!("{helps}: build into another empty PREFIX"));
-    assert!(absent(&further), "the checkout was put back");
+fn record_names_both_digests_of_a_checkout_that_changes_while_it_is_read() {
+    for (ahead, behind) in [(1, 2), (0, 1), (1, 0)] {
+        let recorder = Recorder::new();
+        let built = recorder.patched();
+        let (laid, last) = (recorder.further(), recorder.lane.path("last"));
+        // The checkout of `patches` further patches: none, one, or one with another text.
+        let lay = |patches: usize| match patches {
+            0 => fs::remove_file(&laid).expect("the patch leaves"),
+            1 => written(&laid, "--- a/f\n+++ b/f\n"),
+            _ => written(&laid, "--- a/g\n+++ b/g\n"),
+        };
+        lay(behind);
+        let then = recorder.patches();
+        if behind > 0 {
+            fs::copy(&laid, &last).expect("the later patch is kept");
+            lay(0);
+        }
+        if ahead > 0 {
+            lay(ahead);
+        }
+        let first = recorder.patches();
+        assert_eq!((first == built, then == built), (ahead == 0, behind == 0));
+        let change = if behind == 0 {
+            format!("rm -f -- {}", shell_word(&laid))
+        } else {
+            format!("cp -f -- {} {}", shell_word(&last), shell_word(&laid))
+        };
+        let tool = recorder.krate.join("../../scripts/tool.sh");
+        let launcher = fs::canonicalize(&tool).expect("the scratch crate holds the launcher");
+        fs::remove_file(&tool).expect("the link leaves");
+        let changing = format!(
+            "#!/usr/bin/env bash\nstatus=0\nbash {} \"$@\" || status=$?\n\
+             case $2 in patches) {change} ;; esac\nexit \"$status\"\n",
+            shell_word(&launcher)
+        );
+        executable(&tool, &changing);
+        recorder.refused_with(&format!(
+            "{} and then {then}, so it changes while it is read: run install.sh record {} again once it stands still",
+            recorder.discrepancy(&built, &first),
+            recorder.install.display()
+        ));
+    }
 }
 
-/// A startup file's read-only names that `record` does not hold as its own change no answer: the recorded install
-/// is taken, and a further patch is refused by its two digests.
+/// A startup file's read-only names change no answer where `record` assigned none of them before it compared the
+/// patches: the recorded install is taken, and a further patch is refused by its two digests.
 #[test]
 fn record_assigns_no_name_that_a_startup_file_made_read_only() {
     let recorder = Recorder::new();
     recorder.receipt();
     let startup = recorder.lane.path("startup");
-    written(&startup, "readonly other=x failed=x size=x\n");
+    written(
+        &startup,
+        "readonly advice=x built=x other=x failed=x size=x\n",
+    );
     let step = recorder.run_under(&[("BASH_ENV", startup.as_os_str())]);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let built = recorder.patched();
-    let measure = lineage_of(&recorder.lane, &recorder.install, &recorder.script);
-    let stated = recorder.discrepancy(&built, &patches_of(&measure));
+    let stated = recorder.discrepancy(&built, &recorder.patches());
     let step = recorder.run_under(&[("BASH_ENV", startup.as_os_str())]);
-    assert_eq!(
-        (step.code, step.stderr.as_str()),
-        (
-            Some(1),
-            format!("install.sh: {stated}: build into another empty PREFIX\n").as_str()
-        )
-    );
+    let refusal = format!("install.sh: {stated}: build into another empty PREFIX\n");
+    assert_eq!((step.code, step.stderr), (Some(1), refusal));
 }
 
 /// The launcher starts the tools' binary that Cargo builds, and fails where its `PATH` holds no toolchain. `record`
@@ -3302,8 +3347,8 @@ fn record_ends_at_the_status_of_a_launcher_that_cannot_start_a_word() {
 }
 
 /// What helps an x86-64 install whose one machine flag is `-march=native`, without the sanitizer's option.
-const PORTABLE_ADVICE: &str = "an install made for -march=native holds the features of the CPU it was built on: build into another \
-     empty PREFIX with --target-arch=x86-64-v2";
+const PORTABLE_ADVICE: &str = "an install made for -march=native holds the features of the CPU it was built on: for deployment \
+     CPUs supporting x86-64-v2, and for no others, build into another empty PREFIX with --target-arch=x86-64-v2";
 
 /// What helps every other install.
 fn regeneration_advice(prefix: &Path) -> String {

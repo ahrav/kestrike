@@ -172,7 +172,8 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
 /// options `options` behind the new prefix.
 fn portable_advice(options: &str) -> String {
     std::format!(
-        "an install made for -march=native holds the features of the CPU it was built on: build one with \
+        "an install made for -march=native holds the features of the CPU it was built on: for deployment CPUs \
+         supporting x86-64-v2, and for no others, build one with \
          `crates/spdk-sys/native/install.sh build NEW_EMPTY_PREFIX {options}` and name it by \
          SPDK_PKG_CONFIG_PATH=NEW_EMPTY_PREFIX/lib/pkgconfig"
     )
@@ -5101,8 +5102,10 @@ fn kept_line(status: i32, tree: &Path) -> String {
 
 /// A step can write its cause to a file of the build's tree alone and print that file's name, as the
 /// `configure` of the pinned SPDK does for ISA-L. The file can be read behind the build. The line names the
-/// tree, its size where `du` ends 0, and who removes it. It goes to standard output where standard error does
-/// not take it, there under a startup file that makes the names `failed` and `size` read-only.
+/// tree, its size where `du -sm` succeeds and gives a count, and who removes it. It stands once: on standard error,
+/// or on standard output where standard error does not take it, there under a startup file that makes the names
+/// `failed` and `size` read-only, and where standard error is a pipe without a reader. Where neither takes it, the
+/// status and the log stand without it.
 #[test]
 fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
     let tree = Tree::new("install-failed-log");
@@ -5116,20 +5119,32 @@ fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
             "whole",
             "printf '12\\t%s\\n' \"${@: -1}\"\n",
             "",
-            "12 MiB; ",
+            Some("12 MiB; "),
         ),
         (
             "partial",
             "printf '12\\t%s\\n' \"${@: -1}\"\nexit 1\n",
             "",
-            "",
+            Some(""),
         ),
-        ("silent", "exit 0\n", "", ""),
+        ("silent", "exit 0\n", "", Some("")),
         (
             "closed",
             "printf '12\\t%s\\n' \"${@: -1}\"\n",
             "readonly failed=x size=x\nexec 2</dev/null\n",
-            "12 MiB; ",
+            Some("12 MiB; "),
+        ),
+        (
+            "unread",
+            "printf '12\\t%s\\n' \"${@: -1}\"\n",
+            "case $0 in */install.sh) exec 2> >(exec true) ;; esac\n",
+            Some("12 MiB; "),
+        ),
+        (
+            "neither",
+            "printf '12\\t%s\\n' \"${@: -1}\"\n",
+            "case $0 in */install.sh) exec 2</dev/null > >(sed -u '/logfile/q' > /dev/null) ;; esac\n",
+            None,
         ),
     ] {
         build_stubs(&stub, failing, HONORING_MAKE);
@@ -5150,38 +5165,84 @@ fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
             return;
         }
         assert_eq!(built.code, Some(5), "{case}: {}", built.stderr);
-        let log = built
-            .stdout
-            .split_once("(logfile: ")
-            .and_then(|(_, rest)| rest.split_once(")..."))
-            .map(|(log, _)| Path::new(log))
-            .unwrap_or_else(|| std::panic!("{case}: the step names no log: {}", built.stdout));
+        let left = scratch_left(root);
+        assert_eq!(left.len(), 1, "{case}: {left:?}");
+        let tree = root.join(&left[0]);
+        let log = tree.join("spdk/.step.log");
         assert_eq!(
-            read_if_present(log).as_deref(),
+            read_if_present(&log).as_deref(),
             Some("the cause of the failure\n"),
             "{case}: {}",
             built.stderr
         );
-        let left = scratch_left(root);
-        assert_eq!(left.len(), 1, "{case}: {left:?}");
-        let tree = root.join(&left[0]);
+        let named = std::format!("(logfile: {})...", log.display());
+        assert!(
+            case == "neither" || built.stdout.contains(&named),
+            "{case}: {}",
+            built.stdout
+        );
         assert_eq!(
             read_if_present(&asked),
             Some(std::format!("-sm\n--\n{}\n", tree.display())),
             "{case}: the size is asked for in MiB, of the tree that stays alone"
         );
-        let line = std::format!(
-            "{}{said}remove it once you have read them",
-            kept_line(5, &tree)
+        let lines = built.stderr.lines().chain(built.stdout.lines());
+        let announced: Vec<&str> = lines
+            .filter(|line| line.starts_with("install.sh: the build failed "))
+            .collect();
+        let line = said.map(|said| {
+            std::format!(
+                "{}{said}remove it once you have read them",
+                kept_line(5, &tree)
+            )
+        });
+        assert_eq!(
+            announced,
+            line.as_slice(),
+            "{case}: once, on a stream that takes it"
         );
-        let stream = if closing.is_empty() {
-            &built.stderr
-        } else {
-            &built.stdout
-        };
-        assert!(stream.lines().any(|held| held == line), "{case}: {stream}");
+        assert!(
+            line.is_none() || closing.is_empty() == built.stderr.contains(&kept_line(5, &tree)),
+            "{case}: {}",
+            built.stderr
+        );
         std::fs::remove_dir_all(&tree).unwrap();
     }
+}
+
+/// A step that ends at a signal of its own, as a `make` that the kernel's or a person's TERM meets, is a failed step:
+/// the script took no signal, so the tree stays with its logs and the build ends at the step's 143. Nothing is copied
+/// into PREFIX.
+#[test]
+fn a_make_that_ends_at_term_without_a_signal_to_the_script_leaves_the_tree() {
+    let tree = Tree::new("install-step-term");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, "echo 'configured' > .step.log\n", "kill -TERM $$\n");
+    let prefix = root.join("prefix");
+    std::fs::create_dir(&prefix).unwrap();
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let built = built_as(root, &dir, &prefix, None, &Start::plain());
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert_eq!(built.code, Some(143), "{}", built.stderr);
+    assert!(!built.stderr.contains("the signal"), "{}", built.stderr);
+    let left = scratch_left(root);
+    assert_eq!(left.len(), 1, "{left:?}: {}", built.stderr);
+    let tree = root.join(&left[0]);
+    assert!(
+        built.stderr.contains(&kept_line(143, &tree)),
+        "{}",
+        built.stderr
+    );
+    assert_eq!(
+        read_if_present(&tree.join("spdk/.step.log")).as_deref(),
+        Some("configured\n")
+    );
+    assert!(entries(&prefix).is_empty(), "PREFIX holds an entry");
 }
 
 /// Until `build` starts its job, `$!` names the startup file's child. The stand-in `git` fails at the clone,
