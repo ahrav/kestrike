@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 131 |
+| Revision | 132 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked short of `Live` with a request, of either origin: an authority that stands over a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)), or an authority that withdrew with a flip request ahead of `Live`, whose entry reads `entries.flip` true beside `entries.serving` `withdrawn`. Read the second origin by `entries.flip` true, and infer no cause from a label the entry does not carry. A fresh acquisition's request and a bring-up's are read from the entry their park publishes, and so is the request of a restart that went on to finish an interrupted first acquisition, which is a fresh acquisition's. The request of a restart's own sequence is read from no report entry: its incarnation hands the request to the caller of the driver ahead of its park, and the read of a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume for the shard's next tenure ([RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) reads how it ends), and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -401,7 +401,11 @@ later record that closed either. With no such record, or where one of the reads 
     one whose authority withdrew with no flip request, or closed, held,
     the zone loop reads no request for either (`assess` in `failover/zone_loop/plan.rs`), and step M1 routes both.
   - A restart asks to retire when its refusal is `Volume`, `Exhausted`, `Local` with `Retained`, or
-    `NotHolding` or `NotSole` with an observed refusal (`fn disposition` in `failover/restart.rs`). Use a refused
+    `NotHolding` or `NotSole` with an observed refusal (`fn disposition` in `failover/restart.rs`). It asks as
+    well when a volume record that it read again, behind a Report or in its lineage arm ahead of the preempt,
+    held another layout than its step 1 admitted (`relaid` in the same file): the refusal is `Records`, or the
+    lineage arm's `Reread` or `Confirm`, its check reads `records` or `recorded-holder`, its store class
+    `successor` and its next step `flip`. Use a refused
     `open` line here only if it passes step 1's line check for this request. Treat any other line as unread. For the
     last two checks a matching line names the observation, for example `refusal=Excess` or `refusal=ForeignHolder`. If
     no evidence identifies this request's cause, stop at this step's Deviation. When a restart
@@ -410,6 +414,12 @@ later record that closed either. With no such record, or where one of the reads 
     caller of the driver, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A fresh
     acquisition that refuses and parks on this request offers its parked entry, and a report that includes it
     describes that refusal by the entry fields below.
+    NOT KEPT: no alarm row reads a restart's request over a volume record it read again. Up to revision 131 of
+    this runbook that turn-down was a hold: its entry read `entries.recovery.kind` `restart`,
+    `entries.recovery.check` `records` or `recorded-holder`, `entries.recovery.store` `successor` and
+    `entries.recovery.next` `hold`, and `hold-store` paged on it. It is a request now, a restart's request
+    publishes no entry, and `hold-store` reads it no longer: the check, the class and `next` `flip` stand in the
+    handover alone, so a restart that parked on this request tells nobody until a row reads it.
     For a `NotHolding` or `NotSole` request, reading the device's registrants is `TBD - BLOCKS EXECUTION`
     ([RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key)); until that read
     exists the request stands, and the operator escalates to `{escalation_owner}`. For a fresh acquisition every check
@@ -465,14 +475,21 @@ later record that closed either. With no such record, or where one of the reads 
     - From the activation write on, each a retained refusal, whose marker the run writes as it refuses: `write`
       (no completion, or a status that does not end the tenure),
       `confirm` (a store error of a confirming write, or of the shard reread between the two, other than an
-      outage, an unknown outcome, a write the store refused, a watermark the host's log did not record and a
-      reread that returned a record which breaks a successor rule) and
+      outage, an unknown outcome, a write the store refused and a watermark the host's log did not record) and
       `named` (the confirming reread found the shard record naming a checkpoint). Each reads `next` `flip`,
       which selects this branch: the same check with another `next` retained nothing. A `confirm` whose store
-      class reads `unavailable`, `unknown`, `refused`, `log` or `successor` is such a check: it reads `next`
-      `restart`, asks
+      class reads `unavailable`, `unknown`, `refused` or `log` is such a check: it reads `next` `restart`, asks
       for no flip and wrote no marker (`confirm` in `failover/fresh.rs`), and
-      [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) carries it. The
+      [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) carries it. A
+      `confirm` whose store class reads `successor` beside `next` `flip` has one of two causes, each a record
+      that the start read a second time, and the entry does not say which. The shard record that the Confirm
+      read is no successor of the record the acquisition's own bump committed: it counts other pages, states
+      another page cap or holds a suffix beside no checkpoint (CONFIRM-JUDGED in `failover/fresh.rs`). Or the
+      volume record that a resumed first acquisition read again behind its fresh Report held another layout than
+      its admission read (LAYOUT-ADMITTED in `failover/restart.rs`). Neither shows a fault of the volume: a
+      writer outside the product replaced a record. The marker stands as the others' do, step 3 holds the
+      request at no exit, and
+      [RB-blocker](RB-blocker.md#a-start-turned-down-by-a-record-it-read-again) states what to read and keep. The
       class `refused` holds every refusal of the store: a failed version condition, a rejected request, a denied
       principal and a write that was not sent. A `confirm` with store class `codec`
       comes from a reread that did not decode or from a confirming write of a record this build cannot encode,
@@ -580,6 +597,19 @@ later record that closed either. With no such record, or where one of the reads 
   lost: the request stands, the volume is retained, and the operator escalates to `{escalation_owner}`. An
   earlier build's version in slot A beside a newer build's root in slot B is held so. Once
   no rollback is open such a request leaves the hold and takes its exit by the rules below.
+  The second hold is of a request that a record read again raised (step 2): a fresh acquisition's `confirm`
+  with the store class `successor`, and a restart's `records` or `recorded-holder` with that class. Such a
+  request takes no exit, also where the loop reads its active volume lost, until the shard record and the
+  record of the volume it names active are shown to be the committed ones or are repaired, as
+  [RB-blocker](RB-blocker.md#a-start-turned-down-by-a-record-it-read-again) states: the request stands, the
+  volume is retained, and the operator escalates to `{escalation_owner}` with both records. Exit B's flip
+  carries the page count and the page cap to the spare's generation as the shard record reads (`flipped` in
+  `failover/flip.rs`), and the tenure that starts on the spare sizes its coverage from them: a page count
+  that is not the committed one leaves acknowledged invalidations outside that coverage. Exit A's restart has
+  the record that was turned down as its first read. Nothing serves such a request with no act of a person:
+  the reconciler's flip for a request takes an operator's release, which no build but a test's constructs
+  (`flip_for` and `OperatorRelease` in `failover/reconcile.rs`), and the zone loop plans no step for a shard
+  in `RetirementRequested` (`requests_retirement` in `failover/zone_loop/plan.rs`).
   The zone's list of impaired and lost volumes, a provider's diagnosis and a receipt's release each leave a
   held request held. Every other request takes its exit by the rules below.
   Choose exit A when the cause is outside the volume and can be removed (a foreign attachment, a
