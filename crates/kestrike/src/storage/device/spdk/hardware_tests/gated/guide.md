@@ -1197,35 +1197,39 @@ that reads the last start's open through `last_open` of `cell/commands.rs`, whic
 `reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`,
 `successor`, `overwrite`, `readback` and `late`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
-gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
+gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the four
 readers named below. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each
 kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
 neither a staging name nor a removal name of an open, ready or took record), or an entry at a record's name
 that is no regular file, is refused, so they neither count such an entry nor read it as absent. The
 reading holds a record's writer and the
-starts between the writer and itself by the same records. Three more readers read these names. The
+starts between the writer and itself by the same records. Four more readers read these names. The
 owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
 tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
 ahead of its launch and an owner ahead of its tenure, refuses an entry of an earlier start that holds no
-`cell-open`, unless the accepted open of a later start answers it. It counts seven kinds so: `cell-endings`,
-the fixture owner's `cell-hold`, and the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`,
-`cell-readback` and `cell-late`. The writer of each leaves an entry only behind its start's accepted open and behind
-that open's record, and the record the lookup would answer with is gone. The refusal names the entry of
+`cell-open`, unless the accepted open of a later start answers it. It counts eight kinds so: `cell-endings`,
+the fixture owner's `cell-hold`, the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`,
+`cell-readback` and `cell-late`, and `cell-ready`. The writer of each leaves an entry only behind the record
+of its start's open, and the writer of each but `cell-ready` only behind an accepted open,
+and the record the lookup would answer with is gone. The refusal names the entry of
 the latest such start. The lookup lists these entries and then the open records. Where a start's open
-record is missing and no entry of the seven stands for it, the lookup passes the start over, also where a
-gated ready entry shows that its open was accepted; on such a directory an older start or none answers,
+record is missing and no entry of the eight stands for it, the lookup passes the start over;
+on such a directory an older start or none answers,
 and the callers act on that answer: the stream check admits the start, the watch arms and the crash
 commands see no interruption. A result from such a directory is no evidence of a predecessor, a stream or
 a hold. A start that left a tenure,
 took, loaded, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
 leave each with no accepted open, or ahead of its open record. A ready entry is evidence that the open
-was accepted, since a gated
-owner writes it behind its accepted open alone, and not that a request was served. It is the lookup's
-open point: the crash cases' fixture lays a ready record ahead of an open, and three of those cases hold
-the lookup to pass it. And a successor's
+record of its start was published, since a gated
+owner writes it behind its accepted open alone and the cell's own owner behind the open record of its
+announcement, a refused one as well, and not that a request was served. With no open record of its start
+it refuses the lookup as the other seven do, also where the record that is gone read refused. And a successor's
 restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
-cases" states. A wipe begins a cycle. The
+cases" states. And `returned_start`, for the start it launched that left no `cell-returned`, reads the list
+of the cell's admission of an owner: it exits 1 only where no entry stands at the name of that start's
+tenure record or of one of the seventeen, and 3 where one stands or where the look at one of those names
+fails. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot

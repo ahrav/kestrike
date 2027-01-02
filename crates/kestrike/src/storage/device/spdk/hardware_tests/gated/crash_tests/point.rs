@@ -56,7 +56,10 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
             stop: Some(stop),
             requested: Some(&requested),
             stops_at_open: false,
-            opened: &|_| open.store(true, Ordering::Release),
+            opened: &|_| {
+                ready_behind_open(cycle.base(), ordinal);
+                open.store(true, Ordering::Release);
+            },
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
             ticks_ns: &|| turns.read(),

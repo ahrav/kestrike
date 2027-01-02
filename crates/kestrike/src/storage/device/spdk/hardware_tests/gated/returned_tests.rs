@@ -2099,6 +2099,67 @@ fn a_start_whose_tenure_entered_and_left_no_record_exits_3() {
     }
 }
 
+/// The kinds of record that only an entered owner writes behind its tenure record, by hand.
+const OWNERS: [&str; 17] = [
+    "open",
+    "ready",
+    "took",
+    "end",
+    "endings",
+    "pending",
+    "fence",
+    "overwrite",
+    "readback",
+    "late",
+    "instant",
+    "loaded",
+    "successor",
+    "returned",
+    "gated",
+    "status",
+    "hold",
+];
+
+/// A start that left no returned record exits 1 only where no owner of it ran. An entry at the name of a record
+/// that only an entered owner writes shows by its presence, whatever it holds and also where the tenure record
+/// is gone, that an owner entered that start's tenure, so the device may hold that owner's write: the start
+/// exits 3, and its line says that the tenure entered. A start that read the tenure record alone would exit 1
+/// behind the end record that a returned owner publishes at its tenure's return.
+#[test]
+fn a_start_that_left_no_record_exits_1_only_where_no_record_of_an_owner_stands_for_it() {
+    use super::super::cell::exercise::{OWNED, record_name};
+    use super::super::cell::said::{Deferred, waiting};
+    use super::returned::behind;
+    let setup = owner_setup();
+    let base = super::super::cell::inputs::Base {
+        run: RUN.to_owned(),
+        cycle: CYCLE,
+        ..super::authority::based(setup.state.clone())
+    };
+    let exits = || {
+        let _said = Deferred::begin();
+        let exit = behind(1, &base, 2, &mut Vec::new());
+        (exit, waiting().join("\n"))
+    };
+    let told = |entered: bool| {
+        format!("cell: start 3 left no cell-returned.3; its tenure entered: {entered}")
+    };
+    std::fs::write(setup.state.join("cell-start.3"), "").unwrap();
+    assert_eq!(exits(), (1, told(false)), "a start record alone");
+    std::fs::write(setup.state.join("cell-end.3"), "").unwrap();
+    assert_eq!(exits(), (3, told(true)), "an end record alone");
+    std::fs::remove_file(setup.state.join("cell-end.3")).unwrap();
+    let rowed = OWNED.iter().all(|kind| OWNERS.contains(kind));
+    assert!(rowed, "a kind of an owner's records with no row here");
+    for kind in OWNERS {
+        let name = setup.state.join(record_name(kind, 3));
+        std::fs::write(&name, "").unwrap();
+        assert_eq!(exits().0, 3, "an empty {kind} record alone");
+        std::fs::remove_file(&name).unwrap();
+    }
+    assert_eq!(exits(), (1, told(false)), "with each entry gone");
+}
+
 #[test]
 fn the_launch_s_owner_names_the_returned_case_and_hands_its_unit_both_words() {
     use super::super::cell::binding::{Binder, Host as DeviceHost};
