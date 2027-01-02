@@ -72,7 +72,8 @@ struct InBlocks {
     /// Below the first block, from that durable end on, that does not stand whole on the medium of the cut. A restart
     /// owes these changes, whether or not the tenure saw their blocks complete.
     whole: usize,
-    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE.
+    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE whose block the
+    /// cut itself landed: a block that stood on the medium ahead of the cut is no credit of the cut's.
     removed: bool,
 }
 
@@ -789,10 +790,22 @@ fn landed_by_blocks(
     landed
 }
 
+/// Whether the last of the changes `gained` is an INVALIDATE whose block is one of the units that a cut `landed`. `ends`
+/// holds the log's end behind each of the changes.
+fn landed_removal(gained: &[Mutation], ends: &[u64], landed: &[u64]) -> bool {
+    let (Some(Mutation::Invalidate(_)), Some(end)) = (gained.last(), ends.last()) else {
+        return false;
+    };
+    let unit = crate::storage::warm_sim::block_unit(end - 1);
+    landed.contains(&u64::from(unit))
+}
+
 /// What a power cut leaves in the store and on the device.
 struct CutVolume {
     store: Shared,
     media: Media,
+    /// The Publishes that the store was asked for by the cut. One whose write the cut stands ahead of has no reply.
+    publishes: Vec<Asked>,
     image: Vec<u8>,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -804,6 +817,7 @@ struct CutVolume {
 /// that the store parked.
 fn cut_power(
     (store, media): (&Shared, &Media),
+    publishes: &RefCell<Vec<Asked>>,
     control: &crate::storage::device::sim::SimControl,
     shape: Shape,
     (turn, seed): (u64, u64),
@@ -841,6 +855,7 @@ fn cut_power(
     Ok(CutVolume {
         store: kept,
         media: copied_media(media),
+        publishes: publishes.borrow().clone(),
         image: image_of(media, &waiting),
         waiting,
         landed,
@@ -1008,7 +1023,7 @@ fn tenure_or_cut(
                 }
                 record
             };
-            let held_by_blocks = |media: &Media| {
+            let held_by_blocks = |kept: &CutVolume| {
                 let acked = acked.borrow();
                 if acked.is_empty() {
                     return Some(InBlocks::default());
@@ -1016,17 +1031,17 @@ fn tenure_or_cut(
                 let (session, durable) = read.get()?;
                 let ends: Vec<u64> = ends.borrow().iter().copied().collect::<Option<_>>()?;
                 let below = |hole: u64| ends.iter().take_while(|end| **end <= hole).count();
-                let hole = later_walk_tests::first_hole(media, session, durable);
+                let hole = later_walk_tests::first_hole(&kept.media, session, durable);
                 let (read, whole) = (below(durable), below(hole));
-                let removed = matches!(acked[read..whole].last(), Some(Mutation::Invalidate(_)));
+                let gained = read..whole;
                 Some(InBlocks {
                     read,
                     whole,
-                    removed,
+                    removed: landed_removal(&acked[gained.clone()], &ends[gained], &kept.landed),
                 })
             };
             let left_by = |kept: CutVolume, within: Within, turn: u64| {
-                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept.media));
+                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept));
                 Left {
                     record: stored_record(&kept.store),
                     paged: paged_in(&kept.store),
@@ -1046,7 +1061,7 @@ fn tenure_or_cut(
                     window: windowed.get().unwrap_or(turn),
                     released: kept.released,
                     publications: publications.get(),
-                    publishes: publishes.borrow().clone(),
+                    publishes: kept.publishes,
                     reads: kept.reads,
                     within,
                     covers: covers.borrow().clone(),
@@ -1087,7 +1102,8 @@ fn tenure_or_cut(
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        let kept = cut_power((&store, &media), &rounds.control, shape, (turn, seed));
+                        let volume = (&store, &media);
+                        let kept = cut_power(volume, &publishes, &rounds.control, shape, (turn, seed));
                         ends_by(kept, Within::default(), turn);
                     }
                     if blocked && ended.get() && failure.borrow().is_none() {
@@ -1124,7 +1140,11 @@ fn tenure_or_cut(
                             // The duties' turn makes no change of the ledger, so what is noted here holds at the cut.
                             let named = noted(owner.tenure().get()).checkpoint;
                             let (volume, control) = ((store.clone(), media.clone()), control.clone());
-                            let cuts = move || cut_power((&volume.0, &volume.1), &control, shape, (turn, seed));
+                            let asked = Rc::clone(&publishes);
+                            let cuts = move || {
+                                let volume = (&volume.0, &volume.1);
+                                cut_power(volume, &asked, &control, shape, (turn, seed))
+                            };
                             let (exit, cut) = struck(at, cuts, || duties.turn(owner, now));
                             if let Some((kept, mut ahead)) = cut {
                                 ahead.named = named;
@@ -3333,6 +3353,16 @@ fn failure_of(name: &str, swept: &Swept) -> String {
     clean(name, swept).expect_err("the planted defect fails the case's judgment")
 }
 
+/// The blocks of a FILL and of the INVALIDATE behind it both stand whole at each of three cuts. The cut adds the REMOVE
+/// where it landed the INVALIDATE's own block, and not where it landed no block or the FILL's alone.
+#[test]
+fn a_cut_credits_its_last_invalidate_only_where_it_landed_that_change_s_block() {
+    let gained = [Mutation::Fill(1, vec![1]), Mutation::Invalidate(1)];
+    let [fill, removal] = [6, 7].map(|lsn| u64::from(crate::storage::warm_sim::block_unit(lsn)));
+    let added = [&[][..], &[fill], &[removal]].map(|own| landed_removal(&gained, &[7, 8], own));
+    assert_eq!(added, [false, false, true]);
+}
+
 #[test]
 fn a_cut_at_every_round_of_a_warm_tenure_restarts_on_a_durable_prefix_of_the_ledger() {
     for (seed, prior) in [(1, 0), (2, 0), (1, 1), (3, 2)] {
@@ -4404,6 +4434,34 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
     });
 }
 
+/// The counts of cuts that the sweep case of a reach pins for seed 1, in the order in which the `invariant` of the
+/// catalog's record of the two cases states them: short of the ledger, over a durable floor, with payload bytes
+/// changed under a waiting two-unit write, behind an acknowledged cover, ahead of the first named checkpoint and
+/// behind it over a served object.
+const INSTANCE_COUNTS: [usize; 6] = [32, 55, 12, 76, 74, 59];
+const ATTACHED_COUNTS: [usize; 6] = [15, 38, 3, 48, 46, 42];
+
+/// The parts of a line of [`SingleReach::line`] that state these counts.
+fn stated([short, floored, double, covers, ahead, behind]: [usize; 6]) -> [String; 4] {
+    [
+        format!(" {short} short of the ledger and {floored} over a durable floor;"),
+        format!(" {double} that changed payload bytes under a waiting two-unit write;"),
+        format!(" {covers} behind an acknowledged cover;"),
+        format!(
+            " {ahead} ahead of the first named checkpoint and {behind} behind it over a served object;"
+        ),
+    ]
+}
+
+/// The chain's cuts and its cuts over a ledger, which the sweep case of each reach pins for seed 1 and the record
+/// states once for both reaches.
+const CHAIN_COUNTS: [usize; 2] = [8, 4];
+
+/// The end of a line of [`SingleReach::line`]: the chain's counts and the identity of the lines.
+fn chained([cuts, ledgers]: [usize; 2], identity: &str) -> String {
+    format!(" chain {cuts} cuts, {ledgers} over a ledger; identity {identity}")
+}
+
 #[test]
 fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger()
  {
@@ -4415,16 +4473,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    for reached in [
-        " 32 short of the ledger and 55 over a durable floor;",
-        " 12 that changed payload bytes under a waiting two-unit write;",
-        " 76 behind an acknowledged cover;",
-        " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 7cee8b740057d7c9",
-    ] {
+    let chain = chained(CHAIN_COUNTS, "7cee8b740057d7c9");
+    for reached in stated(INSTANCE_COUNTS).into_iter().chain([chain]) {
         assert!(
-            line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 32 cuts short of the ledger and 55 over a durable floor, where 28 and 42 stood, and 76 behind an acknowledged cover, where 73 stood; the identity folds each line's round"
+            line.contains(&reached),
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands; the identity folds each line's round"
         );
     }
 }
@@ -4440,18 +4493,47 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    for reached in [
-        " 15 short of the ledger and 38 over a durable floor;",
-        " 3 that changed payload bytes under a waiting two-unit write;",
-        " 48 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity cd1e5827e7c09ccd",
-    ] {
+    let chain = chained(CHAIN_COUNTS, "cd1e5827e7c09ccd");
+    for reached in stated(ATTACHED_COUNTS).into_iter().chain([chain]) {
         assert!(
-            line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 15 cuts short of the ledger and 38 over a durable floor, where 14 and 31 stood, and 48 behind an acknowledged cover, where 47 stood; the identity folds each line's round"
+            line.contains(&reached),
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands; the identity folds each line's round"
         );
     }
+}
+
+/// The `invariant` of the catalog's record of the two sweep cases repeats their counts, Instance reach first and the
+/// chain's two counts once for both reaches. This holds the numbers and their order, and not the words around them.
+#[test]
+fn the_served_set_s_record_repeats_the_counts_that_the_sweep_case_of_each_reach_pins() {
+    use crate::net::terminal_tests::{OBLIGATIONS, record};
+    let record = record(
+        &OBLIGATIONS,
+        "single-reach-power-cuts-check-the-restart-s-served-set",
+    );
+    let invariant = record["invariant"]
+        .as_str()
+        .expect("the record's invariant");
+    let (instance, rest) = invariant
+        .split_once("the counts the case pins: on Instance reach")
+        .and_then(|(_, clause)| clause.split_once(" and on Attached reach"))
+        .expect("the invariant states the counts of each reach");
+    let (attached, rest) = rest
+        .split_once(" of the same,")
+        .expect("the invariant states the counts of Attached reach");
+    let chain = rest
+        .split_once("each with a chain of ")
+        .and_then(|(_, clause)| Some(clause.split_once(" over a ledger")?.0))
+        .expect("the invariant states the chain's counts");
+    let counts = |clause: &str| -> Vec<usize> {
+        clause
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|digits| digits.parse().ok())
+            .collect()
+    };
+    assert_eq!(counts(instance), INSTANCE_COUNTS, "Instance reach");
+    assert_eq!(counts(attached), ATTACHED_COUNTS, "Attached reach");
+    assert_eq!(counts(chain), CHAIN_COUNTS, "the chain of each reach");
 }
 
 #[test]
@@ -4630,6 +4712,41 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
     assert_eq!(behind(&[], &[(m, &filled)]), (Some(3), Vec::new()));
     let lost = "DURABLE: the served prefix 0 is below the durable prefix 1";
     assert_eq!(behind(&[], &[]), (Some(0), vec![lost.to_owned()]));
+}
+
+/// A key whose covered INVALIDATE a page completion acknowledged stands outside the prefix comparison. So the GET mark
+/// alone shows that its GET ended otherwise than with bytes or a miss, and the BYTES mark alone that no FILL wrote
+/// the bytes it serves.
+#[test]
+fn a_key_under_an_acknowledged_cover_is_judged_by_the_get_and_bytes_marks_as_every_key_is() {
+    let n = 1_u8;
+    let [held, filled, unwritten] = [0, 1, 2].map(|fill| sized(n, fill, 40));
+    let start: Held = [(n, held)].into();
+    let acked = [Mutation::Fill(n, filled), Mutation::Invalidate(n)];
+    let ledger = Ledger {
+        acked: &acked,
+        pending: None,
+        durable: 0,
+        covers: &[n],
+        paged: &[n],
+        acknowledged: &[n],
+    };
+    let marks = |got: Got| {
+        let mut served: BTreeMap<u8, Got> = KEYS.map(|key| (key, Got::Missing)).collect();
+        served.insert(n, got);
+        prefix_and_marks(&ledger, &start, &served).1
+    };
+    let unanswered = marks(Got::Other(UNANSWERED.to_owned()));
+    let foreign = marks(Got::Bytes(unwritten));
+    let marked = |marks: &[String], mark: &str| marks.iter().any(|of| of.starts_with(mark));
+    assert_eq!(
+        [
+            marked(&unanswered, "GET: object 1 "),
+            marked(&foreign, "BYTES: object 1 "),
+        ],
+        [true, true],
+        "GET over {unanswered:?}, BYTES over {foreign:?}"
+    );
 }
 
 #[test]
