@@ -295,10 +295,23 @@ fn a_stand_in_install_holds_the_headers_the_bindings_name_with_the_bytes_the_cas
 
     let bindings = fs::read_to_string(spdk_sys().join("native/bindings.h"))
         .expect("the bindings' header reads");
-    let mut included: Vec<&str> = bindings
+    let mut included = Vec::new();
+    let includes = bindings
         .lines()
-        .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
-        .collect();
+        .filter(|line| line.trim_start().starts_with('#') && line.contains("include"));
+    for line in includes {
+        let install = line.strip_prefix("#include <");
+        let beside = line.strip_prefix("#include \"");
+        match (
+            install.and_then(|name| name.strip_suffix('>')),
+            beside.and_then(|name| name.strip_suffix('"')),
+        ) {
+            (Some(name), _) => included.push(name),
+            // A file in quotes is one of the crate's own, which stands beside `bindings.h`.
+            (None, Some(name)) if spdk_sys().join("native").join(name).is_file() => {}
+            _ => panic!("native/bindings.h includes by a line this case cannot read: {line}"),
+        }
+    }
     included.sort_unstable();
     let mut listed = HEADERS.to_vec();
     listed.sort_unstable();
@@ -613,6 +626,7 @@ fn words(command: &str) -> Vec<String> {
     if begun {
         words.push(word);
     }
+    assert!(!quoted, "a quotation of {command:?} does not end");
     words
 }
 
