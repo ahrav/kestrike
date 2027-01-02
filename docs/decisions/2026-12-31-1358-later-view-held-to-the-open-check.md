@@ -6,19 +6,24 @@ checkpoint or holds no ancestry (VIEW-MANIFEST, `manifests` in
 `crates/kestrike/src/host/duties.rs`). A view that breaks it becomes
 neither the bound roll's view nor the duties' read, and the open stops,
 as it does over the same record at the open: the tenure serves hits,
-submits no further job for the open and starts no roll. A view that the
-duties judge stale is held to it as every later view. An exit that
-already runs goes on reading every view of its tenure, one that breaks
-the check among them, so a transfer that has stopped fills still sees
-that its standby moved. Decided in the owner's place.
+submits no further job for the open and starts no roll at its bound. A
+view that the duties judge stale is held to it as every later view. An
+exit that already runs goes on reading every view of its tenure, one that
+breaks the check among them, so a transfer that has stopped fills still
+sees that its standby moved. Decided in the owner's place.
 
 Reason: the judgment of a later view reads its version and its checkpoint
 alone. A stored record of a higher version with no checkpoint and a
 suffix of the tenure's own session met the last condition of a roll's
-start, so a tenure with a due roll drained fills and restarted over a
-record that every restart refuses. The property this keeps: a tenure
-whose record names no checkpoint starts no roll, and it stops no fills
-for one. No write of the code puts a suffix under no checkpoint.
+start, so a tenure with a due roll stopped its fills for a roll that
+could not end in its planned restart while the record stood so. A
+restart for another cause would have met the same record and refused it.
+The property this keeps: no roll at the bound starts from a view whose
+record names no checkpoint and holds a suffix, and no fills stop for
+one. The reservation of a suffix refuses a record that names no
+checkpoint, and a replacement refuses to add a suffix to one. A create
+admits a record that holds suffixes under no checkpoint, and a write that
+leaves the chain of such a record unchanged keeps it.
 
 The other reading, to pass over the view as a stale one is passed over,
 would leave the open's jobs running over a record that the tenure cannot
