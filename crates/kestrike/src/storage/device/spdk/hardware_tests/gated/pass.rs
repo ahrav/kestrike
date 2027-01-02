@@ -168,6 +168,16 @@ impl Passing {
     }
 }
 
+/// The refusal of a record of start `start` that does not state the pass at `stage`.
+pub(super) fn unshown(start: u64, stage: Stage, pass: Option<&Passing>) -> String {
+    let stands = pass.and_then(|pass| pass.stage).map(Stage::word);
+    format!(
+        "the record of start {start} does not show the pass at {}: it states {}",
+        stage.word(),
+        stands.unwrap_or("no stage")
+    )
+}
+
 /// Where the armed tenure stands with its one ordered pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Step {

@@ -785,7 +785,11 @@ impl StateDir {
     /// For `Of`, [`outside_state`] checks `inputs` against `dir` before [`commands::state_held`] opens the
     /// directory. For `Held`, [`outside_state`] checks `inputs` against the caller's directory, which `held`
     /// returns for any `dir`.
-    fn held(self, dir: &Path, inputs: &[(&str, &Path)]) -> Result<std::fs::File, String> {
+    pub(super) fn held(
+        self,
+        dir: &Path,
+        inputs: &[(&str, &Path)],
+    ) -> Result<std::fs::File, String> {
         match self {
             Self::Of(owner) => {
                 outside_state(dir, inputs).and_then(|()| commands::state_held(dir, owner))
@@ -5492,4 +5496,10 @@ fn reuse() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill or that successor_start took over, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text, with KESTRIKE_CELL_TAKEOVER where the start was given a takeover's form"]
 fn check() {
     commands::run(check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound at an instant of a capture pass and that fill wrote, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text; the cell ends it behind its line INSTANT"]
+fn capture() {
+    commands::run(super::ordered::capture_command);
 }

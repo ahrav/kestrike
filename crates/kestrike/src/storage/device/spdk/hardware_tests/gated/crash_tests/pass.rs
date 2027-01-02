@@ -1,6 +1,8 @@
 //! The cases of a capture pass that holds at an instant while its owner serves on. The two instants of the Publish
 //! run a threaded store lane and recovery helpers on threads, as a cell's owner does; an inline lane holds nothing.
 
+mod ordered;
+
 use super::super::super::cell::pattern::Act;
 use super::super::commands::ended_clean;
 use super::super::commands_tests::{Clocked, asked, remote};

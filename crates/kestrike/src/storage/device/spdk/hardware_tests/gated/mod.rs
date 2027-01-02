@@ -40,6 +40,7 @@ mod late_completion_tests;
 mod late_tests;
 mod ops;
 mod ops_tests;
+mod ordered;
 pub(super) mod owner;
 mod owner_reach_tests;
 mod owner_tests;
