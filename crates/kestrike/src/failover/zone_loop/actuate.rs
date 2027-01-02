@@ -284,6 +284,13 @@ use crate::failover::zone_loop::succession::{Drive, Picks, drive};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
+/// Whether this build's loop writes the loss fence's mark (`loss::marks_written`). A caller that gives a loop its
+/// first gate asks here ahead of that: behind its own detach, a loop of a build that writes no mark waits under
+/// `Alarm(Fence)` at a displaced volume that lists another state than `error`, until a person acts.
+pub fn writes_fence_mark() -> bool {
+    crate::failover::loss::marks_written()
+}
+
 /// The TICK-ORDER refusal [`ZoneLoop::actuate`] returns before any effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discard {
