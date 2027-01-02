@@ -34,7 +34,7 @@ use super::commands_tests::{
     Lingering, Raised, SECOND_BOOT, UNBOUNDED_US, acts, awaiting, judge, killed, rebooted, served,
 };
 use super::hold::{
-    self, Armed, Arming, Header, PIECE, Recording, TRIP, Tenure, Trip, WRITES, Writes,
+    self, Armed, Arming, Header, PIECE, Printer, Recording, TRIP, Tenure, Trip, WRITES, Writes,
 };
 use super::instant::Instant;
 use super::instants::Given;
@@ -8562,9 +8562,6 @@ fn hung_by(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: (bool, boo
     hung_saying(setup, rig, instant, armed, None)
 }
 
-/// The printer of a case's hold: it takes the owner's line of the hold.
-type Printer = Box<dyn FnMut(&[u8]) -> io::Result<()>>;
-
 /// [`hung_by`] with the hold's printer: `print` takes the owner's line of the hold, and `None` leaves
 /// the printer an arming gives, the owner's own.
 fn hung_saying(
@@ -9053,7 +9050,7 @@ fn hearing(dir: &Path, rig: &Sim<'_>, takes: bool) -> (Printer, Rc<RefCell<Vec<S
 /// and a line whose values come from elsewhere than the tenure's trip record.
 #[test]
 fn each_state_s_owner_says_its_hold_once_in_one_line_with_the_values_of_its_trip_record() {
-    let _memory = crate::host::plan::tests::holding_mib(690);
+    let _memory = crate::host::plan::tests::holding_mib(600);
     for instant in Instant::ALL {
         let name = instant.name();
         let setup = owner_setup();
@@ -9112,7 +9109,7 @@ fn each_state_s_owner_says_its_hold_once_in_one_line_with_the_values_of_its_trip
 /// stands for a pass, and an owner whose hold does not stand where its line did not leave.
 #[test]
 fn the_check_reads_no_line_of_the_owner_and_judges_a_cycle_behind_the_line_as_one_without_it() {
-    let _memory = crate::host::plan::tests::holding_mib(690);
+    let _memory = crate::host::plan::tests::holding_mib(460);
     for instant in [Instant::SuffixWrite, Instant::SegmentLanded] {
         let name = instant.name();
         let mut answers = Vec::new();

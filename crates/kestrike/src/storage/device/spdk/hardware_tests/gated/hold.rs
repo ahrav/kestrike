@@ -1492,8 +1492,11 @@ pub(crate) struct Hold {
     /// Takes the owner's line of the hold ([`Trip::said`]), once, behind a publish that is confirmed
     /// and ahead of the park. An arming gives the owner's own ([`printed`]), and a case hands its own.
     /// The wrapper drops what it returns: an owner that cannot write its line parks all the same.
-    pub(crate) print: Box<dyn FnMut(&[u8]) -> io::Result<()>>,
+    pub(crate) print: Printer,
 }
+
+/// The printer of a hold: it takes the owner's line of the hold and returns what its write gave.
+pub(crate) type Printer = Box<dyn FnMut(&[u8]) -> io::Result<()>>;
 
 /// `written_once` hands `line` to `out` in one write, and returns `Ok` only where that write took
 /// every byte. It makes no second write behind a short count: the bytes of one call stand together on

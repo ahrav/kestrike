@@ -16,8 +16,8 @@ use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
 use super::hold::{
-    HOLDS, Header, HoldAt, Journal, PENDING, PIECE, Recording, STRANDED, TRIP, Trip, WRITES,
-    Writes, pending, standing, written_once,
+    HOLDS, Header, HoldAt, Journal, PENDING, PIECE, Printer, Recording, STRANDED, TRIP, Trip,
+    WRITES, Writes, pending, standing, written_once,
 };
 use super::instant::Instant;
 use super::owner::Inside;
@@ -5136,9 +5136,6 @@ struct Said {
     taken: Result<Option<Trip>, String>,
     parks: u32,
 }
-
-/// The printer of a case's hold.
-type Printer = Box<dyn FnMut(&[u8]) -> io::Result<()>>;
 
 /// A [`Holding`] armed as [`holding`] arms it, or as a point's where `point`, whose hold hands its
 /// owner's line to the printer that `print` makes of the case's directory and of the count of the
