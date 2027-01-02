@@ -247,11 +247,20 @@ fn entries_refuses_a_digest_line_with_no_form_line_directly_ahead_of_it() {
     );
 }
 
-/// The line behind a form line is the entry's digest line: a row, a second form line, an empty line and a
-/// line of another form there are refused by that line, so no entry stands under no digest.
+/// The line behind a form line is the entry's digest line: a row, a second form line, an empty line, a
+/// line of another form and a digest line that states no digit there are refused by that line, so no entry
+/// stands under no digest. The digest line of no digit stands in the digest's own place and is refused as
+/// a line: a reader that took it for a digest would open an entry under it.
 #[test]
 fn entries_refuses_a_line_behind_a_form_line_that_is_no_digest_line() {
-    for other in [CENSUS, FORM, "", "format-set=2", "release=1"] {
+    for other in [
+        CENSUS,
+        FORM,
+        "",
+        "format-set=2",
+        "release=1",
+        "executable-sha256=",
+    ] {
         assert_eq!(
             entries(&with_line(2, other)),
             Err(RowRefusal::Line(2)),
@@ -296,7 +305,9 @@ fn entries_refuses_a_row_ahead_of_every_entry() {
 
 /// A family stands once in an entry, whatever its second row's ranges, and a range runs low to high, in a
 /// family of the 26 and beyond them; the range is judged ahead of the repeat. The same family in a second
-/// entry is no repeat.
+/// entry is no repeat. Two rows of one family beyond the 26, each in its place under the entry and with
+/// ranges that run low to high, are read up to the second, which is refused as the repeat: a reader that
+/// looked for a repeat among the 26 alone would take both.
 #[test]
 fn entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low() {
     for second in [CENSUS, "family=Census reads=1-2 writes=1-1"] {
@@ -306,6 +317,19 @@ fn entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low() {
             "{second}"
         );
     }
+    let other = "family=Other reads=1-1 writes=1-1";
+    let once = entries(&format!("{SET}{other}\n")).unwrap();
+    assert_eq!(
+        once[0].rows.len(),
+        27,
+        "premise: one row of a family beyond the 26 is read"
+    );
+    assert_eq!(
+        entries(&format!(
+            "{SET}{other}\nfamily=Other reads=1-2 writes=1-1\n"
+        )),
+        Err(RowRefusal::Repeated(30))
+    );
     for row in [
         "family=Other reads=2-1 writes=1-1",
         "family=Other reads=1-1 writes=2-1",
