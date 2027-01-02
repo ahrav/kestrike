@@ -781,31 +781,6 @@ pub fn recorded_sanitizer(install: &Install) -> Option<&str> {
     Some(sanitizer)
 }
 
-/// What helps an install whose headers differ from the ones `install` records.
-/// The headers of an x86-64 install made for `-march=native` name the features
-/// of the CPU it was built on. An install is made for it where that is the one
-/// machine flag of its flags: behind another one the last of them decides. The
-/// install for x86-64-v2 has one record of each configuration, the sanitized
-/// one and the other, whatever the CPU.
-pub fn other_headers(install: &Install) -> String {
-    let of_x86_64 = install.target.starts_with(&std::format!("{TARGET}x86_64-"));
-    let machine = (install.target.split(' '))
-        .filter(|word| word.starts_with("-march=") || word.starts_with("-mcpu="));
-    if !of_x86_64 || !machine.eq(["-march=native"]) {
-        return "install the pinned release or regenerate the bindings".to_string();
-    }
-    let sanitized = match recorded_sanitizer(install) {
-        Some("address") => " --enable-asan",
-        _ => "",
-    };
-    std::format!(
-        "an install made for -march=native holds the features of the CPU it was built on: for deployment CPUs \
-         supporting x86-64-v2, and for no others, build one with \
-         `crates/spdk-sys/native/install.sh build NEW_EMPTY_PREFIX --target-arch=x86-64-v2{sanitized}` and name it \
-         by SPDK_PKG_CONFIG_PATH=NEW_EMPTY_PREFIX/lib/pkgconfig"
-    )
-}
-
 /// Whether `install` is the record `name` of `target`, a target other than
 /// the build host `host`, whose own build checks and links its install.
 pub fn bindings_only(install: &Install, name: &str, target: &str, host: &str) -> bool {

@@ -8,8 +8,8 @@ use std::vec::Vec;
 use crate::select::{
     Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, created,
     digest_words, flags_line, include_root, install_patches, matching, names, normalized, opened,
-    other_headers, prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats,
-    sanitizer, shared, states,
+    prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats, sanitizer,
+    shared, states,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -165,65 +165,6 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
             ..installs[0].clone()
         };
         assert_eq!(recorded_sanitizer(&formed), sanitizer, "{}", formed.target);
-    }
-}
-
-/// What the refusal of other headers says for an x86-64 install made for the CPU of its host, with the
-/// options `options` behind the new prefix.
-fn portable_advice(options: &str) -> String {
-    std::format!(
-        "an install made for -march=native holds the features of the CPU it was built on: for deployment CPUs \
-         supporting x86-64-v2, and for no others, build one with \
-         `crates/spdk-sys/native/install.sh build NEW_EMPTY_PREFIX {options}` and name it by \
-         SPDK_PKG_CONFIG_PATH=NEW_EMPTY_PREFIX/lib/pkgconfig"
-    )
-}
-
-const FALLBACK_ADVICE: &str = "install the pinned release or regenerate the bindings";
-
-/// What the refusal of other headers says for the checkout's record `record`: each of the two records of an
-/// x86-64 install made for the CPU of its host names the portable install of its configuration, and every other
-/// record keeps the advice to regenerate.
-fn advice_of(record: &str) -> String {
-    match record {
-        NATIVE => portable_advice("--target-arch=x86-64-v2"),
-        NATIVE_ASAN => portable_advice("--target-arch=x86-64-v2 --enable-asan"),
-        _ => FALLBACK_ADVICE.to_string(),
-    }
-}
-
-/// The advice follows the record's target, its machine flags and its sanitizer. Behind the checkout's records stand
-/// made ones: an Arm install made for the CPU of its host, for which the x86-64 option builds nothing, an x86-64
-/// one whose last machine flag is another one than `-march=native`, and one that names its CPU by `-mcpu`.
-#[test]
-fn other_headers_than_a_native_record_s_call_for_the_portable_install() {
-    let installs = installs();
-    let recorded: Vec<String> = installs.iter().map(name).collect();
-    for record in [NATIVE, NATIVE_ASAN] {
-        assert!(recorded.iter().any(|held| held == record), "{recorded:?}");
-    }
-    for install in &installs {
-        let record = name(install);
-        assert_eq!(other_headers(install), advice_of(&record), "{record}");
-    }
-    let native = installs
-        .iter()
-        .find(|install| name(install) == NATIVE)
-        .unwrap();
-    for (from, to) in [
-        ("x86_64-", "aarch64-"),
-        (
-            "-march=native",
-            "-march=x86-64 -march=native -march=x86-64-v2",
-        ),
-        ("-march=native", "-mcpu=native"),
-    ] {
-        let made = Install {
-            target: native.target.replacen(from, to, 1),
-            ..native.clone()
-        };
-        assert_ne!(made.target, native.target);
-        assert_eq!(other_headers(&made), FALLBACK_ADVICE, "{}", made.target);
     }
 }
 
@@ -6694,92 +6635,6 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             "{changed}: the refused run wrote a checked copy or the link plan"
         );
     }
-}
-
-/// The build script's own refusal of other headers, on standard error, for each record of this host's target. Each
-/// run takes the archives of the install that the build metadata names, with the record's flags in the place of that
-/// install's. The digest script of the crate's copy answers one digest that no record holds. The records of the other
-/// target stand in the table of `other_headers` alone: a build for that target would read this host's archives in a
-/// format that they do not have.
-#[cfg(not(spdk_sys_asan))]
-#[test]
-fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
-    let tree = Tree::new("other-headers");
-    let (krate, stub) = (tree.0.join("crate"), tree.0.join("stub"));
-    crate_copy(&krate);
-    std::fs::create_dir(krate.join("native/patches")).unwrap();
-    std::fs::create_dir(krate.join("src")).unwrap();
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    copied_tree(
-        &manifest.join("src/generated"),
-        &krate.join("src/generated"),
-    )
-    .unwrap();
-    let other = "1".repeat(64);
-    // The copy keeps the mode of the checkout's file, which need not be writable.
-    std::fs::remove_file(krate.join("native/header-digest.sh")).unwrap();
-    executable(
-        &krate.join("native"),
-        "header-digest.sh",
-        &std::format!("echo {other}\n"),
-    );
-    std::fs::create_dir(&stub).unwrap();
-    let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
-    let installs = installs();
-    let own = std::format!("Target: {target}. ");
-    let mut ran = 0;
-    for install in installs
-        .iter()
-        .filter(|install| install.target.starts_with(&own))
-    {
-        let (record, advice) = (name(install), advice_of(&name(install)));
-        let (_, rest) = install.target.split_once(". ").unwrap();
-        let (_, flags) = rest.split_once("Flags: ").unwrap();
-        let (_, flags) = flags.split_once(' ').unwrap();
-        let flags = flags.strip_suffix(" -Inative").unwrap();
-        let sanitized = recorded_sanitizer(install).is_some();
-        let answers = std::format!(
-            "PATH=${{PATH#*:}}\nreal=$(type -P pkg-config) || exit\ncase \"$*\" in\n  \
-             '--cflags libdpdk spdk_nvme spdk_env_dpdk') \
-             root=$(\"$real\" --variable=includedir libdpdk) && echo \"-I$root {flags}\"; exit ;;\n  \
-             '--static --libs libdpdk') libs=$(\"$real\" \"$@\") && echo \"$libs{}\"; exit ;;\n\
-             esac\nexec \"$real\" \"$@\"\n",
-            if sanitized { " -lasan" } else { "" }
-        );
-        executable(&stub, "pkg-config", &answers);
-        let out = tree.0.join(&record);
-        std::fs::create_dir(&out).unwrap();
-        let inherited = std::env::var_os("PATH").unwrap();
-        let led = std::iter::once(stub.clone()).chain(std::env::split_paths(&inherited));
-        let run = Command::new(build_script())
-            .current_dir(&krate)
-            .env("CARGO_MANIFEST_DIR", &krate)
-            .env("OUT_DIR", &out)
-            .env("PROFILE", "debug")
-            .env("TARGET", &target)
-            .env("HOST", &target)
-            .env("RUSTC", env!("SPDK_SYS_RUSTC"))
-            .env("SPDK_PKG_CONFIG_PATH", install_metadata())
-            .env("PATH", std::env::join_paths(led).unwrap())
-            .env(
-                "CARGO_ENCODED_RUSTFLAGS",
-                if sanitized { "-Zsanitizer=address" } else { "" },
-            )
-            .env_remove("SPDK_SYS_ARCHIVES")
-            .env_remove("SPDK_SYS_ARCHIVE_ROWS")
-            .env_remove("SPDK_SYS_BINDINGS_ONLY")
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(run.status.code(), Some(1), "{record}: {stderr}");
-        let refusal = std::format!(
-            "the installed headers (digest {other}) differ from the ones src/generated/installs/{record} \
-             records; {advice}\n"
-        );
-        assert!(stderr.ends_with(&refusal), "{record}: {stderr}");
-        ran += 1;
-    }
-    assert!(ran > 0, "the checkout holds no record of {target}");
 }
 
 /// A copy of the install under a second prefix whose metadata names another library directory
