@@ -25,9 +25,15 @@
 //! The cases start every other program, `bash`, `cp`, `cc`, `ar`, `uname` and `timeout`, through
 //! the tests' shared runner, `restart::bounded`, which ends a program's process group at
 //! `rust_lane::LIMIT` and bounds the bytes it keeps of the two streams. Each starts with `TMPDIR` on
-//! a directory of the case and with `BASH_ENV` unset. `install.sh` runs under `timeout` and
-//! `setpriv`, which end it by `SIGTERM` ahead of the runner's limit and where the test process
-//! goes, so that the script's own trap ends its job. The digest script takes a `cc` that is GCC.
+//! a directory of the case that only its owner can use, and with the Bash controls of the caller's
+//! environment taken out. `install.sh` runs under `timeout`, `setsid` and `setpriv`: its shell has
+//! a session of its own and gets `SIGTERM` ahead of the runner's limit, where the runner stops
+//! `timeout` and where the test process goes, so that the script's own trap ends its job. One
+//! value owns what a start of `install.sh` leaves, on every way out of the start, and ends it
+//! ahead of the end of the case's scratch directory. A case lays each file under a held parent and
+//! reads what a script may have written by the bounded reader, so a link or a FIFO that a script
+//! left fails the case and is neither followed nor opened. The digest script takes a `cc` that is
+//! GCC.
 #![cfg(target_os = "linux")]
 
 use std::fs;
