@@ -551,16 +551,16 @@ impl<H: Hosted> Client for Adapter<H> {
     /// longest turn. At an end the answer states the count of the bound's first snapshot,
     /// whatever a later snapshot of the same wait counts: a turn that is first counted behind
     /// the bound's first snapshot is outside the phase's count. The longest turn is stated for
-    /// that count alone. The first snapshot gives it. Where that one counts a turn above the
-    /// opening answer's count and the runtime states no longest turn, which a seam that
-    /// gives no such member does not, the last turn it counts has not published its length,
-    /// and the bound waits for it: it starts a further snapshot while less than
-    /// `port_wait_us` has passed since its reading of the clock, and the first later
-    /// snapshot that counts the same turns and whose last counted turn has published gives
-    /// the longest turn. A longest turn that a snapshot of another count states is of another
-    /// range, and the bound takes none for the first count. The reader of a driver's file,
-    /// `measure-pair`, refuses a file at a closing line of `load`, `steady` or `saturation`
-    /// that states a CPU time, a count above its opening line's and no longest turn.
+    /// that count alone. Where the first snapshot counts a turn above the opening answer's
+    /// count and the runtime states no longest turn, which a seam that gives no such member
+    /// does not, the last turn it counts has not published its length, and the bound waits
+    /// for it: it starts a further snapshot while less than `port_wait_us` has passed since
+    /// its reading of the clock, and the first later snapshot that counts the same turns and
+    /// whose last counted turn has published gives the longest turn. A longest turn that a
+    /// snapshot of another count states is of another range, and the bound takes none for the
+    /// first count. The reader of a driver's file, `measure-pair`, refuses a file at a closing
+    /// line of `load`, `steady` or `saturation` that states a CPU time, a count above its
+    /// opening line's and no longest turn.
     fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
         if bound == Bound::Begin && phase != Phase::ReadBack {
             self.statuses.push((phase, Statuses::new()));

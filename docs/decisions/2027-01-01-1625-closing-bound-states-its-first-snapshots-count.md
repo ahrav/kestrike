@@ -30,23 +30,20 @@ does not replace the three readings of the polling thread. Where a
 later snapshot counts a further turn ahead of that length, the bound
 waits for the turn no longer, and the answer states the first
 snapshot's count and no longest turn.
-Reason: a snapshot states one maximum, over the turns of the open span
-up to its own count. A longest turn that a snapshot of another count
-states is of another range, and the bound takes none for the first
-count. A reading that is missing is never 0.
+Reason: a longest turn that a snapshot of another count states is of
+another range, and the bound takes none for the first count. A reading
+that is missing is never 0.
 
-**A run in which such a bound closed `load`, `steady` or `saturation`
-gives no record.** The closing line of that phase states a CPU time, a
-count of turns above its opening line's and no `poll_longest_us`.
-`timed` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
-refuses a file at such a line of one of those three phases, and
-`measure-pair lines` ends at exit 1 with no line and no record. On a
-closing line of `load`, `steady` or `saturation` the missing longest
-turn is what `timed` turns down; the same lack on a read-back's closing
-line is not turned down for that lack. Reason: the reader holds a file
-that states the thread's times to completeness and is left as it is,
-and the adapter states no longest turn that it did not read for the
-count it states. The case
+**`timed` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
+refuses a file at a closing line of `load`, `steady` or `saturation`
+that states a CPU time, a count of turns above its opening line's and
+no `poll_longest_us`, and `measure-pair lines` ends at exit 1 with no
+line and no record.** On a closing line of `load`, `steady` or
+`saturation` the missing longest turn is what `timed` turns down; the
+same lack on a read-back's closing line is not turned down for that
+lack. Reason: the reader holds a file that states the thread's times to
+completeness and is left as it is, and the adapter states no longest
+turn that it did not read for the count it states. The case
 `a_file_that_lacks_one_of_the_polling_thread_s_times_is_refused_at_its_line`
 of `crates/kestrike-tools/src/tools/measure_pair/bounds_tests.rs` holds
 the reader's refusal. The reader is no part of the end-to-end program,
