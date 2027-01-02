@@ -1387,9 +1387,26 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 /// A frame of the parked request arrives in every turn, so an answer stands
 /// queued behind the pacer in the turn that publishes the fill. That turn's
 /// wake takes the request out of the park and into the list of the GETs
-/// that wait for bytes, and no PARKED frame leaves for it in the 60 turns
-/// behind the wake, in which no frame of it arrives. The standing read then
-/// ends, and the request reads the published record.
+/// that wait for bytes. The device holds the standing read through the 60
+/// turns behind the wake, in which no frame of the request arrives: no
+/// PARKED frame leaves for it there, and no DATA of it, since the standing
+/// read's bytes are out. No DATA of it leaves in a turn ahead of the wake
+/// either: the case reads the frames of each of those turns, and the
+/// frames of the two owner polls that start the standing read, which no
+/// client poll takes first. Where the hold
+/// ends, with no turn between that read and the release, the request still
+/// stands in the list and the standing read's bytes are still counted. The
+/// case then releases the standing read and reads
+/// the turn of each frame against the turn of the release: the request's
+/// first DATA leaves in no turn ahead of it. An owner that took the
+/// standing read's bytes off its count while the device held the read
+/// would seat the request and send its DATA inside the hold. The header of
+/// each DATA of the request names the record the upload published: the
+/// request's key, the allocation of the object that a lookup of the key
+/// finds on a registration of the scene's own, and the two lengths of the
+/// object the case uploads, 16,384 bytes of body and none of metadata. The
+/// object the standing read reads holds 24,476 bytes under another
+/// allocation. The case reads headers alone and no DATA's bytes.
 #[test]
 fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
@@ -1438,6 +1455,11 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
         let standing = scene.get(0, request(3, 64), 7);
         scene.inject(0, &standing);
         scene.polls(2);
+        let started = scene.sent(1);
+        assert!(
+            (started.iter()).all(|sent| (sent.kind, sent.request) != (Kind::Data, at)),
+            "no DATA of the request leaves in the two polls that start the standing read: {started:?}"
+        );
         let token =
             last_read(&scene.control).expect("premise: the older object's GET starts its read");
         scene.control.hold(token);
@@ -1452,7 +1474,11 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
             let before = scene.owner.report();
             let duplicate = scene.get(1, at, NAME);
             scene.inject(1, &duplicate);
-            let sent = sent_in(&mut scene, 1);
+            let sent = sent_at(&mut scene, 1);
+            assert!(
+                (sent.iter()).all(|(_, sent)| (sent.kind, sent.request) != (Kind::Data, at)),
+                "no DATA of the request leaves in a turn up to its wake's: {sent:?}"
+            );
             if parked(&scene) == 0 {
                 let (queued, shared, ..) = counts(&scene, &before);
                 woke = Some((queued + shared, sent));
@@ -1465,18 +1491,38 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
             (1, [1, 0]),
             "premise: an answer stood queued in the wake's turn, and the woken GET waits for its bytes"
         );
-        sent.extend(sent_in(&mut scene, 60));
+        sent.extend(sent_at(&mut scene, 60));
         assert!(
-            sent.iter().all(|sent| sent.kind != Kind::Parked),
+            sent.iter().all(|(_, sent)| sent.kind != Kind::Parked),
             "the wake empties the answer queued in its turn: {sent:?}"
         );
+        assert_eq!(
+            (scene.owner.get_waits(), scene.owner.gets_out()),
+            ([1, 0], (1, 25_088, 2)),
+            "where the hold ends the woken GET still waits for its bytes, and the standing read's record bytes are still out"
+        );
+        let released = scene.turn;
         scene.control.release(token);
-        let sent = sent_in(&mut scene, 400);
+        sent.extend(sent_at(&mut scene, 400));
+        let data: Vec<_> = (sent.iter())
+            .filter(|(_, sent)| (sent.kind, sent.request) == (Kind::Data, at))
+            .collect();
+        let first = data.first().map(|(turn, _)| *turn);
         assert!(
             scene.owner.get_waits() == [0, 0]
-                && (sent.iter()).any(|sent| (sent.kind, sent.request) == (Kind::Data, at))
-                && sent.iter().all(|sent| sent.kind != Kind::Error),
-            "the request leaves the list behind the standing read's bytes and reads its record: {sent:?}"
+                && first.is_some_and(|first| first >= released)
+                && sent.iter().all(|(_, sent)| sent.kind != Kind::Error),
+            "the request leaves the list behind the standing read's bytes: its first DATA leaves in the turn {first:?}, and the standing read was released in the turn {released}: {sent:?}"
+        );
+        let allocation = (super::seats::object(&scene))
+            .expect("premise: a lookup of the key finds the object the upload published")
+            .record_tag();
+        let published = (key(NAME), allocation, 0, object.len() as u32);
+        assert!(
+            (data.iter()).all(|(_, sent)| {
+                (sent.key, sent.allocation, sent.metadata_len, sent.body_len) == published
+            }),
+            "the header of each DATA of the request names the record the upload published, by the request's key, the allocation a lookup of the key finds and the upload's two lengths: {data:?}"
         );
     });
 }

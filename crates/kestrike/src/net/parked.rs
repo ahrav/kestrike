@@ -45,9 +45,13 @@
 //!   `ceil(owed / wake)` turns, and the cursor reaches any owed entry within
 //!   `ceil(slots / wake)` turns. A visit detaches an
 //!   ended request's follower, or acquires the version the producer
-//!   published and starts the request's read, or ends the request with the
-//!   owner's admission status, its deadline, the producer's terminal, or the
-//!   observation's, acquisition's or read's refusal, or leaves a pending,
+//!   published and starts the request's read, or, where that read finds no
+//!   read seat on an owner that counts its GETs by bytes, takes the request
+//!   out of the parked table to wait for a seat, which binds no read and
+//!   ends nothing, as the entry below on the seat states, or ends the
+//!   request with the owner's admission status, its deadline, the
+//!   producer's terminal, or the observation's or acquisition's refusal or
+//!   another refusal of the read, or leaves a pending,
 //!   contended or budget-short follower parked in its slot. A visit to a
 //!   live request that the owner admits and whose deadline has not passed
 //!   observes its follower's fill under the shard gate, unless a check or an
@@ -282,7 +286,8 @@
 //! - The owner's read admission ends it: `OwnerUnavailable` after a turn
 //!   unwound, once the volume is lost or under a denial of the serving
 //!   authority other than a withheld read, and `Missing` while the serving
-//!   authority withholds reads.
+//!   authority withholds reads. A GET that waits for a read seat meets
+//!   that admission when its seat comes, ahead of its lookup.
 //! - A turn that unwinds inside a wake's acquisition drops the GET's
 //!   follower with the unwind, behind its take out of the table: the owner
 //!   holds the GET parked no longer, and it has bound no read to it. The
@@ -301,7 +306,10 @@
 //!   the GET's release waits for no read, since the owner bound none to it.
 //! - A pending fill, a busy gate or a short work budget at the fill's
 //!   observation or at the acquisition leaves the GET parked for a later
-//!   visit. Every other refusal there, and a refusal of the joined read,
+//!   visit. A joined read that finds no read seat, on an owner that counts
+//!   its GETs by bytes, ends nothing: the GET leaves the parked table and
+//!   waits for a seat, as the entry on the seat above states. Every other
+//!   refusal there, and every other refusal of the joined read,
 //!   ends it with the refusal's status, pressure among them
 //!   (`ObjectPressure` at the object's rights, the read's own pressure
 //!   after the acquisition). A fill record or a row that no longer

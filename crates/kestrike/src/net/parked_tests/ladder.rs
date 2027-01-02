@@ -73,8 +73,23 @@ fn cancel(at: u64) -> Vec<(u64, Kind)> {
 
 /// The frames the owner sends in a run, each with its time and the session
 /// it is admitted under, given the wire IDs of the watched GET and of the
-/// second GET.
+/// second GET. A run hands the core each PARKED frame [`under`] that
+/// session, and each DATA frame through [`deliver_at`], which encodes it
+/// under that session's epoch and hands the core the header of those bytes.
 type Frames = fn(u64, u64) -> Vec<(u64, Admitted, Header)>;
+
+/// The PARKED `frame` with the epoch of `session` in its header, the epoch a
+/// frame carries that the session table admitted under that session, which
+/// is never zero. The helper sets that one field. The nonces, the sequence
+/// and the datagram's length stay as the builder leaves them, zero, since
+/// the fetch core reads none of them: the header is one for the core alone,
+/// and neither the codec nor the session table would take it.
+fn under(session: Admitted, frame: &Header) -> Header {
+    Header {
+        epoch: session.epoch,
+        ..*frame
+    }
+}
 
 /// The PARKED frame that names the request of wire ID `wire` for `key`.
 fn parked(wire: u64, key: [u8; 32]) -> Header {
@@ -150,7 +165,7 @@ fn run_refusing(
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
             match header.kind {
                 Kind::Data => deliver_at(&mut client, &pool, crc, *session, header, 0, now),
-                Kind::Parked => client.parked(*session, header),
+                Kind::Parked => client.parked(*session, &under(*session, header)),
                 kind => panic!("a run hands DATA and PARKED frames alone: {kind:?}"),
             }
         }
@@ -388,22 +403,41 @@ fn an_answered_get_ends_at_its_deadline() {
 /// a saturated count shortened by a microsecond fails at the timer of its
 /// step. Each of the four times is stated from the capped wait, and none is
 /// read from the core's timer. The steps up to 40,000 send nothing more.
-/// Each frame the core hands over is held to the GET's wire request and its
-/// key, as the runs of this file hold theirs.
+/// Each frame the core hands over, the GET's first frame at 0 among them, is
+/// held to the GET's wire request and its key, as the runs of this file
+/// hold theirs, and the poll at 0 hands over that one frame alone. The
+/// board starts its wire generations at 5, so the GET's wire request, 5,
+/// differs from its table slot and from a header's default, both zero: a
+/// core that wrote either into its frames fails here.
 #[test]
 fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
     let releases =
         Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the releases fit their budget");
+    releases.start_wire_at(5);
     let mut client = limited(&releases, R, ATTEMPTS);
     let id = client
         .fetch(SESSION, KEY, 0, 1 << 20, 0, u64::MAX)
         .expect("premise: an idle client admits the fetch");
     let wire = client.wire(id).expect("a live request");
-    client.poll(0, 8, |_| true);
+    assert_eq!(
+        (wire, id.slot()),
+        (5, 0),
+        "premise: the GET's wire request is the board's first generation in wire slot 0, and its table slot is 0"
+    );
+    let mut first = Vec::new();
+    client.poll(0, 8, |ask| {
+        first.push((ask.header.kind, ask.header.request, ask.header.key));
+        true
+    });
+    assert_eq!(
+        first,
+        [(Kind::Get, wire, KEY)],
+        "the poll at 0 hands over one frame, the GET's first, under its wire request and its key"
+    );
     client
         .core
         .seed_attempts(&mut client.requests, id, u32::MAX);
-    client.parked(SESSION, &parked(wire, KEY));
+    client.parked(SESSION, &under(SESSION, &parked(wire, KEY)));
     let mut sent = Vec::new();
     let mut timers = Vec::new();
     let mut now = 0;

@@ -225,7 +225,7 @@ pub struct Upload {
     phase: Phase,
     serial: u64,
     shape: Option<Shape>,
-    /// The first fragment's length. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
+    /// The first fragment's length. NOT KEPT for an object shorter than this value, whose first fragment is the object's whole length: the value is the cut, the limit that `cut_fragment` holds the first fragment to. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
     cut: u32,
     ahead: u32,
     lead: bool,
@@ -549,6 +549,8 @@ type Hashed = ([u8; DATA_DIGEST_LEN], u32);
 
 /// The client's uploads: their timers, due frames and source slots.
 ///
+/// The core requires the `ClientRequests` namespace used at construction. The type, its constructor and [`first`](UploadCore::first) are public, so the pairing is the caller's precondition: each method that takes a namespace panics where it is given another, with "an upload core runs over the namespace it was built from".
+///
 /// - A slot on the free list holds no fragment and no device reference; every other slot is on the chain of the upload whose fragment it holds, ascending by index.
 /// - The event that leaves a held slot unneeded, a receipt past its fragment or its upload's decision or cancel, frees it unless a device still reads it, which sets the `PARKED` bit of `pending` until a later release frees it.
 /// - `timers` holds, by table slot, the time `tick` next acts on each undecided upload, and no timer elsewhere.
@@ -680,6 +682,7 @@ impl<'a> UploadCore<'a> {
         session: Admitted,
         get_waits: bool,
     ) -> bool {
+        self.check_pair(requests);
         let share = self.share(session.epoch);
         let (table, uploads) = (requests.table(), self.live.len() as u32);
         let slots = session.caps.slots.min(table.slots()).min(table.peer_cap());
@@ -1167,8 +1170,13 @@ impl<'a> UploadCore<'a> {
         requests.upload(id)?.outcome
     }
 
-    /// The first fragment's length of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise.
+    /// The first fragment's length of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise. NOT KEPT for an object shorter than the returned value: the value is the upload's cut, the limit on the first fragment's length, and that object's first fragment is the object's whole length. `Some` names the phase in which `supply_with` takes fragments and reserves no source slot: `supply_with` can still refuse with `SupplyRefused::Slots`.
+    ///
+    /// # Panics
+    ///
+    /// Where `requests` is another namespace than the one the core was built with.
     pub fn first(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<u32> {
+        self.check_pair(requests);
         let upload = requests.upload(id)?;
         upload.takes_data().then_some(upload.cut)
     }

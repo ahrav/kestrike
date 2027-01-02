@@ -182,7 +182,7 @@ fn replaced(scene: &mut Scene<'_, '_>) -> Vec<u8> {
 }
 
 /// The allocation of the object a lookup of [`NAME`] finds, read on a registration of the scene's own.
-fn object(scene: &Scene<'_, '_>) -> Option<AllocationId> {
+pub(super) fn object(scene: &Scene<'_, '_>) -> Option<AllocationId> {
     let mut reader = scene.storage.register().unwrap();
     let lease = reader
         .lookup(&key(NAME), 4, &mut WorkBudget::new(1 << 16))

@@ -1973,7 +1973,7 @@ pub(super) fn deliver<'p>(
     deliver_at(client, pool, crc, session, hit, index, 0);
 }
 
-/// [`deliver`] at `now_us`.
+/// [`deliver`] at `now_us`. The frame is encoded under the epoch of `session`, and the client takes the header parsed from those bytes, so the header and the lease are one frame's and the header's epoch matches the session's. The helper parses the frame and runs no session table. A case that delivers a frame of a replaced or a foreign session passes that session.
 pub(super) fn deliver_at<'p>(
     client: &mut impl StaleFrames<'p>,
     pool: &'p PacketPool,
@@ -1985,15 +1985,24 @@ pub(super) fn deliver_at<'p>(
 ) {
     let offset = u64::from(index) * 8192;
     let body = vec![index as u8; hit.total.saturating_sub(offset).min(8192) as usize];
-    let header = Header {
+    let frame = Header {
         kind: Kind::Data,
         index,
         offset,
         ..*hit
     };
-    let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
+    let (header, bytes) = admitted_data(crc, session, frame, &body);
     let lease = lease_of(pool, &bytes);
     client.data(session, &header, lease, now_us);
+}
+
+/// The DATA frame `frame` encoded under the epoch of `session` and parsed again: the header parsed from the datagram's bytes, and those bytes, with `body` behind the header. The header is a parsed one whose epoch matches the session's, and no more: the helper runs no session table, and [`datagram`] fixes the frame's transport fields, its sequence at 1. The header and the bytes that the helper returns are one frame's, so a case that hands the core that header beside a lease of those bytes hands over one frame. `every_client_path_allocates_nothing` builds its pairs itself, and its oversize row rewrites the header's request ID and leaves the lease's bytes, so the header in that lease names the other request.
+fn admitted_data(crc: Crc32c, session: Admitted, frame: Header, body: &[u8]) -> (Header, Vec<u8>) {
+    let bytes = datagram(crc, frame, session.epoch, 1, [body, &[]]);
+    let header = parse(crc, &bytes, false)
+        .expect("the cases encode canonical DATA frames")
+        .header();
+    (header, bytes)
 }
 
 /// The last frame `client` sends when polled at `now_us`: its GET, ACK or CANCEL.
@@ -3255,8 +3264,7 @@ fn a_bind_under_data_pressure_restarts_the_retry_timer() {
     held.retain_as_data()
         .expect("premise: the pool's one data box");
     let hit = hit_for(&get, 2 * 8192);
-    let bytes = datagram(crc, hit, 3, 1, [&[0u8; 8192], &[]]);
-    client.data(SESSION, &hit, lease_of(&pool, &bytes), 7 * retry + 1);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 7 * retry + 1);
     assert_eq!(
         (client.report().data_pressure, client.deadline()),
         (1, Some(8 * retry)),
@@ -3289,13 +3297,11 @@ fn a_wanted_handle_holds_only_under_the_state_it_was_answered_for() {
         .unwrap();
     let get = last_sent(&mut client, 0);
     let hit = hit_for(&get, 3 * 8192);
-    let fragment = |index: u32| Header {
-        kind: Kind::Data,
-        index,
-        offset: u64::from(index) * 8192,
-        ..hit
-    };
-    let bytes = |index: u32| datagram(crc, fragment(index), 3, 1, [&[index as u8; 8192], &[]]);
+    // Fragment `index` parsed under the session's epoch: its header, and the datagram's bytes for its lease.
+    let admitted =
+        |index: u32| admitted_data(crc, SESSION, fragment_of(&hit, index), &[index as u8; 8192]);
+    let fragment = |index: u32| admitted(index).0;
+    let bytes = |index: u32| admitted(index).1;
 
     let wanted = client
         .core
@@ -3420,7 +3426,12 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
 
     let mut ended = client(&releases, 2, 8, 16);
     let (id, get) = fetched(&mut ended);
-    let fragment = fragment_of(&hit_for(&get, 3 * 8192), 0);
+    let (fragment, bytes) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(&hit_for(&get, 3 * 8192), 0),
+        &[0; 8192],
+    );
     let wanted = ended
         .core
         .wants(&ended.requests, SESSION, &fragment)
@@ -3439,7 +3450,7 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
         SESSION,
         &fragment,
         Some(wanted),
-        lease_of(&pool, &datagram(crc, fragment, 3, 1, [&[0; 8192], &[]])),
+        lease_of(&pool, &bytes),
         0,
     );
     assert_eq!(pool.report().free, 8, "a decided request holds nothing");
@@ -3457,12 +3468,17 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut rebound, 0);
-    let other = fragment_of(
-        &Header {
-            allocation: 10,
-            ..hit_for(&get, 3 * 8192)
-        },
-        0,
+    let (other, bytes) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(
+            &Header {
+                allocation: 10,
+                ..hit_for(&get, 3 * 8192)
+            },
+            0,
+        ),
+        &[0; 8192],
     );
     let wanted = rebound
         .core
@@ -3483,7 +3499,7 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
         SESSION,
         &other,
         Some(wanted),
-        lease_of(&pool, &datagram(crc, other, 3, 1, [&[0; 8192], &[]])),
+        lease_of(&pool, &bytes),
         0,
     );
     assert_eq!(
@@ -3507,22 +3523,29 @@ fn a_wanted_handle_reaches_only_the_request_its_frame_names() {
     let mut client = client(&releases, 2, 8, 16);
     let (first, first_get) = fetched(&mut client);
     let (second, second_get) = fetched(&mut client);
+    let (own, _) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(&hit_for(&first_get, 3 * 8192), 0),
+        &[0; 8192],
+    );
     let wanted = client
         .core
-        .wants(
-            &client.requests,
-            SESSION,
-            &fragment_of(&hit_for(&first_get, 3 * 8192), 0),
-        )
+        .wants(&client.requests, SESSION, &own)
         .expect("the first request's fragment 0 fits");
-    let foreign = fragment_of(&hit_for(&second_get, 3 * 8192), 0);
+    let (foreign, bytes) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(&hit_for(&second_get, 3 * 8192), 0),
+        &[0; 8192],
+    );
     let dropped = client.report().dropped;
     client.core.data(
         &mut client.requests,
         SESSION,
         &foreign,
         Some(wanted),
-        lease_of(&pool, &datagram(crc, foreign, 3, 1, [&[0; 8192], &[]])),
+        lease_of(&pool, &bytes),
         0,
     );
     assert_eq!(pool.report().free, 8, "the foreign frame is dropped");
@@ -3778,8 +3801,8 @@ fn a_core_refuses_another_boards_namespace() {
     ours.core.tick(&mut theirs.requests, 0);
 }
 
+/// `take` of a kept core refuses a successor on its own board. The successor's own fetch runs ahead of the crossed call and raises nothing, and the pairing's panic is held to the kept core's call alone. The check takes the panic's words as a `&str` payload alone: the same words raised as a `String` fail it.
 #[test]
-#[should_panic(expected = "a fetch core runs over the namespace it was built from")]
 fn a_kept_core_hands_out_nothing_from_a_successor() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let Fetcher { mut core, requests } = client(&releases, 2, 2, 4);
@@ -3788,7 +3811,78 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     let id = successor
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
-    let _ = core.take(&mut successor.requests, id);
+    let crossed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        core.take(&mut successor.requests, id).is_some()
+    }));
+    assert_eq!(
+        crossed
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied()),
+        Some("a fetch core runs over the namespace it was built from"),
+        "the kept core's take accepted a successor"
+    );
+}
+
+/// `destined` refuses a successor on the kept core's own board, for a header that names the successor's live GET and for one whose wire ID the successor routes to no request. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. Each header is one a caller can hand over: decoded from a DATA datagram of one whole fragment, encoded under the session's epoch. The premises run ahead of the rows and raise nothing: the successor's own core names fragment 0 of its GET for the first header and no destination for the second, which its namespace routes nowhere. Each row then holds the pairing's panic to the kept core's own call: a `destined` with no check, or with a check of the board alone, returns from both, and one whose check stands behind the early return of its route lookup returns from the second. A check that stands behind the lookup and ahead of that return panics in both rows. So the rows do not show that the check comes ahead of the first read of the namespace: the body of `destined` shows that. Each row takes the panic's words as a `&str` payload alone, and the same words raised as a `String` fail it. A panic of the successor's own calls fails the case where it is raised.
+#[test]
+fn a_kept_core_names_no_destination_in_a_successor() {
+    let crc = Crc32c::detect();
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let Fetcher { core, requests } = client(&releases, 2, 2, 4);
+    drop(requests);
+    let mut successor = client(&releases, 2, 2, 4);
+    let id = successor
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let mut ask = None;
+    successor.poll(0, 4, |sent| {
+        ask = Some(sent);
+        true
+    });
+    let hit = hit_for(&ask.expect("the GET").header, 4 * 8192);
+    let (named, _) = admitted_data(crc, SESSION, hit, &[0; 8192]);
+    // The wire ID of the GET with its generation's lowest bit turned: the same wire slot, and no request of the successor's.
+    let (unrouted, _) = admitted_data(
+        crc,
+        SESSION,
+        Header {
+            request: hit.request ^ 1,
+            ..hit
+        },
+        &[0; 8192],
+    );
+    assert_eq!(
+        (
+            successor
+                .core
+                .destined(&successor.requests, SESSION.peer, &named),
+            successor.requests.route(
+                SESSION.peer,
+                unrouted.request,
+                super::namespace::Operation::Get
+            ),
+            successor
+                .core
+                .destined(&successor.requests, SESSION.peer, &unrouted)
+        ),
+        (Some((id, 0)), None, None),
+        "premise: the successor's own core names fragment 0 of its GET for the first header, and its namespace routes the second header's wire ID to no request"
+    );
+    for (name, header) in [
+        ("the successor's live GET", named),
+        ("a wire ID that routes to no request", unrouted),
+    ] {
+        let crossed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.destined(&successor.requests, SESSION.peer, &header)
+        }));
+        assert_eq!(
+            crossed
+                .err()
+                .and_then(|payload| payload.downcast_ref::<&str>().copied()),
+            Some("a fetch core runs over the namespace it was built from"),
+            "the kept core's destined of {name} accepted a successor"
+        );
+    }
 }
 
 #[test]
@@ -3803,7 +3897,7 @@ fn every_namespace_taking_method_refuses_another_namespace() {
 
 type CrossedCall<'p, 'c> = Box<dyn FnOnce(&mut FetchCore<'p>, &mut ClientRequests<'p>) + 'c>;
 
-/// Calls each namespace-taking method of `ours.core` with `theirs.requests`.
+/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, and the row behind it a wire ID of the same wire slot that their namespace routes to no request. Each of the two sees whether the call raises the pairing's panic and nothing of what it returns: a `destined` without the check raises it in neither, and one whose check stood behind the early return of the route lookup does not raise it in the second. One whose check stood behind the lookup and ahead of that return raises it in both. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
 fn cross_every_call<'p>(
     pool: &'p PacketPool<'_>,
     ours: &mut Fetcher<'p>,
@@ -3819,7 +3913,27 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let hit = hit_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 22] = [
+    // The wire ID of their GET with its generation's lowest bit turned: the same wire slot, and no request of theirs.
+    let unrouted = Header {
+        epoch: SESSION.epoch,
+        request: hit.request ^ 1,
+        ..hit
+    };
+    assert_eq!(
+        (
+            theirs.requests.route(
+                SESSION.peer,
+                unrouted.request,
+                super::namespace::Operation::Get
+            ),
+            theirs
+                .core
+                .destined(&theirs.requests, SESSION.peer, &unrouted)
+        ),
+        (None, None),
+        "premise: their namespace routes the changed wire ID to no request, and their own core names no destination for it"
+    );
+    let calls: [(&str, CrossedCall<'p, '_>); 24] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3836,6 +3950,22 @@ fn cross_every_call<'p>(
             "wants",
             Box::new(|core, requests| {
                 core.wants(requests, SESSION, &hit);
+            }),
+        ),
+        (
+            "destined",
+            Box::new(|core, requests| {
+                let named = Header {
+                    epoch: SESSION.epoch,
+                    ..hit
+                };
+                let _ = core.destined(requests, SESSION.peer, &named);
+            }),
+        ),
+        (
+            "destined of a wire ID that routes to no request",
+            Box::new(|core, requests| {
+                let _ = core.destined(requests, SESSION.peer, &unrouted);
             }),
         ),
         (
@@ -5071,11 +5201,9 @@ fn due_agrees_with_what_poll_sends() {
                 let at = rng.below(live.len() as u64) as usize;
                 let (_, hit, next) = live[at];
                 if next < 6 {
-                    let header = Header {
-                        kind: Kind::Data,
-                        index: next,
-                        ..hit
-                    };
+                    // A header equal to the one the helper below delivers: parsed from a frame of the same fields, under the session's epoch.
+                    let (header, _) =
+                        admitted_data(crc, SESSION, fragment_of(&hit, next), &[next as u8; 8192]);
                     let wanted = client.wants(SESSION, &header);
                     let held_before = client.report().dropped + client.report().data_pressure;
                     deliver(&mut client, &pool, crc, SESSION, &hit, next);

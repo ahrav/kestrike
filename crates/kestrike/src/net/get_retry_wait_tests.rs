@@ -23,7 +23,7 @@
 use crate::storage::{Crc32c, EngineBudget};
 
 use super::fetch::{FetchConfig, Releases};
-use super::fetch_tests::{Fetcher, SESSION, datagram, lease_of};
+use super::fetch_tests::{Fetcher, SESSION, deliver_at};
 use super::frame::{Header, Kind};
 use super::packet::test_pool;
 use super::requests::RequestTable;
@@ -225,13 +225,7 @@ fn client_run(until_us: u64, first_at: Option<u64>, second_at: Option<u64>) -> C
     loop {
         for (index, at) in [(0, first_at), (1, second_at)] {
             if at == Some(now) {
-                let header = Header {
-                    index,
-                    offset: u64::from(index) * 8192,
-                    ..hit
-                };
-                let bytes = datagram(crc, header, SESSION.epoch, 1, [&[0u8; 8192], &[]]);
-                client.data(SESSION, &header, lease_of(&pool, &bytes), now);
+                deliver_at(&mut client, &pool, crc, SESSION, &hit, index, now);
             }
         }
         let before = client.report();
