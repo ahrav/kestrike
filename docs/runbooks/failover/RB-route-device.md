@@ -38,6 +38,18 @@ where the clients only upload, it is the one line of the two. It names the tenur
 recovery line's spans, and from that turn on no upload waits for the hold. It stands behind a recovery line that names
 the hold and ahead of one that reads `fills-held 0 none`. A tenure that ends under its hold writes none.
 
+An owner that displaced another host writes one more line there behind its first serving turn,
+`window-wait g <g> a <a> until <tick> at <tick>`, with words that say why: it answers no GET and acknowledges no
+fill and no INVALIDATE until the former owner's serving window has passed on its own clock. That is no fault. The
+line names the tenure, the tick of that turn and the tick at which the wait ends, on the clock of the recovery
+line's spans. Until then the owner's entry reads `recovering`, its load runs, and its clients read silence; from
+the `until` tick on it serves. The owners that wait are a takeover's, a restart's whose volume record still names
+another host's pair behind an ended attach or whose generation above 1 names no checkpoint yet, and a first
+acquisition's above generation 1. An owner whose load outlasts the wait writes no such line. The wait is
+`window_us` times 1,226,000 over 774,000. The row `first-hit-slow` of [RB-route-recovery](RB-route-recovery.md)
+counts it within its bound and is as strict as it was: the wait alone exceeds that bound where `window_us` is
+above 18,939,641, and such a row names no fault of the owner.
+
 Where a hold `until-log-opens` stands for longer than a view period with no `fills-open` line behind it, one of two
 things keeps the log closed. The store does not answer the owner's writes, which the recovery line's `silent-asks`,
 `slow-store-calls` and `longest-store-call-us` and the entry's `store` counts show: go by

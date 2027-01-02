@@ -1630,6 +1630,20 @@ A gone write on a volume whose record names another shard than the one that
 asks waits so too, whoever owns the asking shard: the fence that it can
 complete is the named shard's.
 
+A standby that completes its takeover answers nobody until the former
+owner's serving window has passed by its own count: the least time that its
+own `window_us` does not reach (`window_outlasted_us` in
+`crates/kestrike/src/failover/zone_loop/config.rs`), from the reading of its
+serving clock behind its preempt (WINDOW-WAIT in
+`crates/kestrike/src/storage/volume/fence.rs`). Until then its report reads
+`recovering`, which is no fault, and the loop reads that owner unresolved, as
+it does through a load (DEVICE-HOLD-GUARD in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). The check
+WINDOW-BELOW-SETTLE keeps that time at or below `detach_settle_us`. It covers
+the former owner only where the zone's owners state one `window_us`: the
+service reads `owner.window` and no owner's file, so that stays with the
+operator.
+
 At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
 at most one report period and one tick period adds nothing. The loop reads
 the gap's length, the overrun and whether each read answered, and no cause

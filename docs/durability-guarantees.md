@@ -148,8 +148,18 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   (`crates/kestrike/src/failover/poll.rs`, the documentation of `Contradiction::Ended`:
   "ENDED-GRANTS-NOTHING: when [`VolumeRecord::ended`] returns `true` for the holder's host, the owner withdraws and"
   "both restart and takeover refuse admission."). Until a poll of it reads the flip's shard record or the
-  retired volume record, its serving machine admits I/O on the displaced volume within its serving window, and no
-  rule orders the spare's first acknowledged INVALIDATE behind the end of that window: the spare's volume holds no
+  retired volume record, its serving machine admits I/O on the displaced volume within its serving window. The
+  spare's first owner orders its first answer behind the end of that window: a first acquisition of generation 2
+  or later on a volume that several hosts reach answers no GET and acknowledges no fill and no INVALIDATE until
+  the least time that its own serving window does not reach has passed on its serving clock since the crossing
+  of its attach gate, which follows its Acquire (`crates/kestrike/src/storage/volume/fence.rs`, the module's
+  rule WINDOW-WAIT). The order rests on three premises: DETACH-RELEASE, which places the relisted owner's last
+  Report ahead of the flip; each serving clock running within 226,000 parts per million of true time; and the
+  zone's owners stating one `window_us`, since an owner whose window is longer than its successor's is not
+  covered by the wait. A takeover of the retained volume, and a restart that displaced another host there, wait
+  the same time from the serving clock's reading behind their preempt; on that road the preempt removes the
+  former owner's registration, so no Report of it renews its window behind the preempt's completion, and the
+  order needs no premise on a listing. The spare's volume holds no
   reservation of the displaced owner's. The window ends at most one Report window, delta, behind the relisted
   owner's last Report ahead of the flip
   (`crates/kestrike/src/failover/serving.rs`, the module's invariants:

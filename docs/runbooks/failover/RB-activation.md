@@ -638,7 +638,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
      `git grep -n -e 'WINDOW_MAX_US: u64' -e 'GENERATION_WAIT_US: u64' REVISION -- crates/kestrike/src/failover`. On
      each host, for each owner's configuration file: `grep '^window_us' FILE`. The value that passes: For each
      revision the first command exits 0 and the second prints two lines: one ends in `10_000_000;`, the other in
-     `20_000_000;` or `2 * WINDOW_MAX_US;`. Each file prints one `window_us` of 10000000 or less. A revision or a file
+     `20_000_000;` or `2 * WINDOW_MAX_US;`. Each file prints one `window_us` of 10000000 or less. The files of one zone print one value: where two differ, stop ahead of the gate, since a successor waits out its own `window_us` behind its preempt and an owner whose window is longer than its successor's is not covered by that wait (the rule WINDOW-WAIT of the storage gate). A revision or a file
      that prints no line fails. The commit says where the rule came in and shows it for no build: a later revision can
      have taken it out, and a build can come from a tree with changes that no commit holds. The showing is about the
      exact build, whose digest is bound to a revision that passes both commands. Step 1 of
