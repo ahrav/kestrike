@@ -86,6 +86,12 @@ pub enum Ended {
     Dumped(Text),
 }
 
+/// The cause of a fence that stays behind an end that would lift it, for a case whose group's
+/// marker the start did not write whole: a write that failed can have left a file at the
+/// marker's name, and it leaves no marker that a reading can rest on.
+const UNMARKED: &str =
+    "the write of the marker of the case's process group did not pass at the case's start";
+
 /// Why a start made no process.
 enum Unstarted {
     /// A file in the custody directory holds the host, by this line.
@@ -955,12 +961,14 @@ impl<C: Clocks> Lane<'_, C> {
                 Ok(()) => "no end of the case showed it".to_owned(),
             })),
         };
+        // The fence of a case whose group's marker the start did not write whole is what
+        // holds for the case's group. An end that would lift the fence leaves it there, as it
+        // stood before the fence outlasted the start; it leaves it with the lane's guard and
+        // a row, so the lane starts no next case over it and the role ends with the status
+        // of a held host.
+        let open = open.or_else(|| (!supervised.marked).then(|| UNMARKED.to_owned()));
         let Some(why) = open else {
-            if !supervised.marked {
-                // The sentinel is the one marker of a case whose group's marker the start did
-                // not write, and it stands behind the case as it did before the fence.
-                self.guarded = None;
-            } else if unmark_sentinel(&self.directory, &supervised.sentinel) {
+            if unmark_sentinel(&self.directory, &supervised.sentinel) {
                 self.guarded = None;
             } else {
                 let unremoved = text!(
@@ -988,8 +996,11 @@ impl<C: Clocks> Lane<'_, C> {
         // The release by a shown stop of the device functions stands where it stood before
         // the fence, for the grace that a ready case outlived, and for no other cause: a
         // fence with another cause names none, and a reading of the custody directory gives
-        // the condition of the start's file, that its case is contained.
-        if why == OUTLIVED {
+        // the condition of the start's file, that its case is contained. The fence of a
+        // case whose group's marker was not written whole keeps that condition as well: a
+        // shown stop of the device says nothing of the case's group, for which the fence
+        // then holds.
+        if why == OUTLIVED && supervised.marked {
             let release = "the case's device functions are shown stopped or the host is contained";
             record.insert("release", Value::String(Text::from(release)));
         }

@@ -934,13 +934,13 @@ fn a_group_marker_that_cannot_be_written_keeps_the_sentinel() {
     let stood = fs::read(place.custody.join(&sentinel)).expect("the sentinel reads");
     let next = Run::new(&place, "exit");
     let mut entry = crate::hardware_run::lane::tests::entry();
-    // The file stands at the name of the lane's fence in this boot: the next start leaves
-    // it as it stood and is refused, and the lane holds a row for it.
+    // The sentinel stands for a case whose group has no marker, so the lane's guard stands:
+    // the next start is refused ahead of any write, and the lane holds the sentinel's row.
     match lane.supervise(&case("60"), &mut entry, &next.start(&place)) {
         Ok(supervised) => panic!("the next start is refused, and did not give {supervised:?}"),
         Err(Error::Refused { reason, .. }) => {
             let reason = reason.to_string();
-            assert!(reason.contains(&sentinel), "{reason}");
+            assert!(reason.contains("sentinel guards"), "{reason}");
         }
         Err(other) => panic!("the next start is refused for the file, not {other}"),
     }
@@ -1303,6 +1303,36 @@ const SCRIPT_FAULT: &str = "[Errno 28] no space for the group's marker";
 const NESTS: &str = "'case' nests 1000 levels or more, so no custody marker is written";
 const DEEP_ID: &str = "the case whose id nests 1000 levels or more";
 
+/// The sentinel of a case whose group's marker the start did not write stays behind the case's
+/// end, as the recorded script left it, and the ending step writes its hold into it: the
+/// file's one name and each member but `custody` and `held` are the recorded script's, `held`
+/// is true, and the custody names the marker's write that did not pass.
+fn held_sentinel(files: Option<Vec<(String, String)>>, recorded: Option<Vec<(String, String)>>) {
+    let record = |files: Option<Vec<(String, String)>>| {
+        let files = files.expect("the custody directory stands");
+        assert_eq!(files.len(), 1, "{files:?}");
+        let body = files[0].1.replace("<pid>", "0");
+        let Value::Object(record) = json::parse(&body).expect("JSON") else {
+            panic!("a marker is an object");
+        };
+        (files[0].0.clone(), record)
+    };
+    let (name, left) = record(files);
+    let (recorded_name, recorded) = record(recorded);
+    assert_eq!(name, recorded_name, "the sentinel stays");
+    assert_eq!(left.get("held"), Some(&Value::Bool(true)), "{left:?}");
+    let custody = custody_of(&left);
+    assert!(
+        custody.contains("the write of the marker of the case's process group did not pass"),
+        "{custody}"
+    );
+    assert_eq!(
+        left.without("custody").without("held"),
+        recorded.without("custody"),
+        "the sentinel's other members"
+    );
+}
+
 #[test]
 fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let row = row_named("a signal recorded by the sentinel's write");
@@ -1373,11 +1403,8 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
         custody_of(&run.entry),
         custody_of(recorded_entry).replace(SCRIPT_FAULT, NESTS)
     );
-    assert_eq!(
-        (run.failure, run.files),
-        (None, files_of(&row)),
-        "the sentinel stays"
-    );
+    assert_eq!(run.failure, None);
+    held_sentinel(run.files, files_of(&row));
 
     let row = row_named("a group marker that fails");
     let mut failed = Object::new();
@@ -1391,7 +1418,7 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
             .replace(SCRIPT_FAULT, NESTS)
             .replacen("the::case", DEEP_ID, 1)
     );
-    assert_eq!(run.files, files_of(&row), "the sentinel stays");
+    held_sentinel(run.files, files_of(&row));
 
     let row = row_named("a spawn that fails");
     let place = Place::new("run-unrunnable");
@@ -3602,7 +3629,7 @@ fn hooked_at<'h>(tenth: &'h Cell<Option<usize>>, mut inside: impl FnMut() + 'h) 
 
 /// `unmarked` returns an entry whose `id` nests to the reader's depth, so the write of the group's
 /// marker fails and the lane's guard stays set when the ending step starts. The ending step
-/// clears that guard after it reaps the leader and the group probe reports the group gone.
+/// leaves that guard and the sentinel, which holds for the group that has no marker.
 fn unmarked() -> Object {
     let mut entry = Object::new();
     entry.insert("id", deep());
@@ -3669,7 +3696,11 @@ fn a_leader_that_exits_inside_the_reap_s_last_sleep_is_reaped_and_its_sentinel_r
         reaped.gone(),
         "the check behind the bound reaped the leader"
     );
-    assert_eq!(lane.guarded, None, "the reap cleared the sentinel's guard");
+    assert_eq!(
+        lane.guarded,
+        Some(pid),
+        "the guard stands behind the reap: the case's group has no marker, and its sentinel stays"
+    );
     lane.clocks.step = None;
     lane.clocks.sleeps = true;
     let next = Run::new(&place, "exit");
@@ -3677,7 +3708,7 @@ fn a_leader_that_exits_inside_the_reap_s_last_sleep_is_reaped_and_its_sentinel_r
     match lane.supervise(&case("60"), &mut entry, &next.start(&place)) {
         Err(Error::Refused { reason, .. }) => {
             let reason = reason.to_string();
-            assert!(reason.contains(&fence()), "{reason}");
+            assert!(reason.contains("sentinel guards"), "{reason}");
         }
         other => panic!("the next start is refused for the standing sentinel, not {other:?}"),
     }
@@ -3929,7 +3960,11 @@ fn a_leader_that_exits_inside_the_last_sleep_of_the_reap_s_count_of_turns_is_rea
         reaped.gone(),
         "the check behind the count reaped the leader"
     );
-    assert_eq!(lane.guarded, None, "the reap cleared the sentinel's guard");
+    assert_eq!(
+        lane.guarded,
+        Some(pid),
+        "the guard stands behind the reap: the case's group has no marker, and its sentinel stays"
+    );
 }
 
 /// The lane's clock gives one reading for the whole case, so the reap's bound never passes on it and

@@ -155,8 +155,16 @@ fn a_kill_whose_event_the_log_refuses_ends_the_role_as_a_fault_with_the_group_s_
             let line = format!("{BOOT}\n");
             // Each answer stays until the lane's read has taken it (`answered`). The start
             // reads the identity twice: for the write of its fence, and for its reading of
-            // the custody directory straight ahead of the spawn.
+            // the custody directory straight ahead of the spawn. The second answer waits for
+            // the fence, so the reader that its writer meets is the second read's: the first
+            // read is closed by then.
             answered(writer(&boot), line.as_bytes());
+            until("the lane writes its fence", || {
+                place
+                    .markers()
+                    .iter()
+                    .any(|name| name.starts_with("starting-"))
+            });
             answered(writer(&boot), line.as_bytes());
             until("the lane marks the case's group", || {
                 group_marker(&place.markers()).is_some()
@@ -1928,4 +1936,50 @@ fn a_line_that_a_stream_refuses_leaves_the_exit_of_a_held_host() {
             "room for {out_room} lines of output and {err_room} of the error stream"
         );
     }
+}
+
+/// A ready case outlives its grace behind a group marker that the start could not write.
+/// The lane's custody reads a process table that cannot be listed, so the census of the
+/// start fails, the group's marker is not written, the role fails for it and the watch goes
+/// on. A lane signal then stops the case, which ignores SIGTERM and outlives its grace, and
+/// no controller is configured. The fence is the one file of the case, and it keeps the
+/// condition of the start's file: a reading of the custody directory names its removal
+/// `once its case is contained`, and the file holds no `release`.
+///
+/// The case rejects a lane that writes the release by a shown stop of the device functions
+/// into each fence whose cause is the grace that the case outlived: an operator who shows
+/// the stop alone then removes the one file of a case whose group was never recorded.
+#[test]
+fn a_timeout_behind_a_group_marker_that_was_not_written_keeps_the_condition_of_the_start() {
+    let bench = outliving("ending-unmarked-timeout");
+    let no_table = bench.at("no-table");
+    fs::write(&no_table, "").expect("a file takes the table's name");
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let lane = execution.lane.as_mut().expect("the bench makes the lane");
+    lane.custody = Custody::new(
+        &lane.directory,
+        &no_table,
+        &lane.boot,
+        lane.marks.episode.clone(),
+        lane.marks.profile.clone(),
+        lane.marks.role.clone(),
+    );
+    let ran = closed(&mut execution, &bench);
+    assert_eq!(ran.markers, [fence()], "the fence is the one file");
+    let custody = fence_custody(&bench);
+    assert_eq!(custody, text(&device_custody()), "the cause is the timeout");
+    assert_eq!(
+        fence_member(&bench, "release"),
+        None,
+        "the one file of a case whose group was not recorded offers no release by a shown stop"
+    );
+    let line = format!(
+        "an unknown group of host-pair/owner (episode e1): {}; remove {}/custody/{} once its \
+         case is contained",
+        device_custody(),
+        bench.root(),
+        fence()
+    );
+    assert_eq!(holding(&bench), [line]);
 }

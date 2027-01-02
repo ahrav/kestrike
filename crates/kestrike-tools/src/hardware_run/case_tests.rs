@@ -1414,8 +1414,16 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
         scope.spawn(|| {
             // Each answer stays until the lane's read has taken it ([`answered`]). The start
             // reads the identity twice: for the write of its fence, and for its reading of
-            // the custody directory straight ahead of the spawn.
+            // the custody directory straight ahead of the spawn. The second answer waits for
+            // the fence, so the reader that its writer meets is the second read's: the first
+            // read is closed by then.
             answered(writer(&boot), &line);
+            until("the lane writes its fence", || {
+                place
+                    .markers()
+                    .iter()
+                    .any(|name| name.starts_with("starting-"))
+            });
             answered(writer(&boot), &line);
             let marked = || {
                 let group = |name: &String| name.strip_suffix(".json")?.parse::<u32>().ok();
