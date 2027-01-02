@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -825,7 +825,11 @@
   Where that reading fails, record the metadata as not read. Where the line holds a path that differs from
   that value, record both paths, attach no reading to the run's line and route by the line alone. Where the path that `directory` names differs
   from `{directory_file}`, say so in the evidence
-  and attach no reading of `{directory_file}` to the run's line. Read the two change times of `{config}`
+  and attach no reading of `{directory_file}` to the run's line. The run read the file by the first of the two
+  paths that [Parameters](README.md#parameters) gives `{config}`, and these readings take the second. The two
+  name one file only where `sudo stat -L -c '%d:%i' --` prints the same numbers for both, ahead of the run and
+  again behind the last of these readings: where it does not, the file counts as changed behind the run. Read
+  the two change times of `{config}`
   last, behind the value and the file's metadata, with the two `stat` commands of the comparison with the
   start, and take no earlier reading of them for this check: a change of `{config}` between an earlier
   reading and the value would pass it. Where `{config}` changed after the run, by
@@ -1176,7 +1180,7 @@
     reference clock's, issue no start and stop nothing. A unit that reads `inactive` has no restart of its own: once the
     line's party reports the cause ended, take the start rule above. In every other case the start goes by the start rule above.
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
-    line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
+    line with the usage text under it is a command-line error: the unit's `ExecStart` is neither the shipped one nor the one of a pair.
     This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
     Each repair below needs `{approver}`, who checks the change against the journal's error and the file as
     found. A `directory file: <path>: ...` or `status key file: <path>: ...` line holds the refused file's path
@@ -1229,30 +1233,39 @@
       service reads (`larger than 65536 bytes`), a parse error that names a line and column and no field, apart
       from the one of a file cut short that is stated below, and a parse error that names a missing `format`. Keep the unit stopped and escalate to `{escalation_owner}`
       with the line. A file of another format takes no change of a field and has a repair of its own. Its
-      line names M, the one format that the installed executable reads
-      (`kestrike-reconciler --version`, run from the installed file, prints it on the line
-      `family=configuration`): from this build on it reads `a format other than M`, with the file's number
+      line names M, the one format that the executable of that ended run read. Hold M against the file that stands
+      now: `--version`, run from the file at the unit's path, prints the format that the next start
+      reads on the line `family=configuration`. Where the two differ, the executable was changed behind that run
+      and its line gives no repair: keep the unit stopped and escalate to `{escalation_owner}` with the line and
+      that answer. From this build on the line reads `a format other than M`, with the file's number
       left out, or over a file of format 1
       `` format 1, expected 2, which states no `replacement` ``, and a line that an earlier build wrote reads
       `format N, expected M`, with the file's number N. The line says that `{config}` holds the file of another build
       than the installed one: an install or a return of the executable left the other build's file in place,
-      or the file was changed under the unit that ran. A changed `format` alone leads to errors that each
-      name one more field to add or take out, so the repair puts a whole file at `{config}`, by the order of
-      an upgrade and of a way back in [the reconciler guide](../../agents/reconciler.md#deployment), which
-      keeps a copy of each build's file. A way back that was under way when the unit stopped is held apart,
-      and the deployment's record shows it, by the entry that the guide's order writes ahead of its second
+      or the file was changed under the unit that ran. No order of this revision of
+      [the reconciler guide](../../agents/reconciler.md#deployment) leaves that behind: each pair's own build
+      loaded its file ahead of the move, so on a host with pairs a person changed a file of the pair by hand. A
+      changed `format` alone leads to errors that each
+      name one more field to add or take out, so the repair puts a whole file at `{config}`. A host that has no
+      pair yet can have been left so by the order of an earlier revision, which renamed the file and then installed
+      the executable. A way back of that order that was under way when the unit stopped is held apart,
+      and the deployment's record shows it, by the entry that the order wrote ahead of its second
       block: one that was cut behind its rename leaves the former build's
       file under the new executable, beside the copy of the new build's file that its first block kept. Where
       the line reads `format 1, expected 2` and a kept copy of format 2 is at hand, take a way back as under
       way unless the record shows that none was. It
-      is finished by the guide's order, from the install of the kept executable, which this step does not
+      is finished by that order, from the install of the kept executable, which this step does not
       make: keep the unit stopped and escalate to `{escalation_owner}` with the line and that record, and
       take neither act below, since each puts the zone back on the build that was being taken back. In
       every other case, where a kept copy whose `format` reads M is at hand, the newest such copy that
       equals the file at `{config}` in `state`, `region`, `table`, `zone`, `name`, `directory`,
       `status_key` and `writer` goes back: a copy of it at `{config}.kept`, the installed executable's
       `verdict --config {config}.kept` as `{reconciler_user}`, under the sudo rule that the Required access
-      row names for that name, and a rename over `{config}` only where that run exits 0 or 5 and its first
+      row names for that name. The copy stands at both paths that [Parameters](README.md#parameters) gives, each
+      with `.kept` behind it, the first for that run and the second for the rename, and `sudo cmp --` shows the two
+      equal ahead of the rename. The unit's next start loads the second. The first stands for the sudo rule alone and no
+      start reads it: remove it behind the rename, or behind a run that renames nothing, so that nobody edits it for the unit's. The second is renamed over
+      `{config}` only where that run exits 0 or 5 and its first
       line prints as `name=<name>` the zone in which the instances of `{directory_file}` run. The run
       needs no document of step 2, since the unit is stopped, and gives leave for this rename alone; its
       standard error takes step 2's capture. Every other exit renames nothing, that of a `sudo` that
@@ -1263,8 +1276,8 @@
       the copy at `{config}.kept` takes it ahead of the `verdict`. Where none is at hand and the installed
       executable is the new one of an
       upgrade, the file at `{config}` is the former build's, and the upgrade's order is taken from its start:
-      it keeps that file, writes the new build's file beside it and renames it over `{config}` behind the
-      same `verdict`. The start behind either rename takes this branch's wait. Where neither file is at
+      it makes a pair of that executable and of that file, turned by the order's `form`, behind the
+      same `verdict`, and moves the unit to it. The start behind the rename and behind that move takes this branch's wait. Where neither file is at
       hand, a kept copy whose `format` reads M or a file of the former build from which that order writes
       one, keep the unit stopped and escalate to `{escalation_owner}` with
       the line. Where a kept copy whose `format` reads M is at hand, a syntax error of the whole file takes

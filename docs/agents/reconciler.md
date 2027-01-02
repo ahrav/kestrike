@@ -6202,6 +6202,9 @@ role with the five actions that this section lists below. Without the
 table, or under a role that lacks `dynamodb:DescribeTable`, each start
 exits 1 and the service manager starts the unit again 75 s later.
 
+Then the host takes its first pair, as the order for an upgrade below
+states it.
+
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:
 
@@ -6291,25 +6294,98 @@ first. Behind the five parts, read under two locks that it has
 kept since part 1, the run makes the two commands on
 the new host and then releases both locks.
 
+An upgrade and a way back change the executable, the configuration file and
+the unit file as one pair. A directory for each pair, under a name of its
+own in `/usr/local/kestrike-reconciler/bin`, holds the executable
+`kestrike-reconciler`, its `config.json` and its unit file
+`kestrike-reconciler.service`. The one line `ExecStart=` of that unit file
+names the executable and, behind `--config`, the configuration file by
+their own paths in that directory. So one rename, of a copy of it over
+`/etc/systemd/system/kestrike-reconciler.service`, moves everything that a
+start reads, and a boot at any moment starts a whole pair. Each build
+refuses a file of the other's format at exit 2, behind which the unit does
+not start again, so two renames, one for each file, would leave a moment at
+which a boot brings the zone no reconciler. The unit file that a build
+ships names `/usr/local/bin/kestrike-reconciler` and
+`/etc/kestrike-reconciler/config.json`. Those two are links behind the
+first pair, through the link `current` beside the pairs, for the commands
+that a person enters and for a site's sudo rules, which stay as they are.
+No start of the unit reads them.
+
+No step writes over an executable or a unit file of a pair. Its
+configuration changes by one rename inside the pair and in no other way:
+step 3 of RB-census and the repair of step 3 of RB-control-plane change the
+`config.json` of the unit's own pair so, under the unit's lock and for the
+build of that pair. The list of digests beside a pair no longer fits behind
+such an edit, so no move then leads to a pair that was made ahead of it, and
+none back to the pair that the edited one was made from: a pair is made
+again, from the one that stands, and takes the edit with it. No step removes
+a pair. The escalation owner of step 3 of RB-control-plane rules each
+removal, by the pair's whole path and no earlier than the record of the next
+upgrade is closed. Nobody removes the pair that the unit file or `current`
+names, nor the one whose executable the unit's process runs. A file renamed over one of the two links is read by no
+start, and the commands of a person then read another file than the unit.
+
+Root owns the directory of the pairs, each pair and each executable, with
+mode 0755, since an operator's shell starts the executable. By the targeted
+SELinux policy's rule for a directory `bin` at any depth below `/usr` the
+files take the type `bin_t`; that was read in the policy file, and no
+enforcing host was run. A configuration
+file keeps the owner, the group and the mode of the one it was made from.
+Beside the pairs stand, root's with mode 0600, a list of digests for each
+pair and the standard error of its `verdict`, which
+[Commands](#commands) says how to read. The directory of the
+pairs changes with each name made or removed in it, and the comparison of
+[step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+reads that change, so it holds again only from the unit's next start: make
+a pair right ahead of its move, and remove one right ahead of a restart.
+
+A host takes its first pair at its first deployment, ahead of the enable
+below, and a host whose unit file still names the two paths above takes it
+ahead of its next upgrade. Where that unit runs, go on only where the
+`running` line and the unit's line of `kestrike-reconciler running-file`
+print one digest ([Commands](#commands)). Where they differ, an install
+stands there that no restart followed: end its entry of step 11 first. Make
+the pair by the block below
+that makes one, with the executable and the unit file that stand and the
+first line of `form`, and move to it by the block behind that, with the
+answer `no-start`. Both files
+are the ones that stood, so nothing is stopped and nothing is started. Then,
+behind `moved` and in the same shell, turn the two paths into links:
+
+```sh
+pairs=/usr/local/kestrike-reconciler/bin
+executable=/usr/local/bin/kestrike-reconciler
+config=/etc/kestrike-reconciler/config.json
+[ -f "$pairs/current/kestrike-reconciler" ] && [ -f "$pairs/current/config.json" ] &&
+  ln -sfT -- "$pairs/current/kestrike-reconciler" "$executable.next" && mv -T -- "$executable.next" "$executable" &&
+  ln -sfT -- "$pairs/current/config.json" "$config.next" && mv -T -- "$config.next" "$config" &&
+  sync -- "${executable%/*}" "${config%/*}" && echo linked
+```
+
+Behind any other end than `linked` enter it again. Then release the lock:
+`exec 8<&-`.
+
 An upgrade, or a way back, on a host whose unit runs goes in this order.
-Keep the file that runs at a path that no unit starts, under the digest of
-the status reader entry's running-file record: the install removes its
-name, and the process holds the file only until it ends. Copy it from
-`/proc/PID/exe`, with the unit's `MainPID` for `PID`, since behind an
-install that no restart followed the installed name holds another file;
-go on only where `sha256sum` of the copy prints that digest, and keep a
-copy of the installed unit file,
-`/etc/systemd/system/kestrike-reconciler.service`, beside it. That
-record's digest and invocation are those of the `running` line that
+Take the running-file record of the status reader entry first: its digest
+and invocation are those of the `running` line that
 `kestrike-reconciler running-file` prints ([Commands](#commands)). Run the
 word as the service's user or as root: the kernel checks the read of the
 process's link, and a read that it refuses reads
 `unread` with the system's error. On a host whose installed build answers the word with
 `unknown command`, run it from a newer executable staged at a path that
 no unit starts: the word reads the unit's process and the files it is
-given, whichever file answers it. Name each kept copy with `--kept`, so
-that its line stands beside the `running` line. Ahead of the
-install of a new executable, read where each input stands. A build that
+given, whichever file answers it. Name the executable of each other pair
+with `--kept`. Go on only where the `running` line prints the digest of the
+unit's line and, on a host with pairs,
+`readlink -- /usr/local/kestrike-reconciler/bin/current` prints the name of
+the pair that the unit file names. The executable of that pair is then the
+one that runs, and a move leaves the pair whole in its directory for a way
+back, its unit file with it. Where either reads otherwise, an earlier order
+has not ended: end it first, by the paragraph on a cut below.
+
+Ahead of the making of a pair with a new executable, read where each input
+stands. A build that
 holds the rule of [State directory](#state-directory) refuses at its
 start, with exit 2, an input that an earlier build ran with in the state
 directory, and the unit does not start again behind exit 2. `verdict`
@@ -6342,205 +6418,213 @@ file the service writes there, a link outside the state directory whose
 target passes that directory by `..` or by a link in it, a file outside
 it that has a second name at a name the service writes there, and a link
 in it where the path that the configuration writes passes a link on its
-way to that directory. Run the new executable's `verdict` as well, from
-the path it is staged at, which no unit starts, as the paragraph on the
-unit's restarts below states: every exit of it but 0 and 5 holds the
-install too. `verdict`
-reads the file that `--config` names by its absolute path, so it reads a
-file that no unit names as it reads the installed one. Where the two builds
-read one format of the configuration file, that run takes the installed
-file and the order goes on here. Where they read different formats, the
-file changes with the executable, and the next paragraph states the order
-from this run to the start. Place the
-new file with
-`install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
-which replaces the name; `cp` over the name of a file that runs fails
-with `Text file busy`. Bring the new build's unit file where it differs,
-with the site's own settings carried over, and reload the service manager
-(`systemctl daemon-reload`). Ahead of the restart make the two
-reads of the last `status.json` that
-`docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
-under "What the code does": `part.owners_ended` beside
-`part.flags.store`, and `directory_read`. Restart the unit
-(`systemctl restart kestrike-reconciler`), since without a restart the
-former file runs until its next exit. Read the new run as step 3 of
-`docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
-run prints its `status_schema=` line, take its running-file record, also
-where a record of the status reader entry covers the file: that step
-holds the file of a later start against the zone's latest running-file
-record. Where that first run ends by exit 2 or 4 with a line that no run
-of the former file printed, the escalation owner that step names rules
-whether the kept file goes back, since the new line can name a true
-hazard; the kept file goes back only where `sha256sum` of it, read again
-at that time, prints the digest of its running-file record, which covers
-it under the status reader entry. It goes back by the same acts and in the
-order that the status reader entry states, also where the unit is stopped:
-under the unit's lock, `install -m 0755` writes the kept copy under the
-staged name, and the second name of the replaced file, the rename and the
-reads at the path follow. The kept unit file, the reload, the restart and
-the running-file record of the run behind it come next. Behind a
-new run that ended ahead of its `status_schema=` line, the entry's
-put-back takes the place of that order. Each second block below is the one
-other order: it installs over a unit that it stopped under the same lock.
-The unit file that goes back holds `LimitCORE=1` in its
-`[Service]` section, whichever build it starts: a kept unit file that
-lacks the line, as that of a build that sets no core limit for itself,
-takes the line ahead of its `install`, here and in the second block of
-the way back below, since without it the run stands under the service
-manager's default limit. Behind the reload,
-`systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
-`LimitCORE=1` and `LimitCORESoft=1`; restart or start the unit only where
-it does. A kept unit file of a build earlier than the unit's `Type=exec`
-holds `Type=simple`, and the type goes back with it.
-Where the two builds read different formats of the
-configuration file, the former build's file goes back with the kept
-executable, in the order of the next paragraph: the kept executable alone
-ends its start at exit 2 on the new build's file. On a stopped unit that
-restart is a start of that step,
-behind its read of the hold of step R1 of
-`docs/runbooks/failover/RB-store-degraded.md`. An `inside` line of the
-read does not hold the return of a file that started with that input
-where it stands.
+way to that directory.
 
-The configuration file changes with the executable where the two builds
-read different formats of it. `--version` prints the format a build reads
+An `inside` line does not hold the return of a pair that started with that
+input where it stands.
+
+Then choose `form`, the line that makes the new pair's file from the one
+that the unit reads. `--version` prints the format a build reads
 on its line `family=configuration` and reads no file, so run it from the
-kept copy of the file that runs and from the new file where it is staged:
+executable that stands and from the new one where it is staged:
 
 ```sh
-<the kept copy> --version | grep '^family=configuration '
+/usr/local/bin/kestrike-reconciler --version | grep '^family=configuration '
 <the new file> --version | grep '^family=configuration '
 ```
 
 The line reads `family=configuration reads=1-1` from a build that reads
 format 1 and `family=configuration reads=2-2` from a build that reads
-format 2. Where the two lines are equal, the file stays as it is and the
-order above is whole. Where they differ, neither build starts on the
-other's file: the start ends at exit 2 on the line that
-[Configuration file](#configuration-file) gives for a file of another
-format, and the unit does not start
-again behind exit 2. The order is then the one below, in which each
-build's file is kept and the unit is stopped while the two files change
-places:
+format 2. The first line below is for two builds that read one format, the
+second for an upgrade from format 1 to format 2, and the third for a way
+back, with the `replacement` of the pair that ran on format 1:
 
-1. Keep a copy of the configuration file as the running build reads it,
-   beside the kept executable, in a directory that is no parent directory
-   of the file's path.
-2. Write the new build's file beside the old one, under a name of its own
-   that no unit names, with the owner and the mode of the old one. From
-   format 1 to format 2 it is the old file with `"format": 2` and with no
-   `replacement`, the two fields that
-   [Configuration file](#configuration-file) names. Ahead of it, read each
-   shard's `layout` in the directory file against the `replacement` of the
-   old file: the new build replaces a lost volume in the `layout` of its
-   shard, so a shard whose `layout` differs from that `replacement` takes
-   a replacement of another layout than the former build gave it.
-3. Run the staged executable's `verdict` on the new file at that name, as
-   the service's user. Go on only where it exits 0 or 5: the build then
-   loaded the file, and 5 is a volume listing that came back incomplete.
-   Every other exit holds the install: 2 is the loader's refusal, 126 the
-   CPU check's, and 1 a boot clock that failed to read or a `sudo` that
-   started no run.
-4. Leave the file at the unit's path as the running build reads it until
-   the unit is stopped. The unit starts the former executable again 75 s
-   behind each exit other than 2, 3, 4 and 126, and such a start over the
-   new file ends at exit 2, behind which the unit starts no more.
-5. Take the unit's lock and read its holds, by the rule of
-   [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore).
-   Under that lock, stop the unit, rename the new file over the unit's
-   path, install the executable, bring the unit file and reload the
-   service manager as above, and start the unit. Where a hold stands or
-   the lock is not taken, stop nothing and rename nothing.
+- `form() { cat; }`
+- `form() { jq 'del(.replacement) | .format = 2'; }`
+- `form() { jq --slurpfile kept "$pairs/<the kept pair>/config.json" '.format = 1 | .replacement = $kept[0].replacement'; }`
 
-The commands stand in two blocks. In each, a line runs only behind the
-success of the line ahead of it, so a block ends at the first command that
-fails and makes no change behind it. The first block makes points 1 to 3
-and changes no file that a unit names. Its first test goes on only over a
-file of format 1, so that an entry behind the rename writes nothing over
-the kept copy:
+`format` and `replacement` are the two fields that
+[Configuration file](#configuration-file) names. Ahead of the second line,
+read each shard's `layout` in the directory file against the `replacement`
+of the file that stands: the new build replaces a lost volume in the
+`layout` of its shard, so a shard whose `layout` differs from that
+`replacement` takes a replacement of another layout than the former build
+gave it. Where the build is to run with another value of a field, that
+value goes into the filter of `form` too.
+
+This block makes the pair, in a shell of root, and changes no file that a
+unit names. The name of a pair holds letters, digits, `.`, `_` and `-`
+alone. `<the unit file>` is the one that the build ships with the site's
+settings carried over, and the block turns its line `ExecStart=` to the
+pair. It holds `LimitCORE=1` in its `[Service]` section, whichever build it
+starts: a unit file that lacks the line, as that of a build that sets no
+core limit for itself, takes it ahead of the block, since without it the
+run stands under the service manager's default limit. In
+each block a line runs only behind the success of the line ahead of it, so
+a block ends at the first command that fails and makes no change behind it:
 
 ```sh
-config=/etc/kestrike-reconciler/config.json
-[ "$(jq -r .format -- "$config")" = 1 ] &&
-  cp -p -- "$config" <the kept copy of the configuration file> &&
-  cp -p -- "$config" "$config.new" &&
-  jq 'del(.replacement) | .format = 2' -- "$config" > "$config.new" &&
-  { sudo -u kestrike-reconciler <the new file> verdict --config "$config.new"; echo "verdict $?"; }
+pairs=/usr/local/kestrike-reconciler/bin
+pair=<a name that no entry of that directory holds>
+unit=/etc/systemd/system/kestrike-reconciler.service
+form() { cat; }
+umask 077
+read -r _ _ _ config < <(sed -n 's/^ExecStart=//p' "$unit") && from=$(sha256sum -- "$config") &&
+  install -d -m 0755 -- "${pairs%/*}" "$pairs" && mkdir -m 0755 -- "$pairs/$pair" &&
+  install -m 0755 -T -- <the new file> "$pairs/$pair/kestrike-reconciler" &&
+  cp -p -T -- "$config" "$pairs/$pair/config.json" && form < "$config" > "$pairs/$pair/config.json" &&
+  sed "s|^ExecStart=.*|ExecStart=$pairs/$pair/kestrike-reconciler run --config $pairs/$pair/config.json|" <the unit file> > "$pairs/$pair/kestrike-reconciler.service" &&
+  sync -- "$pairs/$pair"/* "$pairs/$pair" "$pairs" "${pairs%/*}" "${pairs%/*/*}" &&
+  { sudo -u kestrike-reconciler "$pairs/$pair/kestrike-reconciler" verdict --config "$pairs/$pair/config.json" 2> "$pairs/$pair.verdict"
+    x=$?; echo "verdict $x"; [ "$x" -eq 0 ] || [ "$x" -eq 5 ]; } &&
+  { echo "$from"; sha256sum -- "$pairs/$pair"/*; } > "$pairs/$pair.sums" &&
+  sync -- "$pairs/$pair.sums" "$pairs" && echo made
 ```
 
-Go on only behind a line `verdict 0` or `verdict 5`. Where a loop runs,
-enter the second block only where its last document reads
-`complete.store` true, behind `verdict 0` as behind `verdict 5`:
-`verdict` opens no table, and a new run exits 1 at the table's open while
-the store does not answer, where the loop that runs goes on. Where no loop
-runs, this condition holds nothing back. A run that
-prints no `verdict` line ended at an earlier command, whose own line says
-why; the first test prints none.
+Go on only behind `made`, which it prints only where the `verdict` exits 0
+or 5: the build then loaded the file, and 5 is a volume listing that came
+back incomplete. Every other exit holds the move: 2 is the loader's
+refusal, 126 the CPU check's, and 1 a boot clock that failed to read or a
+`sudo` that started no run. A block that ends earlier leaves a directory
+that nothing names, and the next one takes another name. The executable of
+the pair is the staged file of the status reader entry: take the entry's
+reads and its reader check on it ahead of the move. Where a loop runs, go
+on only where its last document reads `complete.store` true, behind
+`verdict 0` as behind `verdict 5`: `verdict` opens no table, and a new run
+exits 1 at the table's open while the store does not answer, where the loop
+that runs goes on. Where no loop runs, this condition holds nothing back.
+Ahead of the move make the two
+reads of the last `status.json` that
+`docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
+under "What the code does": `part.owners_ended` beside
+`part.flags.store`, and `directory_read`.
 
-The second block makes point 5, in one shell of root. It opens with the
-lock line of step R1 and that step's read of the holds, and asks whether
-a hold stands. Answer `yes` only behind `locked` and `whole` and only
-where no hold stands by that step's rule; every other answer ends the
-block with nothing stopped:
+This block moves the unit to `<the pair to start>`, in a shell of root. It
+opens with the lock line of
+[step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+and that step's read of the holds, and asks whether a hold stands. Answer
+`yes` only behind `locked` and `whole` and only where no hold stands by
+that step's rule. A host's first pair, and the put-back of step 11, start
+nothing, so a hold does not hold them back: for those two alone answer
+`no-start` behind `locked` and `whole`, and the block that starts a pair
+then refuses in this shell. Every other answer ends the block with nothing
+changed. Where the lock is not taken, move nothing. `<the later made pair>`
+is the one of the two pairs
+that was made from the other: the new pair in an upgrade, and the standing
+one where the pair that it was made from goes back:
 
 ```sh
-config=/etc/kestrike-reconciler/config.json
+pairs=/usr/local/kestrike-reconciler/bin
+pair=<the pair to start>
+made=<the later made pair>
+unit=/etc/systemd/system/kestrike-reconciler.service
 hold=<the unit's hold file>
 exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
   cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
-  read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
-  cmp -- "$config" <the kept copy of the configuration file> &&
-  sync -- "$config.new" &&
-  systemctl stop kestrike-reconciler &&
-  mv -T -- "$config.new" "$config" &&
-  install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler &&
-  sync -- /usr/local/bin/kestrike-reconciler &&
-  install -m 0644 <the new build's unit file> /etc/systemd/system/kestrike-reconciler.service &&
-  systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
-  systemctl start kestrike-reconciler && echo started
+  read -r -p 'no hold stands? ' reply && { [ "$reply" = yes ] || [ "$reply" = no-start ]; } &&
+  sha256sum --check --quiet -- "$pairs/$made.sums" &&
+  grep -q -F -- "  $pairs/$pair/config.json" "$pairs/$made.sums" &&
+  read -r _ _ _ config < <(sed -n 's/^ExecStart=//p' "$unit") && grep -q -- "  $config\$" "$pairs/$made.sums" &&
+  install -m 0644 -T -- "$pairs/$pair/kestrike-reconciler.service" "$unit.next" && sync -- "$unit.next" &&
+  mv -T -- "$unit.next" "$unit" && sync -- "${unit%/*}" && systemctl daemon-reload &&
+  ln -sfT -- "$pair" "$pairs/current.next" && mv -T -- "$pairs/current.next" "$pairs/current" &&
+  sync -- "$pairs" && echo moved
 ```
 
-`cmp` ends the block, with a line that says where the two differ, where
-the file at the unit's path is no longer the
-one that the first block kept, as behind an edit of RB-census step 3
-between the two blocks: enter the first block again. The first `sync`
-writes the new file out ahead of its rename, and the second the executable
-ahead of the start. The unit file's line places the new
-build's unit file with the site's own settings carried over, also where it
-equals the installed one. `sleep 3` keeps the rename two whole seconds
+The `sha256sum` and the two `grep` lines end the block where a file of the
+two pairs changed since the later one was made, as by an edit of RB-census
+step 3, or where the unit file names a third pair, which another person
+moved to. Then make a pair again, from the one that stands. The block stops
+nothing: a unit that runs goes on with the former pair up to its restart,
+and a move that ends early leaves it running. So both files of the former
+pair stay in place until the new run has been read. A command that a person
+enters between the rename and the move of `current` runs the former pair. A
+boot, or a
+start of the unit, at any moment of the block runs one of the two pairs
+whole: the service manager starts what it read last, so a start by hand
+between the rename and `daemon-reload` runs the former pair, and a boot
+there runs the new one. In a way back from a build that was ruled out, stop
+the unit first, by `systemctl stop kestrike-reconciler` in a second shell of
+root while the block waits at its question and no hold stands, and then go
+through this block and the next with no pause:
+a boot ahead of the rename starts that build again. Behind `moved`,
+`systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
+`LimitCORE=1` and `LimitCORESoft=1`; restart or start the unit only where
+it does. A kept unit file of a build earlier than the unit's `Type=exec`
+holds `Type=simple`, and the type goes back with it.
+
+This block starts the pair, in the same shell, behind `moved` and no other
+end:
+
+```sh
+[ "$reply" = yes ] && [ /dev/fd/8 -ef "$hold" ] &&
+  systemctl show -p ExecStart kestrike-reconciler | grep -q -F "path=$pairs/$pair/kestrike-reconciler ;" &&
+  sleep 3 && changed=$(stat -c '%Z' -- "$pairs") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
+  systemctl restart kestrike-reconciler && echo started
+```
+
+Its first line holds the start to the read of the holds that the move made
+under the lock: another shell has no such answer, a shell that released the
+lock no longer holds it, and in both the move is entered again. The second holds the service manager to the pair. Where that
+manager prints another path, one of two things stands in the way:
+`systemctl cat kestrike-reconciler` shows a drop-in that gives the unit
+another command, which the site takes out, or it shows the pair's unit file
+alone, and then the `daemon-reload` was missed. Enter the move again behind
+either. `sleep 3` keeps the move
+two whole seconds
 below the new run's start, which the comparison of
 [step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
 asks of a change that it counts as ahead of the start. The test behind it
-ends the block with the unit stopped where the clock does not read so, as
+ends the block where the clock does not read so, as
 behind a step of the wall clock: start nothing, and take the unit to the
-escalation owner of step 3 of that runbook. The block prints `started`
-behind its last line alone. A block that prints no `started` ended early,
-at a command whose own line says why or at a test, which prints none: read
-`systemctl is-active kestrike-reconciler` and the format of the file at
-the unit's path, and a unit that stands stopped on the renamed file with
-the unit file in place, behind a block whose last line printed nothing,
-ended at the clock's test. A block that ended at the start itself printed
-the service manager's line of a failed job, since the unit is `Type=exec`
-(the paragraph on its restarts below): start nothing further, record
-that line and escalate as the start rule of step 3 of that runbook states
-for a start command that exits above 0. Behind the start the order
-above goes on, from the read of the new run. The shell holds the lock
+escalation owner of step 3 of that runbook. The act is a restart, since
+without one the former pair runs until its next exit. The block prints
+`started` behind its last line alone. A block that ended at the restart
+itself printed the service manager's line of a failed job, since the unit
+is `Type=exec` (the paragraph on its restarts below): start nothing
+further, record that line and escalate as the start rule of step 3 of that
+runbook states for a start command that exits above 0. The shell holds the lock
 until `exec 8<&-` or its end, also behind a block that ended early. Behind
 the start, or behind an ended block once the unit stands as this order
 leaves it, release the lock: `exec 8<&-`.
 
+Read the new run as step 3 of
+`docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
+run prints its `status_schema=` line, take its running-file record, also
+where a record of the status reader entry covers the file: that step
+holds the file of a later start against the zone's latest running-file
+record. Where that first run ends by exit 2 or 4 with a line that no run
+of the former pair printed, the escalation owner that step names rules
+whether the former pair goes back, since the new line can name a true
+hazard; it goes back only where `sha256sum` of its executable, read again
+at that time, prints the digest of its running-file record, which covers
+it under the status reader entry. Behind a
+new run that ended ahead of its `status_schema=` line, the entry's
+put-back takes the place of this order.
+
 Behind a cut, a block that ended ahead of its last line or a shell that
-was lost, read where the order stands ahead of any further command:
-`jq -r .format -- "$config"` prints the format of the file at the unit's
-path. Where it prints 1, nothing was renamed and the former pair stands:
-behind the second block's lines up to the answer, start a unit that the
-block stopped, and take the order again from its first block. Where it prints 2, the rename was
-made: enter neither block from its top, and go on from the first `install`
-line of the second block, in the shell that holds the lock or, in a new
-shell of root, behind that block's lines up to the answer. From a file of
-format 2 under the former executable the way back below leads back as
-well.
+was lost, `grep '^ExecStart=' /etc/systemd/system/kestrike-reconciler.service`
+names the pair that a boot starts, and it starts that pair whole: ahead of
+the rename the pair that the order leaves, in a way back the one that is
+being taken back, and behind the rename the pair that the order goes to. Where the
+block that makes a pair was cut, take it again under another name. Where the
+move or the start was cut, one branch leads on, for an upgrade and for a way
+back. Read first how the last run ended, as step 3 of that runbook reads it
+ahead of a start, since a start can have been made and not seen: behind an
+exit 3 start nothing and take that step's branch. Where the unit is active
+and `readlink /proc/PID/exe`, as root and with the unit's `MainPID` for
+`PID`, prints the executable in the directory of the pair to start, and
+`readlink -- "$pairs/current"`, with `pairs` set as the move sets it, prints
+that pair's name, the order is at its
+end but for the read of the new run above. In every other case enter the move again for that
+pair, and the start behind it: the move sets `current` again as well, which
+a cut can leave at the other pair, where a command that a person enters
+reads that pair whole. An upgrade is ended ahead of its start in
+the same way, by the move to the former pair and its start. A way back has
+no such end: no act starts the pair that is being taken back. Where the
+unit file names neither pair of the order or does not read, change nothing,
+start nothing and take the line that it printed, with the record of the
+order, to the escalation owner of that step.
 
 Ahead of a way back, hold the `reads=` ranges of the former build's
 lines `family=ShardRecord`, `family=VolumeRecord`, `family=Census` and
@@ -6553,78 +6637,44 @@ shard record the former build ends at exit 3 at every start
 step 3), over a volume record or a receipt it leaves the shard unread,
 and over the census every shard of the zone.
 
-The way back puts both files back, in two blocks of the same form. The
-first keeps the file that it replaces, the new build's, under a name of
-its own beside the kept executable, and writes the former build's file
-beside the unit's path as `config.json.kept`: the file at the unit's path
-with `"format": 1` and with the `replacement` of the kept copy, so that a
-change made since the upgrade, as a `population_cap` that RB-census step 3
-raised, goes back with it. It prints the names of the fields in which
-that file differs from the kept copy, `[]` where none does, and runs the
-kept executable's `verdict` on it. Its first test goes on only over a file
-of format 2, so that an entry behind the rename writes nothing over the
-copy it keeps:
+A way back is the move to the pair that the standing one was made from. It
+runs that pair's own `verdict` first, as the service's user:
+`sudo -u kestrike-reconciler "$pairs/<the kept pair>/kestrike-reconciler" verdict --config "$pairs/<the kept pair>/config.json"`.
+Go on only behind
+exit 0 or 5, under the upgrade's condition on a loop that runs, and only
+where `sha256sum` of its executable, read again at that time, prints the
+digest of its running-file record. Where the
+move ends at its `sha256sum`, a field of the file was changed since, and
+the way back makes a pair of its own: the block that makes a pair, with the
+executable and the unit file of the kept pair and with the third line of
+`form`, or the first where the two builds read one format. So a change
+made since the upgrade, as a `population_cap` that RB-census step 3
+raised, goes back with it. This line prints the names of the fields in
+which the file of that pair differs from the kept one, `[]` where none
+does:
 
 ```sh
-config=/etc/kestrike-reconciler/config.json
-kept=<the kept copy of the configuration file>
-[ "$(jq -r .format -- "$config")" = 2 ] &&
-  cp -p -- "$config" <the kept copy of the new build's configuration file> &&
-  cp -p -- "$config" "$config.kept" &&
-  jq --slurpfile former "$kept" '.format = 1 | .replacement = $former[0].replacement' -- "$config" > "$config.kept" &&
-  jq -n -c --slurpfile a "$kept" --slurpfile b "$config.kept" '$a[0] as $a | $b[0] as $b | [$a + $b | keys[] | select($a[.] != $b[.])]' &&
-  { sudo -u kestrike-reconciler <the kept copy> verdict --config "$config.kept"; echo "verdict $?"; }
+jq -n -c --slurpfile a "$pairs/<the kept pair>/config.json" --slurpfile b "$pairs/$pair/config.json" '$a[0] as $a | $b[0] as $b | [$a + $b | keys[] | select($a[.] != $b[.])]'
 ```
 
-Read each printed name against the record of its change. Where the former
-build is to run with another value of a field, write that value into
-`config.json.kept` and enter the block's last line again. Go on only
-behind `verdict 0` or `verdict 5`, under the upgrade's condition on a loop
-that runs. A new build that ends at each start or stays stopped leaves no
+Read each printed name against the record of its change. A new build that ends at each
+start or stays stopped leaves no
 loop and no document, and the way back holds without one. Three reads then
 stand in the document's place: the kept executable's `verdict` on
-`config.json.kept`, which shows that the former build loads its file; the
+the file that goes back, which shows that the former build loads its file; the
 reply of the `describe-table` read of
 [step 1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-1-confirm-the-outage),
 which shows the table's identity (`Table.TableId`) and, from the
 operator's own host, that the store answers the `DescribeTable` a start
-opens the table with; and the read of the holds that the second
-block opens with. The escalation owner of
+opens the table with; and the read of the holds that the move
+opens with. The escalation owner of
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
-who rules whether the kept file goes back, approves the second block on
+who rules whether the kept pair goes back, approves the move on
 those three, also where the table's read fails: while the store does not
 answer, the former build ends at exit 1 at the table's open and starts
 again by itself every 75 s. Record in the deployment's record
-that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The second block is the upgrade's with
-the kept files in the new ones' places, under the same lock and behind
-the same answer:
-
-```sh
-config=/etc/kestrike-reconciler/config.json
-hold=<the unit's hold file>
-exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
-  cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
-  read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
-  cmp -- "$config" <the kept copy of the new build's configuration file> &&
-  sync -- "$config.kept" &&
-  systemctl stop kestrike-reconciler &&
-  mv -T -- "$config.kept" "$config" &&
-  install -m 0755 <the kept copy> /usr/local/bin/kestrike-reconciler &&
-  sync -- /usr/local/bin/kestrike-reconciler &&
-  install -m 0644 <the kept unit file> /etc/systemd/system/kestrike-reconciler.service &&
-  systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
-  systemctl start kestrike-reconciler && echo started
-```
-
-A cut of the way back leads back. Where `jq -r .format -- "$config"`
-prints 2, nothing was renamed and the new pair stands: behind this block's
-lines up to the answer, start a unit that the block stopped. Where it prints 1,
-go on from the first `install` line of this block, as stated above for
-the upgrade. Take neither the upgrade's blocks nor a kept copy of the new
-build's file there: each puts the zone back on the build that is being
-taken back.
+that a way back begins, ahead of the move, with both pairs' names, and its
+end behind the read of the new run.
 
 The directory file takes another order, since a running loop rereads it
 at each tick: the build that reads a new format of it runs on every loop
@@ -6761,11 +6811,13 @@ adds one keeps it above what a run takes:
   17. Behind the lock the check opens the state directory and walks each
   input's path once more while the load's thirteen are held, so the least
   limit that starts is 23, and `4k + 11` with `k` directories in the
-  configuration file's path. A limit of 16 or less ends the start at exit 2
+  configuration file's path where the paths of the other two files deepen with it. A limit of 16 or less ends the start at exit 2
   in the load, with `Too many open files (os error 24)` on the line of the
   file it could not open; 17 and 18 end it at exit 4, on the state
   directory's line; 19 to 22 end it at exit 2 with the same words behind
-  `configuration file` or the directory file, the check's walk. With the
+  `configuration file` or the directory file, the check's walk. In a pair
+  the configuration file's path passes three directories more: the load
+  passes from a limit of 20, and the least limit that starts is 28. With the
   three files in one directory the load passes from 16, and the least limit
   that starts is 21, `4k + 9`. The unit leaves both exits to an operator.
   These are counts of the

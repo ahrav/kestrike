@@ -7280,3 +7280,6 @@ mod undecoded_lookups;
 
 #[path = "service/running_file.rs"]
 mod running_file;
+
+#[path = "service/pairs.rs"]
+mod pairs;
