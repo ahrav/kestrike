@@ -267,7 +267,8 @@ impl Observer {
     /// run of a role that reaches its first case, ahead of that case, and gives it to both
     /// observers of that run,
     /// so the events of two runs of a
-    /// role under one episode differ in it, and the lane's judge holds a release's events to
+    /// role under one episode differ in it, and the lane's judge holds a release's events,
+    /// and a recorded kill's where its run left a word, to
     /// the copy of the word that the lane writes into the run's directory.
     #[must_use]
     pub fn invoked(mut self, invocation: Text) -> Self {

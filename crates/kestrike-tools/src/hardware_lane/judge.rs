@@ -273,9 +273,15 @@ const OPTIONS: [Opt; 5] = [
 /// ahead of the case; a case whose entry records, ahead of the case or behind it, another
 /// digest than its exit event's `mappings_unchanged`, the one digest that both of the lane's
 /// reads gave; a case whose entry records a digest ahead of the case and whose exit event
-/// holds none of the lane's three members for its read behind the case; a case whose entry
+/// holds none of the lane's three members for its read behind the case, a null
+/// `mappings_unread` counting as none; a case whose entry
+/// records a kill in a role for which the manifest declares none; a case whose entry
 /// records an event that the order judge reads, an observation, a kill or a readiness, that
-/// the log does not hold, equal in every member, within the case's run;
+/// is of another kind than its place in the entry or names another case, or that
+/// the log does not hold, equal in every member, within the case's run; a case whose entry
+/// records a kill whose run left a word, in the receipt's directory or in the case's start
+/// event, its kill or its exit event, where one of those three events does not hold the
+/// word of that directory;
 /// and, for a case that is a
 /// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
 /// start event the case
@@ -339,17 +345,22 @@ const OPTIONS: [Opt; 5] = [
 /// in its own log, as another attempt of the role leaves
 /// its own, also one that the lane refused ahead of its first start, and as a peer's copy of
 /// the log that ends the role with another status holds it; or a log beside it that does not
+/// hold that `end` event behind the exit event that receipt records last; or a log beside it
+/// that does not
 /// hold an event that a recorded case of one of those receipts holds, its acknowledgement, its
-/// start event or an event that the order judge reads, or that holds two recorded events in
+/// start event or an event that the order judge reads, or that holds a recorded event whose
+/// ordinal is no integer, or two recorded events under one ordinal or in
 /// another order than that of their ordinals, the other reason that a receipt judged alone
 /// can have, over the events it records itself. Those reasons come in the
 /// order of the roles' names, whatever the order of the
 /// receipt paths. No directory and no log's identity is compared, so the receipts of one run
 /// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
 /// under the first run's episode whose roles append to the first run's log is not told apart
-/// where the other attempt left no start and no exit event of a judged role and case and no
+/// where the other attempt left no start and no exit event of a judged role and case, no
+/// acknowledgement of such a case and no
 /// `end` event of a judged role; a whole
-/// pair whose log holds an exit or a start event of such a case that does not equal the
+/// pair whose log holds an exit event, a start event or an acknowledgement of such a case
+/// that does not equal the
 /// recorded one, or two `end` events of such a role that do not equal each other, is refused, so
 /// a role whose refusal ahead of its first start left an `end` event and that started
 /// again under the same episode earns no credit beside a peer's receipt; nor is a
@@ -362,7 +373,8 @@ const OPTIONS: [Opt; 5] = [
 /// it, by the word of its run if otherwise admissible. Two runs whose recorded exit events equal
 /// each other in every
 /// member, as the same readings behind two boots of one host would give them, are told apart
-/// only by start events that differ or, within one log, by `end` events that differ. A profile
+/// by start events or acknowledgements that differ, by `end` events that differ within one
+/// log, or by a recorded event that a log does not hold. A profile
 /// that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///

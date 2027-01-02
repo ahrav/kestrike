@@ -13,7 +13,9 @@
 //! run with no observer directory and records no exit event; a case that asks a credit of it writes
 //! it with the events [`ended`] gives. No row of `judge` records a credit, since the script credited
 //! receipts that stood alone; the cases of a credit and of each refusal over a run's files are this
-//! file's own.
+//! file's own. The planted files are those of a lane that wrote no word of a run: no event
+//! holds an `invocation`, no run directory holds the file, and a role's `end` event holds no
+//! ordinal of its own. A case of a run's word lays the word itself.
 //!
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
@@ -5412,6 +5414,9 @@ fn the_end_event_behind_a_role_s_last_case_names_that_case_s_exit_event() {
         fs::write(&log, format!("{cases}{five}\n")).expect("the log is written");
         assert_eq!(judged(&args), unnamed(&at), "{what}, with the status 5");
     }
+    // A fixture of numbers that no observer gives: every ordinal three lower, so that the last
+    // exit event stands at 1, the one ordinal that `true` equals by Python's `==`. The control
+    // shows only that the reads take those numbers, which are integers that rise.
     let mut lower = Written::new();
     let numbered = retold(&ended(receipt("stopped-owner")), "ordinal", &|ordinal| {
         let ordinal: i64 = json::text(ordinal).parse().expect("an ordinal is a count");
@@ -6679,12 +6684,15 @@ fn a_peer_s_log_that_holds_a_start_event_behind_its_case_s_exit_event_credits_no
 
 /// A receipt's copy of an event is the log's event only where each number is spelled as the
 /// log spells it: the lane writes its copies from the values it appends, so a number of another
-/// type is no copy. The stopped owner's receipt, its events stamped, credits beside the log of
+/// type is no copy, and a case's `exit` is held to the `status` of its exit event in the same
+/// way. The stopped owner's receipt, its events stamped, credits beside the log of
 /// its run. With the clock reading of its first exit event spelled as an equal float in the
 /// receipt alone, it is refused: the log does not hold the exit event it records. With the
-/// reading of its first start event spelled so, it is refused by the start event; and with its
-/// first case's `exit` spelled `false` for the 0 of the exit event's status, by both values. A
-/// judge that compares a copy with the log's event by Python's `==` credits all three, and
+/// reading of its first start event spelled so, it is refused by the start event. With its
+/// first case's `exit` spelled `false` for the 0 of the exit event's status, both events as
+/// they were, it is refused by both values. A
+/// judge that compares a copy with the log's event, and a case's `exit` with that status, by
+/// Python's `==` credits all three, and
 /// takes a start event so spelled out of its comparison of the two clock readings. The float
 /// on the log's side is refused as well: with the first exit event's reading spelled as an
 /// equal float in the log alone, the receipt's integer is no copy of it; and with the ordinal

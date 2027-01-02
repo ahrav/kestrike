@@ -4027,9 +4027,9 @@ of the directory that holds that directory, where a sweep puts the log by
 default. A receipt of a role run with no `--observer`, or with one named
 elsewhere, a receipt of a run whose run id, profile or role holds a path
 separator, and a receipt moved away from those files draw no credit
-from `judge`. The judge reads the log at that place wherever a role's observer
-directory stood, so the log of another observer directory is handed over as a
-whole copy there. The reads hold two rules more, which
+from `judge`. The judge reads the log at that place and no other, wherever a role's
+observer directory stood: a log written elsewhere counts only as a whole copy laid
+there. The reads hold two rules more, which
 `crates/kestrike-tools/src/hardware_lane/judge/run_files.rs` states at its
 head: a case that is a release is held to its start event and its two
 observations of the released record in that log and to the run of its
@@ -4043,16 +4043,23 @@ to the log as well: each event a case records, its acknowledgement, its
 start event, its observations, a kill and a readiness, stands in the log as
 the receipt copies it, each number of the same type; the observations, the
 kill and the readiness stand between the case's start event and its exit
-event; and the log holds the recorded events in the order of their ordinals.
+event, each of the kind of its place in the entry and with the case's name; and the
+log holds the recorded events in the order of their ordinals, each an integer that
+no other recorded event holds. A recorded kill is held to the run's word as a
+release's events are, where its run left one, and a role that declares no kill
+records none.
 The exit event of a case that records a mappings digest holds the outcome of
 the lane's read of that file behind the case, a case's `closed` is what its
 transcripts hold of its role's
 closing line, and a recorded kill of a case whose transcripts hold a custody
 notice draws no credit. A role that follows a role with a closing line
 starts ahead of the exit event of the case whose readiness it acknowledges.
-So a log that was cut, joined or put in another order behind its run, and
-the receipt of a lane that wrote no outcome into its exit events, draw no
-credit from `judge`. A hardware
+So a log that lacks an event a receipt records, or holds two of the recorded
+events in another order than their ordinals, draws no credit from `judge`, and
+neither does a receipt that records a mappings digest beside an exit event of a
+lane that wrote no outcome; a log that holds a judged role's `end` event nowhere
+behind that role's last exit event credits no pair.
+A hardware
 host names its row in `KESTRIKE_HARDWARE_PLATFORM`; a sweep on a host
 without one refuses, and so do the FIS job and the FIS controller, whose lane
 runs read the same variable. While a custody marker under `/var/tmp/kestrike-hardware-custody`

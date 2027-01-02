@@ -1023,9 +1023,10 @@ fn chained() -> (State, PathBuf) {
 /// alone: the chain is met by the ordinals, and the log, which stands as the run left it, holds
 /// the selection ahead of the release by its lines. The judge refuses the receipt by the
 /// selection, whose event in the entry is not the event the log holds: no one execution gave
-/// the two events both orders. A judge that holds a release's two observations to the log by
-/// their name, case and detail, and compares no ordinal of the entry with the log's, credits
-/// the receipt.
+/// the two events both orders. A judge whose check of a release holds its two observations to
+/// the log by their name, case and detail, and compares no ordinal of the entry with the
+/// log's there, does not give that sentence: it refuses the receipt by the selection's copy,
+/// which the log does not hold.
 #[test]
 fn a_release_whose_two_observations_trade_their_ordinals_in_the_receipt_alone_earns_no_credit() {
     let (mut state, receipt) = chained();
@@ -1116,14 +1117,17 @@ fn a_release_whose_ordinal_is_true_in_the_receipt_and_in_the_log_alike_earns_no_
 /// beside its `observed`, so the chain is met by that event and the selection behind it. The
 /// entry's two observations stand as the log holds them, and the log, which stands as the run
 /// left it, holds no such event. The judge refuses the receipt by the release, which the entry
-/// holds twice among the events the order judge reads. A judge that holds the entry's
-/// `observed` to the log and reads neither its `ready` nor its `killed` credits the receipt.
+/// holds twice among the events the order judge reads. A judge whose check of the two names
+/// reads the entry's `observed` alone does not give that sentence: it refuses the receipt by
+/// the planted event, which the log does not hold within the case's run.
 ///
 /// A second receipt holds no `ready` and is given the copy under `killed`, with the release's
 /// name as its `kind` and no `name`: the order judge reads an entry's `killed` as well and
 /// finds an event with no `name` by its `kind`, so the chain is met as before, and the judge
-/// refuses by the same sentence. A judge that reads an entry's `ready` and not its `killed`,
-/// and one that finds an entry's event by its `name` alone, each credit this receipt.
+/// refuses by the same sentence. A judge whose check of the two names reads an entry's
+/// `ready` and not its `killed`, and one that finds an entry's event there by its `name`
+/// alone, do not give that sentence for this receipt: each refuses it by the kill, which the
+/// release's role does not declare.
 ///
 /// A third receipt is given the copy under `killed` with the release's name as its `kind` and
 /// a `name` that is the empty text, which the order judge passes over for the `kind` as it

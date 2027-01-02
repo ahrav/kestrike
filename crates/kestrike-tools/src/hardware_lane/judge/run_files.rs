@@ -159,9 +159,11 @@
 //! numbers an
 //! event one past the log's nonblank lines under the log's lock unless the caller's fields
 //! name an `ordinal`, the lane's appends name none, and the reads check a log's ordinals for
-//! one thing: under the ordinal of the role's last recorded exit event the log may hold no
+//! two things. Under the ordinal of the role's last recorded exit event the log may hold no
 //! other exit event of the role that does not equal it, since the link of the `end` event
-//! behind the two would name both. A receipt that is
+//! behind the two would name both. And each event a receipt records holds an integer ordinal
+//! that no other recorded event holds, and the log holds the recorded events in the order of
+//! those ordinals, as the last paragraph states. A receipt that is
 //! given every event of another run as its own is not told from that run's, but for a release
 //! among its cases, whose events must carry the word of the run in the receipt's own directory.
 //!
@@ -197,7 +199,9 @@
 //! receipt whose two copies were given other ordinals, or whose entry was given a further event
 //! of one of the names under `ready` or `killed`, so that a chain is met in an order the log's
 //! lines do not hold, is refused: no one execution gave the two events both orders. An event
-//! planted in another case's entry of the same role is not held so. A role started twice under
+//! planted in another case's entry of the same role is not held so: it is held, as every
+//! event of an entry is, to that case's name and to the log within that case's run. A role
+//! started twice under
 //! one episode leaves both runs' observations in the
 //! log: where one of the two names then stands there twice for the case, neither run's receipt
 //! keeps the credit of its release. Two runs of a role that append to one log at the same time
@@ -262,13 +266,23 @@
 //! each chain of the profile's `conjunction` over the events of the entries, and matches each
 //! acknowledgement with a readiness. The reads hold those copies to the log in two steps. Each
 //! event of an entry that the order judge reads, each item of its `observed` and its `killed`
-//! and its `ready` where each is truthy, must stand in the log, equal in every member, ahead of
+//! and its `ready` where each is truthy, must be of the kind of its place and name the case
+//! as its `case`, and must stand in the log, equal in every member, ahead of
 //! the case's exit event and, where the log holds the case's start event, behind it: the lane
 //! appends each of them within the case's run and writes it whole into the entry, so an
-//! observation that the log lacks earns no credit by the receipt's copy, and the pass holds a
-//! recorded kill to the `id` of the declared case. And where the files of a receipt leave no
+//! observation that the log lacks earns no credit by the receipt's copy, and neither does an
+//! event of another kind or another case in its place; the pass holds a
+//! recorded kill to the `id` of the declared case, and the reads refuse one in a role for
+//! which the manifest declares no `kill`. A recorded kill is held to the word of its run as
+//! well, where the run left one: where the receipt's directory holds an entry at the name
+//! [`INVOCATION`], or the case's start event, its kill or its exit event holds the member,
+//! the file must hold a word and each of the three events that word. A kill with no word in
+//! any of the four places is of a lane that wrote none and is judged without one, so a writer
+//! who takes the word out of all four places is judged as such a lane. And where the files of
+//! a receipt leave no
 //! defect, the log beside it must hold every event that it records, its acknowledgement and its
-//! start event among them, and hold those events in the order of their ordinals, as the last
+//! start event among them, each with an integer ordinal that no other recorded event holds,
+//! and hold those events in the order of their ordinals, as the last
 //! paragraph states for one receipt and for more: the observer numbers an event as it appends
 //! it, so an order of two recorded events that the log's lines do not hold is no order that a
 //! run left. The
@@ -357,9 +371,13 @@
 //! event, so an
 //! attempt that the lane refused ahead of its first start, which leaves no start and no exit
 //! event, is told by its `end` event where it left one, and a peer's log whose copy of a
-//! judged role's `end` event holds another status than the role's own log is refused. And that
+//! judged role's `end` event holds another status than the role's own log is refused. It must
+//! hold that `end` event itself, behind the first line that holds the exit event the role's
+//! receipt records last: a log that lacks a judged role's `end` event, or holds it ahead of
+//! that exit event alone, is refused. And that
 //! log must hold every other event that a recorded case of such a receipt holds, its
-//! acknowledgement, its start event and each event that the order judge reads, and must hold
+//! acknowledgement, its start event and each event that the order judge reads, each with an
+//! integer ordinal that no other recorded event holds, and must hold
 //! the recorded events in the order of their ordinals: a receipt judged alone is held to that
 //! over its own events. A
 //! receipt whose own files leave a defect
@@ -374,10 +392,12 @@
 //! episode name, are not credited together: each log holds the other role's exit event of its own
 //! run, at another reading of the clock, and not the event the other receipt records. A rerun
 //! under the first run's episode whose roles append to the first run's log is not told apart
-//! where the other attempt left no start and no exit event of a judged role and case and no
+//! where the other attempt left no start and no exit event of a judged role and case, no
+//! acknowledgement of such a case and no
 //! `end` event of a judged role, as an attempt that was killed ahead of its first start leaves
 //! none; a whole
-//! pair whose log holds an exit or a start event of such a case that does not equal the
+//! pair whose log holds an exit event, a start event or an acknowledgement of such a case
+//! that does not equal the
 //! recorded one, or two `end` events of such a role that do not equal each other, is refused, so
 //! a role whose refusal ahead of its first start left an `end` event and that started
 //! again under the same episode earns no credit beside a peer's receipt, though the run that
@@ -391,7 +411,8 @@
 //! by the word of its run if otherwise admissible. Two runs whose recorded exit events equal
 //! each other in every
 //! member, as the same readings behind two boots of one host would give them, are told apart
-//! only by start events that differ or, within one log, by `end` events that differ.
+//! by start events or acknowledgements that differ, by `end` events that differ within one
+//! log, or by a recorded event that a log does not hold.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -611,6 +632,9 @@ impl Events {
 ///    every member, an event of the log under the section's episode and profile that stands
 ///    ahead of that exit event and, where the log holds the case's `start`, behind it, and the
 ///    defect names the case, the event by the name the order judge finds it by, and the log.
+///    Where the run of a recorded kill left a word, by [`kill_run`], the case's start event,
+///    its kill and its exit event must each hold the word of the receipt's directory, and the
+///    defect names the first that holds another or none.
 ///    For a case that is a release by its declaration these defects stand behind those of
 ///    items 7 to 9, which state the defects of its two observations in words of their own.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
@@ -854,7 +878,8 @@ impl Judgment {
     /// are of one run where each log holds the run's events. Each receipt reads its log on its
     /// own and under no lock, so a log that changes between two reads can give a reason. A rerun
     /// under the first run's episode whose roles append to the first run's log is not told apart
-    /// where the other attempt left no start and no exit event of a judged role and case and no
+    /// where the other attempt left no start and no exit event of a judged role and case, no
+    /// acknowledgement of such a case and no
     /// `end` event of a judged role; a whole
     /// pair whose log holds an exit event, a start event or an acknowledgement of such a case that
     /// does not equal the
@@ -871,8 +896,8 @@ impl Judgment {
     /// that receipt's cases, by the word of its run if otherwise admissible. Two runs whose
     /// recorded exit events equal
     /// each other in every member, as the same readings behind two boots of one host would give
-    /// them, are told apart only by start events, acknowledgements or `end` events
-    /// that differ.
+    /// them, are told apart by start events, acknowledgements or `end` events
+    /// that differ, or by a recorded event that a log does not hold.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();
         let lone = whole.len() < 2;
@@ -1104,8 +1129,9 @@ fn stamped(event: &Value) -> bool {
 
 impl Recorded {
     /// Each event the case records, with the words a reason names it by, in the order in which
-    /// one run appends them: its acknowledgement, its start event, the events of its entry that
-    /// the order judge reads, and its exit event.
+    /// a reason takes them: its acknowledgement, its start event, the events of its entry that
+    /// the order judge reads, and its exit event. The order is not that of a run's appends,
+    /// which the check of the log's order reads from the log's lines.
     fn events(&self) -> impl Iterator<Item = (Text, &Value)> {
         fn named<'v>(words: &'static str) -> impl Fn(&'v Value) -> (Text, &'v Value) {
             move |event| (Text::from(words), event)
@@ -1166,8 +1192,8 @@ struct Held<'a> {
 /// events that equals the case's `end`; and,
 /// for a case that is a release and whose own files leave no other defect, the first defect of
 /// item 9 of [`defect`], which is judged behind the role's end. Where item 9 leaves none, the
-/// place holds the defect of an event of the entry that the log does not hold within the
-/// case's run.
+/// place holds the first defect of the events of the entry that the order judge reads, as
+/// item 6 of [`defect`] states them.
 struct Placed<'a> {
     case: &'a Value,
     start: Option<(usize, &'a Value)>,

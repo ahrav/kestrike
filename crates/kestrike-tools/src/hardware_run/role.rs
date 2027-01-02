@@ -7,15 +7,18 @@
 //! A run of a role that reaches its first case has one word of its own. The execution draws it
 //! where it makes the role's lane, ahead of that case, writes it into the run directory as the
 //! file `invocation`, and gives it to the role's observer and to the lane's, so each event the
-//! run appends from then on holds it as `invocation`. A role that ends ahead of its first case
-//! writes no word, and each `end` event it writes holds none. The word is drawn there and not at the open
+//! run appends from then on holds it as `invocation`. A role that ends ahead of the making of
+//! its lane writes no word, and the `end` event of a role that ends ahead of its first case
+//! holds none; a write or a close of the word's file that fails ends the role there and
+//! leaves what it made at the name. The word is drawn there and not at the open
 //! of the run directory: such a role records no case, so the judge has no release of it to hold
 //! to a word, and the tree it writes stays the one that two recorded rows of the lane's
 //! commands hold whole (`tests/hardware_lane_command_recorded.json`): a `run` of an admitted
 //! role on an unsupported platform row, and a `sweep` of one provisioned role on such a row,
 //! each of which opens a run directory and ends ahead of any case. The
 //! judge's reads of a run's files (`hardware_lane/judge/run_files.rs`) take the word from that
-//! file and hold the events of a release to it, so the member's name and the file's are the
+//! file and hold the events of a release, and of a recorded kill, to it, so the member's name
+//! and the file's are the
 //! judge's as well.
 //!
 //! The role's first failure stands in the execution until the lane of its cases exists, and in the
@@ -438,7 +441,8 @@ impl<'a> Execution<'a> {
     /// written first, so no event holds a word that the directory lacks. The lane makes a run
     /// directory for one run alone, so an entry that stands at the file's name fails the write
     /// and is left as it is. The judge's reads of a run's files take the word from this file
-    /// and hold each event of a release to it.
+    /// and hold each event of a release, and of a recorded kill where its run left a word,
+    /// to it.
     ///
     /// # Errors
     ///
