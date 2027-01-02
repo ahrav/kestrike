@@ -3662,7 +3662,7 @@ fn exited_with_free_descriptors(free: usize) -> (Result<Ended, String>, Vec<Valu
         Ok(supervised) => Reaped::new(supervised),
         Err(error) => panic!("the case starts: {error}"),
     };
-    let watched = reaped.0.ended().map(Clone::clone);
+    let watched = reaped.0.ended().cloned();
     let watched = watched.map_err(ToString::to_string);
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step reaps the case: {error}");
