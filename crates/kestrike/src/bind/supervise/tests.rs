@@ -45,7 +45,7 @@ use super::super::mappings_tests;
 use super::super::tool_tests::{forbid, refuse};
 use super::super::walk::leader_start_tick;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
-use super::reader::Exposed;
+use super::reader::{Exposed, newest_run};
 use super::record::{Record, emptied_in_place, label_form, reset_files};
 use super::report::REPORT_NAME;
 use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
@@ -2269,22 +2269,177 @@ fn a_beginning_that_a_line_feed_alone_closes_is_no_record_s_and_turns_a_start_an
     );
 }
 
+/// A first line that no line of the writer begins with is no record's (RECORD-TOLD): the writer prints a
+/// volume's name, an incarnation above zero and a time, each number in the digits that print it, and the
+/// rule reads the three fields as the record's reader reads them. Over each row a start and a reset turn
+/// back. The whole lines hold a volume that is no volume's name, an incarnation of zero, an incarnation
+/// and a time past a number's range, an incarnation with a zero ahead of its digit and a time with a
+/// sign. The parts, which no line feed ends, are `start volume=` and a hundred letters, a name of
+/// eighteen digits, an incarnation that begins with zero, a time with a zero ahead of its digit and a
+/// time past its range; and the last row is a part with a volume that is none, which a later line
+/// closed. A rule that held the name to no space and each number to digits would take every row but the
+/// signed time, so a start would append a child's lines to the file and a reset would empty it; and one
+/// that read a number as `str::parse` reads it would take the zero ahead and the sign.
+#[test]
+fn a_first_line_that_no_line_of_the_writer_begins_with_is_no_record_s_and_turns_a_start_and_a_reset_back()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_first_line_that_no_line_of_the_writer_begins_with_is_no_record_s_and_turns_a_start_and_a_reset_back",
+        CHILD_DEADLINE,
+        || {
+            let letters = format!("start volume={}", "a".repeat(100));
+            let others: [&[u8]; 12] = [
+                b"end volume=notes incarnation=1 at_us=5 exit=0 label=stopped\n",
+                b"end volume=vol-0a incarnation=0 at_us=5 exit=0 label=stopped\n",
+                b"end volume=vol-0a incarnation=18446744073709551616 at_us=5 exit=0 label=stopped\n",
+                b"end volume=vol-0a incarnation=1 at_us=18446744073709551616 exit=0 label=stopped\n",
+                b"end volume=vol-0a incarnation=01 at_us=5 exit=0 label=stopped\n",
+                b"end volume=vol-0a incarnation=1 at_us=+5 exit=0 label=stopped\n",
+                letters.as_bytes(),
+                b"start volume=vol-0123456789abcdef01",
+                b"start volume=vol-0a incarnation=0",
+                b"start volume=vol-0a incarnation=1 at_us=05",
+                b"start volume=vol-0a incarnation=1 at_us=18446744073709551616",
+                b"start volume=notes\r\nend volume=vol-0a incarnation=1 at_us=7 exit=0 label=stopped\n",
+            ];
+            for other in others {
+                a_start_and_a_reset_turn_back(RECORD_NAME, other);
+            }
+        },
+    );
+}
+
+/// A line whose number carries a zero ahead of another digit or a sign, which the writer prints of no
+/// number, counts for none of the record's four readers (WHOLE-LINES-ONLY of `reader`, RECORD-TOLD), and
+/// the case states what each says of it. The record holds a start and its end that read, then a `start`
+/// line that states `incarnation=02` and a `status` line that states `at_us=+12`. The reading that
+/// `status` prints, whose start `launch` takes, holds the earlier start and its end and no word of the
+/// two lines; over the second `start` line alone it prints `no start` and `no end`, and `launch` reads
+/// no complete start there. The children that a starter's check reads end at the earlier child, and
+/// none is the newest, since a whole `start` line that is no child ends the child ahead, so a kill
+/// finds no child. And a start and a reset turn back over either line as a record's first, each with
+/// the line that names the entry. A reader that took a number as `str::parse` reads it would print the
+/// second start as the newest, with the phase of its `status` line.
+#[test]
+fn a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_record_s_readers() {
+    exact_child::run(
+        "bind::supervise::tests::a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_record_s_readers",
+        CHILD_DEADLINE,
+        || {
+            let earlier = "start volume=vol-0a incarnation=1 at_us=5 pid=7 started=none \
+                           executable-sha256=unread command=owner run\n\
+                           end volume=vol-0a incarnation=1 at_us=9 exit=0 label=stopped\n";
+            let zero = "start volume=vol-0a incarnation=02 at_us=11 pid=8 started=none \
+                        executable-sha256=unread command=owner run\n";
+            let sign = "status volume=vol-0a incarnation=2 at_us=+12 phase=Serving\n";
+            let stage = Stage::new("supervise-unwritten-numbers");
+            let named = stage.state.join(RECORD_NAME);
+            fs::write(&named, [earlier, zero, sign].concat()).unwrap();
+            assert_eq!(
+                newest(&stage.state).unwrap().to_string(),
+                "start volume=vol-0a incarnation=1 at_us=5 pid=7 phase=none\n\
+                 end volume=vol-0a incarnation=1 at_us=9 exit=0 label=stopped withdrawal=none\n",
+                "what `status` prints of the record"
+            );
+            let children = recorded(&stage.state).unwrap();
+            let children: Vec<u64> = (children.iter())
+                .map(|run| run.start.incarnation.get())
+                .collect();
+            assert_eq!(children, [1], "the children of a starter's check");
+            let state = HeldDirectory::open(&stage.state).unwrap();
+            assert_eq!(
+                newest_run(&state, &stage.state).unwrap(),
+                None,
+                "the newest child"
+            );
+            fs::write(&named, zero).unwrap();
+            assert_eq!(
+                newest(&stage.state).unwrap().to_string(),
+                "no start\nno end\n",
+                "what `status` prints of the line alone"
+            );
+            for other in [zero, sign] {
+                a_start_and_a_reset_turn_back(RECORD_NAME, other.as_bytes());
+            }
+        },
+    );
+}
+
+/// The record's rule reads as many bytes as hold the three fields of the widest line and the space
+/// behind them, and judges the byte at its read's last place (RECORD-TOLD): over a first line of the
+/// greatest width, a kind of six letters, a name of 21 bytes and two numbers of 20 digits, with a
+/// letter where the space behind the time stands, a start and a reset turn back. A rule whose read
+/// were one byte shorter would hold the time's 20 digits at its end, a part that a line of the writer
+/// begins with, and take the file. The whole line of that width is a row of the forms a record stands
+/// in.
+#[test]
+fn a_wrong_byte_at_the_last_place_of_the_record_s_read_turns_a_start_and_a_reset_back() {
+    exact_child::run(
+        "bind::supervise::tests::a_wrong_byte_at_the_last_place_of_the_record_s_read_turns_a_start_and_a_reset_back",
+        CHILD_DEADLINE,
+        || {
+            let widest = format!(
+                "status volume=vol-0123456789abcdef0 incarnation={0} at_us={0}",
+                u64::MAX
+            );
+            assert_eq!(widest.len(), 95, "the widest line through its time");
+            let other = format!("{widest}x phase=Serving\n");
+            a_start_and_a_reset_turn_back(RECORD_NAME, other.as_bytes());
+        },
+    );
+}
+
+/// A start whose read of the open file fails turns back with the read's error under the entry's name
+/// (RECORD-TOLD): with `pread64` answered `EIO` on the case's thread, over a supervisor's open file, the
+/// record's open ends with an error of that kind whose text names the entry `open`, and no record is
+/// made, since the open file is read ahead of the record's create. A read whose failure counted as the
+/// file's end would take the open file as one of no byte and start over it; an error with no entry's
+/// name would show its operator no file; and a record created ahead of the open file's read would stand
+/// behind the refusal.
+#[test]
+fn a_start_whose_read_of_the_open_file_fails_names_the_entry_keeps_the_error_s_kind_and_makes_no_record()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_start_whose_read_of_the_open_file_fails_names_the_entry_keeps_the_error_s_kind_and_makes_no_record",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-open-unread");
+            let open = "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n";
+            fs::write(stage.state.join(OPEN_NAME), open).unwrap();
+            refuse(libc::SYS_pread64, libc::EIO);
+            let opened = Record::open(&stage.state, VolumeId::new("vol-0a").unwrap());
+            let refused = opened.expect_err("a start over an open file that does not read");
+            let cause = io::Error::from_raw_os_error(libc::EIO);
+            assert_eq!(refused.kind(), cause.kind(), "{refused}");
+            assert_eq!(
+                refused.to_string(),
+                format!("the entry \"open\" of the state directory: {cause}")
+            );
+            assert_eq!(entries(&stage), [OPEN_NAME], "no record is made");
+        },
+    );
+}
+
 /// A supervisor's own record opens, takes its next line and is emptied by a reset in each form it can
 /// stand in (RECORD-TOLD), and so does its open file. The rows are the forms a record opens with: no
-/// byte; a part of a first line, as a first write that was cut leaves it, of two letters and of more;
+/// byte; a part of a first line, as a first write that was cut leaves it, of two letters and of more,
+/// and one that ends in a volume's name, behind a field's name, in an incarnation, in a time and behind
+/// the three fields;
 /// such a part that a later line closed by a carriage return and a line feed, with that line and without;
 /// that close alone, ahead of the line that a supervisor wrote behind a reset that emptied a record which
 /// ended in a part; a close whose own write was cut behind its carriage return, alone, cut so a second
 /// time, and closed again behind a part; a `start` line of an earlier build, which holds no
 /// digest; a first byte of zero, as a record reads behind a loss of power; a whole first line of each of
-/// the six kinds; and an open file of one line, one of the longest line the shell takes, and one that a
-/// reset emptied. Over each row the record opens, its next line stands behind the bytes, closed first
-/// where they end in a part; the reset's look takes both files and the emptying leaves no byte in
+/// the six kinds, and one of the greatest width; and an open file of one line, one of the longest line
+/// the shell takes, and one that a reset emptied. Over each row the record opens, its next line stands
+/// behind the bytes, closed first where they end in a part;
+/// the reset's look takes both files and the emptying leaves no byte in
 /// either; and the emptied record opens again and takes a line at its start. A rule that asked a whole
 /// first line of a record, a byte, a digest, the three fields ahead of a line feed that a carriage return
 /// stands ahead of, a line feed behind a close's carriage return or one carriage return at most, that
-/// passed no zero byte, that left a kind out or that held an open file to fewer bytes than the shell
-/// writes would refuse a row, and the supervisor of that record would not start.
+/// passed no zero byte, that left a kind out, that held a number to fewer digits than the writer prints
+/// or that held an open file to fewer bytes than the shell writes would refuse a row, and the supervisor
+/// of that record would not start.
 #[test]
 fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stand_in() {
     exact_child::run(
@@ -2297,10 +2452,35 @@ fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stan
             let mut longest = format!("open {}", "x".repeat(4091));
             longest.push('\n');
             assert_eq!(longest.len(), 4097);
-            let rows: [(&str, String, Option<&str>); 20] = [
+            let widest = format!(
+                "status volume=vol-0123456789abcdef0 incarnation={0} at_us={0} phase=Serving\n",
+                u64::MAX
+            );
+            let rows: [(&str, String, Option<&str>); 26] = [
                 ("no byte", String::new(), None),
                 ("two letters of a first line", "st".to_owned(), None),
                 ("a part of a first line", part.to_owned(), None),
+                ("a part that ends in its volume's name", "start volume=vo".to_owned(), None),
+                (
+                    "a part that ends behind a field's name",
+                    "end volume=vol-0a incarnation=".to_owned(),
+                    None,
+                ),
+                (
+                    "a part that ends in its incarnation",
+                    "end volume=vol-0a incarnation=4".to_owned(),
+                    None,
+                ),
+                (
+                    "a part that ends in its time",
+                    "end volume=vol-0a incarnation=1 at_us=0".to_owned(),
+                    None,
+                ),
+                (
+                    "a part that ends behind its three fields",
+                    "line volume=vol-0a incarnation=1 at_us=5 text=regis".to_owned(),
+                    None,
+                ),
                 ("two letters that a close ended", "st\r\n".to_owned(), None),
                 ("a part that a line closed", format!("{part}\r\n{end}"), None),
                 ("the close of a part behind a reset", format!("\r\n{end}"), None),
@@ -2343,6 +2523,7 @@ fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stan
                     "cut volume=vol-0a incarnation=1 at_us=5 bound=1048576\n".to_owned(),
                     None,
                 ),
+                ("a line of the greatest width", widest, None),
                 ("an open file of one line", end.to_owned(), Some(open)),
                 ("an open file of the longest line", end.to_owned(), Some(longest.as_str())),
                 ("an open file that a reset emptied", end.to_owned(), Some("")),

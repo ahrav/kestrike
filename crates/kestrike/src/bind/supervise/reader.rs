@@ -16,7 +16,11 @@
 //!   end's time is the reading right behind the wait.
 //! - WHOLE-LINES-ONLY: the reader splits the record at the line feed alone. A line counts only where it ends
 //!   in its line feed, does not end in a carriage return, and reads as the record's writer writes it: the
-//!   three fields every line carries, in their order, and its kind's own. A part of a line that a write left
+//!   three fields every line carries, in their order, and its kind's own. The three are read by `head` of
+//!   `record`, the one function by which a start and a reset hold a record's first line to the writer's
+//!   values as well (RECORD-TOLD of `record`): a volume's name, an incarnation above zero and a time, each
+//!   number in the digits that print it, so a line whose number carries a sign or a zero ahead of another
+//!   digit does not count. A part of a line that a write left
 //!   stands on a line that ends in a carriage return (LINES-WHOLE of `record`), whatever its text reads as,
 //!   and is passed over. So are the part behind the last line feed and a line of a kind the reader does not
 //!   read.
@@ -59,7 +63,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::binder::{Trusted, escaped_path, owned};
 use super::super::held_directory::HeldDirectory;
-use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
+use super::record::{Head, LABELS, RECORD_NAME, Waited, head, label_form, word};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
 use crate::host::link::Incarnation;
@@ -192,13 +196,6 @@ pub struct Run {
     pub end: Option<Finished>,
 }
 
-/// The three fields every line carries, behind its kind.
-struct Head {
-    volume: VolumeId,
-    incarnation: Incarnation,
-    at_us: u64,
-}
-
 impl Head {
     /// Whether the line names the child of `start`: its volume and its incarnation.
     fn names(&self, start: &Started) -> bool {
@@ -210,18 +207,6 @@ impl Head {
 fn value<'l>(words: &mut impl Iterator<Item = &'l [u8]>, key: &str) -> Option<&'l str> {
     let word = words.next()?.strip_prefix(key.as_bytes())?;
     std::str::from_utf8(word).ok()
-}
-
-/// The head of a line whose kind has been read, from the words behind the kind.
-fn head<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Head> {
-    let volume = VolumeId::new(value(words, "volume=")?)?;
-    let incarnation = Incarnation::new(value(words, "incarnation=")?.parse().ok()?)?;
-    let at_us = value(words, "at_us=")?.parse().ok()?;
-    Some(Head {
-        volume,
-        incarnation,
-        at_us,
-    })
 }
 
 /// The label of `table` whose name, as the report's label table spells its variants, is `name`.

@@ -46,18 +46,25 @@
 //! Invariants owned by this module:
 //!
 //! - RECORD-TOLD: a supervisor appends to its own record alone, and neither its start nor a reset changes
-//!   another file that stands under the record's name or the open file's. [`Record::open`], which judges
-//!   the open file ahead of the record's create and the record ahead of its first append, and
+//!   a file under the record's name or the open file's that has not that file's form. [`Record::open`],
+//!   which judges the open file ahead of the record's create and the record ahead of its first append, and
 //!   [`reset_files`], ahead of a reset's first removal, each read the first bytes of the file under
-//!   either name, to a bound or to the file's end, and refuse the entry by its name where they are not a
-//!   supervisor's ([`a_record`], [`an_open_file`]). An operator moves such a file away. Each judges the
+//!   either name, to a bound or to the file's end, and refuse the entry by its name where they are not
+//!   recognized by this build ([`a_record`], [`an_open_file`]). An operator moves such a file away. The
+//!   rule is a check of a file's form and no proof of who wrote it: a file of another maker that has
+//!   the form is taken, and a record whose first line is outside the forms below is refused and kept,
+//!   whoever wrote it. Each judges the
 //!   two files as they stand then, at the start and ahead of the reset's first removal, and not again:
 //!   a file that is laid under the open file's name behind that is replaced at the child's next open
 //!   line (OPEN-WHOLE). A record is told by its first line, which is the bytes of the read up to their
 //!   first line feed, or all of them where they hold none. A record's line is a kind of [`KINDS`] and
-//!   then, each behind one space, `volume=` with a name and `incarnation=` and `at_us=` with decimal
-//!   digits, and a space behind the last; a beginning of it is its bytes from the first to any one of
-//!   them, also none. A first line that ends in carriage returns, which close a part (LINES-WHOLE), is a
+//!   then, each behind one space, the three fields as [`Record::append`] prints them and the record's
+//!   reader reads them, by the one function of both ([`head`]): `volume=` with a volume's name,
+//!   `incarnation=` with an incarnation, which is above zero, and `at_us=` with a time, each number in
+//!   the digits that print it, with no sign and no zero ahead of another digit; and a space behind the
+//!   last. A beginning of it is the bytes of such a line from the first to any one of them, also none:
+//!   the rule takes a part only where a line of the writer begins with it ([`begins`]). A first line
+//!   that ends in carriage returns, which close a part (LINES-WHOLE), is a
 //!   record's where the bytes ahead of them are such a beginning, and one that no line feed ends where
 //!   its bytes are. A first line that a line feed ends with no carriage return ahead is a record's only
 //!   where it holds the kind and the three fields whole, each with its value, and that space. The rule
@@ -74,13 +81,13 @@
 //!   record. The open file is told exactly, since it is written whole (OPEN-WHOLE) and a reset leaves it
 //!   with no byte: it holds no byte, or it begins with the open line's tag, is no longer than the
 //!   longest line the shell takes and its line feed, and holds one line feed, its last byte. The
-//!   record's rule errs to the side of taking a file, since a true record that it refused would keep its
-//!   supervisor from starting. So it does not show every other file. A file of another maker is taken
-//!   as a record, appended to and emptied, where its first line holds a kind and the three fields in
-//!   their forms; where the read holds no line feed and its bytes are a beginning of such a line, one or
-//!   two letters that begin a kind among them; where its first line is such a beginning, also none, and
-//!   then carriage returns, as a text whose lines end in a carriage return and a line feed is where it
-//!   opens with a blank line; and where its first byte is zero. A file of another maker is taken as the
+//!   record's rule takes a file of another maker, which a start then appends to and a reset empties,
+//!   only where the file opens as a record of the writer can: with a line of a kind whose three fields
+//!   hold a volume's name, an incarnation and a time as the writer prints them; where the read holds no
+//!   line feed, with a beginning of such a line, one or two letters that begin a kind among them; with
+//!   such a beginning, also none, and then carriage returns, as a text whose lines end in a carriage
+//!   return and a line feed is where it opens with a blank line; and with a first byte of zero. A file
+//!   of another maker is taken as the
 //!   open file, and replaced at the child's next open line, where it has the open file's form, as
 //!   `open notes` and a line feed, one line that an operator wrote with the open line's tag: the rule
 //!   tells a file by its form and not by who wrote it.
@@ -153,6 +160,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
+use super::super::behind_open::first_bytes;
+use super::super::canonical_number;
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
@@ -173,6 +182,12 @@ pub const OPEN_NAME: &str = "open";
 /// holds each line's word to it ([`Record::append`]) and [`a_record`] reads a first line against it, so
 /// a kind that the writer gains is one that the rule passes (RECORD-TOLD).
 const KINDS: [&str; 6] = ["start", "status", "counts", "end", "line", "cut"];
+
+/// The three fields every line carries behind its kind, each by its name with the least value the
+/// writer prints for it: a volume of one digit, the first incarnation and the boot clock's zero.
+/// [`head`] reads a line's three words by the names, and the rule that tells a record completes a part
+/// of a first line by the values (RECORD-TOLD).
+const LEAST: [(&str, &str); 3] = [("volume=", "vol-0"), ("incarnation=", "1"), ("at_us=", "0")];
 
 /// The most bytes a record's line holds through its three fields and the space behind them: a kind's
 /// word of six letters, a volume's name of 21 bytes, two numbers of 20 digits each, the three fields'
@@ -568,77 +583,89 @@ fn unterminated(file: &File) -> io::Result<bool> {
     Ok(read == 1 && byte[0] != b'\n')
 }
 
-/// The first bytes of `file`, `bound` of them at most: the reads at the file's start go on until they hold
-/// the bound or reach the file's end, since one read may return fewer bytes than stand.
+/// The three fields every line carries behind its kind, as [`Record::append`] prints them.
+pub(super) struct Head {
+    pub(super) volume: VolumeId,
+    pub(super) incarnation: Incarnation,
+    pub(super) at_us: u64,
+}
+
+/// The head of a line from the three words behind its kind: `volume=` with a volume's name,
+/// `incarnation=` with an incarnation and `at_us=` with a time, each as the writer prints it
+/// ([`Record::append`]): the name in its one form (`VolumeId::new`), and each number in the digits that
+/// print it, with no sign and no zero ahead of another digit (`canonical_number`), the incarnation
+/// above zero (`Incarnation::new`). It is the one reading of the three fields: the reader takes each
+/// line's head by it (WHOLE-LINES-ONLY of `reader`), and the rule that tells a record holds a first line
+/// to it (RECORD-TOLD).
+pub(super) fn head<'l>(words: &mut impl Iterator<Item = &'l [u8]>) -> Option<Head> {
+    let mut value = |field: usize| words.next()?.strip_prefix(LEAST[field].0.as_bytes());
+    let volume = VolumeId::new(std::str::from_utf8(value(0)?).ok()?)?;
+    let incarnation = Incarnation::new(canonical_number(value(1)?)?)?;
+    let at_us = canonical_number(value(2)?)?;
+    Some(Head {
+        volume,
+        incarnation,
+        at_us,
+    })
+}
+
+/// Whether `line` is a record's first line (RECORD-TOLD): the bytes of a first line less the carriage
+/// returns that close a part, and `whole` where a line feed ends it with no carriage return ahead.
 ///
-/// # Errors
-///
-/// The error of a read, other than an interruption, behind which the read is made again.
-fn head(file: &File, bound: usize) -> io::Result<Vec<u8>> {
-    let mut head = vec![0; bound];
-    let mut held = 0;
-    while held < bound {
-        match file.read_at(&mut head[held..], held as u64) {
-            Ok(0) => break,
-            Ok(read) => held += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
+/// A line whose three fields stand whole, which is one with a space behind the third, is a record's
+/// where its first word is a kind of [`KINDS`] and [`head`] reads the three. A `whole` line is a
+/// record's in no other way. Any other line is a part, and a record's where a line of the writer begins
+/// with it: its first word is a kind, or begins one where the line holds no space; each field that a
+/// space closes stands whole; and the field the line ends in is a beginning of that field. [`head`]
+/// judges the part as well, over the line that completes it by the least value of each field
+/// ([`LEAST`]): a part that begins a field's name with its least value is completed to that, any other
+/// part stands as the field itself, and each field behind the part takes its least value. That judges
+/// each part rightly, since a beginning of a number that the writer prints is such a number itself,
+/// and a beginning of a volume's name that is longer than `vol-` is such a name itself.
+fn begins(line: &[u8], whole: bool) -> bool {
+    let mut words = line.splitn(5, |byte| *byte == b' ');
+    let kind = words.next().unwrap_or_default();
+    let words: Vec<&[u8]> = words.collect();
+    let listed = KINDS.iter().any(|listed| listed.as_bytes() == kind);
+    // A space stands behind the third field, so the three stand whole.
+    if words.len() == 4 {
+        return listed && head(&mut words.into_iter()).is_some();
     }
-    head.truncate(held);
-    Ok(head)
-}
-
-/// What stands of `line` behind `word`, where `line` begins with `word` or is a beginning of it, which
-/// leaves nothing.
-fn behind<'l>(line: &'l [u8], word: &[u8]) -> Option<&'l [u8]> {
-    let shared = line.len().min(word.len());
-    (line[..shared] == word[..shared]).then(|| &line[shared..])
-}
-
-/// Whether `line` is a beginning of a record's line of `kind`: the kind's word and then, each behind one
-/// space, `volume=` with a name, which holds no space, and `incarnation=` and `at_us=` with decimal
-/// digits, to a space behind the last; or, where `whole` does not ask for the three fields with a value
-/// each and that space, any shorter beginning of that (RECORD-TOLD).
-fn begins(line: &[u8], kind: &str, whole: bool) -> bool {
-    type Form = fn(&u8) -> bool;
-    let (name, digit): (Form, Form) = (|byte| *byte != b' ', u8::is_ascii_digit);
-    let fields: [(&[u8], Form); 3] = [
-        (b" volume=", name),
-        (b" incarnation=", digit),
-        (b" at_us=", digit),
-    ];
-    let Some(mut rest) = behind(line, kind.as_bytes()) else {
+    if whole {
         return false;
-    };
-    for (field, form) in fields {
-        let Some(value) = behind(rest, field) else {
-            return false;
-        };
-        let held = value.iter().take_while(|byte| form(byte)).count();
-        if held == 0 && !value.is_empty() {
-            return false;
-        }
-        rest = &value[held..];
     }
-    // A byte stands behind the last value only where the kind's word and each field ahead of it stand
-    // whole, each field with a value.
-    rest.first().map_or(!whole, |byte| *byte == b' ')
+    // A line of no space is one word, which begins a kind.
+    let Some((part, closed)) = words.split_last() else {
+        return KINDS.iter().any(|kind| kind.as_bytes().starts_with(line));
+    };
+    let least = |field: &(&str, &str)| [field.0, field.1].concat().into_bytes();
+    let last = least(&LEAST[closed.len()]);
+    let last = if last.starts_with(part) {
+        last
+    } else {
+        part.to_vec()
+    };
+    let completed: Vec<Vec<u8>> = (closed.iter().map(|word| word.to_vec()))
+        .chain([last])
+        .chain(LEAST[words.len()..].iter().map(least))
+        .collect();
+    listed && head(&mut completed.iter().map(Vec::as_slice)).is_some()
 }
 
-/// Whether `file`, which stands under the record's name, is a supervisor's record by its first line
+/// Whether `file`, which stands under the record's name, has a record's form by its first line
 /// (RECORD-TOLD): it holds no byte, its first byte is zero, or its first line, the bytes of the read up
-/// to their first line feed or all of them where they hold none, is a record's. Less the carriage
-/// returns it ends in, which close a part, that line is a beginning of a line of one of [`KINDS`]; and
-/// where a line feed ends it with no carriage return ahead, it holds the kind and the three fields
-/// whole, as the one line feed that a supervisor writes behind no carriage return stands behind a whole
-/// line. The read takes [`HEAD`] bytes, which hold the three fields of every line.
+/// to their first line feed or all of them where they hold none, is a record's ([`begins`]). Less the
+/// carriage returns it ends in, which close a part, that line is a line of the writer through its three
+/// fields or a beginning of one; and where a line feed ends it with no carriage return ahead, it holds
+/// the kind and the three fields whole, as the one line feed that a supervisor writes behind no
+/// carriage return stands behind a whole line. The read takes [`HEAD`] bytes, which hold the three
+/// fields of every line.
 ///
 /// # Errors
 ///
 /// The error of the read.
 fn a_record(file: &File) -> io::Result<bool> {
-    let head = head(file, HEAD)?;
+    let head = first_bytes(file, HEAD)?;
     if head.first().is_none_or(|first| *first == 0) {
         return Ok(true);
     }
@@ -648,11 +675,10 @@ fn a_record(file: &File) -> io::Result<bool> {
     while let [part @ .., b'\r'] = line {
         line = part;
     }
-    let whole = feed.is_some() && line.len() == first.len();
-    Ok(KINDS.iter().any(|kind| begins(line, kind, whole)))
+    Ok(begins(line, feed.is_some() && line.len() == first.len()))
 }
 
-/// Whether `file`, which stands under the open file's name, is a supervisor's open file (RECORD-TOLD): it
+/// Whether `file`, which stands under the open file's name, has an open file's form (RECORD-TOLD): it
 /// holds no byte, as behind a reset, or it is one line as the shell writes it (OPEN-WHOLE): it begins
 /// with the open line's tag, is no longer than the line's bound and its line feed, and holds one line
 /// feed, its last byte. The read takes a byte more than such a file holds, so it reads a supervisor's
@@ -662,7 +688,7 @@ fn a_record(file: &File) -> io::Result<bool> {
 ///
 /// The error of the read.
 fn an_open_file(file: &File) -> io::Result<bool> {
-    let head = head(file, LINE_BYTES + 2)?;
+    let head = first_bytes(file, LINE_BYTES + 2)?;
     let feed = head.iter().position(|byte| *byte == b'\n');
     let line = head.len() <= LINE_BYTES + 1 && feed.is_some_and(|feed| feed + 1 == head.len());
     Ok(head.is_empty() || head.starts_with(OPEN.as_bytes()) && line)

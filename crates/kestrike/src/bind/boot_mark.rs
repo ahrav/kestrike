@@ -153,9 +153,10 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use super::behind_open::first_bytes;
 use super::binder::formed_boot_id;
 use super::canonical_number;
 use super::held_directory::{HeldDirectory, Misplaced, PlacedLink};
@@ -366,17 +367,7 @@ fn on_another_mount(refusal: &BootMarkRefusal) -> bool {
 
 /// The first [`READ_BYTES`] bytes of `file`, read from its start whatever its offset.
 fn held(file: &File) -> io::Result<Vec<u8>> {
-    let mut held = [0; READ_BYTES];
-    let mut read = 0;
-    while read < READ_BYTES {
-        match file.read_at(&mut held[read..], read as u64) {
-            Ok(0) => break,
-            Ok(count) => read += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(held[..read].to_vec())
+    first_bytes(file, READ_BYTES)
 }
 
 /// The refusal of a mark by the boot it holds, and `None` for a stale mark (REFUSED-BY-BOOT).

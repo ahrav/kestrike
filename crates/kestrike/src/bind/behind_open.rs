@@ -1,12 +1,13 @@
 //! A successful open establishes that the entry existed at open time. A subsequent `NotFound` from the
 //! descriptor therefore reports a read failure. [`Opened::read`] wraps `NotFound` in an `Other` error carrying
-//! [`BehindOpen`].
+//! [`BehindOpen`]. [`first_bytes`] is the one bounded read of an opened file's start.
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 /// `Named` identifies the opened object by the name used to open it, and `Descriptor` by the number of its
@@ -96,4 +97,26 @@ impl Opened<'_> {
             _ => source,
         })
     }
+}
+
+/// The first bytes of `file`, `bound` of them at most, read from its start whatever its offset: the reads
+/// go on until they hold the bound or reach the file's end, since one read may return fewer bytes than
+/// stand.
+///
+/// # Errors
+///
+/// The error of a read, other than an interruption, behind which the read is made again.
+pub(crate) fn first_bytes(file: &File, bound: usize) -> io::Result<Vec<u8>> {
+    let mut first = vec![0; bound];
+    let mut held = 0;
+    while held < bound {
+        match file.read_at(&mut first[held..], held as u64) {
+            Ok(0) => break,
+            Ok(read) => held += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    first.truncate(held);
+    Ok(first)
 }
