@@ -10002,6 +10002,161 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A release that names a volume or its record's identity reaches its comparison through
+    /// `released_line`, the one way every release of the tool takes. Each row's state directory holds a
+    /// whole record of another volume, of the instance that the case's host shows, and its parsed
+    /// request names [`VOLUME`]: with `--volume` over a record of the host's boot, the tool's release
+    /// refuses with `OtherVolume`, and with `--record` over a record of an earlier boot, which a release
+    /// holds to no manifest, with `OtherIdentity`. Each refusal names both sides and leaves the record's
+    /// bytes and the directory's entries as they stood. A `released_line` that handed a named request to
+    /// the release that names none would pass the comparison by: it would answer the first row for the
+    /// manifest's kernel, which this host does not show, and the second for a device lock or a device.
+    ///
+    /// The host is two scratch trees, since the cover rule takes `sys` and `proc` each from a mount of
+    /// its own: `sys` stands beside the state directories, and `proc`, with the mount table, under the
+    /// first of the scratch base and `/dev/shm` that stands on another mount.
+    #[test]
+    fn a_named_release_meets_a_record_of_another_volume_through_the_tool_s_release() {
+        use std::os::fd::AsRawFd as _;
+        const OTHER: &str = "vol-0fedcba9876543210";
+        let mount_of = |dir: &Path| -> u64 {
+            let held = std::fs::File::open(dir).unwrap();
+            let info = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
+            let info = std::fs::read_to_string(info).unwrap();
+            (info.lines())
+                .find_map(|line| line.strip_prefix("mnt_id:\t"))
+                .expect("premise: procfs reports the descriptor's mount ID")
+                .parse()
+                .unwrap()
+        };
+        let made = |path: &Path| {
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(path)
+                .expect("premise: a fresh directory of this case");
+        };
+        let file = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let near = state_scratch("named-other");
+        let bases = [
+            std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from),
+            PathBuf::from("/dev/shm"),
+        ];
+        let apart = (bases.iter())
+            .find(|base| base.is_dir() && mount_of(base) != mount_of(&near))
+            .expect("premise: a scratch directory on another mount than the state directory's");
+        let far = apart.join(format!("kestrike-bind-named-other-{}", std::process::id()));
+        made(&far);
+        let (sys, proc) = (near.join("sys"), far.join("proc"));
+        let (instance, boot) = (
+            "i-0123456789abcdef0",
+            "6f2a9a1c-0000-4000-8000-000000000001",
+        );
+        let tag = sys.join("devices/virtual/dmi/id/board_asset_tag");
+        file(tag, &format!("{instance}\n"));
+        file(proc.join("sys/kernel/random/boot_id"), &format!("{boot}\n"));
+        // Each base's record carries the ID of the mount that holds the base, and the root's record
+        // and the parent the table omits take the next two numbers.
+        let (on_sys, on_proc) = (mount_of(&sys), mount_of(&proc));
+        let (on_root, omitted) = (on_sys.max(on_proc) + 1, on_sys.max(on_proc) + 2);
+        let table = format!(
+            "{on_root} {omitted} 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n\
+             {on_sys} {omitted} 0:21 / {} rw - sysfs sysfs rw\n\
+             {on_proc} {omitted} 0:22 / {} rw - proc proc rw\n",
+            std::fs::canonicalize(&sys).unwrap().display(),
+            std::fs::canonicalize(&proc).unwrap().display(),
+        );
+        file(proc.join("thread-self/mountinfo"), &table);
+        let host = Host {
+            sys,
+            proc,
+            dev: near.join("dev"),
+            root: PathBuf::from("/"),
+        };
+        let shown = host.shown_instance_and_boot();
+        let earlier = "6f2a9a1c-0000-4000-8000-000000000000";
+        let asked = "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0";
+        let rows = [
+            (
+                "volume",
+                ["--volume", VOLUME],
+                boot,
+                format!("OtherVolume {{ expected: {VOLUME:?}, recorded: Some({OTHER:?}) }}"),
+            ),
+            (
+                "record",
+                ["--record", asked],
+                earlier,
+                format!(
+                    "OtherIdentity {{ expected: {asked:?}, recorded: \
+                     \"nvme.volume={OTHER},nvme.bdf=0000:00:1f.0\" }}"
+                ),
+            ),
+        ];
+        let mut ended = Vec::new();
+        for (name, named, recorded, refusal) in rows {
+            let state = near.join(name);
+            made(&state);
+            let record = state.join("mappings");
+            let text = format!(
+                "nvme.pci=1d0f:8061\nnvme.serial=vol0fedcba9876543210\nnvme.kind=ebs\n\
+                 nvme.original_override=\nnvme.original_driver=nvme\nnvme.capacity=68719476736\n\
+                 nvme.sector_size=512\nnvme.nsid=1\nnvme.bdf=0000:00:1f.0\nnvme.volume={OTHER}\n\
+                 wc.modules=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n\
+                 wc.patch=wc-1\nwc.config_sha256={}\nwc.kernel=6.1.0-wc\nboot={recorded}\n\
+                 instance={instance}\nformat=4\n",
+                "b".repeat(64),
+                "a".repeat(64),
+            );
+            std::fs::write(&record, &text).unwrap();
+            std::fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                .unwrap();
+            let words = ["--release", named[0], named[1], "--state-dir"];
+            let arguments = devices(
+                (words.into_iter().map(OsString::from)).chain([state.clone().into_os_string()]),
+            )
+            .expect("premise: a valid request");
+            let binder = Binder {
+                host: host.clone(),
+                kernel: SysfsKernel,
+                state_dir: arguments.state_dir.clone(),
+            };
+            let (released, kept) = released_line(&binder, &arguments);
+            let left = (
+                std::fs::read_to_string(&record).ok(),
+                entries(&state),
+                kept.len(),
+            );
+            let stood = (
+                Some(text),
+                vec!["bind.lock".to_owned(), "mappings".to_owned()],
+                0,
+            );
+            ended.push((
+                name,
+                (released.map_err(|refused| refused.to_string()), left),
+                (Err(refusal), stood),
+            ));
+        }
+        std::fs::remove_dir_all(&near).unwrap();
+        std::fs::remove_dir_all(&far).unwrap();
+        assert_eq!(
+            shown,
+            Some((instance.to_owned(), boot.to_owned())),
+            "premise: the scratch host shows the instance and the boot of the case's records"
+        );
+        let unmet: Vec<_> = (ended.into_iter())
+            .filter(|(_, ended, expected)| ended != expected)
+            .collect();
+        assert!(
+            unmet.is_empty(),
+            "each of these rows ended in another way than its refusal with the record's bytes, the \
+             directory's entries and no kept staging entry, as (name, (result, left), expected): \
+             {unmet:?}"
+        );
+    }
+
     #[test]
     fn a_release_of_a_state_directory_that_does_not_stand_is_refused_by_name_and_makes_nothing() {
         // SAFETY: `geteuid` has no caller-side safety preconditions.
