@@ -3541,14 +3541,14 @@ fn every_profiles_minima_stay_pinned_to_its_generator() {
             (shape.name, values)
         })
         .collect();
-    assert_eq!(super::GENERATOR, 6, "a new generator pins its minima here");
+    assert_eq!(super::GENERATOR, 7, "a new generator pins its minima here");
     assert_eq!(
         minima, PINNED_MINIMA,
         "a changed minimum takes a new GENERATOR"
     );
 }
 /// Each cluster profile's published, hits, cross, faults, healthy and
-/// reused minima under `GENERATOR` 6.
+/// reused minima under `GENERATOR` 7.
 const PINNED_MINIMA: [(&str, [u64; 6]); 21] = [
     ("cluster-broad", [4, 1, 0, 1, 3, 0]),
     ("cluster-pressure", [10, 4, 1, 1, 2, 1]),

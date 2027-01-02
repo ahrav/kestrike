@@ -253,7 +253,7 @@ mod tests;
 /// its profile's recorded runs were judged under, and rises where a change
 /// moves one of those; any other change of what the harness judges, or of
 /// what one turn's record holds at the same draws, leaves it.
-pub(crate) const GENERATOR: u8 = 6;
+pub(crate) const GENERATOR: u8 = 7;
 
 /// The most owners a cluster profile admits.
 pub(crate) const MAX_OWNERS: u8 = 4;
