@@ -260,6 +260,7 @@ mod handoff;
 pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
+mod last_line;
 mod log;
 #[cfg(test)]
 mod log_tests;
@@ -346,6 +347,7 @@ pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;
 pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
+pub use last_line::last_line;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;
 pub use log::leave;
