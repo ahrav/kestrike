@@ -2602,7 +2602,9 @@ fn the_pointer_rule_refuses_each_falsifier_by_name() {
 /// over the row that names a record the catalog lacks then ends at exit 0 with no refusal. It is held to the
 /// row's statement of its refusal with no ledger read, so that the lost refusal and the exit status alone depart
 /// from it: the premise holds the same run to the statement of a run that refuses nothing. The assertion of
-/// [`each_runs_as_stated`] fails with the case's name.
+/// [`each_runs_as_stated`] fails with the case's name. Ahead of the plant the control holds the row's own run,
+/// which names its ledger, to the row's statement: an admission that checks no link of a named ledger loses
+/// the refusal there too, and the control then fails by that premise's words.
 #[test]
 #[should_panic(expected = "a row names a record the catalog lacks: exit 0, report ")]
 fn negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_link() {
@@ -2611,6 +2613,10 @@ fn negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_
         .iter()
         .find(unlinked)
         .expect("the table holds the row");
+    assert!(
+        difference(case, &ran(case)).is_none(),
+        "premise: the run that names the row's ledger holds the row's statement of its refusal"
+    );
     let stated = Case { read: &[], ..*case };
     let unrefused = Case {
         refused: &[],

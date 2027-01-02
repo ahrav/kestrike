@@ -341,7 +341,10 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
 
 /// The planted mutation: the nearest rank's ceiling division replaced by a floor division. The
 /// fixture's 2,401 steady hits, no two of one latency, put p50 at rank 1,201, and the floor gives
-/// rank 1,200, so the value assertion of [`nearest_rank_held`] fails on the planted lines.
+/// rank 1,200, so the value assertion of [`nearest_rank_held`] fails on the planted lines. The
+/// control first requires, as its premise, that the judgment's own lines over that fixture hold
+/// that assertion, so a judgment that itself stands at the floor rank fails the control by the
+/// premise's words and not by the planted lines.
 #[test]
 #[should_panic(expected = "hit-latency-p50 stands at another rank than the nearest")]
 fn negative_control_a_floor_rank_stands_at_another_value() {
@@ -349,6 +352,12 @@ fn negative_control_a_floor_rank_stands_at_another_value() {
     let n = samples[0].len() as u64;
     assert_eq!((n / 2, n.div_ceil(2)), (1_200, 1_201), "of {n} hits");
     let figures = latency_rows(&samples);
+    let judged = Desk::new().lines(&driver(), &[]);
+    let held = std::panic::AssertUnwindSafe(|| nearest_rank_held(&judged.out, &figures));
+    assert!(
+        judged.code == 0 && std::panic::catch_unwind(held).is_ok(),
+        "premise: the judgment's own lines stand at the rank the control plants away from"
+    );
     let lines = figures.map(|(name, q, (a, b), sorted)| {
         let n = sorted.len() as u64;
         let at = |rank: Option<u64>| u128::from(sorted[rank.expect("a rank") as usize - 1]);
