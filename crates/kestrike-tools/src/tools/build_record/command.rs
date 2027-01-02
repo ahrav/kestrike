@@ -83,11 +83,12 @@ Exit 0: write wrote the record, or -h printed this text. Exit 1, with one line t
 refused: on standard output for each cause, and no record: the checkout has no commit; a
 tracked file differs from the commit ahead of the builds or behind them, where the line names
 the first entry of Git's status, which for a rename is two names, and counts the others; the
-commit moved, whose line names both commits and no entry; Cargo's messages name no executable,
-or several, that this build compiled for a program, or one outside DIRECTORY; an output is
-not read whole, or two have one digest; an output does not answer --version with the commit,
-or prints no set under its own digest, or other rows than the first; or the owner's output
-answers format-set otherwise than a default build, as a lab build does.
+commit moved, whose line names the old commit and the last one, or none, and no entry;
+Cargo's messages name no executable, or several, that this build compiled for a program, or
+one outside DIRECTORY; an output is not read whole, or two have one digest; an output does
+not answer --version with the commit, or prints no set under its own digest, or other rows
+than the first; or the owner's output answers format-set otherwise than a default build, as a
+lab build does.
 Exit 2, with this text for other words than the two forms above, of which --help is the
 second as well, and else with one line on standard error: a refused DIRECTORY, an ignored
 SIGCHLD, a commit that pins no single toolchain, a RUSTUP_TOOLCHAIN of another, an

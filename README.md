@@ -48,8 +48,10 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
 - `rustup` with the toolchain that `STABLE` of
   `.github/workflows/agent-checks.yml` names. The `cargo` commands below name
   no toolchain, so have it as rustup's default or select it through
-  `RUSTUP_TOOLCHAIN`. `build-record write` selects it by itself: for that
-  command leave the variable unset, or set it to exactly that toolchain.
+  `RUSTUP_TOOLCHAIN`. `build-record write` selects it by itself. Its launcher
+  needs the pin of the workflow file on the disk. For the tool leave the
+  variable unset, or set it to the pin of the commit that the record will
+  name. In a clean checkout the two are one pin.
 - The pinned SPDK install with its bundled DPDK, which
   `crates/spdk-sys/src/lib.rs` states under "Prerequisite install". The build
   reads it at `/usr/local`. For an install at another prefix, set

@@ -646,7 +646,8 @@ fn a_print_that_differs_from_the_others_in_one_row_is_refused_and_no_record_is_w
 /// commit, and the run ends 2 with that status and no `refused:` line, ahead of Cargo as well. A
 /// writer that read every failed first read as no commit would give that checkout the refusal of
 /// the first one. A tracked workflow file that changed and pins nothing is refused as each other
-/// changed file: a writer that read the pin first would name the pin and not the file.
+/// changed file, also beside a caller's other toolchain: a writer that judged the disk's pin, or
+/// the commit's, ahead of the checkout would end at 2.
 #[test]
 fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_build_and_behind_it() {
     let bare = Case::uncommitted("bare");
@@ -664,8 +665,9 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     );
     let unpinned = Case::new("unpinned");
     unpinned.write(PINS, "env:\n");
+    let words = ["write", "--directory", &unpinned.text("built")];
     assert_eq!(
-        unpinned.written(),
+        unpinned.said(&words, &[("RUSTUP_TOOLCHAIN", "stable")]),
         refused(&[&format!("{differs}: {WORKFLOW_PATH}")])
     );
     let emptied = Case::new("emptied");
@@ -703,6 +705,27 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         );
         assert_eq!(case.record(), None);
     }
+}
+
+/// The pin is the one at the root of the commit's tree, also where the repository's work tree
+/// begins above the checkout. The case's work tree is the directory above `top`, and the commit
+/// holds one workflow file at its root and one with another pin below `top`. A writer that read
+/// the tree from where the checkout stands would take the lower one.
+#[test]
+fn the_pin_is_the_root_s_where_the_work_tree_begins_above_the_checkout() {
+    let case = Case::new("prefix");
+    fs::create_dir_all(case.path(".github/workflows")).expect("the directories are made");
+    case.write(WORKFLOW_PATH, WORKFLOW);
+    fs::copy(case.path("top/source"), case.path("source")).expect("the source is copied");
+    case.git(&["config", "core.worktree", "../.."]);
+    case.git(&["add", WORKFLOW_PATH]);
+    let head = case.repinned(&WORKFLOW.replace("1.99.0", "1.97.2"));
+    let listed = case.git(&["ls-tree", "-r", "--name-only", "--full-tree", &head]);
+    let files = format!("{WORKFLOW_PATH}\nsource\n{PINS}\n");
+    assert_eq!(listed, files, "premise: the commit holds both files");
+    let (status, _, err) = case.written();
+    assert_eq!((status, err.as_str()), (Some(0), ""));
+    assert_eq!(case.noted("toolchains"), Some(vec!["1.99.0".to_owned(); 4]));
 }
 
 /// A checkout that moves to another commit, with another pin, while the run reads Cargo's

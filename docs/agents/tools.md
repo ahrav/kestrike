@@ -6987,7 +6987,8 @@ build's inspector under both digests and says `because=it-prints-none`. Where th
 is refused the run prints a line that opens with `refused:` for each cause, writes no record and exits
 1; the directory, where it was made, then holds what Cargo built. The line of a checkout that differs
 names the first entry of Git's status, in Git's own spelling, and counts the others: a rename's entry is
-two names. Where the commit moved during the builds the line names both commits and no entry. The last
+two names. Where the commit moved during the builds the line names the old commit and the last one, or
+`none`, and no entry. The last
 step of
 `crates/spdk-sys/native/install.sh build` changes one tracked file on most kinds of host, the install
 record under `crates/spdk-sys/src/generated/installs/`: put it back ahead of the run, and do not commit it
@@ -7000,10 +7001,11 @@ the name `build-record.writing` in the directory, which is synced, linked at `bu
 removed, and the directory is synced behind the removal, so the record's name stands only behind a
 whole write; the help states what a failed write can leave.
 No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name, from
-an entry of Git's status and
+the pin that the commit states, from an entry of Git's status and
 from the lines of the screen of a shaped build, which name the variables and the entries of Cargo's
-configuration that it refuses. Read such a name ahead of handing the line on: a staged file's name need
-not be in any commit yet. Where the launcher's own build of the tool fails, the launcher prints what
+configuration that it refuses. Read the pin and each such name ahead of handing the line on: a staged
+file's name need not be in any commit yet. Where the launcher's own build of the tool fails, the launcher
+prints what
 Cargo said of it. Where Cargo ends a build of the run with an error the run ends at exit 2, and what
 Cargo said stands in `DIRECTORY/cargo-PACKAGE.txt`, a new file of mode 0600 at most that the line names:
 its standard error and then its messages. Look for the cause there: a second build in another directory can

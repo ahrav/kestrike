@@ -112,8 +112,8 @@ pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
     Ok(Source::Differing { commit, files })
 }
 
-/// The text of the file `path` as `commit` holds it, by `git ls-tree` and `git cat-file blob`, which
-/// run no filter and follow no link.
+/// The text of the file `path` of the root of `commit`'s tree, by `git ls-tree` and
+/// `git cat-file blob`, which run no filter and follow no link.
 ///
 /// # Errors
 ///
@@ -134,8 +134,10 @@ pub(super) fn file(
         }
     };
     // An entry reads `MODE KIND OBJECT`, a tab and the path. A file's mode opens with 100, and a
-    // link is a blob of the mode 120000.
-    let entry = String::from_utf8_lossy(&read(&["ls-tree", commit, "--", path])?).into_owned();
+    // link is a blob of the mode 120000. Without `--full-tree` Git would take the path from where
+    // the checkout stands in the work tree, which can begin above it.
+    let listed = read(&["ls-tree", "--full-tree", commit, "--", path])?;
+    let entry = String::from_utf8_lossy(&listed);
     let mut words = entry.split_ascii_whitespace();
     let (Some("100644" | "100755"), Some("blob"), Some(object)) =
         (words.next(), words.next(), words.next())
