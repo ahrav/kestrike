@@ -176,7 +176,8 @@ pub struct Counts {
     /// Seals that the writer dropped ahead of a write because the record, as the writer last read or wrote it,
     /// held a seal of their boot at their sequence or a higher one (LATE-WRITE-LOSES): an older seal handed over
     /// again, a seal behind a record that another hand put, and the seal of a write that committed with no
-    /// answer.
+    /// answer, which the settling read finds as the record. The last of these is the ordinary end of a write
+    /// whose reply was lost, so a rise of this count is no fault by itself.
     pub passed: u64,
     /// Records of another boot, or with no header of this host, that the writer read and set out to replace:
     /// the changes of boot.

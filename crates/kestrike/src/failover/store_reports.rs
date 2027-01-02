@@ -19,10 +19,10 @@
 //!   its own, and a read that unwinds is that host's [`Unread::Unwound`] alone. Where the exchange takes more
 //!   reads at once, a group is one call of `Exchange::get_all`, and a call that unwinds, or that answers
 //!   another count of reads than it was asked, is lost whole: each host of that call reads
-//!   [`Unread::Unwound`] or [`Unread::Miscounted`], and no host of another call. That holds also for an
-//!   exchange whose `get_all` sends its reads one behind the other. `Exchange::get_all` owes its results in
-//!   the order of its keys, which the reader does not check, and `Exchange::at_once` is read outside every
-//!   catch.
+//!   [`Unread::Unwound`] or [`Unread::Miscounted`], and no host of another call. So an exchange that states
+//!   more than one read a call and keeps the trait's default `get_all`, which sends its reads one behind the
+//!   other, loses its whole call to one read that unwinds. `Exchange::get_all` owes its results in the order
+//!   of its keys, which the reader does not check, and `Exchange::at_once` is read outside every catch.
 //! - RECORD-AS-READ: the reader keeps nothing between two calls, so an answer is the record as this call's
 //!   read found it and a failed read is never answered from an earlier one. The exchange's read is strongly
 //!   consistent (`Exchange::get`), so an answer is the record's last commit at the read, and a host that is
