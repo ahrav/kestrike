@@ -85,6 +85,13 @@ such form without naming it.
 This replaces the step's rule that withheld a parser's line by the
 words it carries and let every other line go.
 
+Three other pages store a reply of `systemctl status` or lines of the
+unit's journal: the Evidence of steps 1 and R1 of RB-store-degraded,
+and the record of an undecided window in RB-route-standby-capacity.
+Each says that a line behind one of the three labels goes into the
+record only as step 3 lets a record carry it. Step R1 said so for a
+`configuration file:` line alone.
+
 The lines that print a path stay as they were. A `directory file:` or
 `status key file:` line is read and recorded whole in steps 1 and 2,
 and the lines on the state directory stand in the list. The ground is
