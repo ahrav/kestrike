@@ -1474,7 +1474,7 @@ object leaves in four commands at once, and a record of
 bytes fits one read there, and a body of 65,536 needs two. Of those two the
 second carries the last 196 record bytes, rounded up to a device block for I/O.
 A volume of 32,000 operations and the same bytes reads the record of the largest
-object in two commands of 131,072 bytes. A volume of 16,000
+object in two commands of up to 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
@@ -2958,9 +2958,9 @@ every reach:
   and of 64 in the smallest region. A start reads those blocks beside
   its replay: 2,048 blocks are 8,388,608 bytes, read at the device's
   pace, and in 42 ms under a part of 200 MB a second where owners divide a
-  drive. Where they are an open tail that can be read and is included in the
-  replay, the start reads once more behind its replay the windows of its first
-  reading that cover that tail. A step that certifies raises the reserved end to the plan's step past
+  drive. Where they are an open tail, a start can read their windows a second
+  time behind its replay, so count them twice; `ReplayJob::judged` of
+  `storage/recovery/checkpoint.rs` has the rule. A step that certifies raises the reserved end to the plan's step past
   the head of its sample, 2,048 blocks, or 256 and 64 in the smaller regions,
   where four such steps and four margins of half a step lie between that head
   and the capacity. A start behind a crash or a clean stop reads at most the

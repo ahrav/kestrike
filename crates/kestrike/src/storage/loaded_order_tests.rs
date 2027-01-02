@@ -261,9 +261,9 @@ fn a_reader_of_the_newest_97_in_100_keeps_its_keys_behind_two_restarts() {
     );
 }
 
-/// An example of what `docs/sizing.md` says of frequent hits on a much older resident. The oldest key of this pool takes
-/// one read in 256, and some reads of the newest keys miss. In a second pool it is put again ahead of each filling, from
-/// the start on, and none of them misses. Another workload need not read the same.
+/// An example of what `docs/sizing.md` says of frequent hits on a much older resident. In both pools the oldest key takes
+/// one read in every 256 gets. The first never puts it again, and some reads of the newest keys miss. The second replaces
+/// it every 19,000 fills, from the first on, and none of them misses. Another workload need not read the same.
 #[test]
 fn in_this_pool_one_old_key_read_every_256_gets_costs_newest_hits_and_refreshing_it_from_the_start_avoids_them()
  {
@@ -293,8 +293,8 @@ fn in_this_pool_one_old_key_read_every_256_gets_costs_newest_hits_and_refreshing
     });
     assert!(
         missed[0] > 0 && missed[1] == 0,
-        "of 760,000 reads beside 40,000 fills, missed of the newest 97 in 100: {missed:?}, beside the old key and beside \
-         the one put again each 19,000 fills"
+        "of 760,000 reads beside 40,000 fills, missed of the newest 97 in 100: {missed:?}, under a read of the old key \
+         every 256 gets without its replacement and with one every 19,000 fills"
     );
 }
 

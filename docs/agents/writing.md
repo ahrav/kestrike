@@ -104,11 +104,13 @@ returns its status. Edits lost in an agent session come from tooling outside
 the repository, such as a steering hook that refuses a whole shell command so
 that the edits and the `git add` before its `git commit` never run.
 
-Behind a refused commit look at the index first, which still holds the change.
-Staged content that no commit holds stays in the object store after a later
-reset until `git gc` prunes it. `git fsck --lost-found` then writes each dangling
-blob as a file, and the ID of each dangling commit or tree, below `lost-found/`
-in `git rev-parse --git-common-dir`. A commit that a hook refused has written the
+Behind a refused commit of staged changes look at the index first, which still
+holds them; behind `git commit -a` or a commit with paths the change stands in
+the worktree. Staged content that no commit holds stays in the object store after
+a later reset until `git gc` prunes it. `git fsck --lost-found` then writes, in
+`git rev-parse --git-common-dir`, each dangling blob as a file and the ID of each
+dangling tree below `lost-found/other/`, and the ID of each dangling commit below
+`lost-found/commit/`. A commit that a hook refused has written the
 tree of the staged files. One that Git itself refused has done so where it failed
 behind that write, as for an empty message or a missing address, and not where it
 failed ahead of it, as at a standing `index.lock`, an unmerged path or a pathspec
