@@ -216,7 +216,9 @@ const PACKAGE: &str = "crates/kestrike-tools";
 /// paths alone. The names of the call in `src/tools/mod.rs` are bare, and the compiler gives a
 /// bare name to the file's own macro of that name ahead of the standard library's. The reader
 /// takes them for the standard library's where the file's own code holds none of them at
-/// another place and no `macro_use` ([`rebound`]). A macro that a text above the file gives
+/// another place than a call of the list, neither `macro_use` nor `macro_escape`
+/// ([`rebound`]), and no glob in a `use` of its own scope ([`glob`]). A macro that a text
+/// above the file gives
 /// the name, by a definition ahead of the module's declaration or by `macro_use` there, is not
 /// read: the seal cases of `tests/measure/above.rs` hold the committed tree to none.
 const GENERATED: [Generated; 2] = [
@@ -252,13 +254,15 @@ thread_local! {
 /// The first identifier of `code`, a file's masked code, by which the file's own text can
 /// give a macro of `bare`, the names its list's call writes with no path, to another macro
 /// than the standard library's: one of those names at another place than `calls`, the spans
-/// of the list's calls in the code, or a word of [`IMPORTS`] at any place. The answer is the
-/// word with its offset.
+/// of the calls of the list that the splice takes, in the order of the code, or a word of
+/// [`IMPORTS`] at any place. The answer is the word with its offset.
 ///
 /// The read is of tokens and resolves no name. A raw identifier is the identifier of its
 /// word. A word in a comment or in a literal is blank in the code, and a lifetime and a part
 /// of a longer identifier are no identifier of the word. So a use of the name for another
-/// purpose, as `std::env::var`, answers as a definition or an import of a macro does.
+/// purpose, as `std::env::var`, answers as a definition or an import of a macro does, and
+/// so does the text of the list's call where the splice takes no call: in a macro's input,
+/// in a block or behind other code on its line, the names it writes can be any macro's.
 fn rebound(
     code: &str,
     bare: &[&'static str],
@@ -286,6 +290,35 @@ fn rebound(
         Some((word, at))
     });
     first.min_by_key(|&(_, at)| at)
+}
+
+/// The offset of the first glob of a `use` declaration at the outer depth of `code`, a
+/// file's masked code whose outermost delimiter groups are `groups`: the first `*` between
+/// the keyword `use` there and the `;` that ends its declaration. Such a glob can bring a
+/// macro of any name into the file's own scope with no spelling of the name in the file.
+/// A `use` inside a group binds nothing at the file's scope: the body of an inline module
+/// or of a function, a macro's input. A `use` with `<` behind it is the bound of an opaque
+/// type and no import, and a raw `r#use` is an identifier.
+fn glob(code: &str, groups: &[Range<usize>]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = code[from..].find("use") {
+        let at = from + found;
+        from = at + "use".len();
+        let head = &code[..at];
+        let keyword = !head.ends_with(is_xid_continue)
+            && !head.ends_with(['#', '\''])
+            && !code[from..].starts_with(is_xid_continue);
+        let tree = &code[from..];
+        if !keyword || !outermost(groups, at) || tree.trim_start_matches(blanks).starts_with('<') {
+            continue;
+        }
+        let end = tree.find(';').unwrap_or(tree.len());
+        if let Some(star) = tree[..end].find('*') {
+            return Some(from + star);
+        }
+        from += end;
+    }
+    None
 }
 
 /// Whether the masked code `before` ends, blanks aside, with an outer attribute `#[...]`.
@@ -400,28 +433,42 @@ impl Generated {
 
     /// Whether the macros that this file's call names with no path are the standard
     /// library's as far as the text of the including file at `path` says, `text` with its
-    /// masked code `masked`: asked ahead of the list, by [`rebound`].
+    /// masked code `masked`: asked ahead of the list, by [`rebound`] and [`glob`]. `calls`
+    /// are the spans of the calls of the list that the splice takes, and `groups` the
+    /// code's outermost delimiter groups.
     ///
     /// # Errors
     ///
-    /// `InvalidData` with `path`, the word and its line for a file whose code holds a name
-    /// of [`Self::bare`] at another place than a call of the list, or a word of [`IMPORTS`].
-    fn standard(&self, text: &str, masked: &str, path: &Path) -> Result<(), PathError> {
+    /// `InvalidData` with `path` and the line of the first of these in the file's code: a
+    /// name of [`Self::bare`] at another place than a call of `calls`, a word of
+    /// [`IMPORTS`], or a glob in a `use` of the file's own scope.
+    fn standard(
+        &self,
+        text: &str,
+        masked: &str,
+        calls: &[Range<usize>],
+        groups: &[Range<usize>],
+        path: &Path,
+    ) -> Result<(), PathError> {
         if self.bare.is_empty() {
             return Ok(());
         }
-        let head = &self.call[..=self.call.find('(').expect("a call opens")];
-        let calls = text.match_indices(self.call);
-        let calls = calls.filter(|(at, _)| masked[*at..].starts_with(head));
-        let calls: Vec<Range<usize>> = calls.map(|(at, call)| at..at + call.len()).collect();
-        let Some((word, at)) = rebound(masked, self.bare, &calls) else {
+        let named = rebound(masked, self.bare, calls).map(|(word, at)| {
+            let what = format!("the identifier `{word}` stands in the file's code");
+            (at, what)
+        });
+        let globbed = glob(masked, groups).map(|at| {
+            let what = "a glob import stands at the file's own scope".to_owned();
+            (at, what)
+        });
+        let first = named.into_iter().chain(globbed).min_by_key(|(at, _)| *at);
+        let Some((at, what)) = first else {
             return Ok(());
         };
         let reason = format!(
-            "line {}: the identifier `{word}` stands in the file's code beside its include of \
-             the module list of {}, whose call names the macros `{}` with no path: the file \
-             can give such a name to another macro, and the reader cannot tell a rebound name \
-             from a use of the standard library's",
+            "line {}: {what} beside its include of the module list of {}, whose call names \
+             the macros `{}` with no path: the file can give such a name to another macro, \
+             and the reader cannot tell a rebound name from a use of the standard library's",
             1 + text[..at].matches('\n').count(),
             self.directory,
             self.bare.join("`, `")
@@ -489,7 +536,8 @@ impl Generated {
 /// refuses every outer attribute. It refuses the file the same way where the include's path
 /// opens with `::core` and the file gives that name to another crate ([`ALIASING`]), and,
 /// ahead of the listing, where the file's code holds a macro name that its call writes with
-/// no path at another place, or `macro_use` or `macro_escape` ([`rebound`]), and where the
+/// no path at another place than a call the splice takes, or `macro_use` or `macro_escape`
+/// ([`rebound`]), or a glob in a `use` of the file's own scope ([`glob`]), and where the
 /// reader finds no regular file `build.rs` at the script's default place, the top of the
 /// file's package.
 ///
@@ -536,11 +584,13 @@ fn spliced_with(
     let masked = code(&text);
     let groups = LazyCell::new(|| groups(&masked));
     let aliased = LazyCell::new(|| ALIASING.is_match(&masked));
-    let mut spliced = String::new();
-    let mut kept = 0;
-    let mut declared: Option<String> = None;
-    let mut bytes = text.len() as u64;
     let macros = &generated.call[..=generated.call.find('(').expect("a call opens")];
+    // Each call of the list that the file holds as an item of its own scope, from its
+    // line's start, with whether an outer attribute stands on it. Every other occurrence
+    // of the call's text is no call of the list: in a macro's input, in a block or in the
+    // place of an expression it gives the file no module.
+    let mut calls = Vec::new();
+    let mut gates = Vec::new();
     for (at, call) in text.match_indices(generated.call) {
         let line = text[..at].rfind('\n').map_or(0, |feed| feed + 1);
         let whole = line..at + call.len();
@@ -552,11 +602,17 @@ fn spliced_with(
         }
         let ahead = &masked[..whole.start];
         let gated = attributed(ahead);
-        // A call in the place of an expression gives the file no module.
-        if !gated && !starts_item(ahead) {
-            continue;
+        if gated || starts_item(ahead) {
+            calls.push(whole);
+            gates.push(gated);
         }
-        if call.starts_with("::core") && *aliased {
+    }
+    let mut spliced = String::new();
+    let mut kept = 0;
+    let mut declared: Option<String> = None;
+    let mut bytes = text.len() as u64;
+    for (whole, gated) in calls.iter().zip(gates) {
+        if generated.call.starts_with("::core") && *aliased {
             let reason = "the file gives the name `core` to another crate, and includes a generated \
                           module list by a macro of that name";
             return Err(refused(path, reason.to_owned()));
@@ -581,7 +637,7 @@ fn spliced_with(
                     );
                     return Err(refused(path, reason));
                 }
-                generated.standard(&text, &masked, path)?;
+                generated.standard(&text, &masked, &calls, &groups, path)?;
                 generated.supplied(package, path)?;
                 let mut written = generated.declarations(package, path, LIMIT)?;
                 // The include's own line feed ends the last declaration.
