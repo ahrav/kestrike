@@ -363,13 +363,15 @@ each have one: the case
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` names a clause that has
 neither. With such a case the lane turns red where a change empties the clause. A
 case is the one way: the check holds no list of exceptions, and a sentence in a
-record discharges nothing. Write a clause as `val Name = ...`, two blanks deep, with
-no type and its `=` on the same line, and a join as `a and b`. The check refuses a
-clause in another form with its line. Three things pass it: a clause that is made
+record discharges nothing. Write the non-pure declaration head as `  val Name =` or
+`  temporal Name =`; an unsupported head is reported with its line. A direct failing
+case places no layout requirement on the expression. To claim coverage through parts,
+use names joined by infix `and`; insufficient evidence is reported by file and clause
+name. Three things pass the check: a clause that is made
 weaker and still breaks in its case, a value with a small first letter that no case
 violates, and a clause of one model whose name a case of the same family violates
-in another. An edit of a model that has committed traces shows their digests first,
-and this check's word comes once those are taken again.
+in another. If the case inputs still build, an edit to a model bound by replay traces
+fails their digest check before this coverage check reports clauses.
 
 `verification/quint/expected.json` restates each runner case in its `cases`
 map, one line per case, beside the `tests` list of case names and the

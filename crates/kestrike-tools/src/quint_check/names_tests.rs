@@ -470,6 +470,18 @@ fn violated(cases: &[Case]) -> BTreeMap<&str, BTreeSet<&str>> {
     broken
 }
 
+/// `check_model` reads the model `path` from its whole text `raw` and names each clause that the check refuses:
+/// one in a form that it does not read as `path:line: ...`, and one that no name of `broken` shows to fail as
+/// `path: clause`.
+fn check_model(path: &str, raw: &str, broken: &BTreeSet<&str>) -> Vec<String> {
+    let code = forms::quint_code(raw);
+    let odd = other_forms(&code).into_iter();
+    let missing = unbroken(&code, broken).into_iter();
+    odd.map(|line| format!("{path}:{line}"))
+        .chain(missing.map(|clause| format!("{path}: {clause}")))
+        .collect()
+}
+
 /// A case violates a clause where its invariant or its temporal property has the clause's name and its family reads
 /// the clause's model. A name that models of two families share therefore counts for each of them apart, and one that
 /// two models of one family share counts once.
@@ -478,26 +490,31 @@ fn each_clause_of_a_model_has_a_case_that_violates_it_or_joins_values_that_have_
     let cases = DISPATCH.cases(&source()).unwrap();
     let broken = violated(&cases);
     let models: BTreeSet<&String> = READ.values().flatten().collect();
-    let (mut missing, mut odd) = (Vec::new(), Vec::new());
+    let mut refused = Vec::new();
     for model in models {
         let readers = READ.iter().filter(|(_, read)| read.contains(model));
         let names = readers.filter_map(|(family, _)| broken.get(family.as_str()));
         let names = names.flatten().copied().collect();
-        let code = forms::quint_code(&fs::read_to_string(source().join(model)).unwrap());
-        odd.extend(
-            other_forms(&code)
-                .into_iter()
-                .map(|line| format!("{model}:{line}")),
-        );
-        let clauses = unbroken(&code, &names).into_iter();
-        missing.extend(clauses.map(|clause| format!("{model}: {clause}")));
+        let raw = fs::read_to_string(source().join(model)).unwrap();
+        refused.extend(check_model(model, &raw, &names));
     }
-    assert_eq!(odd, Vec::<String>::new(), "this check reads no such clause");
     assert_eq!(
-        missing,
+        refused,
         Vec::<String>::new(),
-        "no case violates these clauses; one that joins others passes where each has a case, written `a and b`"
+        "a line number names a clause in a form that this check does not read; no case violates each other one, and \
+         one that joins others passes where each has a case, written `a and b`"
     );
+}
+
+/// The clauses that [`check_model`] refuses in a made model where `broken` are violated, its other findings whole.
+fn refused(model: &str, broken: &[&str]) -> Vec<String> {
+    let found = check_model("made.qnt", model, &broken.iter().copied().collect());
+    let clause = |line: String| {
+        line.strip_prefix("made.qnt: ")
+            .map(str::to_owned)
+            .unwrap_or(line)
+    };
+    found.into_iter().map(clause).collect()
 }
 
 #[test]
@@ -506,7 +523,7 @@ fn a_clause_that_no_case_violates_is_named_and_one_that_joins_violated_values_is
                  val Joined = other::Kept\n    and low\n  temporal Ends = always(a)\n  \
                  val Spread =\n    a == b and\n      b == c\n  val Pair =\n    Kept and low\n  \
                  def Helper(x: int): bool = x > 0\n}\n";
-    let names = |broken: &[&str]| unbroken(model, &broken.iter().copied().collect());
+    let names = |broken: &[&str]| refused(model, broken);
     assert_eq!(names(&[]), ["Ends", "Joined", "Kept", "Pair", "Spread"]);
     assert_eq!(names(&["Kept", "Ends", "Spread"]), ["Joined", "Pair"]);
     assert_eq!(
@@ -520,7 +537,7 @@ fn a_clause_that_no_case_violates_is_named_and_one_that_joins_violated_values_is
 /// Each row is a model's text, the names that its family's cases violate and the clauses that the check names.
 #[test]
 fn a_clause_takes_no_evidence_from_a_comment_another_module_or_a_part_of_its_text() {
-    let rows: [(&str, &str, &[&str], &[&str]); 6] = [
+    let rows: [(&str, &str, &[&str], &[&str]); 7] = [
         (
             "a name in a comment is no clause",
             "  val Kept = a\n  /*\n  val Phantom = false\n  */\n",
@@ -552,6 +569,12 @@ fn a_clause_takes_no_evidence_from_a_comment_another_module_or_a_part_of_its_tex
             &["HostLoss"],
         ),
         (
+            "two values that lead to each other",
+            "  val A = b\n  val b = A\n",
+            &[],
+            &["A"],
+        ),
+        (
             "a join in the other form is refused",
             "  val low = b\n  val Kept = and { low, low }\n",
             &["low"],
@@ -559,10 +582,7 @@ fn a_clause_takes_no_evidence_from_a_comment_another_module_or_a_part_of_its_tex
         ),
     ];
     for (what, model, broken, named) in rows {
-        let code = forms::quint_code(model);
-        let broken = broken.iter().copied().collect();
-        assert_eq!(unbroken(&code, &broken), named, "{what}");
-        assert_eq!(other_forms(&code), Vec::<String>::new(), "{what}");
+        assert_eq!(refused(model, broken), named, "{what}");
     }
 }
 
@@ -580,32 +600,38 @@ fn a_clause_in_a_form_that_the_check_does_not_read_is_named_with_its_line() {
         ),
     ];
     for (text, form) in rows {
-        let code = format!("module made {{\n{text}}}\n");
+        let model = format!("module made {{\n{text}}}\n");
         assert_eq!(
-            other_forms(&code),
-            [format!("2: write `{form} ...`, with no type")],
+            refused(&model, &["Free"]),
+            [format!("made.qnt:2: write `{form} ...`, with no type")],
             "{text}"
         );
     }
     let twice = "module a {\n  val Kept = a\n}\nmodule b {\n  val Kept = b\n}\n";
-    assert_eq!(other_forms(twice), ["5: Kept is declared a second time"]);
     assert_eq!(
-        other_forms("  pure val LIMIT: int = 3\n"),
-        Vec::<String>::new()
+        refused(twice, &["Kept"]),
+        ["made.qnt:5: Kept is declared a second time"]
     );
+    assert_eq!(refused("  pure val LIMIT: int = 3\n", &[]), [""; 0]);
 }
 
+/// A search that finds nothing and a command that searches nothing are both no evidence.
 #[test]
-fn a_case_that_searches_nothing_shows_no_clause() {
-    let declared = |command| {
+fn a_case_that_finds_no_violation_by_a_search_shows_no_clause() {
+    let declared = |command, expected| {
         let mut f = CaseFields::new("capture-odd");
         f.family = "capture".into();
         f.invariant = Some("Kept".into());
-        f.expected = Expected::Violation;
+        f.expected = expected;
         f.command = command;
         Case::try_from(f).unwrap()
     };
-    let search = [declared(Command::Tlc)];
+    let search = [declared(Command::Tlc, Expected::Violation)];
     assert_eq!(violated(&search)["capture"], BTreeSet::from(["Kept"]));
-    assert!(violated(&[declared(Command::Typecheck)]).is_empty());
+    for (command, expected) in [
+        (Command::Tlc, Expected::Ok),
+        (Command::Typecheck, Expected::Violation),
+    ] {
+        assert!(violated(&[declared(command, expected)]).is_empty());
+    }
 }
