@@ -614,7 +614,7 @@ mod verification {
         Some((stale, reuse, table.take(stale, DEADLINE_US)))
     }
 
-    /// The reused entry by the table's own calls, each step held: at every initial generation the table lends one entry, takes a first request into the other and cancels it while it is queued. Below the last generation a second request then takes the first one's entry at a higher generation, and the first ticket's take at the deadline reads `Gone`. At the last generation, and there alone, the first ticket retired its entry, so the second submit finds no free entry and is refused `Busy`.
+    /// On the table as it stands, the first ticket of a reused entry reads `Gone` at any initial generation, and the second ticket names a higher generation. The table refuses the calls at the last generation alone, where the first ticket retires its entry. The proof holds each step of the table's own calls: at every initial generation the table lends one entry, takes a first request into the other and cancels it while it is queued. Below the last generation a second request then takes the first one's entry at a higher generation, and the first ticket's take at the deadline reads `Gone`. At the last generation, and there alone, the first ticket retired its entry, so the second submit finds no free entry and is refused `Busy`.
     #[kani::proof]
     #[kani::unwind(3)]
     fn a_stale_ticket_of_a_reused_entry_reads_gone() {

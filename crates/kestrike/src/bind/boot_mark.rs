@@ -622,6 +622,14 @@ impl OwnerLock {
     /// removal's answer. Where the removal fails too, the mark stands at its name, stands at the process's
     /// name or is gone with its removal not synced, and a mark at either name refuses the boot's later
     /// starts. Behind the directory's sync the lay looks at the name once more and answers with the mark only
+    /// where the name links the file it laid: [`BootMarkRefusal::Displaced`] where it links another file,
+    /// which stays, and `Step` where it links nothing or the look fails, behind which the lay removes its own
+    /// mark where that still stands. NOT KEPT behind a look that found the entry at the mark's name on
+    /// another mount: the lay removes nothing, and the mark that it linked can stand underneath, shown by
+    /// the case `a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync` of
+    /// `crates/kestrike/src/bind/boot_mark_tests.rs`; kept behind every other failure of the look, shown by
+    /// that case's rows of a look that the mount's read fails or for which the kernel reports no mount ID,
+    /// behind each of which the steps of the removal run. That look answers with the mark only
     /// where the directory's own entry at the name, on the directory's mount, is the file it laid:
     /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays;
     /// [`BootMarkRefusal::Unlinked`] where the entry the look pinned is the file the lay laid and that file

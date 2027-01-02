@@ -84,11 +84,12 @@
  * write, by this program's decision and never by the library's, while that
  * leaves time ahead of the step's deadline, until one attempt ends
  * published. NOT KEPT for an attempt that ended published under a session
- * that the step did not read: the step puts again, and where no later
- * attempt publishes its reply still reads `ok`, shown by the case
+ * that the step did not read, where `again` gives leave for a further
+ * attempt: the step puts again, shown by the case
  * `a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands`
- * of `crates/kestrike-c/tests/c_client.rs`; kept for a put of which no
- * attempt ended so, shown by the case
+ * of `crates/kestrike-c/tests/c_client.rs`; kept for such an attempt at
+ * the step's limit, where the step ends, and for every other put, both
+ * shown by the case
  * `a_put_puts_again_to_its_limit_and_ends_at_once_where_it_is_refused_stopped_or_contained`
  * of that file. It does the same behind an attempt that ended published
  * under a session it did not read, until one attempt ends published with

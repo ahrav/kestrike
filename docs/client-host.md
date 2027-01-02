@@ -583,14 +583,16 @@ recovery"). Three of them shape a caller that reads at a low rate:
   and bytes again, until one attempt ends `Published` or `--limit-ms`
   leaves no time for a further one, and its reply states the count of its
   attempts. NOT KEPT for an attempt that ended `Published` under a session
-  that the word did not read: the word puts again, and where no later
-  attempt publishes its reply still reads `ok`, shown by the case
+  that the word did not read, with time left for the rest and a further
+  attempt: the word puts again, shown by the case
   `a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
-  of `crates/kestrike/src/native/hosted/words_tests.rs`; kept for a put of
-  which no attempt ended so, shown by the cases
+  of `crates/kestrike/src/native/hosted/words_tests.rs`; kept for such an
+  attempt at the limit, where the word ends, shown by the case
+  `a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session`
+  of that file, for every other put, shown by the cases
   `a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under`
   and `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`
-  of that file. It also puts
+  of that file, and for the count of attempts in every reply. It also puts
   again behind an attempt that ended
   `Published` and whose two reads of the deciding endpoint's row differ,
   since a session that came between them need not have published the put.

@@ -471,15 +471,26 @@
 //!   the owner's status of its latest attempt that ended `Failed` as
 //!   `refused`, whatever the last attempt's ending: an attempt the limit
 //!   cut says nothing of the owner. NOT KEPT for an attempt that ended
-//!   `Published` under a session that the word did not read: the word puts
-//!   again, and where no later attempt publishes its reply still reads
-//!   `ok`, shown by the case
+//!   `Published` under a session that the word did not read, with time
+//!   left for the rest and a further attempt: the word puts again, and
+//!   only where no later attempt publishes is its answer that attempt's
+//!   and not the last one's, so that the reply of a service that is not
+//!   contained reads `ok`, shown by the case
 //!   `a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
-//!   of `crates/kestrike/src/native/hosted/words_tests.rs`; kept for a put
-//!   of which no attempt ended so, shown by the cases
+//!   of `crates/kestrike/src/native/hosted/words_tests.rs`; kept for such
+//!   an attempt at the limit, where the word ends with it as its answer,
+//!   shown by the case
+//!   `a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session`
+//!   of that file, for a put whose first `Published` attempt had its
+//!   session read, shown by the case
 //!   `a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under`
-//!   and `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`
-//!   of that file. It ends at the first attempt that ends `Published` with the
+//!   of that file, for a put of which no attempt published, whose answer
+//!   is its last attempt's ending beside the status of its latest refusal,
+//!   shown by the cases
+//!   `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`
+//!   and `a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal`
+//!   of that file, and for the count of attempts in every reply. It ends at
+//!   the first attempt that ends `Published` with the
 //!   same session read ahead of its submit and behind its completion, as
 //!   stated below; at an attempt that ends `Stopped` or `Contained`; at a
 //!   submit the table refuses for another cause than want of a free
