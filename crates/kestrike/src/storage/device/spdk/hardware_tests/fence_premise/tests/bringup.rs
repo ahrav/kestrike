@@ -16,7 +16,7 @@ use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use crate::storage::device::spdk::disk_tests::{Call, SCRIPT, Scripted, calls};
 use crate::storage::device::spdk::hardware_tests::{
-    Refused, Unready, arena_on, canaried, masks, readied,
+    Refused, Unready, arena_on, canaried, injection_installed, masks, readied,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Disk, PoolKind};
@@ -440,6 +440,60 @@ fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_g
     assert!(
         held(stdout, "kept false") && held(stderr, failure),
         "{taken:?}"
+    );
+}
+
+/// An injection that SPDK refuses ends its table and its registration through the shared proven stop, and the
+/// case fails behind it with nothing attached. A scripted table holds no command, as a case's table holds none
+/// at its injection's set-up. A set-up that SPDK answered with 0 hands the table and the registration on, with
+/// the controller attached. One that SPDK answered with an error is a failure that names the code: the
+/// controller is detached behind its proven disable and nothing is kept. Where the stop's detach is refused
+/// behind that disable, the failure names both and is kept. A set-up that asserted its answer would unwind
+/// with the controller attached.
+#[test]
+fn an_injection_spdk_refuses_ends_its_table_through_the_proven_stop() {
+    in_child(
+        "an_injection_spdk_refuses_ends_its_table_through_the_proven_stop",
+        || {
+            const REFUSED: &str = "0000:ab:16.0";
+            const KEPT: &str = "0000:ab:17.0";
+            let stops = Refused::Stops(WITHIN);
+            let env = Environment::detached();
+            let arena = arena_on(TestPlatform::heap(4096), 16, 5);
+            let table_at = |bdf: &'static str| {
+                let mut registration = registration_tests::ready(&env, &arena);
+                let disk = scripted(bdf)(&mut registration).unwrap();
+                let Ok((registration, table, _)) =
+                    tabled((registration, disk), &arena, (3, 2), stops)
+                else {
+                    panic!("a grant of three beside two commands is taken");
+                };
+                (registration, table)
+            };
+            let Ok(installed) = injection_installed(0, table_at(REFUSED), stops) else {
+                panic!("an injection that SPDK installed hands its table on");
+            };
+            assert!(attached().contains(REFUSED), "the table stays attached");
+            let Err(refused) = injection_installed(-libc::ENOMEM, installed, stops) else {
+                panic!("an injection that SPDK refused fails its case");
+            };
+            assert_eq!(
+                (refused.words.as_str(), refused.kept),
+                ("SPDK refused the injection: -12", false)
+            );
+            assert!(
+                !attached().contains(REFUSED),
+                "the proven stop detached the controller"
+            );
+            let held = table_at(KEPT);
+            SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+            let Err(kept) = injection_installed(-libc::ENOMEM, held, stops) else {
+                panic!("an injection that SPDK refused fails its case");
+            };
+            let both = "SPDK refused the injection: -12; behind the proven disable, the controller stayed \
+                        attached";
+            assert_eq!((kept.words.as_str(), kept.kept), (both, true));
+        },
     );
 }
 

@@ -459,6 +459,27 @@ impl Refused {
             },
         }
     }
+
+    /// [`stopped`](Self::stopped) for a step that failed over the table of an attached driver: `held` is that
+    /// table and the registration its driver leased. The shared proven stop of a table quiesces the table
+    /// until every command of it ended, releases its driver and ends it as `stopped` ends a driver, and parks
+    /// with the table, its buffers and the registration where the quiesce or the disable stays unproven within
+    /// the patience.
+    fn table_stopped<N: Native>(
+        self,
+        reason: String,
+        (table, registration): (SpdkTable<'_, '_, N>, ArenaRegistration<'_>),
+    ) -> Unready {
+        let Self::Stops(patience) = self;
+        let stopped = super::connect::stop_table(table, registration, patience);
+        match stop_ended(stopped) {
+            Ok(()) => Unready::ended(reason),
+            Err(teardown) => Unready {
+                words: format!("{reason}; {}", teardown.words),
+                kept: true,
+            },
+        }
+    }
 }
 
 /// Ends an attached driver and the registration it leased through the shared proven stop, within `patience`,
@@ -474,7 +495,17 @@ fn proven_stop<N: Native>(
     (disk, registration): (SpdkDisk<'_, N>, ArenaRegistration<'_>),
     patience: Duration,
 ) -> Result<(), Unready> {
-    match super::connect::stop(disk, registration, patience) {
+    stop_ended(super::connect::stop(disk, registration, patience))
+}
+
+/// What a shared proven stop returned, of a driver or of a table, as a case reads it.
+///
+/// # Errors
+///
+/// As [`proven_stop`].
+#[cfg(test)]
+fn stop_ended(stopped: Result<Watchdog, String>) -> Result<(), Unready> {
+    match stopped {
         Ok(watchdog) => {
             drop(watchdog);
             Ok(())
@@ -484,6 +515,26 @@ fn proven_stop<N: Native>(
             kept: true,
         }),
     }
+}
+
+/// The table and the registration of `held` behind an injection's set-up that SPDK answered with `rc`: both
+/// as they are where SPDK installed the injection. The table holds no command of its case then.
+///
+/// # Errors
+///
+/// Behind the stop of `refused`: SPDK's refusal of the injection, by its code. The table and the registration
+/// end through the shared proven stop of a table, so a case fails on the refusal with nothing attached.
+#[cfg(test)]
+fn injection_installed<'a, 'l, N: Native>(
+    rc: i32,
+    (registration, table): (ArenaRegistration<'a>, SpdkTable<'a, 'l, N>),
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkTable<'a, 'l, N>), Unready> {
+    if rc == 0 {
+        return Ok((registration, table));
+    }
+    let reason = format!("SPDK refused the injection: {rc}");
+    Err(refused.table_stopped(reason, (table, registration)))
 }
 
 /// The table of an attached driver, `depth` deep, with the registration the driver leased.
@@ -1232,23 +1283,28 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     let first = arena_on(TestPlatform::linux(), 16, 5);
     let (registration, disk) = attach_as(&lock, &env, &first, config(24), (own, limits), refused)
         .unwrap_or_else(|unready| unready.end("the first attach failed"));
-    let facts = disk.attach_facts().expect("the attach's facts").clone();
+    // The facts, the depth and the shape are read as values here and held to the case's claims behind the
+    // driver's stop: an assertion that failed with the driver live would unwind over an enabled controller.
+    let facts = disk.attach_facts().cloned();
     let depth = disk.geometry().queue_depth;
     let shape = AttachShape::granted(&disk, 8192);
-    crate::soak::complain(format_args!(
-        "grant: {:?} queue_depth {depth} serial {} nsid {} shape {shape:?}",
-        facts.identify.transfer(),
-        facts.identity.serial,
-        facts.identity.nsid
-    ));
+    if let Some(facts) = &facts {
+        crate::soak::complain(format_args!(
+            "grant: {:?} queue_depth {depth} serial {} nsid {} shape {shape:?}",
+            facts.identify.transfer(),
+            facts.identity.serial,
+            facts.identity.nsid
+        ));
+    }
+    proven_stop((disk, registration), PATIENCE)
+        .unwrap_or_else(|unready| unready.end("the first driver's stop failed"));
+    let facts = facts.expect("the attach's facts");
     let shape = shape.expect("a shape the grant selects");
     assert!(
         u32::from(shape.table_depth) <= depth,
         "the selected table of {} fits the driver's depth of {depth}",
         shape.table_depth
     );
-    proven_stop((disk, registration), PATIENCE)
-        .unwrap_or_else(|unready| unready.end("the first driver's stop failed"));
     assert!(matches!(
         first.release(),
         Ok(crate::storage::Released::Complete)
@@ -1265,21 +1321,26 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     let (registration, disk) =
         attach_as(&lock, &env, &second, config(depth), (own, limits), refused)
             .unwrap_or_else(|unready| unready.end("the second attach failed"));
-    let again = disk.attach_facts().expect("the attach's facts").clone();
-    crate::soak::complain(format_args!(
-        "grant: again {:?} queue_depth {} serial {} nsid {}",
-        again.identify.transfer(),
-        disk.geometry().queue_depth,
-        again.identity.serial,
-        again.identity.nsid
-    ));
+    // As behind the first attach: the identity and the shape are values until the driver stopped.
+    let again = disk.attach_facts().cloned();
+    let regranted = AttachShape::granted(&disk, 8192);
+    if let Some(again) = &again {
+        crate::soak::complain(format_args!(
+            "grant: again {:?} queue_depth {} serial {} nsid {}",
+            again.identify.transfer(),
+            disk.geometry().queue_depth,
+            again.identity.serial,
+            again.identity.nsid
+        ));
+    }
+    proven_stop((disk, registration), PATIENCE)
+        .unwrap_or_else(|unready| unready.end("the second driver's stop failed"));
+    let again = again.expect("the attach's facts");
     assert_eq!(
         (again.identity.serial, again.identity.nsid),
         (facts.identity.serial, facts.identity.nsid)
     );
-    assert_eq!(AttachShape::granted(&disk, 8192), Ok(shape));
-    proven_stop((disk, registration), PATIENCE)
-        .unwrap_or_else(|unready| unready.end("the second driver's stop failed"));
+    assert_eq!(regranted, Ok(shape));
     assert!(matches!(
         second.release(),
         Ok(crate::storage::Released::Complete)
@@ -1991,6 +2052,8 @@ fn the_standing_stop_asks_the_queue_pairs_of_the_bound_entry_s_kind() {
 
 /// `stop_on` runs [`stop_over`] on the bound disk, which it attaches at the configured depth.
 /// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
+/// An injection that SPDK refuses ends the table and its registration through the shared proven stop, and the
+/// case fails behind it.
 #[cfg(test)]
 fn stop_on(
     (lock, env): (&OwnerLock, &Environment),
@@ -1998,22 +2061,32 @@ fn stop_on(
     (reads, writes): (u64, u64),
     hold: Option<Duration>,
 ) -> String {
+    // The hold's injections are made up ahead of the attach: a conversion that failed with the table live
+    // would unwind over an enabled controller.
+    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+    let mut injections = Vec::new();
+    if let Some(hold) = hold {
+        let micros = u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
+        for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
+            let count = u32::try_from(count).expect("a count within the schedule");
+            if count > 0 {
+                injections.push((opcode, micros, count));
+            }
+        }
+    }
     let attach = || {
         let attached = start_with(lock, env, arena, stop_asked(lock));
-        let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-        let (registration, mut table) = table_of(attached, arena, depth);
-        if let Some(hold) = hold {
-            let micros =
-                u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
-            for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
-                let count = u32::try_from(count).expect("a count within the schedule");
-                if count > 0 {
-                    let rc = table
-                        .driver()
-                        .inject(opcode, true, micros, count, INTERNAL_ERROR);
-                    assert_eq!(rc, 0, "SPDK installs the injection");
-                }
-            }
+        let (mut registration, mut table) = table_of(attached, arena, depth);
+        for (opcode, micros, count) in injections {
+            let rc = table
+                .driver()
+                .inject(opcode, true, micros, count, INTERNAL_ERROR);
+            // An injection SPDK refuses ends the table and the registration through the shared proven stop,
+            // and the case fails behind it.
+            let installed =
+                injection_installed(rc, (registration, table), Refused::Stops(PATIENCE));
+            (registration, table) =
+                installed.unwrap_or_else(|unready| unready.end("the held stop's injection failed"));
         }
         (registration, table)
     };
@@ -2231,15 +2304,8 @@ fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_
             (own, limits),
             refused,
         );
-        let (served, attached) = match again {
-            Ok((registration, mut disk)) => {
-                let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-                let read = disk
-                    .canary(&registration, buffer, Duration::from_secs(5))
-                    .map(drop);
-                let served = format!("attached again yes, one read {read:?}");
-                (served, Some((registration, disk)))
-            }
+        let (registration, mut disk) = match again {
+            Ok(held) => held,
             Err(failure) => {
                 diagnose(format_args!(
                     "held stop: {row}; attached again no, {}",
@@ -2248,13 +2314,24 @@ fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_
                 failure.end("the next arm needs the disk attached again")
             }
         };
-        // The driver is live here: the line goes through the bounded writer, which a standard error that
-        // takes nothing cannot hold or unwind.
-        diagnose(format_args!("held stop: {row}; {served}"));
-        let (registration, mut disk) =
-            attached.expect("the next arm needs the disk attached again");
+        // The one read's buffer is asked as a value, and a refusal of the arena fails the case behind the
+        // driver's stop. The driver is live here: the line goes through the bounded writer, which a standard
+        // error that takes nothing cannot hold or unwind.
+        let buffer = arena.acquire(PoolKind::ReadResponse);
+        let read = buffer.map(|buffer| {
+            let read = disk.canary(&registration, buffer, Duration::from_secs(5));
+            read.map(drop)
+        });
+        if let Ok(read) = &read {
+            diagnose(format_args!(
+                "held stop: {row}; attached again yes, one read {read:?}"
+            ));
+        }
         stop(&mut disk);
         teardown(registration, disk);
+        if let Err(refusal) = read {
+            panic!("the arena gives the one read its buffer: {refusal:?}");
+        }
     }
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
@@ -2288,7 +2365,8 @@ struct InjectedEnd {
 /// `expire` passes to model an application deadline; then removes the
 /// injection. The expired read must keep its slot and buffer incarnation.
 /// Returns the registration of `held` with the table: a table the arena or
-/// the driver refuses ends the driver through the shared proven stop.
+/// the driver refuses ends the driver through the shared proven stop, and an injection that SPDK refuses ends
+/// the table and the registration through it.
 #[cfg(test)]
 fn injected_read<'a>(
     arena: &'a BufferArena<TestPlatform>,
@@ -2304,7 +2382,11 @@ fn injected_read<'a>(
     let rc = table
         .driver()
         .inject(OPC_READ, do_not_submit, 2_000_000, 1, INTERNAL_ERROR);
-    assert_eq!(rc, 0, "SPDK installs the injection");
+    // An injection SPDK refuses ends the table and the registration through the shared proven stop, and the
+    // case fails behind it.
+    let installed = injection_installed(rc, (registration, table), Refused::Stops(PATIENCE));
+    let (registration, mut table) =
+        installed.unwrap_or_else(|unready| unready.end("the read's injection failed"));
     // Held while the read is at the device, so an unwind aborts before its buffer returns.
     let guard = AbortOnUnwind;
     let token = dispatch_of(&mut table, arena, 1, 0)[0];
