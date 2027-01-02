@@ -109,9 +109,13 @@ rests on one.
 members of its object, as they list an IPv6 route: there is no printed
 line of it left to show.
 
-**The limits.** Each JSON listing has to itself the 1 MiB a tool's run
-may print, which about 6,000 to 8,000 IPv4 routes fit where the printed
-lines of about twice as many did; a host whose listing prints more
-refuses each bind with `ip`. A host whose `ip` is 6.2.0 prints an
+**The bound of a route listing.** A route's object is longer than its
+printed line, up to 91 bytes for the 15 of the shortest line, so each
+JSON route listing and the route dump may print 7 MiB where a tool's
+run may print 1 MiB: each set of routes whose printed listing fitted
+that megabyte still fits, and a host whose listing prints more refuses
+each bind with `ip`, as before.
+
+**The limits.** A host whose `ip` is 6.2.0 prints an
 encapsulation as a string, and a bind refuses with `routes` while its
 complete listing holds an encapsulated route, on whatever device.

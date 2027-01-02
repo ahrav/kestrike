@@ -398,11 +398,23 @@ const RULES: &str = "rule show\n";
 /// of `ip IP_RULES4` ([`SHOWS4`]), another process of the same capture: a
 /// device that is renamed, that leaves or that arrives between the two
 /// moves the host's count of uevents, under which the capture returns no
-/// state ([`Host::net_state_from`]). Each array has to itself the 1 MiB a
-/// tool's run may print: a route's object takes about 130 to 170 bytes
-/// of it, so about 6,000 to 8,000 IPv4 routes fit, and a host whose
-/// listing prints more refuses each bind with `ip`.
+/// state ([`Host::net_state_from`]). Each array has a standard-output
+/// bound of its own ([`ROUTES4_STDOUT`]), under which each set of routes
+/// fits whose printed listing fits the megabyte of a tool's run; a host
+/// whose listing prints more refuses each bind with `ip`.
 const IP_ROUTES4: [&str; 4] = ["-4", "-json", "-details", "-N"];
+/// The standard-output bound of each route listing of `ip IP_ROUTES4` and
+/// of the route dump of `ip IP_SAVE`, in the place of the megabyte of a
+/// tool's run. The shortest line of a printed listing of every table is
+/// `1.1.1.1 dev a ` with its line feed, 15 bytes, for which `print_route`
+/// of iproute2 6.2.0 to 6.10.0 prints under `-json -details -N` an
+/// object of 90 bytes and a comma: each further attribute adds about as
+/// much to the line as to the object, so 91 to 15 is the greatest
+/// quotient of a route, and a megabyte of printed lines is at most 6.07
+/// megabytes of objects, which seven hold. The message of that route in
+/// the dump takes 52 bytes, so the dump of those routes stays under four
+/// megabytes and inside the same bound.
+const ROUTES4_STDOUT: usize = 7 << 20;
 /// The two listings a capture feeds `ip IP_ROUTES4`, each the words of
 /// one command: the complete listing of every table, and that listing
 /// by the device, which the capture's own device name follows. Whose
@@ -871,7 +883,7 @@ impl<'k> IpShows<'k> {
     pub(crate) fn start(kernel: &'k dyn Kernel, host: &'k Host) -> io::Result<Self> {
         Ok(Self {
             ip: kernel.start_settled_listing("ip", &IP_SHOW, None)?,
-            routes4: kernel.start_settled_listing("ip", &IP_ROUTES4, None)?,
+            routes4: kernel.start_settled_listing_within("ip", &IP_ROUTES4, ROUTES4_STDOUT)?,
             kernel,
             ip6: kernel.start_settled_listing("ip", &IP_SHOW6, Some(host.shown_census()))?,
             rules4: kernel.start_settled_listing("ip", &IP_RULES4, None)?,
@@ -2390,7 +2402,7 @@ impl Host {
             |route: &listing::Route<'_>| route.device == Some(index) && route.metrics.is_some();
         let dumped = match listed.iter().any(metered) {
             true => {
-                let dump = (kernel.start_settled_dump("ip", &IP_SAVE))
+                let dump = (kernel.start_settled_dump("ip", &IP_SAVE, ROUTES4_STDOUT))
                     .and_then(|dump| dump.feed(SAVES).finish());
                 let dump = dump.map_err(|_| EniError::Unverifiable("ip"))?;
                 saved::routes(&dump).ok_or(EniError::Unverifiable("routes"))?

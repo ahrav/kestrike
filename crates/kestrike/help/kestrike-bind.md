@@ -1131,9 +1131,9 @@ meets that keeps the record and leaves the ENI on its kernel driver
 without that route and each route that the replay orders behind it. An
 IPv4 route with a member that holds white space, or no character,
 refuses, since the mappings file would hold that member as another
-count of words. Each JSON route listing may print 1 MiB, which about
-6,000 to 8,000 IPv4 routes fit, and a host whose listing prints more
-refuses each bind with `ip`. An address has no
+count of words. Each JSON route listing may print 7 MiB, which holds
+each set of routes whose printed listing fits 1 MiB, and a host whose
+listing prints more refuses each bind with `ip`. An address has no
 line of its own: a label that holds such whitespace is a label other
 than the ENI's name and refuses with `label`.
 The routes of the host's other devices, and its `blackhole`,

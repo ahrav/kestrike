@@ -11,11 +11,18 @@
 //! The fixture's device is `ens6` at the interface index 6, with the
 //! address 10.0.1.5/24, and `ens5` is another device of the host.
 
+use std::fs::File;
+use std::io;
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
 use super::eni::EniError;
 use super::fake_links::{self, Link};
 use super::fake_routes::READ4;
 use super::fake_routes4::{self, ROUTES4, ROUTES4_BY, SAVED4};
 use super::fixture::{ENS6_LOCAL, FakeKernel, Fixture};
+use super::host::{Census, Fed, Kernel, Started};
 
 /// The printed listings of the fixture's device and of the host.
 const PRINTED_BY: &str = "ip -4 -o route show table all dev ens6";
@@ -1043,54 +1050,6 @@ fn a_route_whose_device_no_link_or_two_links_carry_refuses_the_capture() {
     }
 }
 
-/// Each of the two route listings has to itself the megabyte a tool's
-/// run may print. A host whose complete listing passes it refuses the
-/// capture with `ip`, as a run whose output the runner cut does; the
-/// control, the same host with one route fewer, whose listing ends
-/// inside the bound, is captured. A capture that read what the bound
-/// left of a listing would record a device whose later routes it never
-/// saw.
-#[test]
-fn a_route_listing_past_the_bound_of_a_tool_run_refuses_the_capture() {
-    /// What the tool runner captures of a tool's standard output.
-    const BOUND: usize = 1 << 20;
-    // Routes of another device in the table 7, each object of one length.
-    let filler = |at: usize| {
-        format!(
-            r#"{{"type":"1","dst":"10.{}.{}.0/24","dev":"ens5","table":"7","protocol":"3","scope":"253","flags":[]}}"#,
-            100 + at / 200,
-            100 + at % 200
-        )
-    };
-    let read = |count: usize| {
-        let fixture = Fixture::new(512);
-        let kernel = fake_routes4::kernel(&fixture.host);
-        let filled: Vec<String> = (0..count).map(filler).collect();
-        let complete: Vec<&str> = ([OWN4, LOCAL4].into_iter())
-            .chain(filled.iter().map(String::as_str))
-            .collect();
-        let by_device = [by(OWN4), by(LOCAL4)];
-        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
-        script(&kernel, &complete, &by_device);
-        let length = kernel.outputs.borrow()[ROUTES4]
-            .as_ref()
-            .map_or(0, String::len);
-        (length, captured(&fixture, &kernel))
-    };
-    let object = filler(0).len() + 1;
-    let (empty, _) = read(0);
-    let within = (BOUND - empty) / object;
-    let (length, control) = read(within);
-    assert!(
-        length <= BOUND,
-        "premise: {length} bytes end inside the bound"
-    );
-    assert_eq!(control, recorded(&[OWN]));
-    let (length, past) = read(within + 1);
-    assert!(length > BOUND, "premise: {length} bytes pass the bound");
-    assert_eq!(past, refused("ip"));
-}
-
 /// The route program prints one array for each of its two commands and
 /// nothing else. An output outside that form is read for nothing and
 /// refuses the capture with `ip`: a line of words behind the complete
@@ -1139,4 +1098,226 @@ fn an_output_of_the_route_program_outside_its_form_refuses_the_capture_with_ip()
         drop(outputs);
         assert_eq!(captured(&fixture, &kernel), expected, "{name}");
     }
+}
+
+/// The fixture's kernel as one that honors the standard-output bound a
+/// capture asks for a settled listing run of its route program: each
+/// command of such a run is a run of the fixture's kernel under that
+/// bound, as each is a process of the system kernel's under it. The
+/// fixture's kernel by itself holds every command of a settled run to
+/// the megabyte of a tool's run, whatever bound the capture names.
+struct Wide<'k>(&'k FakeKernel);
+
+/// A settled listing run of [`Wide`] under its bound, from its start to
+/// its finish.
+struct WideRun<'k> {
+    kernel: &'k FakeKernel,
+    program: String,
+    args: Vec<String>,
+    stdout: usize,
+    input: String,
+}
+
+impl Started for WideRun<'_> {
+    fn feed<'s>(mut self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        input.clone_into(&mut self.input);
+        self
+    }
+}
+
+impl Fed for WideRun<'_> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        (self.input.lines())
+            .map(|command| {
+                let fed = format!("{command}\n");
+                (self.kernel).run_within(&self.program, &args, &fed, self.stdout)
+            })
+            .collect()
+    }
+}
+
+impl Kernel for Wide<'_> {
+    fn write(&self, _: &Path, _: &str) -> io::Result<()> {
+        unreachable!("a capture writes nothing")
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        self.0.start(program, args)
+    }
+
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.0.start_listing(program, args, stdout)
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.0.start_settled_listing(program, args, census)
+    }
+
+    fn start_settled_listing_within<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: usize,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(WideRun {
+            kernel: self.0,
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            stdout,
+            input: String::new(),
+        }))
+    }
+
+    fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {
+        unreachable!("a capture solicits no neighbor")
+    }
+
+    fn settle(&self, _: Duration) {
+        unreachable!("a capture waits on its tools alone")
+    }
+
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
+
+    fn open_group(&self, _: &Path) -> io::Result<File> {
+        unreachable!("a capture opens no group")
+    }
+
+    fn group_status(&self, _: &File) -> io::Result<u32> {
+        unreachable!("a capture queries no group")
+    }
+
+    fn open_device(&self, _: &Path, _: bool) -> io::Result<File> {
+        unreachable!("a capture opens no block device")
+    }
+
+    fn device_geometry(&self, _: &File) -> io::Result<(u32, u64)> {
+        unreachable!("a capture reads no block device")
+    }
+
+    fn block_size(&self, _: &File) -> io::Result<u32> {
+        unreachable!("a capture reads no block device")
+    }
+
+    fn set_block_size(&self, _: &File, _: u32) -> io::Result<()> {
+        unreachable!("a capture sets no block size")
+    }
+
+    fn sync_device(&self, _: &File) -> io::Result<()> {
+        unreachable!("a capture syncs no block device")
+    }
+}
+
+/// A host whose printed listing of every table fits the megabyte of a
+/// tool's run still binds. The routes are of the device `a`, each as
+/// short as a printed line gets, `<address> dev a ` and a line feed, and
+/// as many as fit the megabyte with the device's own two lines: their
+/// objects under `-json -details -N`, worked by hand from `print_route`,
+/// are about six megabytes. A capture that held each JSON listing to the
+/// megabyte of a tool's run would refuse this host with `ip`, which a
+/// capture of printed words bound.
+#[test]
+fn a_host_whose_printed_route_listing_fits_the_bound_of_a_tool_run_binds() {
+    /// What the tool runner captures of a tool's standard output.
+    const PRINTED_BOUND: usize = 1 << 20;
+    let fixture = Fixture::new(512);
+    let kernel = fake_routes4::kernel(&fixture.host);
+    let link = Link::ether(2001, "a", "0a:00:00:00:20:01");
+    (kernel.addressed.borrow_mut()).insert("a".to_owned(), link);
+    // The device's own prefix route and its local-table entry, as the complete listing prints them.
+    let own = format!(
+        "10.0.1.0/24 dev ens6 proto kernel scope link src 10.0.1.5 metric 1003 \n{ENS6_LOCAL}"
+    );
+    let (mut printed, mut objects) = (own.len(), vec![OWN4.to_owned(), LOCAL4.to_owned()]);
+    for at in 0.. {
+        let octet = |place: u32| 1 + at / 25usize.pow(place) % 25;
+        let dst = format!("{}.{}.{}.{}", octet(3), octet(2), octet(1), octet(0));
+        let line = format!("{dst} dev a \n");
+        if printed + line.len() > PRINTED_BOUND {
+            break;
+        }
+        printed += line.len();
+        objects.push(format!(
+            r#"{{"type":"1","dst":"{dst}","dev":"a","table":"254","protocol":"3","scope":"0","flags":[]}}"#
+        ));
+    }
+    let complete: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let by_device = [by(OWN4), by(LOCAL4)];
+    let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+    script(&kernel, &complete, &by_device);
+    let listed = kernel.outputs.borrow()[ROUTES4]
+        .as_ref()
+        .map_or(0, String::len);
+    assert!(
+        printed > PRINTED_BOUND - 32 && listed > 5 * PRINTED_BOUND,
+        "premise: {printed} printed bytes stand just under the bound, and {listed} bytes of objects past it"
+    );
+    let state = fixture.host.net_state(&Wide(&kernel), "ens6");
+    assert_eq!(state.map(|state| state.routes), recorded(&[OWN]));
+}
+
+/// The bound of each JSON route listing is seven megabytes: a listing of
+/// exactly that many bytes binds, and one byte more refuses with `ip`.
+/// The routes are of another device in the table 7, with objects of two
+/// lengths a byte apart, so a count of each gives a listing of any
+/// length to the byte. A capture that named a wider bound, or none,
+/// would bind the second listing.
+#[test]
+fn a_route_listing_one_byte_past_its_own_bound_refuses_the_capture_with_ip() {
+    /// The bound a capture names for each listing of its route program.
+    const BOUND: usize = 7 << 20;
+    // A route of `ens5` in the table 7, whose object is a byte longer for a third octet of three
+    // digits than for one of two: the first octet has two digits and the second three.
+    let filler = |third: usize, at: usize| {
+        format!(
+            r#"{{"type":"1","dst":"{}.{}.{third}.0/24","dev":"ens5","table":"7","protocol":"3","scope":"253","flags":[]}}"#,
+            10 + at / 13_500,
+            100 + at / 90 % 150,
+        )
+    };
+    let read = |length: usize| {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let fixed = format!("[{OWN4},{LOCAL4}]\n").len();
+        let short = filler(10, 0).len() + 1;
+        assert_eq!(
+            filler(100, 0).len() + 1,
+            short + 1,
+            "premise: two lengths a byte apart"
+        );
+        let (whole, longer) = ((length - fixed) / short, (length - fixed) % short);
+        let filled: Vec<String> = (0..whole - longer)
+            .map(|at| filler(10 + at % 90, 13_500 + at))
+            .chain((0..longer).map(|at| filler(100 + at, 0)))
+            .collect();
+        let complete: Vec<&str> = ([OWN4, LOCAL4].into_iter())
+            .chain(filled.iter().map(String::as_str))
+            .collect();
+        let by_device = [by(OWN4), by(LOCAL4)];
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &complete, &by_device);
+        let listed = kernel.outputs.borrow()[ROUTES4]
+            .as_ref()
+            .map_or(0, String::len);
+        assert_eq!(listed, length, "premise: the listing's length");
+        let state = fixture.host.net_state(&Wide(&kernel), "ens6");
+        state.map(|state| state.routes)
+    };
+    assert_eq!(read(BOUND), recorded(&[OWN]), "the bound's own length");
+    assert_eq!(read(BOUND + 1), refused("ip"), "one byte more");
 }

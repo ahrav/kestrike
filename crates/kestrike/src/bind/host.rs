@@ -435,6 +435,32 @@ pub trait Kernel {
         census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>>;
 
+    /// Starts `program` with `args`, a program that takes one command a
+    /// process, for a settled listing run under no census
+    /// ([`start_settled_listing`](Self::start_settled_listing)) whose
+    /// processes each capture at most `stdout` bytes of standard output,
+    /// in the place of the tool runner's bound (`Running::within`): for a
+    /// listing that prints in a longer form than the one that bound was
+    /// set for. The provided body is for an implementation that answers a
+    /// listing itself or starts its programs through another kernel: it
+    /// hands the call to that implementation's `start_settled_listing`,
+    /// which holds the run to its own bound.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_settled_listing`](Self::start_settled_listing), and
+    /// `InvalidInput` for `args` under which the program takes its
+    /// commands on its standard input.
+    fn start_settled_listing_within<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: usize,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        let _ = stdout;
+        self.start_settled_listing(program, args, None)
+    }
+
     /// Starts `program` with `args` for a settled listing run of a route
     /// dump: a program that takes one command a process and writes the
     /// kernel's own messages of a route listing and no text, as
@@ -444,6 +470,9 @@ pub trait Kernel {
     /// the dump's messages as text, one a line (`saved::lines`): the
     /// bytes of each as hexadecimal digits, with its sequence number and
     /// its port, which differ between two runs of one table, as zeros.
+    /// Each process of the run captures at most `stdout` bytes of the
+    /// dump, as under
+    /// [`start_settled_listing_within`](Self::start_settled_listing_within).
     /// A caller starts the run where it feeds and finishes it: a run
     /// that is started and not finished is left to its drop, as every
     /// started run is.
@@ -465,8 +494,9 @@ pub trait Kernel {
         &'k self,
         program: &str,
         args: &[&str],
+        stdout: usize,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_settled_listing(program, args, None)
+        self.start_settled_listing_within(program, args, stdout)
     }
 
     /// Runs `program` as [`run`](Self::run) does, as a listing run: it is
@@ -818,6 +848,10 @@ struct SettledListing<'c> {
     /// processes is then read as bytes and handed on as the text of its
     /// messages.
     dump: bool,
+    /// The standard-output bound of each process in the place of the
+    /// tool runner's, where the run was started with one
+    /// ([`Kernel::start_settled_listing_within`]).
+    stdout: Option<usize>,
     /// The reading ahead of the first run, which the feed takes: none
     /// with no census and for an input of zero bytes.
     ahead: Option<io::Result<[u32; 7]>>,
@@ -840,7 +874,7 @@ impl SettledListing<'_> {
     fn listed(&self, first: Option<Running>, args: &[&str]) -> io::Result<String> {
         let by_deadline = |words: &[&str]| {
             Ok::<_, io::Error>(
-                SysfsKernel::listing(&self.program, words, None)?.ending_by(self.deadline),
+                SysfsKernel::listing(&self.program, words, self.stdout)?.ending_by(self.deadline),
             )
         };
         if !one_command_a_process(args) {
@@ -889,6 +923,34 @@ impl Started for SettledListing<'_> {
             first.feed(input);
         }
         self
+    }
+}
+
+impl SettledListing<'_> {
+    /// A settled listing run under no census of `program` with `args`,
+    /// which takes one command a process, each process under the
+    /// standard-output bound `stdout`; its output is a route dump where
+    /// `dump`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for `args` under which the program takes its
+    /// commands on its standard input.
+    fn by_command(program: &str, args: &[&str], dump: bool, stdout: usize) -> io::Result<Self> {
+        if !one_command_a_process(args) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self {
+            deadline: Instant::now() + LIMITS.total,
+            first: None,
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            input: String::new(),
+            census: None,
+            dump,
+            stdout: Some(stdout),
+            ahead: None,
+        })
     }
 }
 
@@ -1410,32 +1472,37 @@ impl Kernel for SysfsKernel {
             input: String::new(),
             census,
             dump: false,
+            stdout: None,
             ahead: None,
         }))
     }
 
     /// The run is a settled listing run whose processes start at the
-    /// finish, each a listing run of the tool runner whose standard
-    /// output is taken as bytes (`Running::run_bytes`) and handed on as
-    /// the text of the dump's messages.
+    /// finish, each a listing run of the tool runner under `stdout`.
+    fn start_settled_listing_within<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: usize,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(SettledListing::by_command(
+            program, args, false, stdout,
+        )?))
+    }
+
+    /// The run is a settled listing run whose processes start at the
+    /// finish, each a listing run of the tool runner under `stdout` whose
+    /// standard output is taken as bytes (`Running::run_bytes`) and
+    /// handed on as the text of the dump's messages.
     fn start_settled_dump<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        stdout: usize,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        if !one_command_a_process(args) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(Box::new(SettledListing {
-            deadline: Instant::now() + LIMITS.total,
-            first: None,
-            program: program.to_owned(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            input: String::new(),
-            census: None,
-            dump: true,
-            ahead: None,
-        }))
+        Ok(Box::new(SettledListing::by_command(
+            program, args, true, stdout,
+        )?))
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
