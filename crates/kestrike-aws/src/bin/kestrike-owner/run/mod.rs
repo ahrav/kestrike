@@ -92,8 +92,16 @@
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
-//!   NOT KEPT where a stop of a device stays unproven or the process is contained ahead of that end:
-//!   `docs/known-failures.md` states the act under "When a clean stop is not shown".
+//!   NOT KEPT by the program alone. A reset is owed before another cycle behind each such request and each
+//!   such run, whatever the end reads. Where the incarnation's own client tallies the request, the tenure can
+//!   end on the turn that reads it and the run can end with the cycle's status. A request of the client that
+//!   prepares the first records, ahead of that client, is returned as a line and the start ends short, with
+//!   status 1, and that tally is not read as a cycle end. A device stop that stays unproven, or a process
+//!   that is contained or parked before a cycle status is chosen, can end with another status or with no
+//!   status. Those are not all the roads. The supervisor starts no next child only behind status 2 and
+//!   status 9. A supervisor started anew reads no earlier reset obligation, and a start by hand is held to
+//!   nothing. Where the end is not status 9, the act is the one `docs/known-failures.md` states under "When
+//!   a clean stop is not shown".
 //! - A run that was given a status descriptor publishes through the incarnation function's link with the
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:

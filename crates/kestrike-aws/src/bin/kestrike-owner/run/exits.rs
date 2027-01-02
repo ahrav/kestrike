@@ -132,8 +132,9 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Cycle,
         End::Cycle.status(),
         "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
-         behind any panic the process contained; the next start follows a reset; NOT KEPT where a stop of \
-         a device stays unproven or the process is contained ahead of that end",
+         behind any panic the process contained; the next start follows a reset; a reset is owed before \
+         another cycle; NOT KEPT by the program alone: the supervisor starts no child behind this status, \
+         but this status is not how every such request ends, and no other status is that bar",
     ),
     (
         End::Marked,

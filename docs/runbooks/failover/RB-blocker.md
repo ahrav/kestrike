@@ -1510,7 +1510,7 @@ record then reads the same `g`, `E` two higher than before the refused restart, 
 fallback unwinds behind the commit ends `Rerun(Unwound)` in the place of the hold (`settle`, module
 `host::incarnation`), and no next start follows by itself on a lab host: where the `run` ends, it ends with status 9, and its end line
 says whether its store cycle ended or is not proven. Behind that status the supervisor starts no child and the unit stays down until an operator
-has made the `reset` ([RB-activation](RB-activation.md) states what follows status 9). NOT KEPT where a stop of a device stays unproven or the process is contained ahead of that end ([the page on known failures](../../known-failures.md#when-a-clean-stop-is-not-shown)). A `run` that cannot show its
+has made the `reset` ([RB-activation](RB-activation.md) states what follows status 9). NOT KEPT where the run does not end with that status: the supervisor withholds the next child behind status 9 only. The reset is still owed, and the act is the one of [the page on known failures](../../known-failures.md#when-a-clean-stop-is-not-shown). A `run` that cannot show its
 device out of reach ends by itself only on a host that is listed to run with no IOMMU. On every other host it keeps
 its process: `status` prints
 `phase=KeepsCustody`, the supervisor still waits for it, and no `reset` goes ahead of its end
@@ -1551,7 +1551,7 @@ an unanswered write, a log write that failed behind the commit and a regression 
 attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
 status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
 records no drop, also where its clear committed. On a lab host a `run` that ends there ends with status 9, and no start follows it until an
-operator has made the `reset`; one that keeps its custody has not ended, as above. NOT KEPT where a stop of a device stays unproven or the process is contained ahead of that end ([the page on known failures](../../known-failures.md#when-a-clean-stop-is-not-shown)). The `reset` empties the store's records, so no start behind it reads the cleared record
+operator has made the `reset`; one that keeps its custody has not ended, as above. NOT KEPT where the run does not end with that status: the supervisor withholds the next child behind status 9 only. The reset is still owed, and the act is the one of [the page on known failures](../../known-failures.md#when-a-clean-stop-is-not-shown). The `reset` empties the store's records, so no start behind it reads the cleared record
 or the named checkpoint. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients
 that go ahead of it. A next incarnation with no `reset` ahead of it that passes its restart's own checks takes the
 cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
