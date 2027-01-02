@@ -1924,8 +1924,8 @@ pub(crate) struct FaultedDuty {
 }
 
 /// `Opened` pairs the checkpoint restored at activation with a checkpoint captured during the resulting tenure.
-/// `omitted` counts objects captured in `restored`, invalidated before activation, and excluded by the publisher,
-/// up to `u32::MAX`.
+/// `omitted` counts the entries of `restored` that `named` lacks where each has a ground of its own, up to `u32::MAX`.
+/// It is 0 where one has none, and where `named` holds an entry that has one ([`Cell::opened`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Opened {
     pub(crate) shard: crate::net::ownership::Shard,
@@ -3877,8 +3877,22 @@ impl Cell {
 
     /// `opened` returns one row for each recorded capture whose publisher activated from a recorded cut and whose
     /// capture precedes the first subsequent `Publish`, `Invalidate`, `Unanswered`, or `Evict` event, if any.
+    ///
+    /// An entry is an object under its label, with the version it was captured at. The restored checkpoint's entries are
+    /// those under its cut at the activation, and the new one's are its own rows, so a fill joined to either later counts
+    /// in neither. An entry that the new one lacks needs a publication ahead of the activation and one of two grounds:
+    ///
+    /// - The coverage page that the load read excludes its version ([`Cell::page_excludes`]).
+    /// - Behind its last publication, a removal of its label stands whole in the suffix that the load replayed: one that
+    ///   [`Cell::settle_removed`] read for the restored checkpoint's publisher or a later tenure, or one that the cell was
+    ///   seeded with.
+    ///
+    /// The run fails where the history shows neither, and also where it cannot tell: an `Invalidate` row names no label,
+    /// so it is no ground without the page. It fails too where the new one holds an entry that has a ground, which the
+    /// load had to leave out. Any other entry beyond the restored one's is no fault here: other rules judge what a load
+    /// brings back.
     fn opened(&self) -> Vec<Opened> {
-        use super::Event;
+        use super::{Event, Left};
         let events = &self.world.events;
         let mut rows = Vec::new();
         for &(named, cut) in &self.world.cuts {
@@ -3913,23 +3927,44 @@ impl Cell {
             if events[activated..at].iter().any(change) {
                 continue;
             }
-            let held = |n: u8| {
-                let row = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, source));
-                events.iter().any(row)
-            };
-            let covered = |n: u8| {
-                let removal = |event: &Event| match event {
-                    Event::Invalidate { n: of, .. } => *of == n,
-                    Event::Unanswered { n: of, left, .. } => {
-                        *of == n && *left == Some(super::Left::Covered)
+            // A checkpoint's own row names its row unit beside the payload's, and may stand behind an activation from
+            // it. A joined fill's names the payload's unit twice.
+            let entries = |of, until| {
+                let rows = events.iter().enumerate();
+                let entry = move |(at, event): (usize, &Event)| match event {
+                    Event::Captured {
+                        n,
+                        label,
+                        units: (row, payload),
+                        cut,
+                        version,
+                    } if *cut == of && (row != payload || at < until) => {
+                        Some((*n, *label, *version))
                     }
-                    _ => false,
+                    _ => None,
                 };
-                events[..activated].iter().any(removal)
+                rows.filter_map(entry).collect::<Vec<_>>()
             };
-            let omitted = (self.world.objects.iter().map(|object| object.n))
-                .filter(|&n| held(n) && covered(n) && self.excludes(publisher, n))
-                .count();
+            let (mut lacked, own) = (entries(source, activated), entries(cut, 0));
+            lacked.retain(|entry| !own.contains(entry));
+            let grounded = |&(n, label, version): &_| {
+                let ahead = &events[..activated];
+                let names = |of: &u8, under: &_| (*of, *under) == (n, label);
+                let published = |event: &Event| matches!(event, Event::Publish { n, label, .. } if names(n, label));
+                let removed = |event: &Event| {
+                    matches!(event, Event::Unanswered { n, label, tenure, left: Some(Left::Removed { .. }) }
+                        if names(n, label) && *tenure >= tenure_of(restored.session))
+                        || matches!(event, Event::Evict { n, label, durable: true }
+                        if names(n, label) && source == super::CUT)
+                };
+                (ahead.iter().rposition(published)).is_some_and(|from| {
+                    self.page_excludes(publisher, n, version) || ahead[from..].iter().any(removed)
+                })
+            };
+            let omitted = match lacked.iter().all(grounded) && !own.iter().any(grounded) {
+                true => lacked.len(),
+                false => 0,
+            };
             rows.push(Opened {
                 shard: self.placement.shard,
                 restored,
@@ -3938,6 +3973,22 @@ impl Cell {
             });
         }
         rows
+    }
+
+    /// Whether the coverage page of object `n` as `tenure`'s load read it, the page's first version under the tenure's
+    /// fence, excludes `version` of the object: it is saturated, or it holds an interval of the key that contains the
+    /// version, and any interval of the key for version 0.
+    fn page_excludes(&self, tenure: Tenure, n: u8, version: u64) -> bool {
+        use crate::storage::{CacheVersion, page_coverage::decode_entries};
+        let store = self.world.records.0.borrow();
+        let pages = store.versions(&self.page_key(n)).iter();
+        let mut pages = pages.filter_map(|item| records::CoveragePage::decode(&item.value).ok());
+        let read = pages.find(|page| page.fence == degraded::fence_of(tenure));
+        read.is_some_and(|page| {
+            let held = decode_entries(&page.entries).unwrap_or_default();
+            let mut held = held.iter().filter(|(key, _)| *key == object_key(n));
+            page.saturated || held.any(|(_, of)| version == 0 || of.contains(CacheVersion(version)))
+        })
     }
 
     /// The recoveries the history oracle accounts for. A cold activation on a replacement volume names no cut, so

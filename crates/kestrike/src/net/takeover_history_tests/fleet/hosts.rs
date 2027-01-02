@@ -2596,6 +2596,11 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// the checkpoint field of the last version of that generation's latest earlier run, or name a later published
 /// checkpoint of its own tenure's session.
 ///
+/// A checkpoint published right behind an activation ([`super::Opened`]) owes its Publish to an entry that the load
+/// left out. The rule fails a shard whose history names one with `omitted` at 0: the new checkpoint lacks no entry of
+/// the restored one, it lacks one that the history shows no ground for, as a lost one, or it holds one that the load had
+/// to leave out.
+///
 /// A history of a shard the report holds no row of reads no activation and no capture. Both are read by the
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
 /// `Report::credit` judges the duty-exit rule first, and a host run's credit needs both.
@@ -2689,14 +2694,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             row.shard == *shard
                 && (versions.iter()).any(|version| version.checkpoint == Some(row.named))
         };
-        let unowed = opened.filter(named).any(|row| {
-            let entries = |named| captured_by(report, shard.get(), named);
-            let kept = entries(row.restored).zip(entries(row.named));
-            let whole = kept.is_some_and(|(restored, own)| {
-                own.checked_add(row.omitted as usize) == Some(restored)
-            });
-            row.omitted == 0 || !whole
-        });
+        let unowed = opened.filter(named).any(|row| row.omitted == 0);
         if split || mixed || fell || changed || unowed || receipts != clears.len() {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
