@@ -3970,8 +3970,12 @@ ceiling's bytes.
   four times. The standby's detector reads the host silent behind its onset
   count of empty windows and the votes of one probe round. The caller of the
   host agent sets the window and the count (`DetectBounds` in
-  `crates/kestrike/src/failover/detect.rs`), and test code alone builds an
-  agent, so this page has no figure for that span. Where the owner's
+  `crates/kestrike/src/failover/detect.rs`). Test code builds an agent, and
+  so does the supervisor of a lab build, under the window and the count that
+  its configuration's zone link states
+  (`ZoneLink` in `crates/kestrike/src/host/zone_link.rs`); no shipped build
+  builds one, so
+  this page has no figure for that span. Where the owner's
   process ends and its host's agent goes on, the span starts one restart
   grace later: the agent calls the owner healthy until the process's last
   status is 60 s old (`RESTART_GRACE_US` in

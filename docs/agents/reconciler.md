@@ -3964,6 +3964,62 @@ stand outside their owners' partitions. The load of the directory file
 refuses no count of partitions, and neither `check` nor the loop holds a
 zone to this rule.
 
+In a lab build the agents of a zone's hosts hear one another where each
+owner's configuration states a zone link, eight keys that stand together or
+not at all (`crates/kestrike/src/host/zone_link.rs`): the host's number, the
+port of its agent, the directory of the zone's store, the detector's window,
+its jitter and its suspicion's count, the period of the agent's record syncs
+and the zone's silent window. No shipped build takes the keys, and with none
+of them a supervisor's agent hears no other host, in every build. A linked
+agent reads the hosts of its zone, each with its partition, its state, the
+address of its agent and its heartbeat key and probe key, from the file
+`peers` of its state directory, which the lab word `peers` makes from the
+host's own key and from the entry file of each other host
+(`crates/kestrike/src/bind/supervise/peers.rs`). Two rules of this section
+are read there. A start ends where the listing gives the host no quorum on
+some other host's loss, whatever is answered: the hosts outside that host's
+partition, other than the reader, stand in fewer than two partitions; a
+draining host counts there as an active one, since it votes as a witness of
+silence and holds nothing, and a retired host counts as none. A
+listing that keeps that premise and stands below four partitions of two
+hosts or three of three starts, and the start says one line that opens
+`PARTITIONS`: a run under it shows a nomination and no zone of the shape a
+user is given. A listed host that no shard record names is tracked by no
+agent, so a longer listing does not by itself stop a nomination: a standby
+suspects itself once three hosts that a record names are silent at one time.
+A zone whose records name fewer than three hosts beside the standby cannot
+bring that standby to suspect itself, and what holds there is the quorum of
+two partitions alone.
+
+An owner whose agent alone is not heard, while its process serves, is named
+as a lost owner is: the standby's agent counts its silence and the votes,
+and the takeover stops at its fence check, since the owner holds. A person
+sees this on the standby's host and not on the owner's. The standby's
+supervisor says the line `loss-learned`, once for the nomination, and the
+standby's wait ends its takeover as refused, `unfenced`, which its status
+states. The owner's host says nothing of it: its child serves, its
+record holds no end, and its report is sealed as before. So a `loss-learned`
+line beside an owner that serves is a fault of the link between the agents,
+in that owner's `peers` file, its port or its network, and no loss.
+
+The window, the jitter and the count are the setting's, each held at the
+load to the rules of the detector, of the agent's sync gap and of
+[RB-activation step 4](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source),
+and a setting that breaks one is refused with the rule's name. Every other
+bound follows from the window by a fixed ratio, and the quorum stays two.
+The start prints the values in force in one line that opens
+`zone link in force`. A run that stands for a user states the values that a
+shipped zone would hold: a window or a count made short for a run shows a
+loss sooner than a user's zone does. The hosts of a zone state one setting
+and run it together: a supervisor of a build before the link, or with no
+setting, sends nothing and reads silent to a linked standby from its first
+window, so a host enters a zone's `peers` files once its supervisor runs
+with the setting and leaves them first on a rollback. At the first send of a
+nomination the standby's supervisor says one line that opens `loss-learned`,
+with the tenure it holds for lost, each counted vote and its prober's
+partition, the age of the owner's last heartbeat and the instant; the line
+states what that agent concluded and not that the host is gone.
+
 ### The zone's local disks
 
 `disks` lists the devices that one host alone reaches: a disk of an instance
