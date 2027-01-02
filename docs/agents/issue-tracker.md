@@ -2,10 +2,11 @@
 
 ## Backend
 
-GitHub Issues in `ahrav/kestrike`. Every command below carries
-`-R ahrav/kestrike`. Before switching trackers or migrating historical tasks,
-record the need, the chosen tracker or the migration's scope, and why the
-change is warranted in `docs/DECISIONS.md`. Specifications, plans, and
+GitHub Issues in `ahrav/kestrike`. Issue and PR commands use
+`-R ahrav/kestrike`; API paths name `repos/ahrav/kestrike` explicitly. Before
+switching trackers or migrating historical tasks, record the need, the chosen
+tracker or the migration's scope, and why the change is warranted in
+`docs/DECISIONS.md`. Specifications, plans, and
 issue state live here; local planning files are not a second tracker.
 
 Write issue content as public-safe material regardless of repository visibility.
@@ -20,11 +21,12 @@ Read a specification or ticket, and then its comments:
 
 `gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}'`
 
-The second command keeps the comments of the repository's owner, members,
-collaborators and installed apps. A comment of another account is no part of
-the ticket. Do not read a ticket with `--comments`: into a pipe, that option
-prints the comments of every account without the ticket's title and body, and
-nothing where the ticket has no comment.
+The second command keeps the comments of all `Bot` accounts, and of accounts
+reported as OWNER, MEMBER or COLLABORATOR; this does not verify installation.
+A comment of another account is no part of the ticket. Do not read a ticket
+with `--comments`: into a pipe, that option prints the comments of every
+account without the ticket's title and body, and nothing where the ticket has
+no comment.
 
 Find an issue by its work-item marker, including closed issues:
 
@@ -36,11 +38,11 @@ Every created body ends with:
 
 `Work item: <spec-or-ticket-slug>-<UUIDv4>`
 
-Generate one UUID per item with `uuidgen`. Show every marker in the mutation
-preview. Before applying a preview, search for each marker and require zero
-hits. Never reuse a marker across items or previews; the one exception is the
-recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps its
-item's marker.
+Generate one UUID per item with `uuidgen --random`. Show every marker in the
+mutation preview. Before applying a preview, search for each marker and require
+zero hits. Never reuse a marker across items or previews; the one exception is
+the recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps
+its item's marker.
 
 ## Create A Specification
 
