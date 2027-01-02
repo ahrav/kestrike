@@ -202,12 +202,15 @@ thread_local! {
 /// endpoint it names.
 type HandedOut = (Outcome, Option<u32>);
 
+/// One entry of a case's record of the terminals handed out: the terminal
+/// beside the outcome an engine gave its operation.
+type Witnessed = (HandedOut, Option<Fetched>);
+
 thread_local! {
     /// A case's record of each terminal the clients hand a partition, in
     /// the order handed, once a case has asked for it, each beside the
     /// outcome an engine gave its operation.
-    static HANDED_OUT: RefCell<Option<Vec<(HandedOut, Option<Fetched>)>>> =
-        const { RefCell::new(None) };
+    static HANDED_OUT: RefCell<Option<Vec<Witnessed>>> = const { RefCell::new(None) };
 }
 
 /// A case's record of the terminals handed out, which ends where this
