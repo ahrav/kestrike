@@ -440,6 +440,11 @@ fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
         ("lines of 76", written, &remedy[..]),
         ("a last line feed", ended, &remedy),
         ("a last line of 76", full, &remedy),
+        (
+            "a short last line with no padding",
+            lines(&record[..60], &[76, 4]),
+            &remedy,
+        ),
         ("a last line of 76 and a line feed", full_ended, &remedy),
         ("two line feeds behind a last line of 76", full_emptied, ""),
         ("an empty line behind the text", emptied, ""),
