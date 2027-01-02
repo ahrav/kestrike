@@ -3364,7 +3364,7 @@ mod words {
             ),
             (
                 Some("restart"),
-                status(&warm.replacen(&first, &flipped, 1), two, &restarted),
+                status(&warm.replacen(first, &flipped, 1), two, &restarted),
                 stated(false, warm_open, "\"check:get\"", "null"),
             ),
             (
@@ -3535,7 +3535,7 @@ mod words {
         let two = "100.9:Published,101.9:Published";
         let three = "100.9:Published,101.9:Published,102.9:Published";
         let session = |later: &str| format!("100.9:{was},101.9:{later}");
-        let behind = |missing: &[usize]| walk(missing, &["100.9:Missing:-", &second]);
+        let behind = |missing: &[usize]| walk(missing, &["100.9:Missing:-", second]);
         let (cold, lost, whole) = (behind(&[1, 2, 3, 4]), behind(&[2]), behind(&[]));
         let (cold_open, warm_open) = ("\"cold\"", "\"warm\"");
         let passed = |open: &str| stated(true, open, "null", "null");
@@ -3622,7 +3622,7 @@ mod words {
                 status(
                     &walk(
                         &[1, 2, 3, 4],
-                        &["100.9:Missing:-", "101.9:Missing:-", &third],
+                        &["100.9:Missing:-", "101.9:Missing:-", third],
                     ),
                     three,
                     &format!("101.9:{restarted},102.9:0:{c}:3.2"),
@@ -3681,19 +3681,19 @@ mod words {
             (
                 "a control over one owner and a fact that is none",
                 "control",
-                status(&walk(&[], &[&first, &second]), two, &same, Some("none")),
+                status(&walk(&[], &[first, second]), two, &same, Some("none")),
                 passed(warm_open),
             ),
             (
                 "a control over a miss that no fact names",
                 "control",
-                status(&walk(&[2], &[&first, &second]), two, &same, None),
+                status(&walk(&[2], &[first, second]), two, &same, None),
                 failed("check:get"),
             ),
             (
                 "a control over a miss beside a fact that names another object",
                 "control",
-                status(&walk(&[2], &[&first, &second]), two, &same, Some("1.7")),
+                status(&walk(&[2], &[first, second]), two, &same, Some("1.7")),
                 failed("check:get"),
             ),
         ];

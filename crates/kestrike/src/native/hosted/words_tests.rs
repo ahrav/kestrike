@@ -699,7 +699,14 @@ fn the_check_holds_each_entry_of_a_session_to_a_put_and_an_endpoint_to_a_start_s
     let (hit, stray, rows_of_peers): (Beside, Beside, Beside) =
         (&[("first_hit_us", "1500")], &[("x", "1")], &[("peers", "")]);
     let (by_session, by_status) = (Some("check:session"), Some("check:status"));
-    let stating: Vec<(&str, usize, Option<String>, Beside, Option<&str>)> = vec![
+    type Stating = (
+        &'static str,
+        usize,
+        Option<String>,
+        Beside,
+        Option<&'static str>,
+    );
+    let stating: Vec<Stating> = vec![
         (
             "a restart, with a first hit",
             2,
