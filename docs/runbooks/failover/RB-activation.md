@@ -266,46 +266,46 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
 | Step 1's receipt times | Step 1 | 350 | the instrument that reads the host agent's receipt times of two statuses |
-| Step 4's refusal age | Step 4 | 813 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
-| Steps 7, 9 and 10's conditions | Step 7 | 1171 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 1482 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
-| Steps 7, 9 and 10's conditions | Step 9 | 1489 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 1563 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 1181 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 1190 | the read of the send the bound counts from, and of the first and the last instant at which a lost loop could have sent a request that no log names |
+| Step 4's refusal age | Step 4 | 814 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
+| Steps 7, 9 and 10's conditions | Step 7 | 1172 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 1483 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 9 | 1490 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 1564 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 1182 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 1191 | the read of the send the bound counts from, and of the first and the last instant at which a lost loop could have sent a request that no log names |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
-| Step 11's launch records | Step 11 | 1613 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 1614 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Required access | 12 | the declared set of a build whose program answers no word `format-set` |
-| Step 11's format sets | Step 11 | 1782 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set; `build-record write` binds the outputs of a build it made to their digests and their prints, and this mark still waits for a recorded run of it and of `kestrike-inspect formats built` on a deployment |
+| Step 11's format sets | Step 11 | 1783 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set; `build-record write` binds the outputs of a build it made to their digests and their prints, and this mark still waits for a recorded run of it and of `kestrike-inspect formats built` on a deployment |
 | Step 11's reconciler builds | Required access | 12 | the reconciler service's running build and the executables its deployment can start, and the read of a report-sealing build's revision, with their access; the first two wait for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
-| Step 11's reconciler builds | Step 11 | 1616 | the read of which build each zone's reconciler service runs, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment |
-| Step 11's reconciler builds | Step 11 | 1682 | the read of which build the reconciler service runs and of the executables its deployment can start, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
-| Step 11's gate and controller evidence | Step 11 | 1843 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1870 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1897 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1905 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1907 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1914 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1856 | the read that binds a deployed build's digest to its source revision; a build record names the commit of the build it records with each output's digest, and this mark still waits for a recorded run of `build-record write` and of `kestrike-inspect formats built` on a deployment |
-| Step 11's executables | Step 11 | 1706 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1918 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 2033 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 2237 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 1617 | the read of which build each zone's reconciler service runs, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment |
+| Step 11's reconciler builds | Step 11 | 1683 | the read of which build the reconciler service runs and of the executables its deployment can start, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
+| Step 11's gate and controller evidence | Step 11 | 1844 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1871 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1898 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1906 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1908 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1915 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1857 | the read that binds a deployed build's digest to its source revision; a build record names the commit of the build it records with each output's digest, and this mark still waits for a recorded run of `build-record write` and of `kestrike-inspect formats built` on a deployment |
+| Step 11's executables | Step 11 | 1707 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1919 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 2034 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 2238 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 2230 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 2231 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 2252 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 2269 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 2287 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 2180 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 2231 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 2232 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 2253 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 2270 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 2288 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 2181 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 2299 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 2316 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 2374 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 5's switch | Step 5 | 948 | the act of a switch of the evaluator's build or of the catalog's SHA-256, with the one publication bound to both checked identities |
+| Step 12's owner hosts | Step 12 | 2300 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 2317 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 2375 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 5's switch | Step 5 | 949 | the act of a switch of the evaluator's build or of the catalog's SHA-256, with the one publication bound to both checked identities |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -664,18 +664,19 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   nothing else: it credits no build that writes under the raised ceiling, in a zone that owed no premise as well. A
   change that takes this step whole does not raise `RECEIPT_WRITE_MAX`: `{runbook_owner}` reads its value at `BASE`,
   the tip of `main` that the change is merged onto, and at the change's own commit, and a change in which the two
-  values differ is refused. Where `BASE` holds `RECEIPT_WRITE_MAX` above `RECEIPT_VERSION`, `{runbook_owner}` names
-  the record of the entry that passed for that value and walks `main`'s first parents from `BASE` backwards:
-  `git rev-list --first-parent BASE` prints them, each commit's first parent on the line below it, and the walk ends
-  at the first commit of that print whose value differs from its first parent's, a commit or a first parent with no
-  value among them. That commit is the latest one that changed the value: it has to be the landing merge that the
-  record names, and its value the one that the entry passed. A record for another value, a record of an entry that did
-  not pass and a record that names another commit than the one the walk ends at, as that of a raise behind which a
-  later commit or a merge's resolution changed the value again, count for nothing, and one record stands for one
-  raise. Step 13 of that change reads the named record with this step's evidence, and takes the two reads and the walk
-  again at its signature, from the tip of `main` that the change is merged onto then: a walk that does not end at the
-  recorded landing merge with the value that the entry passed holds the signature. A change that holds the raise
-  itself, and a raise with no such record, does not pass this step.
+  values differ is refused. `BASE` is written down by its full commit id in this step's evidence, and the tip of step
+  13's signature in that step's record, so that nobody searches a moving tip. Where `BASE` holds `RECEIPT_WRITE_MAX`
+  above `RECEIPT_VERSION`, `{runbook_owner}` names the record of the entry that passed for that value and walks
+  `main`'s first parents from `BASE` backwards: `git rev-list --first-parent BASE` prints them, each commit's first
+  parent on the line below it, and the walk ends at the first commit of that print whose value differs from its first
+  parent's, a commit or a first parent with no value among them. That commit is the latest one that changed the value:
+  it has to be the landing merge that the record names, and its value the one that the entry passed. A record for
+  another value, a record of an entry that did not pass and a record that names another commit than the one the walk
+  ends at, as that of a raise behind which a later commit or a merge's resolution changed the value again, count for
+  nothing, and one record stands for one raise. Step 13 of that change reads the named record with this step's
+  evidence, and takes the two reads and the walk again at its signature, from the tip of `main` that the change is
+  merged onto then: a walk that does not end at the recorded landing merge with the value that the entry passed holds
+  the signature. A change that holds the raise itself, and a raise with no such record, does not pass this step.
 
   1. No build of the zone, running or kept for a rollback, is older than the commit `b30788b80f`, from the zone's
      first shard record of such a reach for as long as one stands. With that commit every owner of such a shard
@@ -775,7 +776,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 - **Evidence:** the configuration values, each owner's period and deadline values beside its store client's call
   deadline, the deployment's reconciler count per zone, the output of the cited case's run with the commit it
   ran on, the acceptance of REQUEST-SETTLE with the observed time and its source, the build's reading of
-  `marks_written` (for a change ahead of the change from which the fence mark's confirmation binds, with the report source that the reconciler service of the change's tree installs and the file it was read in), the output of `git show REVISION:crates/kestrike/src/failover/loss.rs | grep -n 'RECEIPT_[A-Z_]*: u16'` at the tip of `main` that the change is merged onto and at the change's own commit, and where the first holds `RECEIPT_WRITE_MAX` above `RECEIPT_VERSION` the name of the record of the entry that passed for that value, the landing merge that record names, the print of `git rev-list --first-parent` from that tip as far as the commit the walk ends at, and the two values read there, the output of each premise's read with its time and its host, and the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`. For the receipt ceiling entry, a record of its own: the value that `RECEIPT_WRITE_MAX` is raised to, the raise's commit, the tip of `main` that the entry read, each zone, the output of each premise's read with its time and its host, for a zone that owes no premise the two reads that show it, for each zone the directory's version and the list of shard records, that no signature of step 13 stands, the entry's result, the landing merge's commit with the value in its tree and in its first parent's, and the names of `{runbook_owner}` and `{approver}`.
+  `marks_written` (for a change ahead of the change from which the fence mark's confirmation binds, with the report source that the reconciler service of the change's tree installs and the file it was read in), the full commit id of the tip of `main` that the change is merged onto, the output of `git show REVISION:crates/kestrike/src/failover/loss.rs | grep -n 'RECEIPT_[A-Z_]*: u16'` at that tip and at the change's own commit, and where that tip holds `RECEIPT_WRITE_MAX` above `RECEIPT_VERSION` the name of the record of the entry that passed for that value, the landing merge that record names, the print of `git rev-list --first-parent` from that tip as far as the commit the walk ends at, and the two values read there, the output of each premise's read with its time and its host, and the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`. For the receipt ceiling entry, a record of its own: the value that `RECEIPT_WRITE_MAX` is raised to, the raise's commit, the tip of `main` that the entry read, each zone, the output of each premise's read with its time and its host, for a zone that owes no premise the two reads that show it, for each zone the directory's version and the list of shard records, that no signature of step 13 stands, the entry's result, the landing merge's commit with the value in its tree and in its first parent's, and the names of `{runbook_owner}` and `{approver}`.
 
 ### Step 3: Every host runs on storage with no sequence arena
 
@@ -2630,7 +2631,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   change.
   For a change that does not take step 12, step 12's reread reads against step 12's record of the
   last signature that holds one; where no signature holds one, the reread is not made and the record says so.
-  For a change that took step 2 whole, `{approver}` takes step 2's two reads of the fence mark's ceiling and its walk of the first parents again at the signature, from the tip that the change is merged onto then, as step 2 names that tip. A walk that does not end at the landing merge of the named record, with the value that the entry passed, holds the signature, and so does a value that differs between that tip and the change's commit or that cannot be read: `{approver}` does not sign.
+  For a change that took step 2 whole, `{approver}` takes step 2's two reads of the fence mark's ceiling and its walk of the first parents again at the signature, from the tip that the change is merged onto then, as step 2 names that tip, and writes that tip's full commit id into the record. A walk that does not end at the landing merge of the named record, with the value that the entry passed, holds the signature, and so does a value that differs between that tip and the change's commit or that cannot be read: `{approver}` does not sign.
 - **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
   step 12's reread hold; for a change that enters at step 12, the record names both persons and the commit, and
   step 12's reread and the second half of step 11's recheck hold. For every change the check of step 11's retired-host evidence rule holds as well.

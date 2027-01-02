@@ -47,7 +47,9 @@ The entry rests on five choices.
    `main`'s first parents from that tip backwards and takes the latest commit
    whose value differs from its own first parent's: that commit has to be the
    recorded landing merge, and its value the one that the entry passed. Step
-   13 takes the reads and the walk again at its signature. A value is read
+   13 takes the reads and the walk again at its signature. Each of the two
+   steps writes the tip down by its full commit id, so that nobody searches a
+   moving tip. A value is read
    from a revision's tree through the format constant that the ceiling's line
    names, and a revision with no one such line has no value and is refused.
    Reason: a search of patch text reads no change that a merge's resolution
@@ -86,7 +88,11 @@ Limits.
   executable each take the receipt's formats first. On this tree both are
   open: neither names the receipt's formats. The receipt ceiling entry names
   both, and while either is absent no raise lands, in a zone that owes no
-  premise as well. Each of the two is a change of its own.
+  premise as well. Each of the two is a change of its own. Two rows of the
+  case below read the stop on the first list and the status reader entry as
+  they stand, with no word of a receipt: a change that makes either take the
+  receipt's formats turns the case red and is so led to the entry's sentence
+  that both are open.
 - No code holds the entry. Rows of
   `crates/kestrike-tools/tests/readiness_words/tables/RB-activation.json` hold
   its sentences under the case
