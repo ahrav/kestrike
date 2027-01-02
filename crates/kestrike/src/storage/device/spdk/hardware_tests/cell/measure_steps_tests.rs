@@ -2584,6 +2584,203 @@ fn a_seal_whose_amended_publication_was_replaced_leaves_the_entry_at_the_record_
     );
 }
 
+/// `sealed_aloud` seals as [`sealed_under`] does and returns the lines that the seal said as well, in their order.
+fn sealed_aloud(
+    dir: &Path,
+    outcomes: Vec<(super::binding::RecordStep, super::binding::Scripted)>,
+    observe: Box<dyn FnMut(super::binding::RecordStep)>,
+) -> (Vec<super::binding::RecordStep>, Vec<String>) {
+    let end = passing_end(&Scratch::new());
+    let _said = super::said::Deferred::begin();
+    let (refused, reached) = sealed_under(dir, end, outcomes, observe);
+    assert_failure_record(&refused);
+    (reached, super::said::waiting())
+}
+
+/// The exit that the record at the record's name reads, or `None` where no entry stands there.
+fn standing_exit(dir: &Path) -> Option<i64> {
+    let text = state::read(dir, RECORD).unwrap()?;
+    let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    record["exit"].as_i64()
+}
+
+/// The line of a retirement behind which an entry stands at the record's name.
+const LEFT: &str = "measure: cell-record: an entry stands behind the retirement: a record of exit 0 can stand at the name";
+
+/// A first publication whose rename is made and then returns an error hands no file back, so the seal holds
+/// nothing by which it could take that record, which reads exit 0, from the name. The script's observer makes
+/// the rename at the step `Rename`, and the step then fails. An amended publication that succeeds puts the record
+/// of exit 1 in its place, and the seal says nothing. Where the amended publication fails ahead of its own
+/// rename, the record of exit 0 stands, and the seal says in one line that one can, whether or not a record of an
+/// earlier run stood at the name ahead of the seal. The case runs under the writer of the form it is built in.
+#[test]
+fn a_seal_whose_first_rename_is_made_and_returns_an_error_leaves_no_record_of_exit_0_unsaid() {
+    use super::binding::{RecordStep, Scripted};
+    for (amends, earlier) in [(true, false), (false, false), (false, true)] {
+        let row = format!("amends: {amends}, earlier: {earlier}");
+        let held = Scratch::new();
+        let dir = held.path();
+        if earlier {
+            state::publish(&held.anchored(), RECORD, b"an earlier record\n").unwrap();
+        }
+        let eio = Scripted::Errno(libc::EIO);
+        let mut outcomes = vec![(RecordStep::Rename, eio)];
+        if !amends {
+            outcomes.extend([
+                (RecordStep::FileSync, Scripted::Pass),
+                (RecordStep::FileSync, eio),
+            ]);
+        }
+        let (named, mut pending) = (dir.join(RECORD), true);
+        let observe = Box::new(move |step| {
+            if step == RecordStep::Rename && std::mem::take(&mut pending) {
+                std::fs::rename(named.with_file_name("cell-record.tmp"), &named).unwrap();
+            }
+        });
+        let (reached, said) = sealed_aloud(dir, outcomes, observe);
+        assert_eq!(publications(&reached), 2, "{row}: {reached:?}");
+        assert!(!reached.contains(&RecordStep::Unlink), "{row}: {reached:?}");
+        let (stands, line): (_, &[&str]) = match amends {
+            true => (1, &[]),
+            false => (0, &[LEFT]),
+        };
+        assert_eq!(
+            standing_exit(dir),
+            Some(stands),
+            "{row}: the entry at the name"
+        );
+        assert_eq!(said, line, "{row}");
+    }
+}
+
+/// Each failed removal of the seal's retirement is said in one line, which names the error's kind and the place
+/// where the removal's failure leaves a record of exit 0. The first publication fails at its directory sync and
+/// the amended one ahead of its rename, so the retirement is handed the first record alone, which reads exit 0.
+/// An entry at the name aside refuses the rename there: the record stands at its name. A failed unlink leaves it
+/// at the name aside. Behind an unlink that ran and a directory sync that failed no entry stands, and the line says
+/// that and not that one does. A removal that succeeds is followed by no line.
+#[test]
+fn a_seal_says_each_failed_removal_of_its_retirement_and_where_the_record_then_stands() {
+    use super::binding::{RecordStep, Scripted};
+    let kind = io::Error::from_raw_os_error(libc::EIO).kind();
+    let aside = state::aside_name(RECORD);
+    let zero = "a record of exit 0 can stand at";
+    let eio = Scripted::Errno(libc::EIO);
+    type Row<'r> = (
+        &'r str,
+        Option<(RecordStep, Scripted)>,
+        Option<i64>,
+        &'r [&'r str],
+        Option<String>,
+    );
+    let rows: [Row; 4] = [
+        ("a removal that succeeds", None, None, &[], None),
+        (
+            "an entry at the name aside",
+            None,
+            Some(0),
+            &["cell-record", &aside],
+            Some(format!(
+                "the retirement's removal: AlreadyExists: {zero} the name"
+            )),
+        ),
+        (
+            "a failed unlink",
+            Some((RecordStep::Unlink, eio)),
+            None,
+            &[&aside],
+            Some(format!(
+                "the retirement's removal: {kind:?}: {zero} {aside}, and at the name behind a power cut"
+            )),
+        ),
+        (
+            "a failed directory sync behind the unlink",
+            Some((RecordStep::DirectorySync, eio)),
+            None,
+            &[],
+            Some(format!(
+                "the state directory's sync behind the retirement's unlink: {kind:?}: the record is unlinked, and \
+                 {zero} the name behind a power cut"
+            )),
+        ),
+    ];
+    for (row, removal, stands, left, line) in rows {
+        let held = Scratch::new();
+        let dir = held.path();
+        if row == "an entry at the name aside" {
+            std::fs::write(dir.join(&aside), b"an ended process's entry").unwrap();
+        }
+        let mut outcomes = vec![
+            (RecordStep::DirectorySync, super::binding::eio_on(dir)),
+            (RecordStep::FileSync, Scripted::Pass),
+            (RecordStep::FileSync, eio),
+        ];
+        outcomes.extend(removal);
+        let (reached, said) = sealed_aloud(dir, outcomes, Box::new(|_| {}));
+        assert_eq!(publications(&reached), 2, "{row}: {reached:?}");
+        assert_eq!(standing_exit(dir), stands, "{row}: the record at its name");
+        assert_eq!(entries(dir), left, "{row}");
+        let line = line.map(|line| format!("measure: cell-record: {line}"));
+        assert_eq!(said, Vec::from_iter(line), "{row}");
+    }
+}
+
+/// A directory sync of the seal's own publication that failed ahead of a replacement leaves the durable entry at
+/// the record's name unknown, the seal's first record of exit 0 among the candidates, and the seal says so in one
+/// line with that sync's error. `swapped` has another writer's file take the staged file's place, so the rename
+/// installs it and the head form's writer reads it at its own look, ahead of its directory sync; otherwise the
+/// file takes the record's name at that sync and the publication's look reads it. `amended` has the first
+/// publication fail at its sync and the amended one meet the replacement behind a sync that passes. Without a
+/// failed sync the seal says no such line. In each row the other writer's entry stays, and the retirement's look
+/// says that it stands.
+#[test]
+fn a_seal_says_a_failed_directory_sync_of_its_own_publication_ahead_of_a_replacement() {
+    use super::binding::RecordStep;
+    let kind = io::Error::from_raw_os_error(libc::EIO).kind();
+    let own = "the directory sync of a publication that was then replaced";
+    let first = "the first publication, behind its rename and ahead of a replaced one";
+    for (fails, swapped, amended, act) in [
+        (true, false, false, Some(own)),
+        (true, true, false, Some(own)),
+        (true, false, true, Some(first)),
+        (false, false, false, None),
+        (false, true, false, None),
+    ] {
+        let row = format!("fails: {fails}, swapped: {swapped}, amended: {amended}");
+        let held = Scratch::new();
+        let dir = held.path();
+        let (at, nth) = match swapped {
+            true => (RecordStep::Rename, 1),
+            false => (RecordStep::DirectorySync, 1 + usize::from(amended)),
+        };
+        let (named, mut visits) = (dir.join(RECORD), 0);
+        let observe = Box::new(move |step| {
+            visits += usize::from(step == at);
+            if step == at && visits == nth {
+                let taken = match swapped {
+                    true => named.with_file_name("cell-record.tmp"),
+                    false => named.clone(),
+                };
+                renamed_onto(&taken, b"another writer's record\n");
+            }
+        });
+        let failed = (RecordStep::DirectorySync, super::binding::eio_on(dir));
+        let outcomes = Vec::from_iter(fails.then_some(failed));
+        let (reached, said) = sealed_aloud(dir, outcomes, observe);
+        let publications = publications(&reached);
+        assert_eq!(publications, 1 + usize::from(amended), "{row}: {reached:?}");
+        let named = state::read(dir, RECORD).unwrap();
+        assert_eq!(named.as_deref(), Some("another writer's record\n"), "{row}");
+        let line = act.map(|act| {
+            format!(
+                "measure: cell-record: {act}: {kind:?}: a record of exit 0 can stand at the name behind a power cut"
+            )
+        });
+        let lines = Vec::from_iter(line.into_iter().chain([LEFT.to_owned()]));
+        assert_eq!(said, lines, "{row}");
+    }
+}
+
 #[test]
 fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
     assert_eq!(read_label(Ok(4096)), "ok");

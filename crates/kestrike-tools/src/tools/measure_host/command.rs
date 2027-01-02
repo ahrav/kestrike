@@ -20,13 +20,15 @@ const GENERATOR_PPM: u64 = 250_000;
 const BURST_S: u64 = 20;
 const FLAGS: &str = "--owners --run --cycle --workload --commit --executable --record \
                      --generator-ppm --burst-s --burst-bytes";
+const ENDED: &str = "--ended takes EXIT=SHA256, an exit status of 0 to 255 and a lowercase SHA-256, and stands once \
+                     for each --unit or not at all";
 const UNIT: &str = "--unit takes DIR=SERIAL, with a SERIAL of 1 to 20 printable ASCII characters \
                     with no space and no =, or a volume ID";
 
 pub(super) const USAGE: &str = "\
 usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN --cycle CYCLE
          --workload FILE --commit COMMIT --executable SHA256 --record FILE [--generator-ppm PPM]
-         [--burst-s N] [--burst-bytes N]
+         [--burst-s N] [--burst-bytes N] [--ended EXIT=SHA256]...
        measure-host share --series FILE [--series FILE]... --record FILE
        measure-host start --owner DEVICE=SERIAL@CPUS [--owner ...]... --dir DIR [--load-at-us N] -- PROGRAM
        measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --ceiling FILE ... --dir DIR
@@ -42,6 +44,13 @@ printable ASCII characters with no space and no =, or a volume ID (vol and hexad
 kinds ebs and hdd a volume ID reads alike with and without its hyphen. COMMIT is the starter's word, so
 SHA256, the executable's digest as measure-symbols prints it, is held beside it. PPM bounds each owner's
 generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RUN begins with --.
+--ended says how each unit's own command ended, once for each --unit and in their order: EXIT is its exit
+status, or 128 and a signal's number where that signal ended it, and SHA256 the digest of its RECORD line's
+object and line feed, which are the bytes of the record it sealed (sed -n 's/^RECORD //p' OUT | sha256sum, for
+its output OUT). The word start keeps both: the exit or signal in start-record and OUT as owner-N.out. Without
+--ended the exit of 0 that a cell-record reads is taken as it stands, and it does not prove that the command
+exited 0: a command whose seal failed exits 1 and can leave a record of exit 0 at the name. The word run reads
+each owner's exit itself and takes no figure where one is not 0.
 A drive can serve a burst to the first load that asks for more than it holds. Beside each phase's own rate
 the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
 to 86400 and 20 where unset, or for load behind the microsecond by which each owner had ended its own part
@@ -58,12 +67,13 @@ A refusal prints one word, the unit's serial and the reason:
                  read, a link at DIR being followed; one of its three files that is absent, not read or a
                  link; a member of cell-record or cell-identity that is absent or of no form the cell
                  writes; an exit other than 0, read ahead of the kind, the generator and the samples; an
-                 exit of 0 beside a failure or a hit reported from draining; counts from draining of
+                 exit of 0 beside an EXIT of --ended other than 0, a failure or a hit reported from draining; counts from draining of
                  other phases than those that ran; five phases with no judged line; three phases with
                  one, with a verdict other than none or with a class other than characterization
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
-  stale          another run, cycle, commit or executable than the call's, or files of another boot
+  stale          another run, cycle, commit or executable than the call's, files of another boot, or a
+                 cell-record of another digest than --ended gives
   unlike         a form other than 1; another kind, workload digest, stated concurrency or drive span than
                  FILE's; phases other than the five or the first three; units that differ in phases,
                  class, seed, tools digest, the rates of their volumes, shape, clock, compare,
@@ -101,6 +111,9 @@ pub(super) type Call = (Asked, Workload, Host);
 pub(super) struct Asked {
     pub(super) owners: u64,
     pub(super) units: Vec<(PathBuf, String)>,
+    /// The exit status of each unit's command and the SHA-256 of the record it printed, in the order of `units`, or
+    /// none where the caller stated none.
+    pub(super) ended: Vec<(u8, String)>,
     pub(super) run: String,
     pub(super) cycle: u64,
     pub(super) workload: PathBuf,
@@ -122,20 +135,32 @@ fn unit(word: &OsString) -> Option<(PathBuf, String)> {
     (at > 0 && formed).then(|| (dir, serial.to_owned()))
 }
 
+fn ended(word: &OsString) -> Option<(u8, String)> {
+    let (exit, sealed) = word.to_str()?.split_once('=')?;
+    let plain = exit.bytes().all(|byte| byte.is_ascii_digit()) && sha256::is_hex(sealed);
+    let exit = exit.parse().ok().filter(|_| plain)?;
+    Some((exit, sealed.to_owned()))
+}
+
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
     let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "judge") else {
         return Err("the first word is not judge, share, start or run".to_owned());
     };
-    let (mut units, mut others) = (Vec::new(), Vec::new());
+    let (mut units, mut all_ended, mut others) = (Vec::new(), Vec::new(), Vec::new());
     let mut words = rest.iter();
     while let Some(flag) = words.next() {
         if flag == "--unit" {
             let named = words.next().and_then(unit);
             units.push(named.ok_or(UNIT)?);
+        } else if flag == "--ended" {
+            all_ended.push(words.next().and_then(ended).ok_or(ENDED)?);
         } else {
             others.push(flag.clone());
             others.extend(words.next().cloned());
         }
+    }
+    if !all_ended.is_empty() && all_ended.len() != units.len() {
+        return Err(ENDED.to_owned());
     }
     let flags: Vec<&str> = FLAGS.split(' ').collect();
     let values = input::flags::<10>(&others, flags[..].try_into().expect("ten flags"))?;
@@ -181,6 +206,7 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
     Ok(Asked {
         owners: number("--owners")?,
         units,
+        ended: all_ended,
         run: text("--run", "1 to 64 of A-Z a-z 0-9 . _ -", &named)?,
         cycle: number("--cycle")?,
         workload: PathBuf::from(value("--workload")?),

@@ -1869,23 +1869,34 @@ impl Mappings {
         directory: impl std::borrow::Borrow<HeldDirectory>,
         installed: io::Result<bool>,
     ) -> io::Result<()> {
+        let synced = Self::synced_behind(directory, &installed);
+        Self::confirmed(installed, synced)
+    }
+
+    /// The directory's open and sync behind a rename. A failure carries [`Unlooked`] where `installed`, the look at
+    /// the record's name ahead of it, failed with another cause than [`Unconfirmed::Absent`], and [`Unsynced`]
+    /// otherwise.
+    fn synced_behind(
+        directory: impl std::borrow::Borrow<HeldDirectory>,
+        installed: &io::Result<bool>,
+    ) -> io::Result<()> {
         // A directory passed by value closes when this closure returns, ahead of the directory's sync.
         let opened = step(RecordStep::DirectoryOpen, move || {
             directory.borrow().readable()
         });
         let ran = opened.is_ok();
         let absent = Some(Unconfirmed::Absent);
-        let unsynced: fn(io::Error, bool) -> io::Error = match &installed {
+        let unsynced: fn(io::Error, bool) -> io::Error = match installed {
             Err(looked) if Unconfirmed::of(looked) != absent => Unlooked::error,
             _ => Unsynced::error,
         };
-        let synced = Self::synced(opened).map_err(|failed| unsynced(failed, ran));
-        Self::confirmed(installed, synced)
+        Self::synced(opened).map_err(|failed| unsynced(failed, ran))
     }
 
     /// The write of [`write_kept`](Self::write_kept) for a caller that needs the written file behind an error
     /// that follows the rename: the steps of [`kept`](Self::kept) in `kept`'s order, with the written file
-    /// returned beside the answer of [`confirmed`](Self::confirmed). `kept` is the one composition of these steps
+    /// returned beside the answer of [`confirmed`](Self::confirmed) and beside the kind of the directory's failed
+    /// open or sync. `kept` is the one composition of these steps
     /// for a path that a shipped build holds. This second one stands because `kept` drops the file where
     /// `confirmed` refuses, and the measurement cell's seal hands that file to its removal of a record that its
     /// failed publication installed: the removal takes an entry only while the record's name holds that file.
@@ -1899,13 +1910,15 @@ impl Mappings {
     /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], and
     /// [`Unlooked`] where the look failed too. Where the look failed and the sync passed, the inner result is
     /// the look's own error, `NotFound` for an absent name included, which carries neither cause. The look says
-    /// what it read at the record's name at that moment, and not what the name holds when the call returns.
+    /// what it read at the record's name at that moment, and not what the name holds when the call returns. The
+    /// last member is the kind of the failed open or sync wherever one failed, also beside
+    /// [`Unconfirmed::Installed`], whose error says nothing of it, and `None` where both passed.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn write_kept_answered(
         path: &Path,
         bytes: &[u8],
         told: &mut dyn FnMut(String),
-    ) -> io::Result<(File, io::Result<()>)> {
+    ) -> io::Result<(File, io::Result<()>, Option<io::ErrorKind>)> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
@@ -1920,7 +1933,9 @@ impl Mappings {
         )
         .map(|file| {
             let installed = directory.links(name, &file);
-            (file, Self::settled(directory, installed))
+            let synced = Self::synced_behind(directory, &installed);
+            let unsynced = synced.as_ref().err().map(io::Error::kind);
+            (file, Self::confirmed(installed, synced), unsynced)
         });
         if let Some(removed) = removed {
             told(removed.located(parent, "").to_string());

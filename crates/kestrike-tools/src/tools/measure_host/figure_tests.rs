@@ -242,6 +242,7 @@ fn made(scratch: &Scratch) -> (Call, PathBuf) {
     let asked = Asked {
         owners: 1,
         units: vec![(dir.clone(), "made-1".to_owned())],
+        ended: Vec::new(),
         run: "made-run-1".to_owned(),
         cycle: 3,
         workload: PathBuf::new(),

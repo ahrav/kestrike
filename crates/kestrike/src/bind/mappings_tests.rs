@@ -2023,7 +2023,8 @@ fn a_directory_open_or_sync_that_fails_behind_a_create_only_write_gives_both_for
 /// another file answers ahead of the failed sync in both. Behind an error that
 /// follows the rename, the file that `write_kept_answered` hands back is the one the write staged, by device
 /// and inode: the entry at the record's name where the sync failed, and the file that the planted entry
-/// displaced where the look read another file.
+/// displaced where the look read another file. Beside them it hands back the kind of the failed directory sync,
+/// also where the look read another file and the answer says nothing of that sync.
 #[test]
 fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_staged() {
     use super::record_step::{RecordStep, Scripted, scripted_run};
@@ -2052,18 +2053,19 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
                 }
             }
         };
-        let ((file, answer), reached) = scripted_run(&outcomes, observe, || match answered {
-            false => match Mappings::write_kept(&path, b"the written record") {
-                Ok(file) => (Some(file), Ok(())),
-                Err(error) => (None, Err(error)),
-            },
-            true => {
-                match Mappings::write_kept_answered(&path, b"the written record", &mut |_| ()) {
-                    Ok((file, answer)) => (Some(file), answer),
-                    Err(error) => (None, Err(error)),
+        let ((file, answer, unsynced), reached) =
+            scripted_run(&outcomes, observe, || match answered {
+                false => match Mappings::write_kept(&path, b"the written record") {
+                    Ok(file) => (Some(file), Ok(()), None),
+                    Err(error) => (None, Err(error), None),
+                },
+                true => {
+                    match Mappings::write_kept_answered(&path, b"the written record", &mut |_| ()) {
+                        Ok((file, answer, unsynced)) => (Some(file), answer, unsynced),
+                        Err(error) => (None, Err(error), None),
+                    }
                 }
-            }
-        });
+            });
         let named = fs::symlink_metadata(&path).map(identity).unwrap();
         let bytes = fs::read(&path).unwrap();
         // The record is the one entry that the write leaves in the case's own directory.
@@ -2072,7 +2074,7 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
         let handed = file.map(|file| identity(file.metadata().unwrap()));
         let staged = staged.get().expect("the rename was reached");
         let answer = answer.map_err(|error| read(&error));
-        (reached, answer, bytes, (handed, staged, named))
+        (reached, answer, bytes, (handed, staged, named), unsynced)
     };
     let full = (RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC));
     type Row = (
@@ -2132,6 +2134,11 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
         );
         let cause = answered.1.as_ref().err().map(|read| read.1);
         assert_eq!(cause, refusal, "{row}: the cause the answer carries");
+        assert_eq!(
+            answered.4,
+            failed.then_some(std::io::ErrorKind::StorageFull),
+            "{row}: the kind of the failed directory sync, beside either answer"
+        );
         let (handed, staged, named) = answered.3;
         assert_eq!(handed, Some(staged), "{row}: the file handed back");
         assert_eq!(
@@ -2387,7 +2394,7 @@ fn an_answered_path_write_tells_the_removal_of_an_empty_leftover_behind_its_writ
             told.borrow_mut().push((line, recorded));
         };
         let written = Mappings::write_kept_answered(&path, bytes, &mut tell);
-        written.map(|(_, answer)| answer.map_err(|error| error.to_string()))
+        written.map(|(_, answer, _)| answer.map_err(|error| error.to_string()))
     };
     let first = write(b"the first record").map_err(|error| error.to_string());
     fs::write(&staging, b"").unwrap();

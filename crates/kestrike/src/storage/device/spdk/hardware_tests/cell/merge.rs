@@ -70,6 +70,15 @@ Required variables:
 Optional:
   KESTRIKE_CELL_GENERATOR_PPM  the bound on each unit's generator share in parts per million, 1 to 1000000;
                                250000 where unset
+  KESTRIKE_CELL_ENDED          how each unit's measure command ended: EXIT=SHA256 for each unit in the order of
+                               KESTRIKE_CELL_UNITS, joined by ':'. EXIT is the command's exit status, 0 to 255, or
+                               128 and a signal's number where that signal ended it, and SHA256 the digest of its
+                               RECORD line's object and line feed, which are the bytes of the record it sealed:
+                               sed -n 's/^RECORD //p' OUT | sha256sum, for its output OUT. A unit whose record
+                               reads exit 0 is refused where EXIT is another and where its cell-record has another
+                               digest. Where the variable is unset the merge takes that exit of 0 as the record
+                               states it, which does not prove that the command exited 0: a command whose seal
+                               failed exits 1 and can leave a record of exit 0 at the name
 The merge first removes every cell-record and cell-samples that stands in the run's directory, with the
 staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
@@ -358,6 +367,17 @@ pub(crate) struct Given {
     pub(crate) state: PathBuf,
     pub(crate) units: Vec<PathBuf>,
     pub(crate) bound_ppm: u64,
+    /// The exit status of each unit's measure command and the SHA-256 of the record it printed, in the order of
+    /// `units`, or none where the caller stated none.
+    pub(crate) ended: Vec<(u8, String)>,
+}
+
+/// `ended` reads one EXIT=SHA256 of `KESTRIKE_CELL_ENDED`.
+fn ended(text: &str) -> Option<(u8, String)> {
+    let (exit, sealed) = text.split_once('=')?;
+    let plain = exit.bytes().all(|byte| byte.is_ascii_digit()) && hex(sealed, 64);
+    let exit = exit.parse().ok().filter(|_| plain)?;
+    Some((exit, sealed.to_owned()))
 }
 
 /// `given` reads the merge's variables and places each directory against the cell's device directory through `inputs::placed`.
@@ -412,17 +432,25 @@ pub(crate) fn given_by(
         "1 to {UNITS_MAX} absolute paths with no .. component joined by ':', each once and none at, inside or holding the device directory"
     );
     Reader::held("UNITS", &text, &rule, listed)?;
-    let units = units.into_iter().map(PathBuf::from).collect();
+    let units: Vec<PathBuf> = units.into_iter().map(PathBuf::from).collect();
     let bound_ppm = match reader.set("GENERATOR_PPM")? {
         Some(_) => reader.number("GENERATOR_PPM")?,
         None => BOUND_PPM,
     };
     let inside = (1..=1_000_000).contains(&bound_ppm);
     Reader::held("GENERATOR_PPM", bound_ppm, "1 to 1000000", inside)?;
+    let mut all = Vec::new();
+    if let Some(text) = reader.set("ENDED")? {
+        all.extend(text.split(':').map_while(ended));
+        let whole = all.len() == units.len() && text.split(':').count() == units.len();
+        let rule = "EXIT=SHA256 for each unit of KESTRIKE_CELL_UNITS joined by ':', an exit status of 0 to 255 and 64 lowercase hexadecimal digits";
+        Reader::held("ENDED", &text, rule, whole)?;
+    }
     Ok(Given {
         state,
         units,
         bound_ppm,
+        ended: all,
     })
 }
 
@@ -2075,9 +2103,20 @@ fn admitted_header(run: &str, header: &Header, class: &str, commit: &str) -> boo
         && hex(commit, 40)
 }
 
-fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
+/// `head` takes the record's exit of 0 as it stands where `ended` is `None`. A command whose seal failed exits 1 and
+/// can leave such a record, so `head` holds the record to `ended`, the command's own exit status and the digest of
+/// the record it printed, where the caller states them.
+fn head(
+    dir: &Path,
+    given: &Path,
+    bound_ppm: u64,
+    built: &str,
+    ended: Option<&(u8, String)>,
+) -> Result<Head, String> {
     let other = |name: &str| format!("{name} is not of the form the measure command writes");
-    let record = written(read_text(dir, RECORD)?, RECORD)?;
+    let bytes = read_text(dir, RECORD)?;
+    let digest = bytes.as_deref().map(sha256_of);
+    let record = written(bytes, RECORD)?;
     // `head` requires a matching `executable_sha256` before interpreting the record under the merging build's rules.
     let stated = record["executable_sha256"].as_str();
     let Some(stated) = stated.filter(|text| hex(text, 64)) else {
@@ -2095,6 +2134,18 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     }
     if read.failed() {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
+    }
+    if let Some((exit, sealed)) = ended {
+        if *exit != 0 {
+            return Err(format!(
+                "{RECORD} reads exit 0, and its command exited {exit}"
+            ));
+        }
+        if digest.as_ref() != Some(sealed) {
+            return Err(format!(
+                "{RECORD} is another than the record its command printed, of the SHA-256 {sealed}"
+            ));
+        }
     }
     if !phased(&read.phases) {
         return Err(format!(
@@ -2336,7 +2387,8 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
         if let Some(behind) = UNIT_LOCKED.take() {
             behind();
         }
-        let head = head(&held, dir, given.bound_ppm, built).map_err(named(k, dir))?;
+        let ended = given.ended.get(k);
+        let head = head(&held, dir, given.bound_ppm, built, ended).map_err(named(k, dir))?;
         if head.len > limit {
             let over = format!(
                 "{SAMPLES} holds {} bytes, above a samples file's limit of {limit}",

@@ -1252,7 +1252,8 @@ impl io::Write for Staged<'_> {
 
 /// `written` writes `bytes` to `path` through the harness's own writer and returns the written file beside the
 /// result of the directory's open and sync behind the rename, so the file is handed back also where that
-/// result is an error. An outer error precedes a completed rename and hands no file back.
+/// result is an error, and beside that error's kind. An outer error precedes a completed rename and hands no
+/// file back.
 ///
 /// The writer takes the steps of the start commit's `Mappings::write_kept` in that writer's order and with its
 /// mode, but for its unlink and its cleanup. It reaches that writer's first step, `TemporaryUnlink`, for the
@@ -1264,7 +1265,7 @@ impl io::Write for Staged<'_> {
 /// it unlinks the staging name where one look, with no link followed, reads the device and inode of the file
 /// this call created; the look and the unlink are two calls, and an entry that takes the staging name between
 /// them is unlinked. Behind the rename it unlinks nothing and takes no look at `path`.
-pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<super::state::Written> {
     use bind::record_step::RecordStep;
     let mut staging = path.as_os_str().to_owned();
     staging.push(".tmp");
@@ -1288,7 +1289,9 @@ pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result
         }
         return Err(error);
     }
-    Ok((file, Mappings::sync_directory_of(path)))
+    let synced = Mappings::sync_directory_of(path);
+    let unsynced = synced.as_ref().err().map(io::Error::kind);
+    Ok((file, synced, unsynced))
 }
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {

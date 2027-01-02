@@ -119,10 +119,13 @@ pub(super) fn opened(dir: &File, file: &str, limit: u64) -> Result<(Metadata, Ve
 pub(super) struct Members(String, Vec<(String, Value)>);
 
 impl Members {
-    fn read(dir: &File, file: &str) -> Result<(Metadata, Members), String> {
+    /// The last member of the result is the SHA-256 of the bytes that the members were read from.
+    fn read(dir: &File, file: &str) -> Result<(Metadata, Members, String), String> {
         let (meta, bytes) = opened(dir, file, TEXT_MAX_BYTES)?;
         match reader::parse(&bytes) {
-            Ok(Value::Object(held)) => Ok((meta, Members(file.to_owned(), held))),
+            Ok(Value::Object(held)) => {
+                Ok((meta, Members(file.to_owned(), held), sha256::hex(&bytes)))
+            }
             Ok(_) => Err(format!("{file} holds no JSON object")),
             Err(fault) => Err(format!("{file}: {fault}")),
         }
@@ -345,9 +348,18 @@ pub(super) struct Unit {
 }
 
 impl Unit {
-    fn read(dir: File, place: (u64, u64), serial: &str, call: &Call) -> Result<Unit, Refusal> {
+    /// `read` takes the record's exit of 0 as it stands where `ended` is `None`. A command whose seal failed exits 1
+    /// and can leave such a record, so `read` holds the record to `ended`, the command's own exit status and the
+    /// digest of the record it printed, where the caller states them.
+    fn read(
+        dir: File,
+        place: (u64, u64),
+        serial: &str,
+        ended: Option<&(u8, String)>,
+        call: &Call,
+    ) -> Result<Unit, Refusal> {
         let (asked, workload, host) = call;
-        let (meta, mut record) = Members::read(&dir, RECORD)?;
+        let (meta, mut record, digest) = Members::read(&dir, RECORD)?;
         let (at, booted) = (meta.mtime(), host.booted_s);
         if at < booted {
             let why = format!("{RECORD} was last modified at {at}, ahead of this boot at {booted}");
@@ -366,6 +378,16 @@ impl Unit {
         }
         if exit != 0 || !failed.is_empty() {
             return Err(format!("{RECORD} reads exit {exit}{failed}").into());
+        }
+        if let Some((exit, sealed)) = ended {
+            if *exit != 0 {
+                let why = format!("{RECORD} reads exit 0, and its command exited {exit}");
+                return Err(why.into());
+            }
+            if digest != *sealed {
+                let why = "is another than the record its command printed, of the SHA-256";
+                return Err(refusal("stale", format!("{RECORD} {why} {sealed}")));
+            }
         }
         record.text("kernel_read", "text", |_| true)?;
         let five = PHASES.map(|phase| text(phase.word()));
@@ -396,7 +418,7 @@ impl Unit {
             record.serving()?;
         }
         let (generator_ppm, saturation) = record.generator(asked.bound_ppm)?;
-        let (meta, mut identity) = Members::read(&dir, IDENTITY)?;
+        let (meta, mut identity, _) = Members::read(&dir, IDENTITY)?;
         identity.holds("form", Value::Integer(FORM), "unlike")?;
         identity.holds("run", text(&asked.run), "stale")?;
         identity.holds("cycle", Value::Integer(asked.cycle), "stale")?;
@@ -509,7 +531,7 @@ pub(super) fn run_record(
     build: [&str; 2],
 ) -> Result<Members, Refusal> {
     let dir = directory(state).map_err(|error| format!("{state:?}: {error}"))?;
-    let (_, record) = Members::read(&dir, RECORD)?;
+    let (_, record, _) = Members::read(&dir, RECORD)?;
     record.of_run(run, cycle, build).map(|()| record)
 }
 
@@ -520,7 +542,8 @@ pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
         return Err(format!("the call names {named} units and {owners} owners").into());
     }
     let mut units: Vec<Unit> = Vec::new();
-    for (path, serial) in &asked.units {
+    for (at, (path, serial)) in asked.units.iter().enumerate() {
+        let ended = asked.ended.get(at);
         let unit = || {
             let dir = directory(path).and_then(|dir| Ok((dir.metadata()?, dir)));
             let (meta, dir) = dir.map_err(|error| format!("{path:?}: {error}"))?;
@@ -529,7 +552,7 @@ pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
                 let why = format!("its directory is that of the unit {}", asked.units[at].1);
                 return Err(refusal("doubled", why));
             }
-            let unit = Unit::read(dir, place, serial, call)?;
+            let unit = Unit::read(dir, place, serial, ended, call)?;
             for (other, (_, named)) in units.iter().zip(&asked.units) {
                 unit.distinct(other, named, workload.kind())?;
             }

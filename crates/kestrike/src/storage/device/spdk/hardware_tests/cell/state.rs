@@ -37,19 +37,27 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     published(dir, name, bytes).1
 }
 
+/// `Written` is what the record writer hands back behind its rename: the written file, the writer's answer, and
+/// the kind of the directory's failed open or sync wherever one failed, also where the answer states another file
+/// at the name and not that failure.
+pub(crate) type Written = (fs::File, io::Result<()>, Option<io::ErrorKind>);
+
 /// `published` is the write of [`publish`] with the written file returned beside its result. The file is the
 /// one this call wrote, returned where the writer handed it back: beside success, beside an error of this
 /// call's own look behind the writer's return, and beside an error of the writer that follows its rename. It is
-/// `None` behind an error ahead of a completed rename and, in the head form, behind a failed unlock of the
-/// written file, which follows the rename. An error that [`replaced`] reads true for says that one
+/// `None` behind an error ahead of a completed rename, behind an error of the rename itself, which can have
+/// installed the file all the same, and, in the head form, behind a failed unlock of the written file, which
+/// follows the rename. An error that [`replaced`] reads true for says that one
 /// look at `dir/name` behind the rename, the writer's or this call's own, read another device or inode than the
 /// returned file's; it says nothing of the entry at `dir/name` when the call returns.
 ///
 /// This call looks at `dir/name` wherever the writer handed the file back. Behind an error of the writer that
-/// follows its rename, a failed directory sync's among them, a mismatch is returned in that error's place, so
-/// the caller does not learn of the writer's error. An absent name and a look that fails are no mismatch: the
-/// writer's error is returned behind them, a mismatch that the writer saw included. Where the writer's look
-/// itself failed, that error is the look's, or the directory sync's where that failed as well.
+/// follows its rename, a failed directory sync's among them, a mismatch is returned in that error's place. An
+/// error that [`replaced`] reads true for, by this look or by the writer's own, carries the kind of the writer's
+/// failed directory sync, which [`unsynced_ahead`] reads, and its text says nothing of it. An absent name and a
+/// look that fails are no mismatch: the writer's error is returned behind them, a mismatch that the writer saw
+/// included. Where the writer's look itself failed, that error is the look's, or the directory sync's where that
+/// failed as well.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -69,9 +77,9 @@ pub(crate) fn published(
     }
     // An `AlreadyExists` that follows the rename would read as a staging conflict as well. No open or sync of a
     // directory is known to return it.
-    let refused = |error: io::Error| {
+    let refused = |error: io::Error, unsynced| {
         if binding::install_refused(&error) {
-            return io::Error::other(Replaced(target.clone()));
+            return io::Error::other(Replaced(target.clone(), unsynced));
         }
         let foreign =
             binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
@@ -81,13 +89,17 @@ pub(crate) fn published(
         error
     };
     match binding::written(&target, bytes) {
-        Err(error) => (None, Err(refused(error))),
-        Ok((written, Err(error))) => {
-            let another = installed(&target, &written).err().filter(replaced);
-            let error = another.unwrap_or_else(|| refused(error));
+        Err(error) => (None, Err(refused(error, None))),
+        Ok((written, Err(error), unsynced)) => {
+            let error = match installed(&target, &written) {
+                Err(another) if replaced(&another) => {
+                    io::Error::other(Replaced(target.clone(), unsynced))
+                }
+                _ => refused(error, unsynced),
+            };
             (Some(written), Err(error))
         }
-        Ok((written, Ok(()))) => {
+        Ok((written, Ok(()), _)) => {
             let installed = installed(&target, &written);
             (Some(written), installed)
         }
@@ -134,15 +146,16 @@ impl std::error::Error for ForeignStaging {}
 pub(crate) fn installed(path: &Path, written: &fs::File) -> io::Result<()> {
     let (entry, file) = (fs::symlink_metadata(path)?, written.metadata()?);
     if (entry.dev(), entry.ino()) != (file.dev(), file.ino()) {
-        return Err(io::Error::other(Replaced(path.to_owned())));
+        return Err(io::Error::other(Replaced(path.to_owned(), None)));
     }
     Ok(())
 }
 
 /// `Replaced` is the payload of `installed`'s mismatch error, so `replaced` tells that error from every other
-/// error of kind `Other`.
+/// error of kind `Other`. Beside the path it holds the kind of the directory sync that failed in the publication
+/// which met the mismatch, where one did.
 #[derive(Debug)]
-struct Replaced(PathBuf);
+struct Replaced(PathBuf, Option<io::ErrorKind>);
 
 impl fmt::Display for Replaced {
     fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -155,12 +168,18 @@ impl std::error::Error for Replaced {}
 
 /// `another` is the error for an entry of another writer that stands at `dir/name`, which `replaced` reads true for.
 pub(crate) fn another(dir: &Path, name: &str) -> io::Error {
-    io::Error::other(Replaced(dir.join(name)))
+    io::Error::other(Replaced(dir.join(name), None))
 }
 
 /// `replaced` returns true for the device or inode mismatch reported by `installed`.
 pub(crate) fn replaced(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<Replaced>())
+}
+
+/// `unsynced_ahead` returns the kind of the failed directory sync that a replaced publication carries: the sync of
+/// that publication's own rename. It returns `None` for every error that [`replaced`] reads false for.
+pub(crate) fn unsynced_ahead(error: &io::Error) -> Option<io::ErrorKind> {
+    error.get_ref()?.downcast_ref::<Replaced>()?.1
 }
 
 /// `unlinked_by` returns an error carrying `RestoredUnsynced` when it takes aside a different file, renames that

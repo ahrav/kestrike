@@ -308,6 +308,7 @@ fn earlier_record() -> String {
         state: "/earlier".into(),
         units: Vec::new(),
         bound_ppm: BOUND_PPM,
+        ended: Vec::new(),
     };
     let refusal = Some("an earlier merge's refusal".to_owned());
     let phases = Value::Array(Vec::new());
@@ -800,6 +801,81 @@ fn a_malformed_variable_or_a_run_directory_of_a_unit_is_a_usage_refusal_with_no_
     assert_eq!(read(run, RECORD), None);
 }
 
+/// A measure whose seal failed exits 1 and can leave a record of exit 0 at the name. The merge takes such a record as
+/// it stands where its caller states nothing, and refuses it where `KESTRIKE_CELL_ENDED` states the command's own
+/// exit, or the digest of the record it printed, which reads exit 1. Statements that agree with both units change
+/// nothing in the merged record, and each statement is held to the unit of its own place.
+#[test]
+fn a_unit_s_record_of_exit_0_is_held_to_its_command_s_exit_and_printed_record_where_the_caller_states_them()
+ {
+    let pair = Pair::golden();
+    let [one, two] = [0, 1].map(|unit| sha256_of(format!("{}\n", pair.records[unit]).as_bytes()));
+    let mut amended = pair.records[1].clone();
+    amended["exit"] = 1.into();
+    amended["unsynced"] = "Other".into();
+    let amended = sha256_of(format!("{amended}\n").as_bytes());
+    let dirs = [0, 1].map(|unit: usize| pair.units[unit].path().to_str().unwrap().to_owned());
+    let merge = |ended: Option<String>| {
+        let mut variables = HashMap::from([
+            (
+                "KESTRIKE_CELL_STATE",
+                pair.run.path().to_str().unwrap().to_owned(),
+            ),
+            ("KESTRIKE_CELL_UNITS", dirs.join(":")),
+        ]);
+        variables.extend(ended.map(|ended| ("KESTRIKE_CELL_ENDED", ended)));
+        let effects = Effects {
+            built: &executable,
+            placed: &super::merge::identity,
+            lock: &mut OwnerLock::acquire,
+            publish: &mut state::publish,
+            remove: &mut state::remove,
+            told: &mut super::merge::told,
+        };
+        let var = |name: &str| variables.get(name).cloned().map(Into::into);
+        let mut out = Vec::new();
+        let exit = commanded(&var, &mut out, effects);
+        (exit, String::from_utf8(out).unwrap())
+    };
+    let unstated = merge(None);
+    assert_eq!(unstated.0, 0, "{}", unstated.1);
+    assert_eq!(merge(Some(format!("0={one}:0={two}"))), unstated);
+    let exited = "cell-record reads exit 0, and its command exited 1".to_owned();
+    let another = |digest: &str| {
+        format!(
+            "cell-record is another than the record its command printed, of the SHA-256 {digest}"
+        )
+    };
+    for (ended, unit, why) in [
+        (format!("0={one}:1={two}"), 1, exited),
+        (format!("0={one}:0={amended}"), 1, another(&amended)),
+        (format!("0={two}:0={one}"), 0, another(&two)),
+    ] {
+        let (exit, out) = merge(Some(ended.clone()));
+        let record = out.strip_prefix("\nRECORD ").expect("the printed record");
+        let record: Value = serde_json::from_str(record).unwrap();
+        let refusal = format!("unit {} {}: {why}", unit + 1, dirs[unit]);
+        assert_eq!(
+            (exit, record["refusal"].as_str()),
+            (1, Some(&*refusal)),
+            "{ended}"
+        );
+        assert_eq!(record["exit"], 1, "{ended}");
+    }
+    for ended in [
+        String::new(),
+        format!("0={one}"),
+        format!("0={one}:0={two}:0={two}"),
+        format!("0={one}:256={two}"),
+        format!("0={one}:+0={two}"),
+        format!("0={one}:={two}"),
+        format!("0={one}:0={}", &two[1..]),
+        format!("0={one}:0={}", two.to_uppercase()),
+    ] {
+        assert_eq!(merge(Some(ended.clone())), (2, String::new()), "{ended}");
+    }
+}
+
 #[test]
 fn a_merged_file_past_the_limit_is_refused_ahead_of_its_text() {
     let pair = Pair::golden();
@@ -811,6 +887,7 @@ fn a_merged_file_past_the_limit_is_refused_ahead_of_its_text() {
             .map(|unit| unit.path().to_owned())
             .collect(),
         bound_ppm: BOUND_PPM,
+        ended: Vec::new(),
     };
     let whole = MERGED.len() as u64;
     let (_, units) = read_units(&given, whole, EXECUTABLE).unwrap();
@@ -1418,6 +1495,7 @@ fn a_run_directory_that_is_a_unit_s_by_device_and_inode_under_another_path_is_re
         state: pair.run.path().to_owned(),
         units: vec![pair.units[0].path().to_owned()],
         bound_ppm: BOUND_PPM,
+        ended: Vec::new(),
     };
     let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&given.state).unwrap());
     assert_eq!(
@@ -1500,6 +1578,7 @@ fn the_read_refuses_a_list_of_no_unit() {
         state: run.path().to_owned(),
         units: Vec::new(),
         bound_ppm: BOUND_PPM,
+        ended: Vec::new(),
     };
     let read = unlisted(read_units(&given, FILE_LIMIT, EXECUTABLE)).map(|(_, units)| units.len());
     assert_eq!(read, Err("KESTRIKE_CELL_UNITS names no unit".to_owned()));
@@ -1512,6 +1591,7 @@ fn golden_given(pair: &Pair) -> (Given, u32) {
             .map(|unit| unit.path().to_owned())
             .collect(),
         bound_ppm: BOUND_PPM,
+        ended: Vec::new(),
     };
     let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&given.state).unwrap());
     (given, user)
@@ -5888,6 +5968,7 @@ fn merge_record_of(length: usize) -> String {
         state: "/earlier".into(),
         units: Vec::new(),
         bound_ppm: BOUND_PPM,
+        ended: Vec::new(),
     };
     let line = |refusal: String| {
         let phases = Value::Array(Vec::new());

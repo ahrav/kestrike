@@ -198,6 +198,7 @@ struct Case {
     units: Vec<Unit>,
     owners: &'static str,
     extra: Vec<&'static str>,
+    ended: Vec<String>,
 }
 
 impl Case {
@@ -234,6 +235,7 @@ impl Case {
             units,
             owners: "2",
             extra: Vec::new(),
+            ended: Vec::new(),
         }
     }
 
@@ -277,6 +279,9 @@ impl Case {
         words.extend(["--workload".into(), workload]);
         words.extend(["--record".into(), record.as_os_str().to_owned()]);
         words.extend(self.extra.iter().map(OsString::from));
+        for ended in &self.ended {
+            words.extend(["--ended".into(), ended.into()]);
+        }
         words
     }
 
@@ -615,6 +620,85 @@ fn a_record_is_refused_by_the_call_s_words_ahead_of_its_exit_and_of_every_sample
         set(&mut case.units[1].record, "measures", "0");
         set(&mut case.units[1].record, "phases", "[\"load\"]");
     });
+}
+
+/// An owner whose seal failed exits 1 and can leave a record of exit 0 at the name. The judge takes such a record as it
+/// stands where the call states nothing, and refuses it where `--ended` states the command's own exit, or the
+/// digest of the record it printed, which reads exit 1. Each digest is taken from a command's output by the
+/// line of the usage text. Statements that agree with both units change no line, and each is held to the unit of its
+/// own place.
+#[test]
+fn a_record_of_exit_0_is_held_to_its_command_s_exit_and_printed_record_where_the_call_states_them()
+{
+    let mut case = Case::new();
+    case.write();
+    let printed = |unit: &Unit, exit: &str| {
+        let mut record = unit.record.clone();
+        set(&mut record, "exit", exit);
+        let out = case.scratch.0.join("out");
+        fs::write(
+            &out,
+            format!("\nMEASURE {{}}\n\nRECORD {}", object(&record)),
+        )
+        .expect("OUT");
+        let mut digest = Command::new("sh");
+        let recipe = "sed -n 's/^RECORD //p' \"$0\" | sha256sum";
+        digest.args(["-c", recipe]).arg(&out);
+        let (code, text, err) = ended(digest);
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        text.split(' ').next().expect("a digest").to_owned()
+    };
+    let [one, two] = [0, 1].map(|at| printed(&case.units[at], "0"));
+    let amended = printed(&case.units[1], "1");
+    let unstated = case.run();
+    assert_eq!((unstated.0, unstated.2.as_str()), (Some(0), ""));
+    case.ended = vec![format!("0={one}"), format!("0={two}")];
+    assert_eq!(case.run(), unstated);
+    let another = "cell-record is another than the record its command printed, of the SHA-256";
+    for (words, word, serial, reason) in [
+        (
+            [("0", &one), ("1", &two)],
+            "missing",
+            SECOND,
+            "cell-record reads exit 0, and its command exited 1\n".to_owned(),
+        ),
+        (
+            [("0", &one), ("0", &amended)],
+            "stale",
+            SECOND,
+            format!("{another} {amended}\n"),
+        ),
+        (
+            [("0", &two), ("0", &one)],
+            "stale",
+            FIRST,
+            format!("{another} {two}\n"),
+        ),
+    ] {
+        case.ended = words
+            .iter()
+            .map(|(exit, digest)| format!("{exit}={digest}"))
+            .collect();
+        held(&case, word, serial, &reason);
+    }
+    let record = case.scratch.0.join("host-record");
+    for words in [
+        vec![format!("0={one}")],
+        vec![format!("0={one}"); 3],
+        vec![format!("0={one}"), format!("256={two}")],
+        vec![format!("0={one}"), format!("+0={two}")],
+        vec![format!("0={one}"), format!("0={}", &two[1..])],
+        vec![format!("0={one}"), two.clone()],
+    ] {
+        case.ended = words;
+        let (code, out, err) = ended(started(&case.words(&record)));
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+        assert!(
+            err.starts_with("measure-host: --ended takes EXIT=SHA256, "),
+            "{err}"
+        );
+        assert!(record.symlink_metadata().is_err(), "no record: {err}");
+    }
 }
 
 fn refused(word: &str, serial: &str, reason: &str, change: impl FnOnce(&mut Case)) {

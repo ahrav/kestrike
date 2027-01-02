@@ -1272,9 +1272,9 @@ pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
 }
 
 /// `written` writes `bytes` to `path` through the record writer and returns the written file beside the writer's
-/// answer behind its rename, so the file is handed back also where that answer is an error. An outer error
-/// precedes a completed rename and hands no file back.
-pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+/// answer behind its rename, so the file is handed back also where that answer is an error, and beside the kind of
+/// the directory's failed open or sync. An outer error precedes a completed rename and hands no file back.
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<super::state::Written> {
     let mut told = |line: String| super::said::said(format_args!("{line}"));
     Mappings::write_kept_answered(path, bytes, &mut told)
 }
