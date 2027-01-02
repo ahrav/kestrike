@@ -13,6 +13,17 @@ same turn, whatever the try finds, the duties raise the volume's certain
 end, under which retired slots return, to the certified end of that read
 (`Owner::certify_to`). No write of the shard record goes out for it.
 
+A step that goes out over that read sends no write for an end that the
+read holds, whichever of the two takes the log first. Where the owed try
+found the capture mutex held and the step's sample on the store lane
+finds it free, the step takes the ends that its base read holds for the
+tenure's suffix into the log at that sample, behind the sample's tests
+of the pair, the layout and the bounds, and only then asks which end is
+due (`step_bounded` in `crates/kestrike/src/storage/checkpoint.rs`). The
+same holds for every step over a committed read, so a step behind a lost
+apply writes none of that apply's ends again. A step writes for an end
+that its read does not hold, as before.
+
 Before this, the log's ends moved only behind an acknowledged commit of
 the tenure's own write, or behind a view where a step had lost a try of
 the capture mutex. Behind a write that committed with a lost reply, the
