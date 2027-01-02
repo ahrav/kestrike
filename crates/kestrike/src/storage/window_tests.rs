@@ -8,7 +8,7 @@ use super::IO_UNIT;
 use super::attempt_tests::{begin, invalidate};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
-use super::evict::{Admit, Commit, HAND_PASS};
+use super::evict::{Admit, Commit, HAND_PASS, OBSERVE_COMMIT};
 use super::extent::HeldPhase;
 use super::layout::record_len;
 use super::lookup::LookupError;
@@ -789,6 +789,100 @@ fn a_window_s_victim_whose_key_a_live_put_replaces_leaves_the_call_with_no_more_
     );
     assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
     assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+}
+
+/// The window's position is units 8 to 11, and it names the resident of unit 9 and then that of unit 8, whose key has an
+/// open upload. So the first call evicts one resident ahead of its refusal. What is left of the position waits for the
+/// upload's end, and the resident that went asks for no further call: a Headroom stage that asks for more work for it
+/// keeps the owner from its rest. The second call reports more work for its Certify stage, whose certificate covers that
+/// resident. That is the one call more: with the upload still open and nothing else due, each further call reports no
+/// more work. The same first call with no upload open takes both victims and asks for more work.
+#[test]
+fn a_call_that_evicts_ahead_of_a_refused_victim_reports_its_stage_done_and_no_more_work() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    let attempt = begin(&storage, &key(9)).unwrap();
+    let calls = [(1, 1, false), (1, 0, true)].into_iter();
+    for (call, expected) in calls.chain([(1, 0, false); 20]).enumerate() {
+        let report = maintain(&storage);
+        assert_eq!(
+            (report.replacing, report.evicted, report.more_work),
+            expected,
+            "call {call}: {report:?}"
+        );
+        assert!(report.headroom.done, "call {call}: {report:?}");
+        assert_eq!(report.more_work, report.certify_stall.is_none(), "{call}");
+    }
+    assert_eq!(missing(&storage, 1..=31), [10, 11, 12, 21, 26]);
+    attempt.abort();
+    assert_eq!(evicted_by(&storage, 60), 1, "the window's second victim");
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    let report = maintain(&storage);
+    assert_eq!(
+        (report.replacing, report.evicted, report.more_work),
+        (0, 2, true),
+        "{report:?}"
+    );
+}
+
+thread_local! {
+    /// The victim whose commit ended `Replacing` last.
+    static REPLACING: std::cell::Cell<Option<AllocationId>> = const { std::cell::Cell::new(None) };
+}
+
+fn keep_refused(victim: AllocationId, commit: Option<Commit>) {
+    if commit == Some(Commit::Replacing) {
+        REPLACING.set(Some(victim));
+    }
+}
+
+/// One upload waits for a run of four units, and the owner says so ahead of each call. An open upload of another key,
+/// that of unit 9, holds the window's first victim. Each call names that victim again and no second position, also where
+/// the position clear of it, units 10 to 13, stands, and behind the other upload's end the same window takes both its
+/// victims and the upload that waits gets its run. A window that goes on for an upload that waits takes units 12 and 13.
+#[test]
+fn a_window_names_its_held_victim_at_each_call_while_one_upload_waits_for_a_run() {
+    let storage = filled(&[11, 12, 21, 26]);
+    let body = KEPT as usize * IO_UNIT - 2048;
+    let super::Decision::Admit(admitted) = storage.decide_admission(Some(0), Some(body)) else {
+        panic!("premise: the storage admits four units");
+    };
+    let first = begin(&storage, &key(40)).unwrap();
+    let asked = first.reserve_or_keep(admitted, Some(0), Some(body), TRIES, &mut generous());
+    let Err((super::FillReserveError::PayloadFull, Some(waiting))) = asked else {
+        panic!("premise: no run of four units stands");
+    };
+    let held = begin(&storage, &key(10)).unwrap();
+    let call = |now_us: u64| {
+        storage.await_runs(1, KEPT, now_us);
+        let report = maintain(&storage);
+        let unit = (REPLACING.take()).map(|victim| held_units(&storage, victim).0);
+        (report, unit)
+    };
+    OBSERVE_COMMIT.with(|cell| cell.set(Some(keep_refused)));
+    for n in 0..60 {
+        let (report, unit) = call(100 * n);
+        assert_eq!(
+            (report.replacing, report.evicted, unit),
+            (1, 0, Some(9)),
+            "call {n}: {report:?}"
+        );
+        assert!(
+            report.headroom.done && !report.more_work,
+            "call {n}: {report:?}"
+        );
+    }
+    OBSERVE_COMMIT.with(|cell| cell.set(None));
+    held.abort();
+    let evicted: usize = (60..120).map(|n| call(100 * n).0.evicted).sum();
+    assert_eq!(evicted, 2);
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
+    let granted = waiting.reserve_or_keep(admitted, Some(0), Some(body), TRIES, &mut generous());
+    assert!(granted.is_ok(), "the upload that waits gets its run");
 }
 
 #[test]

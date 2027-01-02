@@ -655,7 +655,9 @@ pub struct MaintainReport {
     /// short and its run of `Poisoned` or `Corrupt` headroom commits spans
     /// fewer than two passes over its members, or the calls since the last
     /// such outcome, or since the last call that returned without it, have
-    /// not yet covered every shard.
+    /// not yet covered every shard. A Headroom stage whose window had its
+    /// victim refused as replacing adds nothing here, whatever it evicted;
+    /// behind an eviction the Certify stage can still ask for one call more.
     ///
     /// Set when certification advances because covered anchors need slot
     /// service.
@@ -1510,7 +1512,9 @@ impl<P: Platform> Storage<P> {
         }
     }
 
-    /// `report.headroom.done` describes the final step.
+    /// `report.headroom.done` describes the final step. Where the removal refused the window's victim because an upload of
+    /// its key is open, the stage is done and leaves `report.more_work` as it found it: the window names that victim again
+    /// at each call until the upload ends, and the owner rests ahead of it.
     #[inline(never)]
     fn headroom_stage(
         &self,
@@ -1526,6 +1530,7 @@ impl<P: Platform> Storage<P> {
             interpose();
         }
         let left = self.maintain.left_short.load(Ordering::Relaxed);
+        let asked = report.more_work;
         let mut first = true;
         let mut hand_left = HAND_PASS;
         loop {
@@ -1608,6 +1613,10 @@ impl<P: Platform> Storage<P> {
             }
             if let Some(stepped) = evicted.window {
                 self.window_step(stepped, &evicted, report, removed);
+                if evicted.commit == Some(Commit::Replacing) {
+                    report.more_work = asked;
+                    return;
+                }
                 let recorded = matches!(
                     evicted.commit,
                     Some(Commit::Evicted {
