@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::effect::judged;
 use super::inputs;
 use super::record::{keyed, listed, refused_index};
 use super::sections::raised;
@@ -456,7 +457,10 @@ pub fn check_entry(
         text!("runbook ", name, " status is none of ", listed(STATUSES))
     })?;
     let differs = |cell: &&str| STATUSES.contains(cell) && !among(status, &[*cell]);
-    if let Some(cell) = stated_status(&content).into_iter().find(differs) {
+    if let Some(cell) = stated_status(&judged(&content, false))
+        .into_iter()
+        .find(differs)
+    {
         return Err(refused_index(text!(
             "runbook ",
             name,

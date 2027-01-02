@@ -532,6 +532,8 @@ fn behind_a_gate_that_halts_over_the_controller_s_log_a_rollback_of_another_rele
         run.tick(another());
         let next = 2 + u64::from(unreleased);
         assert_eq!(run.admitted[restarts..], [(run.ticks, next)]);
+        let of = run.log.last().unwrap().kind;
+        assert!(matches!(of, ActionKind::Restart { release: 3, .. }));
         run.until(run.ticks + 8 * WINDOW_TICKS);
         assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 0));
         for number in 5..=7 {
