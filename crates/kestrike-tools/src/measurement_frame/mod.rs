@@ -67,7 +67,9 @@
 //! `--base REV` and a log Git finds at REV, a record whose digest that log does not hold last needs
 //! a new version behind that log's entries. With `--base REV`, each kind's list in the log
 //! committed at REV must be the start of the current list of that kind; `check` exits 2 where REV
-//! names no commit, as a name that Git resolves to a blob or a tree does (`HEAD:notes`) and as a
+//! names no commit, as a name that Git resolves to a blob or a tree does (`HEAD:notes`), as a name
+//! of a path in a tree or in the index does whatever entry stands at the path with `^{commit}`
+//! behind it, and as a
 //! name that opens with `:/` does, Git's search of every ref for a commit by its message, or where
 //! the log Git finds at REV is no readable blob, passes the blob limit,
 //! is no JSON or lacks a list for a kind, and skips the prefix check where Git's listing of the
@@ -76,11 +78,14 @@
 //! of the comparison. A Git that fails at the lookup, at the listing or at a read of the blob,
 //! with another end than its answer or with an error reported beside it, ends `check` with exit 2
 //! and no comparison skipped: a tree that Git cannot read on the way to the log is such a
-//! failure, and no base without a log.
+//! failure, and no base without a log. Git reads REV under the caller's locale, so a search of
+//! messages, `^{/<text>}`, matches by the caller's characters.
 //!
-//! The frame holds each reply of Git to the form Git writes and takes no answer from a reply
+//! The frame takes no answer from a reply
 //! beside which Git reports an error: such an error ends a read of a commit or of a blob as a
-//! fault, and the listing of the tracked files as its refusal. The frame verifies the object
+//! fault, and the listing of the tracked files as its refusal. Of a reply it compares the count
+//! of a blob's bytes with the size Git gave, the bytes with the id of the entry, and a path's
+//! listing with one record of that path. The frame verifies the object
 //! store and the index no further than the Git commands it starts do, so a store or an index
 //! written off Git's form that Git reads without a word is outside what the frame claims.
 //!

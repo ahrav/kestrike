@@ -1754,6 +1754,80 @@ fn a_base_that_names_a_path_in_a_commit_names_no_commit() {
     }
 }
 
+/// A base of the form `<revision>:<path>` names no commit, whatever stands at
+/// `<path>^{commit}`. The first commit holds the log. The second adds the file `notes` and an
+/// entry `notes^{commit}` of mode 160000 that names the first commit, which the store holds.
+/// Behind a colon Git reads the peel as part of the path's name, so the fixture's own Git prints
+/// the first commit for each of three names with `^{commit}` behind it: `HEAD:notes`; `:notes`,
+/// which Git reads in the index; and `HEAD^{/Link: notes}:notes`, whose first colon stands
+/// inside a brace and whose second stands outside every brace. `git_show`, `prior_log` and
+/// `own_commit` refuse each as naming no commit, behind the two lookups: that one, and the
+/// commit of the id Git printed. `HEAD^{/Link: notes}`, whose one colon stands inside the
+/// brace, reads the log. That rejects a reader that takes the commit of the second lookup for a
+/// name with a colon outside every brace, under which `check --base HEAD:notes` compares with
+/// the first commit's log.
+#[test]
+fn a_base_that_names_a_path_names_no_commit_whatever_stands_at_the_path_with_the_peel() {
+    let files: [(&str, &[u8]); 1] = [("verification/measurement/revisions.json", &committed_log())];
+    let scratch = repository("linked-path-base", &files);
+    let root = &scratch.0;
+    let first = commit(root, "Hold the log");
+    written(root, "notes", b"notes\n");
+    git(root, &["add", "notes"]);
+    let entry = format!("160000,{first},notes^{{commit}}");
+    git(root, &["update-index", "--add", "--cacheinfo", &entry]);
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let made = ["commit", "--quiet", "--no-verify", "-m", "Link: notes"];
+    git(root, &[&identity[..], &made[..]].concat());
+    let names = ["HEAD:notes", ":notes", "HEAD^{/Link: notes}:notes"];
+    for name in names {
+        assert_eq!(
+            answer(
+                root,
+                &["rev-parse", "--verify", &format!("{name}^{{commit}}")]
+            ),
+            first,
+            "Git reads the peel behind the colon as part of the path's name: {name}"
+        );
+    }
+    let bin = Scratch::new("linked-path-base-bin");
+    let log = bin.0.join("git.log");
+    let reader = Sources::new(root.clone(), root.clone(), git_stand_in(&bin.0, &log, ""));
+    let prefix = format!(
+        "--no-replace-objects -c core.useReplaceRefs=false -C {} rev-parse --verify --quiet \
+         --end-of-options",
+        root.display()
+    );
+    let path = Text::from("verification/measurement/revisions.json");
+    for name in names {
+        let base = Text::from(name);
+        let reads: [&dyn Fn() -> String; 3] = [
+            &|| told(git_show(&reader, &base, &path), |_| "a blob".to_owned()),
+            &|| told(prior_log(&reader, &base), |_| "a log".to_owned()),
+            &|| told(own_commit(&reader, &base), |()| "a pass".to_owned()),
+        ];
+        for read in reads {
+            assert_eq!(
+                read(),
+                format!("Refused: revision '{name}' names no commit of this repository"),
+                "{name}"
+            );
+            assert_eq!(
+                logged(&log),
+                [
+                    format!("{prefix} {name}^{{commit}}"),
+                    format!("{prefix} {first}^{{commit}}"),
+                ],
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(
+        prior_log(&reader, &Text::from("HEAD^{/Link: notes}")),
+        Ok(Some(parsed_log()))
+    );
+}
+
 /// A commit that Git finds by its message through `:/<text>`, and the commit that a submodule's
 /// entry names, are no commit to a read. The first commit holds the log; the second holds an
 /// entry `sub` of mode 160000 that names the first, which the store holds. The fixture's own Git
@@ -2757,10 +2831,14 @@ fn an_error_that_git_reports_beside_the_listing_or_a_cat_file_end_is_a_fault_and
 }
 
 /// Each Git child whose standard error the frame reads starts under the C locale, in which Git
-/// writes the words `error:` and `fatal:` in English. The `Sources` hold `LC_ALL=de_DE.UTF-8`,
+/// writes the words `error:` and `fatal:` in English, but for the lookup of the name that a caller
+/// of `git_show` gives. The `Sources` hold `LC_ALL=de_DE.UTF-8`,
 /// and the reads run through a stand-in that records its own `LC_ALL` at every start and then
-/// runs Git: each of the six starts, the lookup, the listing, the three `cat-file` starts and
-/// `ls-files`, records `C`. That rejects a lookup, a listing of an entry or a `cat-file` started
+/// runs Git: each of the six starts of a read at a campaign's commit and of the listing, the
+/// lookup, the listing, the three `cat-file` starts and
+/// `ls-files`, records `C`, and of the five starts of `git_show` the lookup records the caller's
+/// locale and the four behind it `C`. That rejects a lookup of a campaign's id, a listing of an
+/// entry or a `cat-file` started
 /// in the caller's locale, whose translated error would pass as no error.
 #[test]
 fn each_git_child_whose_standard_error_is_read_starts_under_the_c_locale() {
@@ -2783,6 +2861,81 @@ fn each_git_child_whose_standard_error_is_read_starts_under_the_c_locale() {
         names(&listed.expect("the root's index is listed"), ""),
         BTreeSet::from([Text::from("one.rs")])
     );
+    fs::remove_file(&seen).expect("the record of the starts is emptied");
+    let read = git_show(&reader, &Text::from("HEAD"), &Text::from("one.rs"));
+    assert_eq!(starts(&seen), ["de_DE.UTF-8", "C", "C", "C", "C"]);
+    assert_eq!(read, Ok(Some(b"one\n".to_vec())));
+}
+
+/// `git_show` looks a caller's name up under the caller's locale. Both commits hold the log, and
+/// the second commit's message is `x`, one letter of two bytes and `y`. The fixture's own Git
+/// finds that commit for `HEAD^{/x..y}` under `LC_ALL=C`, where the two dots span the letter's two
+/// bytes, and none under `LC_ALL=C.UTF-8`, where they span two characters; so the case fails on a
+/// host that lacks the locale `C.UTF-8`. `prior_log` refuses that name as naming no commit where
+/// the `Sources` hold `LC_ALL=C.UTF-8`, and where they hold `LANG=C.UTF-8` and no `LC_ALL`, behind
+/// one lookup that starts with the caller's `LC_ALL`, or with none. It reads the log at that name
+/// where the `Sources` hold `LC_ALL=C`, and at `HEAD^{/x.y}` under `LC_ALL=C.UTF-8`. That rejects
+/// a lookup started under `LC_ALL=C` whatever the caller holds, under which
+/// `check --base HEAD^{/x..y}` compares with the log of a commit that Git does not find for the
+/// caller.
+#[test]
+fn a_base_is_looked_up_under_the_caller_s_locale() {
+    let files: [(&str, &[u8]); 1] = [("verification/measurement/revisions.json", &committed_log())];
+    let scratch = repository("base-locale", &files);
+    let root = &scratch.0;
+    commit(root, "Hold the log");
+    let second = commit(root, "x\u{e9}y");
+    let asked = |locale: &str| {
+        let mut environ = environ();
+        crate::environ::set(&mut environ, "LC_ALL", locale.into());
+        let lookup = ["rev-parse", "--verify", "--quiet", "HEAD^{/x..y}^{commit}"];
+        let found = output(root, &environ, &lookup);
+        let printed = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+        (found.status.code(), printed)
+    };
+    assert_eq!(asked("C"), (Some(0), second));
+    assert_eq!(asked("C.UTF-8"), (Some(1), String::new()));
+    let bin = Scratch::new("base-locale-bin");
+    let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+    let answers = format!(
+        "*) printf '%s\\n' \"${{LC_ALL-unset}}\" >> {};;",
+        shell_word(&seen)
+    );
+    let under = |held: &[(&str, &str)], dropped: &[&str]| {
+        let mut environ = git_stand_in(&bin.0, &log, &answers);
+        for name in dropped {
+            crate::environ::remove(&mut environ, name);
+        }
+        for (name, value) in held {
+            crate::environ::set(&mut environ, name, OsString::from(*value));
+        }
+        Sources::new(root.clone(), root.clone(), environ)
+    };
+    let seen_starts = || {
+        let lines = starts(&seen);
+        fs::remove_file(&seen).expect("the record of the starts is emptied");
+        lines
+    };
+    let two = Text::from("HEAD^{/x..y}");
+    let read = |reader: &Sources| told(prior_log(reader, &two), |_| "a log".to_owned());
+    let unnamed = "Refused: revision 'HEAD^{/x..y}' names no commit of this repository";
+    let utf8 = under(&[("LC_ALL", "C.UTF-8")], &[]);
+    assert_eq!(read(&utf8), unnamed, "under LC_ALL=C.UTF-8");
+    assert_eq!(seen_starts(), ["C.UTF-8"]);
+    assert_eq!(
+        prior_log(&utf8, &Text::from("HEAD^{/x.y}")),
+        Ok(Some(parsed_log()))
+    );
+    assert_eq!(seen_starts(), ["C.UTF-8", "C", "C", "C", "C"]);
+    let by_lang = under(
+        &[("LANG", "C.UTF-8")],
+        &["LC_ALL", "LC_CTYPE", "LC_COLLATE"],
+    );
+    assert_eq!(read(&by_lang), unnamed, "under LANG=C.UTF-8 and no LC_ALL");
+    assert_eq!(seen_starts(), ["unset"]);
+    let bytes = under(&[("LC_ALL", "C")], &[]);
+    assert_eq!(prior_log(&bytes, &two), Ok(Some(parsed_log())));
+    assert_eq!(seen_starts(), ["C"; 5]);
 }
 
 /// A path of which a component is empty, `.` or `..` is a fault ahead of the listing. The commit

@@ -51,8 +51,9 @@ const LINE: usize = 4095;
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
 /// that `with_limit` sets and the limit of a blob. Each Git child starts in the environment that
-/// `unredirected` makes of it, so Git reads the repository whose top is the root, whatever a
-/// variable of [`git::REPOSITORY_VARIABLES`] names and whatever repository stands above the root;
+/// `unredirected` makes of it, so no variable of [`git::REPOSITORY_VARIABLES`] names the
+/// repository Git reads and Git's search for one ends at the root; what the repository that
+/// Git finds there points at, by its own files and configuration, is not turned away;
 /// the lister child starts in it as it stands, and
 /// the Cargo child in it with `CARGO_ENCODED_RUSTFLAGS` set empty. [`tracked`] and
 /// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
@@ -172,8 +173,10 @@ impl Sources {
 /// where the tag ends at a commit, to which Git peels it, and each other name that Git resolves
 /// to a commit with `^{commit}` behind it. A name that resolves to a blob or a tree, as
 /// `<revision>:<path>` does for a file or a directory, names no commit, and neither does
-/// `<revision>:<path>` at a submodule's entry nor a name that opens with `:/`, as `resolved`
-/// states. A submodule's entry asked for as `path` is refused as no readable
+/// `<revision>:<path>` at a submodule's entry, a name of a path whatever entry stands at
+/// `<path>^{commit}`, nor a name that opens with `:/`, as `resolved` states. Git reads the name
+/// under the caller's locale, as `resolved` states. A submodule's entry asked for as `path` is
+/// refused as no readable
 /// blob. [`held_show`] is the read that holds `revision` to a commit's own id.
 ///
 /// # Errors
@@ -206,7 +209,7 @@ pub fn git_show(
     revision: &Text,
     path: &Text,
 ) -> Result<Option<Vec<u8>>, Refusal> {
-    let Some(commit) = resolved(sources, revision)? else {
+    let Some(commit) = resolved(sources, as_given, revision)? else {
         return Err(unnamed(revision));
     };
     blob_at(sources, &commit, revision, path)
@@ -215,7 +218,7 @@ pub fn git_show(
 /// `own_commit` passes where `id` resolves to itself as a commit: Git's lookup of `<id>^{commit}`
 /// exits 0 and prints `id`, byte for byte once the white space at both ends of the print is
 /// dropped. It makes that one lookup, with `--end-of-options` ahead of the name, in the repository
-/// whose top is the root of `sources`; an `id` that holds a colon, which no object id does,
+/// that Git finds at the root of `sources`; an `id` that holds a colon, which no object id does,
 /// takes the lookups of `resolved`, none where it opens with `:/`, one where the first refuses
 /// or fails and two where it prints a full object id, and never passes, since no id Git prints
 /// for it equals it.
@@ -237,7 +240,7 @@ pub fn git_show(
 /// for which Git prints another id, `<commit>`. Its faults are those of the lookup, as
 /// [`git_show`] states them.
 pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
-    match resolved(sources, id)? {
+    match resolved(sources, unredirected, id)? {
         None => Err(unnamed(id)),
         Some(commit) if commit == *id => Ok(()),
         Some(commit) => Err(Refusal::refused(text!(
@@ -291,7 +294,9 @@ fn unnamed(revision: &Text) -> Refusal {
 /// Git takes exactly one name: what Git prints, without the white space at both ends, for exit 0,
 /// and `None` for exit 1, Git's negative answer. `lookup` is encoded once. `named` is the lookup
 /// as the caller of the read wrote it, which the fault of a failed Git shows. The lookup starts
-/// under `LC_ALL=C`, in the environment of [`unredirected`].
+/// in the environment that `environment` makes of `sources`: [`as_given`] for the name that a
+/// caller of [`git_show`] gives, and [`unredirected`], with its `LC_ALL=C`, for the id of
+/// [`own_commit`] and for an id that Git printed.
 ///
 /// # Errors
 ///
@@ -301,11 +306,21 @@ fn unnamed(revision: &Text) -> Refusal {
 /// beside exit 0 or exit 1, a line of its standard error that [`reported`] gives, is that fault
 /// with that exit: Git ends the lookup of a commit object whose bytes are another's with exit 1
 /// and `error: hash mismatch <id>`. One line beside exit 1 is Git's negative answer and no
-/// error, as [`other_kind`] reads it; a second reported line beside it is a fault.
-fn parsed(sources: &Sources, lookup: &Text, named: &Text) -> Result<Option<Vec<u8>>, Refusal> {
+/// error, as [`other_kind`] reads it; a second reported line beside it is a fault. [`reported`]
+/// reads the words `error:` and `fatal:` as Git writes them in English: under a caller's locale
+/// in which Git writes them in another language, the lookup in [`as_given`] is read by its exit
+/// alone.
+fn parsed(
+    sources: &Sources,
+    environment: fn(&Sources) -> Result<Environ, String>,
+    lookup: &Text,
+    named: &Text,
+) -> Result<Option<Vec<u8>>, Refusal> {
     let name = argument(lookup)?;
-    let done = shown(
+    let environ = environment(sources).map_err(unbounded)?;
+    let done = started(
         sources,
+        &environ,
         &["rev-parse", "--verify", "--quiet", "--end-of-options"],
         &[name.as_os_str()],
     )?;
@@ -442,18 +457,33 @@ fn cut(reply: &[u8]) -> (&[u8], String) {
 /// `<revision>^{commit}` at either start. The id Git prints at the second start is held to the
 /// width of the id it printed at the first: a full object id of another width is a fault that
 /// names `revision` and shows that id.
-fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal> {
+///
+/// Behind both lookups a `revision` that [`names_a_path`] names no commit, whatever Git printed:
+/// Git reads such a name as a path in a tree or in the index, and an entry `<path>^{commit}`
+/// that is a link to a commit of the store gives both lookups that commit.
+///
+/// The first lookup starts in the environment that `first` makes of `sources`. [`git_show`]
+/// gives [`as_given`], the caller's locale, under which Git matches a search of messages,
+/// `^{/<text>}`, by the caller's characters: under a UTF-8 locale `..` spans two characters and
+/// not the two bytes of one. [`own_commit`] gives [`unredirected`], whose `LC_ALL=C` the second
+/// lookup takes as well.
+fn resolved(
+    sources: &Sources,
+    first: fn(&Sources) -> Result<Environ, String>,
+    revision: &Text,
+) -> Result<Option<Text>, Refusal> {
     if revision.is_empty() || revision.as_bytes().starts_with(b":/") {
         return Ok(None);
     }
     let peeled = text!(revision, "^{commit}");
-    let Some(named) = object_id(parsed(sources, &peeled, &peeled)?) else {
+    let Some(named) = object_id(parsed(sources, first, &peeled, &peeled)?) else {
         return Ok(None);
     };
     if !revision.as_bytes().contains(&b':') {
         return Ok(Some(named));
     }
-    match object_id(parsed(sources, &text!(named, "^{commit}"), &peeled)?) {
+    let again = text!(named, "^{commit}");
+    match object_id(parsed(sources, unredirected, &again, &peeled)?) {
         Some(commit) if commit.as_bytes().len() != named.as_bytes().len() => {
             Err(Refusal::fault(text!(
                 "revision ",
@@ -462,8 +492,34 @@ fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal>
                 commit.repr()
             )))
         }
+        Some(_) if names_a_path(revision.as_bytes()) => Ok(None),
         commit => Ok(commit),
     }
+}
+
+/// `names_a_path` holds where a colon of `name` stands outside every brace, where `@{` and `^{`
+/// open a brace and a `}` closes an open one. So `<revision>:<path>` and `:<path>`, which Git
+/// reads as a path in a tree or in the index, are a path's names, also where `<revision>` holds
+/// a colon inside a brace, and `HEAD@{<a date with a time>}` and `HEAD^{/<text>}` with a colon
+/// in the text are none. The scan is not Git's grammar and is narrower than it: Git takes a
+/// date or a searched text to the last `}` of the name, so a name whose date or searched text
+/// holds a `}` ahead of a colon, as `HEAD^{/a}b: c}`, is a search of messages to Git and a
+/// path's name to this scan.
+fn names_a_path(name: &[u8]) -> bool {
+    let mut depth = 0_usize;
+    let mut bytes = name.iter().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'@' | b'^' if bytes.peek() == Some(&&b'{') => {
+                bytes.next();
+                depth += 1;
+            }
+            b'}' if depth > 0 => depth -= 1,
+            b':' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `object_id` is `reply` as a text where it is one full object id, and `None` for any other
@@ -643,8 +699,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// it on every later call. The listing is
 /// `git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks -C <root> ls-files -z`,
 /// run by [`command_within`] under the limit of `sources`, in the caller's working directory and in
-/// the environment of [`unredirected`], so it lists the index of the repository whose top is the
-/// root, a trace that the caller set writes nothing beside the listing, and Git writes the words
+/// the environment of [`unredirected`], so it lists the index of the repository that Git finds at
+/// the root, a trace that the caller set writes nothing beside the listing, and Git writes the words
 /// `error:` and `fatal:` in English. The flag and [`STORED`] make Git read each object as the
 /// repository stores it, as the reads of a blob do. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
@@ -778,7 +834,8 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
     Text::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// `unredirected` is the environment that each Git child of the frame starts from: that of
+/// `unredirected` is the environment that each Git child of the frame starts from, but for the
+/// one lookup of [`as_given`]: that of
 /// `sources` without the variables of [`git::REPOSITORY_VARIABLES`], without [`ALTERNATES`] and
 /// without each variable whose name opens with `GIT_TRACE`, with the three targets of
 /// [`UNTRACED`] set to `0`, with
@@ -787,11 +844,14 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
 /// keeps a variable of the first list reads the repository, work tree, index or object store it
 /// names in place of the one at its `-C` directory, and one that keeps [`ALTERNATES`] reads the
 /// object stores it lists beside the repository's own, so a commit that only such a store holds
-/// would pass as the checkout's. A trace that the caller set writes on the child's standard
+/// would pass as one of the repository at the root. A trace that the caller set writes on the
+/// child's standard
 /// error, where the name of a directory
 /// can put a line that opens with `error:`, and the frame reads that stream for Git's errors.
 /// Under `LC_ALL=C` Git writes the words `error:` and `fatal:` in English, which each read of
-/// that stream takes. The ceiling ends Git's search for a repository at the root, so a root with
+/// that stream takes; the lookup of the name that a caller of [`git_show`] gives alone starts
+/// under the caller's locale, in [`as_given`]. The ceiling ends Git's search for a repository
+/// at the root, so a root with
 /// no Git directory of its own, below another repository's checkout, reads no commit and no
 /// index of that repository: each Git child there ends as Git ends outside a repository. The
 /// listing of a path's entry starts in this environment without the variables of
@@ -819,6 +879,24 @@ fn unredirected(sources: &Sources) -> Result<Environ, String> {
 /// `unbounded` is the fault of a read whose root [`unredirected`] cannot bound, with its reason.
 fn unbounded(reason: String) -> Refusal {
     Refusal::fault(Text::from(reason))
+}
+
+/// `as_given` is the environment of the lookup of the name that a caller of [`git_show`] gives:
+/// that of
+/// [`unredirected`] with `LC_ALL` as `sources` hold it, or with none where they hold none, so
+/// each locale variable reaches Git as the caller set it. Git then reads the name under the
+/// caller's locale, as it does for the caller, and writes its words in the caller's language.
+///
+/// # Errors
+///
+/// `as_given` returns the reason of [`unredirected`].
+fn as_given(sources: &Sources) -> Result<Environ, String> {
+    let mut own = unredirected(sources)?;
+    match environ::get(&sources.environ, "LC_ALL") {
+        Some(held) => environ::set(&mut own, "LC_ALL", held.clone()),
+        None => environ::remove(&mut own, "LC_ALL"),
+    }
+    Ok(own)
 }
 
 /// `shown` starts `git --no-replace-objects -c core.useReplaceRefs=false -C <root> <args> <last>`
