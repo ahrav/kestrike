@@ -239,14 +239,11 @@ flight, and its receive buffers stay sized by what it asked.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
-NOT KEPT as the start's own refusal for a command line whose `--pool` words
-give such a length: the program refuses the line where it reads its words, so
-the start exits 2 ahead of every effect, with no lock taken and no record
-written or removed, where the start's own refusal ended at status 1 with an
-`end` record whose `failed` reads `Arena`; the sentence stays kept for a start
-that is built with such an arena by other means. An operator corrects the word
-that the refusal names and starts again; the records of the start before it
-still stand. The program writes its sentence and the usage line as a best
+For a command line the refusal comes where the program reads its words: the
+start exits 2 ahead of every effect, with no lock taken, no `end` record
+written and none removed, so the records of the start before it still stand.
+An operator corrects the word that the refusal names and starts again. The
+program writes its sentence and the usage line as a best
 effort. Where the pool's value is what the program refuses first, a length
 that the `--pool` word's grammar does not take, as one with a leading zero, is
 refused by `--pool does not take` and the word's whole value, and a length
