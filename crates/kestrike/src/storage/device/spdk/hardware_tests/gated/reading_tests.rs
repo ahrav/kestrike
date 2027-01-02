@@ -9693,8 +9693,10 @@ fn only_a_lookup_that_finds_no_entry_reads_as_no_entry_at_a_name_of_the_held_sta
 
 /// The guide states what the check does at the two states whose hold stands in the first start: it names
 /// the section, the evidence's tie to the first tenure, the directory and the start the witness answers for,
-/// the endings record, the end record ahead of the ledger, the one read of the ledger under its lock, the
-/// pattern record's confirmation under that lock, the rule of a hit and the cases that refuse. Such a
+/// the held start's ready and endings names, the judged start's endings record, the end record ahead of the
+/// ledger, the one read of the ledger under its lock, the pattern record's confirmation under that lock or
+/// under the lifecycle lock ahead of the ledger's creation, that an exit of 2 has added no ledger, the rule
+/// of a hit and the cases that refuse. Such a
 /// cycle has no pattern record, so the guide holds no sentence that its check runs as every other cycle's.
 #[test]
 fn the_guide_states_the_check_of_a_cycle_held_in_its_first_start() {
@@ -9708,13 +9710,16 @@ fn the_guide_states_the_check_of_a_cycle_held_in_its_first_start() {
         "the case judges under `event` with the instant's word `activation-write` or `root-slot-write`, and `KESTRIKE_CELL_EVENT` is unset",
         "its header states the start that wrote it by the digest of that start's record, that start is the cycle's first tenure, and no start between it and the judged one entered a tenure",
         "the held start left no open record",
+        "no entry stands at the name of its ready record `cell-ready.<ordinal>` or of its endings record `cell-endings.<ordinal>`",
         "the cell's check holds the state directory that the case holds, by its device and inode, and judges the start that stood last there ahead of it, by its ordinal and the digest of its record",
         "no endings record of the judged start stands",
         "the ledger holds no row, or no ledger stands",
         "no pattern record stands once the check holds the ledger's lock",
         "an owner that has ended exits 1 whatever the ledger holds",
         "It then reads the ledger once, under the ledger's lock and with no write, and judges over what that read gave",
-        "Under the lock the check confirms that no pattern record stands",
+        "Over a ledger that stood, the check confirms under that lock that no pattern record stands",
+        "the check takes the lifecycle lock, confirms under it that no pattern record stands, and then creates the ledger with no row",
+        "The cell's check that ends with one of these refusals has added no ledger",
         "A repeat of the check finds the header that a check made and writes nothing to the ledger",
         "the cycle is judged by the pattern with no act, so rule 1 credits none, and a hit of any key reads `check:1`",
         "The check does not show that no `fill` was sent behind that open",

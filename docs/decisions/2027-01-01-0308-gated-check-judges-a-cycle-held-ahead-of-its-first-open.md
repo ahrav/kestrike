@@ -35,11 +35,25 @@ cycle that reached the refusal ends with status 2:
   start is the cycle's first tenure, and no start between it and the judged one entered a tenure;
 - `cell-trip` stands as the gated check takes it: its publish is confirmed, it is of the tenure the writes
   record's header states, and it states the hold that the writes record's last line states;
-- the held start left no open record;
+- the held start left no open record, and no entry stands at the name of its ready record or of its endings
+  record. Each of the two is on the list by a sentence of the standing text of the owner's records (`OWNED`
+  of `cell/exercise.rs`), which places it behind an accepted open: the ready record, "behind an accepted
+  open", and the endings record, which a gated owner "creates behind its open record, at the first fill or
+  invalidation it ends". An entry at either name states a tenure that opened, whatever became of its open
+  record: a ready entry with no open record of its start is evidence that the open was accepted, and an
+  endings entry that a request was served. The list holds each name that that text places behind an
+  accepted open and that no rule of the check refuses ahead of the witness, and no other. The text places
+  two more kinds there, and the check of a cycle that holds one ends with status 2 ahead of the
+  witness's ask: the five records of the recording disk, and the fixture owner's hold record, which the
+  cell's check refuses where the open it judges is a gated owner's. The instant record, which a serving
+  owner writes, is a crash exercise's, and the gated check refuses a cycle that holds one at its first
+  look. The gated check asks each of the two names by one lookup that follows no link: an entry of
+  any type stands, and a lookup that fails otherwise than with no entry gives no witness;
 - no endings record of the judged start stands. An owner that records its endings makes that record at the
   first fill or invalidation its tenure ends, so an entry at its name states an act;
 - the ledger holds no row, or no ledger stands;
-- no pattern record stands once the check holds the ledger's lock.
+- no pattern record stands once the check holds the ledger's lock or, where it found no ledger, the
+  lifecycle lock under which it makes one.
 
 Together these say that the judged open is the cycle's first, so no `fill` connected ahead of it, and that
 none has left a row or a recorded ending behind it. They do not show that no `fill` was sent behind that
@@ -67,19 +81,24 @@ missing pattern record without the hold's records would give a passing result to
 never run.
 
 **One read of the ledger, under its lock.** Behind the witness the check reads the end record of the judged
-start, as every check does ahead of the ledger: an owner that has ended exits 1 whatever the ledger holds.
+start ahead of the ledger: an owner that has ended exits 1 whatever the ledger holds.
 It then reads the ledger once, under the ledger's lock, with the read that writes nothing, and judges over
 the book of that read. A ledger that holds a row, that ends in an unterminated row, that does not read or
-that another command holds is a refusal with status 2 that leaves the file as it stood. Where the read found
-no ledger the check creates it with no row, and a name that another command took behind the read is a
-refusal with status 2. Under the lock the check confirms that no pattern record stands, and one that stands
-is a refusal with status 2. A repeat of the check finds the header that a check made and writes nothing to
+that another command holds is a refusal with status 2 that leaves the file as it stood. Over a ledger that
+stood the check confirms under that lock that no pattern record stands. Where the read found no ledger the
+check takes the lifecycle lock, confirms under it that no pattern record stands, and then creates the
+ledger with no row. A pattern record that stands at either confirmation, or does not read, is a refusal
+with status 2, and so is a name that another command took behind the read: the check that ends so has
+added no ledger. A repeat of the check finds the header that a check made and writes nothing to
 the ledger. No line of this check appends: a check refills only a key whose last ledger row is a fill.
 
 Reason: a check that read the ledger for a row with no lock and then opened its name again could judge
 over another command's ledger, and that second open, made for writing, cut the unterminated row of a `fill`
-that ended behind its first acknowledgment. A `fill` publishes the pattern record under the ledger's lock
-ahead of its first act, so under that lock the record's absence is final.
+that ended behind its first acknowledgment. A `fill` publishes the pattern record under the lifecycle lock
+and the ledger's lock, ahead of its first act, so under either the record's absence is final: none is
+published between the confirmation under the lifecycle lock and the check's hold of the ledger it makes
+there. A confirmation behind the creation could end with status 2 over a ledger of the check's own making,
+and exit 2 stays the statement that check added no ledger.
 
 **Where the rule stands.** The pattern of such a cycle yields no act, so the rule that credits an unwritten
 act, and the reader that holds the ledger's rows to the pattern's acts, each see a cycle that sent nothing:
@@ -99,6 +118,16 @@ hold gets no ledger and no report made in it on this witness.
   opened, is refused as before: the writes record does not replay across an entered tenure.
 - An owner that records no endings leaves the check the pattern record, the ledger and the answers to its
   reads. An act that left none of them is not told.
+- The witness holds the workload, the seed and the key count of the held start to those of the judged start
+  in no line.
+- It holds the launch of the judged start's ready record to the launch of that start's open record in none.
+- The gated check's judgment reads the writes record and the trip record once more behind the cell's check,
+  and nothing ties them to the ones the witness read.
+- The gated check ends with status 2 where its look from inside the cell's check finds a record of a crash
+  exercise or a takeover's form. On this path that look runs at the connection, behind the ledger's
+  creation: a record that another writer puts there between the gated check's first look and its
+  connection leaves that status behind a ledger that the same check made. The cell's check ends that run
+  with status 1.
 - The evidence is records of one state directory. It adds no defence against that directory's owner.
 
 Outside the step of a `replace`, the reading's check `gated::commands::check` now reaches the cell's check

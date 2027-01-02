@@ -2120,7 +2120,8 @@ cell's own rule (a directory that is no link, of mode 0700, that the command's u
 it judges through that one descriptor: the last start, the cell's report `cell-check.<ordinal>`, `cell-reading`,
 `cell-writes`, `cell-trip` and the start and tenure records, and for its witness of
 [a cycle held in its first start](#the-check-of-a-cycle-held-in-its-first-start) the held start's open
-record and the judged start's endings record. A path that names another directory behind that open changes
+record, the names of its ready record and its endings record, and the judged start's endings record. A
+path that names another directory behind that open changes
 nothing the case reads. The cell's check opens the directory for itself, so the case ties the two in two
 ways. First, by what the cell's own invocation was seen to judge: the command hands the cell's check its
 two seams, the look for the owner's socket and the connect, each behind one note, and from inside the
@@ -2215,30 +2216,40 @@ holds:
   tenure, and no start between it and the judged one entered a tenure;
 - `cell-trip` stands as the case takes it: beside no mark of a pending publish, of the tenure the header of
   `cell-writes` states, and with the hold that the last line of `cell-writes` states;
-- the held start left no open record;
+- the held start left no open record, and no entry stands at the name of its ready record
+  `cell-ready.<ordinal>` or of its endings record `cell-endings.<ordinal>`. A ready entry is evidence that
+  its open was accepted, and an endings entry that it served a request, whatever became of its open
+  record. The case asks each name by one lookup that follows no link: an entry of any type stands, and a
+  lookup that fails otherwise than with no entry gives no witness;
 - no endings record of the judged start stands. An owner that `KESTRIKE_CELL_ENDINGS=record` armed makes
   `cell-endings.<ordinal>` at the first fill or invalidation its tenure ends, so an entry at that name
   states an act, which the cycle's steps do not send;
 - the ledger holds no row, or no ledger stands;
-- no pattern record stands once the check holds the ledger's lock.
+- no pattern record stands once the check holds the ledger's lock or, where it found no ledger, the
+  lifecycle lock under which it makes one.
 
 The judged start's open is then the cycle's first. The check does not show that no `fill` was sent behind
 that open. The steps send none. The check consults four things that one sent against them can leave: the
 pattern record it publishes, a row of the ledger, the endings record of the judged start, which stands only
 where the owner records its endings, and a hit.
 
-The cell's check reads the end record of the judged start ahead of the ledger, as every check does: an
+The cell's check reads the end record of the judged start ahead of the ledger: an
 owner that has ended exits 1 whatever the ledger holds. It then reads the ledger once, under the ledger's
 lock and with no write, and judges over what that read gave. A ledger that ends in an unterminated row, that
 does not read or that another command holds is a refusal with status 2 that leaves the file's bytes as they
-stood. Where that read found no ledger the check creates the ledger with no row, and a name that another
+stood. Over a ledger that stood, the check confirms under that lock that no pattern record stands. Where
+that read found no ledger, the check takes the lifecycle lock, confirms under it that no pattern record
+stands, and then creates the ledger with no row; a name that another
 command took behind the read is a refusal with status 2: the check takes no ledger for its own that it did
-not read or make. Under the lock the check confirms that no pattern record stands. A `fill` publishes that
-record under the same lock ahead of its first act, so one that a `fill` published behind the check's first
-read of it stands by then, and is a refusal with status 2. The cell's check sends no fill and writes no
+not read or make. A `fill` publishes its pattern record under the lifecycle lock and the ledger's lock,
+ahead of its first act, so one that a `fill` published behind the check's first
+read of it stands at the confirmation, and is a refusal with status 2, as is an entry at the record's name
+that does not read. The cell's check that ends with one of these refusals has added no ledger. The cell's
+check sends no fill
+and writes no
 pattern record. A repeat of the check finds the header that a check made and writes nothing to the ledger.
 Where the check completes its admission, its judgment and its publication, it prints `RESULT` and
-`CLOCK` and exits 0; behind a warm open whose
+`CLOCK`, and exits 0 where it wrote those lines; behind a warm open whose
 record names the clock segment with a trusted reading and a load that omitted entries it exits 1 with no
 `RESULT`, as in every cycle. It judges the cycle by its own rules over that ledger:
 
@@ -2259,10 +2270,13 @@ held unit's reading pass.
 Every other cycle that reaches this refusal, one with no pattern record behind a warm or cold open and
 with no takeover boundary that inherits a former owner's ledger, ends with status 2 and no line: a check
 under `control` or with no instant's word; a check with an event; a cycle whose first
-start reached no hold, as where its arming ended or the start was refused ahead of the state's write; a
-trip record whose publish is not confirmed; a held start that left an open record; a start between the held
+tenure reached no hold, as where its arming ended ahead of the state's write; a
+trip record whose publish is not confirmed; a held start that left an open record, or an entry at the name
+of its ready record or of its endings record; a start between the held
 one and the judged one that entered a tenure; a cell's check that holds another directory, or judges
-another start, than the case holds; an endings record of the judged start; and a ledger that holds a row.
+another start, than the case holds; an endings record of the judged start; and, where the check reaches
+its read of the ledger, a ledger that holds a row. Behind an owner that has ended the check exits 1 ahead
+of that read.
 The cell's own case
 `cell::commands::check`, and the `check` of the measure binary, read no instant's word behind a gated
 owner's open record and no record of a hold, and refuse each of these cycles.
