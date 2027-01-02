@@ -98,6 +98,7 @@ use crate::oracle::ownership::Step;
 use crate::oracle::{Inconclusive, Obligation, Preserved, Tenure, Verdict};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
+use crate::storage::owner_fixture::{SuffixBlock, complete_block_records, packed_as};
 use crate::storage::page_coverage::{Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
@@ -368,7 +369,8 @@ enum Ahead {
 }
 
 /// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
-/// `lost`'s suffix on the media holds one. This reads every block that the shard record names. The scan classifies no
+/// `lost`'s suffix on the media holds one, also a block that opens or ends inside another record
+/// ([`complete_block_records`]). This reads every block that the shard record names. The scan classifies no
 /// hole. A load drops the exclusions behind a tail hole; it keeps those behind a damage hole and refuses to install.
 /// So a history that hands on a removal asserts that its load met no hole ahead of the removal's block.
 ///
@@ -386,10 +388,55 @@ fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
     assert!(record.cut <= suffix.start, "the suffix lies above the cut");
     let removed = (suffix.start..suffix.end).any(|lsn| {
         let block = world.unit(block_unit(lsn));
-        whole_block_records(&block, suffix.session, lsn)
-            .is_some_and(|records| records.contains(&invalidation_of(captured)))
+        complete_block_records((world.shard, suffix.session, lsn), &block)
+            .is_some_and(|(records, _)| records.contains(&invalidation_of(captured)))
     });
     removed.then_some(captured.allocation)
+}
+
+/// A block that holds the removal whole shows it, also where the block ends inside a later record or opens inside an
+/// earlier one. A read that gives nothing for such a block would say that the removal never reached the media.
+#[test]
+fn a_removal_whole_beside_a_part_of_another_record_is_read_on_the_media() {
+    let (world, _) = super::suffixed(1, super::Suffix::Unwritten, super::Chain::Short);
+    let record = restart_tests::shard_now(&world.records);
+    let suffix = *(record.ancestry.as_slice().last()).expect("premise: a recorded suffix");
+    let (session, lsn) = (suffix.session, suffix.start);
+    let lost = super::tenure_of(session);
+    let captured = |n| {
+        let of = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
+        of.expect("premise: an entry A captured")
+    };
+    assert_eq!(removal(&world, lost, 4), None, "premise: no block landed");
+    let mut records = vec![invalidation_of(captured(1)); 100];
+    records[0] = invalidation_of(captured(4));
+    records[99] = invalidation_of(captured(4));
+    for (at, closes) in [(0, false), (1, true)] {
+        let first = SuffixBlock {
+            shard: world.shard,
+            session,
+            lsn: lsn - at,
+        };
+        let blocks = packed_as(first, &records);
+        let block = &blocks[at as usize][..];
+        assert_eq!(
+            (blocks.len(), whole_block_records(block, session, lsn)),
+            (2, None),
+            "premise: the two blocks share a record"
+        );
+        let held = complete_block_records((world.shard, session, lsn), block);
+        let (held, closed) = held.expect("premise: the block decodes");
+        assert_eq!(
+            closed, closes,
+            "block {at}: whether it ends at a record's end"
+        );
+        world.land(block_unit(lsn), block);
+        assert_eq!(
+            [4, 3].map(|n| removal(&world, lost, n)),
+            [Some(captured(4).allocation), None],
+            "block {at} holds the removal of object 4 whole and none of object 3: {held:?}"
+        );
+    }
 }
 
 /// What the INVALIDATE of object `n` that `lost`'s owner never acknowledged left of the entry A captured, behind
