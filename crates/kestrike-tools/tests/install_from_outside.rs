@@ -818,15 +818,17 @@ impl<'a> Tree<'a> {
     /// Starts `record` over the install at `prefix` and holds that the script takes it: it ends at 0
     /// and leaves the record as `stood`, the three lines the case wrote, with the install's `Source`
     /// line and its `Patches` line behind them, each once in the record. The two lines are the ones
-    /// the install's build record held ahead of the call, and behind the call that file holds the
-    /// bytes it held. Returns the record's text as the call left it; that no line stands behind the
-    /// two is the hold of a case of its own.
+    /// the install's build record held ahead of the call, and behind the call that file and each
+    /// header of the install hold the bytes they held. Returns the record's text as the call left
+    /// it; that no line stands behind the two is the hold of a case of its own.
     #[track_caller]
     fn record_takes(&self, prefix: &Path, stood: &str) -> String {
         let held = build_record(prefix);
+        let laid = laid_headers(prefix);
         let lines = std::str::from_utf8(&held).expect("the install's build record is UTF-8");
         let expected = format!("{stood}{}", lineage(lines));
         let ran = self.install_sh(&["record", shown(prefix)]);
+        headers_stand(prefix, &laid);
         assert!(
             ran.status.success(),
             "record refuses the install at {}: {}",
@@ -868,8 +870,8 @@ impl<'a> Tree<'a> {
     /// One line of what the script says names the two digests, and it gives each its role in the
     /// words of the script's refusal: the stored digest `recorded` to the record, "records headers
     /// with digest", and the measured digest `install`, which is another, to the install, "this
-    /// install's headers digest". The script leaves the record as `stood` and the install's build
-    /// record as it held it ahead of the call.
+    /// install's headers digest". The script leaves the record as `stood`, and the install's build
+    /// record and each of its headers as they stood ahead of the call.
     #[track_caller]
     fn record_refuses(&self, prefix: &Path, stood: &str, recorded: &str, install: &str) {
         assert_ne!(
@@ -877,7 +879,9 @@ impl<'a> Tree<'a> {
             "premise: the install's headers digest otherwise than the record's"
         );
         let held = build_record(prefix);
+        let laid = laid_headers(prefix);
         let ran = self.install_sh(&["record", shown(prefix)]);
+        headers_stand(prefix, &laid);
         let refusal = said(&ran);
         assert!(
             ran.status
@@ -921,6 +925,34 @@ impl<'a> Tree<'a> {
 #[track_caller]
 fn build_record(prefix: &Path) -> Vec<u8> {
     written(prefix, "share/spdk-sys/build.txt")
+}
+
+/// Each header that [`install_headers`] lays under the include root of the install at `prefix`,
+/// with its bytes as they stand, read by the bounded reader.
+#[track_caller]
+fn laid_headers(prefix: &Path) -> Vec<(&'static str, Vec<u8>)> {
+    let root = prefix.join("include");
+    HEADERS
+        .into_iter()
+        .chain(["rte_config.h", "rte_build_config.h", "spdk/config.h"])
+        .map(|name| (name, written(&root, name)))
+        .collect()
+}
+
+/// Holds each header of the install at `prefix` to the bytes `laid`, which [`laid_headers`] read
+/// ahead of a call of `record`: the script reads an install's headers and changes none.
+#[track_caller]
+fn headers_stand(prefix: &Path, laid: &[(&'static str, Vec<u8>)]) {
+    for ((name, before), (_, behind)) in laid.iter().zip(laid_headers(prefix)) {
+        same(
+            &behind,
+            before,
+            &format!(
+                "record leaves the header {name} of the install at {} as it stood",
+                prefix.display()
+            ),
+        );
+    }
 }
 
 /// The lineage that a build record of the text `build` gives, which is two lines: its `Source` line
