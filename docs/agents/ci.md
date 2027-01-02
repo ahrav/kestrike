@@ -4868,12 +4868,13 @@ stands in DIR, which the judge names by its last component and opens following n
                              `time` is the later of two times: the instance's launch record's time less the clock
                              difference that the controller admits, and the latest of the stop request, the stopped
                              report and the abort mark. Where a stopped report stands, `restore` admits only a launch
-                             record dated no more than that difference ahead of the report. Where none stands, it
-                             admits only one dated more than that difference behind the abort mark, unless the abort
-                             mark's detail opens with `no stop request was sent` and `; `: then it asks no fresh launch.
+                             record whose time is no earlier than the report's less that difference. Where none stands, it
+                             admits only one whose time is later than the abort mark's plus that difference, unless the
+                             abort mark's detail opens with `no stop request was sent` and `; `: then it asks no fresh launch.
                              So `time` is the bound computed from the last launch and these marks, not a measurement of
-                             the first return: under a stopped report a start ahead of a later abort mark is dated at
-                             that mark, and behind a request that was never sent `time` may date no start at all.
+                             the first return: a launch ahead of the last one does not enter it, under a stopped report a
+                             last launch ahead of a later abort mark is dated at that mark, and behind a request that was
+                             never sent `time` may date no start at all.
                              Where it ends observation, the cut lies at `time` less `clock_error_seconds`, whichever of
                              these times it is. The witness rows of a staging run date when the client sent each
                              GET, and this mark does not. Optional.
@@ -4916,8 +4917,9 @@ stands in DIR, which the judge names by its last component and opens following n
                              became active, which is a lower bound for the send round of each GET of the sweep. The
                              package calls it the send round of the sweep's first GET; the fleet's host loop sends that
                              GET in that round or, where it was sweeping another recovery in that round, once that sweep
-                             has ended. A reader takes a row of the export for no more than this; for a staging run
-                             the first sentence stands whole.
+                             has ended. That is a fault of the export and lowers no demand: the first sentence stands
+                             whole for every package, and what a judgment reads from a row of this export it shows for
+                             that round, not for the GET's own send time and not for a GET that the export leaves out.
                              For a pin and a hit, both `sha256`s must cover exactly `metadata || body`, payload
                              `[0, M+B)` in offset order, `M` and `B` as specified by the reference outside the
                              cache or, when hashing the bytes received, by the GET's bound manifest; no headers
@@ -5189,7 +5191,8 @@ one.
                          the key's first hit; one sent within the clock error of the stop leaves it unobserved, and a
                          row whose outcome is `error` is no answer. A row holds its GET's send time and no time of
                          its answer, so the rule dates an answer by its request. A row of the simulated fleet's export
-                         holds a lower bound for its GET's send time, as the layout states for `witness.jsonl`.
+                         holds a lower bound for its GET's send time, as the layout states for `witness.jsonl`, and
+                         shows the rule no more than that bound does.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
                          run.end) when it has none; a key never requested leaves it unobserved. It reads the first
                          hit's time alone: a first hit within the clock error of its shard's takeover write leaves
