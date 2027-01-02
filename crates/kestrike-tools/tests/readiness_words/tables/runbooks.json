@@ -7006,7 +7006,7 @@
              "| Class `Silent` |"]},
   {"case": "the_committed_unserved_shard_s_table_reads_a_takeover_that_waits_for_its_fence_apart_from_one_that_stopped",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
-   "region": [{"after": "fn nominates(entry: &VolumeEntry, record: &ShardRecord) -> bool {"}, {"before": "\n}\n"}],
+   "region": [{"after": "fn nominates_at(entry: &VolumeEntry, (shard, volume, target): (Shard, VolumeId, Target)) -> bool {"}, {"before": "\n}\n"}],
    "in": ["attempt.outcome == Some(RecoveryOutcome::Refused)", "&& attempt.check == Some(RecoveryCheck::Unfenced);", "&& entry.named == Some(true)"]},
   {"case": "the_committed_unserved_shard_s_table_reads_a_takeover_that_waits_for_its_fence_apart_from_one_that_stopped",
    "document": "crates/kestrike/src/failover/report/status/build.rs",

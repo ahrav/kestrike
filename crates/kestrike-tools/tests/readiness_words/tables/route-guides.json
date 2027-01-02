@@ -4980,6 +4980,7 @@
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "F1", "field": "Action"}],
    "order": ["One of these holds the end: the listing shows the host's instance and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory row names another host's instance, listed or not",
+             "the listing shows neither the host's instance nor the standby's, where the end waits for a second such listing",
              "the volume record has no room for a mark of each displaced host that still owes one",
              "the volume record's next sequence number is spent (it reads 4294967295)",
              "a report of another host that is live or paired in the record states the instance that the host's entry binds",

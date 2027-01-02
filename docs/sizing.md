@@ -3981,7 +3981,14 @@ ceiling's bytes.
   takeover reaches the zone loop in its host's next report, the loop ends the
   owner's attach on the tick that reads it and calls the detach on the next
   tick: from the detector's reading to the detach, one tick at the least and
-  at the most one report period and two ticks. The loop marks the owner's
+  at the most one report period and two ticks. That is the path of a
+  listing that shows the standby's instance, and the times of this item
+  are that path's. Where the volume's listing shows neither the standby's
+  instance nor the owner's, the end waits for a second such listing and
+  goes out at the first tick whose survey stands `detach_settle_us` or more
+  behind the first one's date (END-SETTLED in
+  `crates/kestrike/src/failover/zone_loop/reclaim.rs`), and the detach and
+  the mark follow that end. The loop marks the owner's
   entry two settle times and two ticks behind the detach, 620 s at a
   `detach_settle_us` of 300 s and a `tick_us` of 10 s
   (`crates/kestrike/src/failover/zone_loop/config.rs`). So at those values
@@ -4000,7 +4007,8 @@ ceiling's bytes.
   span and the seal of the standby's next report loses its shards the same
   way, whatever is heard of it behind that seal: the loop ends the owner's
   attach on that report
-  ([the reconciler guide](agents/reconciler.md#a-tick-that-runs-over)), an
+  ([the reconciler guide](agents/reconciler.md#a-tick-that-runs-over)), on
+  the same two paths, an
   owner that reads its attach ended withdraws
   (`crates/kestrike/src/failover/poll.rs`), and no takeover writes ahead of
   the mark. The page `shard-unserved` counts a shard that nobody serves to

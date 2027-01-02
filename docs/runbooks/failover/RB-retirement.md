@@ -1741,9 +1741,11 @@ one page together: step F1 reads every shard of the zone.
     causes that follow are read under a nomination. One of these holds the end: the listing shows the host's instance
     and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory
     row names another host's instance, listed or not; the listing shows neither the host's instance nor the
-    standby's, where the end waits for a second such listing `detach_settle_us` or more behind the first, and a
-    listing that shows the host's instance, stays unread or holds an ID that is no instance ID starts the two again
-    (END-SETTLED in `failover/zone_loop/reclaim.rs`); the named standby does not read `Live`, since its last report is
+    standby's, where the end waits for a second such listing and goes out at the first tick whose survey stands
+    `detach_settle_us` or more behind the first one's date, the start of the survey that follows it, and a
+    listing that shows the host's instance, stays unread or holds an ID that is no instance ID, another named
+    standby, another target, another instance for the end to bind or a nomination that no longer stands starts
+    the two again (END-SETTLED in `failover/zone_loop/reclaim.rs`); the named standby does not read `Live`, since its last report is
     older than the fresh window, the tick has no whole instance listing, that listing shows its instance stopping,
     stopped, ended or absent, or the directory retires it (`verdicts` in `status.json` counts such hosts and names
     none); the volume record has no room for a mark of each displaced host that still owes one, a free entry or one
@@ -1782,10 +1784,13 @@ one page together: step F1 reads every shard of the zone.
     displaced host whose instance a gone entry binds. It also waits while the listing shows the instance of a host
     that holds a standing mark, which the last source below names. The mark, and the gone entry of a host with no
     recorded pair, wait as well for a listing that shows the instance of the named standby's live entry; the gone
-    entry waits for it only while that standby's host does not read lost. Where the owner's entry stands ended
-    and the row shows no instance of the standby, the loop sent that end on a listing that showed the standby's
-    instance, or behind two listings `detach_settle_us` or more apart that showed neither instance (END-SETTLED);
-    the standby's attach request is the way on, and nothing is attached by hand.
+    entry waits for it only while that standby's host does not read lost. An owner's entry that stands ended
+    beside a row that shows no instance of the standby says that an end was written, and no more. A fenced end
+    of a build that holds END-SETTLED went out on a listing that showed the standby's instance, or behind two
+    listings `detach_settle_us` or more apart that showed neither instance; an end of an earlier build leaves the
+    same row behind one listing that showed neither. The record holds nothing that tells the two apart, so read
+    neither the writer nor its listings from the row. The standby's attach request is the way on, and nothing is
+    attached by hand.
   - A displaced host's fence with no listing: the same entry, and the volume's listing stays unread.
   - A flip that has no row for a mark: a receipt is pending and unheld at `Created`, the shard record names its
     volume spare, and the active volume's row lists no instance. The flip writes one detach mark into the active

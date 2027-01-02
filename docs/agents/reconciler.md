@@ -3654,48 +3654,76 @@ alone would prove the standby attached, `Reconciler::end_deposed` refuses
 `RowMismatch` with no write, and the plan holds the owner's `End` in
 `Plan::mismatched`.
 
-A listing that shows neither the standby's instance nor the one the end
-binds proves nothing of the standby. A volume that both hosts have left
-needs the end all the same, and the provider's listing can answer from an
-older state, so one such listing ends nothing: the end goes out behind two
-of them whose reads stand `detach_settle_us` or more apart (END-SETTLED in
+The proof that the standby attached holds of a listing that shows the
+standby's instance. A listing that shows neither that instance nor the
+one the end binds proves nothing of the standby, and there the end asks
+two absences in its place. A volume that both hosts have left needs the end
+all the same, and the provider's listing can answer from an older state,
+so one such listing ends nothing: the end goes out behind two of them
+whose reads stand `detach_settle_us` or more apart (END-SETTLED in
 `crates/kestrike/src/failover/zone_loop/reclaim.rs`). The end step keeps
-the first with no time, the next survey's start dates it, and the end goes
-out at a step whose survey's time is that far behind the date, on the
-newest listing of its call; a survey's time precedes its own reads, so two
-listings of one call are never the pair. Until then the step reads
-`Wait(Settling)` and gives its write back. The pair starts again at a
-listing that shows the owner's instance, at an unread listing, at a row
-that is no instance ID, under another tenure, attempt, standby, active
-volume or entry of the owner, and at each survey at which the standby's
-nomination does not stand, whether or not that survey is actuated. A
-survey whose plan holds the end back for a loss flip keeps the first
-listing, so an end that comes back finds it. A loop
-that starts anew holds no first listing. A listing that shows the
-standby's instance needs no second one. `Reconciler::end_deposed_over`
-asks the same of the record its write replaces and refuses `Stale` where
-the loop does not hold the pair. The wait counts on the fence's bound as
-every other wait of the end: the pair by itself takes one settle time and
-one tick, below the bound of `FENCE_PERIODS` settle times, and a pair
-that keeps starting again reads `Alarm(Fence)` on the `End` from the bound
-on.
+the first with no time, and the next survey's start dates it. The end goes
+out at the first tick whose survey stands `detach_settle_us` or more
+behind that date, on the newest listing of its call; a survey's time
+precedes its own reads, so two listings of one call are never the pair.
+Until then the step reads `Wait(Settling)` and gives its write back.
 
-The detach step asks its listing first and reads the volume's record
-behind it (RECORD-AFTER-LISTING in the same file), so the record that
-judges a listing is read no earlier than the listing. Where that record
-holds the host's own entries or pairs otherwise than the survey did, the
-step reads `Wait(Moved)`. The entries of other hosts are judged by that
-later record alone: the witness is read behind it, and an instance that
-no attach or ended entry of it binds alarms `Foreign` for a fenced owner
-with no mark. The step reads the volume's record once more than its
-witness does, and it asks its listing also where the witness then
-refuses. Between that read and the
-detach request stand the witness's reads, the write-back of the shard
-record and the call's spend, with no further listing and no wait. The
-request names the volume and the instance and carries no condition on
-the record, so a write that lands in that span is read by the next
-survey, and the mark behind the detach judges its own listings on its own
-later read.
+The two listings speak of one end: one volume, one entry, one instance,
+one target and one standby. The pair starts again at a listing that shows
+the owner's instance, at an unread listing and at a row that is no
+instance ID. It starts again at each survey that reads another active
+volume, another entry of the owner, another instance that the end would
+bind, another target or another standby, and at each survey at which the
+standby's nomination does not stand, whether or not that survey's plan is
+carried out. A survey that reads no records of the shard starts the pair
+again where it read the standby's report and that report holds no
+nomination of the pair's target, and keeps the first listing where that
+report is unread. A survey whose plan holds the end back for a loss flip
+keeps the first listing, so an end that comes back finds it. The step
+reads the clock ahead of its keep, as ahead of its write: where the
+nomination ran out inside the tick it reads `Wait(Moved)` and keeps no
+first listing. A loop that starts anew holds none. A listing that shows
+the standby's instance needs no second one.
+`Reconciler::end_deposed_over` judges on the record its write replaces:
+the loop names the entry and the instance that its two listings spoke of,
+and the write refuses `Stale` where the listing shows neither host and
+that pair is none or speaks of another entry or instance than the write
+ends and binds. The wait counts on the fence's bound as every other wait
+of the end, and a pair that keeps starting again reads `Alarm(Fence)` on
+the `End` from the bound on.
+
+A step sends by the newest listing that it read and by one read of the
+record behind that listing (RECORD-AFTER-LISTING in the same file). The
+detach step asks its listing first and its witness behind it, and the
+witness's one read of the volume's record judges the step. Where that
+record holds the host's own entries or pairs otherwise than the survey
+did, the step reads `Wait(Moved)`, or `Alarm(Fence)` where the fence's
+wait is overdue, and sends nothing. The entries of other hosts are judged
+by that record alone. For a fenced owner with no mark whose listing shows
+the owner's instance, an instance that the survey's listing or a listing
+of the call shows and that no attach or ended entry of that record binds
+alarms `Foreign`, and nothing is sent. A listing that shows such an
+instance and not the owner's sends nothing and raises no alarm at this
+step; the mark behind it judges its own listings. The step asks its
+listing also where the witness then refuses. Between the witness's read
+and the detach request stand the write-back of the shard record and the
+call's spend, with no further listing, no second read of the record and
+no wait. The request names the volume and the instance and carries no
+condition on the record, so a write that lands in that span is read by
+the next survey, and the mark behind the detach judges its own listings
+on its own later read.
+
+The attach of a standby reads the volume's record that admits its request
+behind its own listing: an entry that ended or a volume that left service
+while the provider answered takes no request, and a step that the record
+turns down has asked its listing. The attach of a replacement reads its
+record again behind its listing and sends only where the record stands at
+the version that admitted the request. The release of a census slot keeps
+the slot where a listing of its call shows the instance or was not read,
+as it does for the survey's listing. A designation of a slot host over a
+standing standby waits `Moved` where a later listing of its call omits
+the host's instance, and the next survey chooses between the attach and
+the designation.
 
 The loss flip's fence asks the rule of the rows it would act on. Its
 witness (`Reconciler::displacement`) looks up the row of each attach or
