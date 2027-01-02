@@ -488,7 +488,7 @@ fn channel_ended(error: &str) -> bool {
 /// for a passed limit. `unanswered` takes no other error of a call as such a
 /// report: one that names a reply or a clock, among others, or a failure of the channel ahead of the call, whose
 /// cause the call's error does not state.
-fn unanswered(error: &str) -> bool {
+pub(super) fn unanswered(error: &str) -> bool {
     channel_ended(error) || error == "the owner did not answer inside the limit"
 }
 

@@ -43,7 +43,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use super::super::cell::binding::{Host, Manifest, OwnerLock, Recorded};
-use super::super::cell::channel::Call;
+use super::super::cell::channel::{Call, Reply};
 use super::super::cell::commands::{
     self, BUSY, LIFECYCLE, Owner, PATTERN, Var, admitted_start, blank, exit_told, exited,
     held_or_kept, idle_with_room, inputs, launch_of, lifecycle, once_each, opened_by,
@@ -58,12 +58,13 @@ use super::super::cell::ledger::Book;
 use super::super::cell::measure::{
     bind_by, carried, clock_us, handed_serial, held_to, inside, reused_under, tagged,
 };
+use super::super::cell::ops::Request;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Opening};
 use super::super::cell::tools::{Clock, Printed, PrintedWithin, window};
 use super::super::cell::units::{Live, Runner, Stopped, Units, Unlaunched, unit_name};
 use super::super::cell::{binding, measure, replace, returned, said, state};
-use super::crash::{self, Shared, failed};
+use super::crash::{self, Shared, failed, unanswered};
 use super::hold::{self, TRIP};
 use super::point;
 
@@ -593,7 +594,7 @@ pub(super) struct Look<'l> {
     pub(super) sync: Synced<'l>,
     /// The end of the wait that the line stands inside, once that wait began, and the clock it is read by.
     pub(super) within: (&'l Mutex<Option<u64>>, Shared<'l>),
-    /// The word of a fill that sends acts.
+    /// The word of a fill that sends acts, which a failed act and the fill's end close.
     pub(super) word: Option<&'l OnceLock<crash::Word>>,
 }
 
@@ -607,9 +608,10 @@ pub(super) struct Look<'l> {
 /// - the state directory is synced, behind those reads: the owner takes the mark of its pending publish
 ///   away and syncs the directory only then, so a line ahead of that sync could stand over a mark that a
 ///   power loss returns;
-/// - the clock, read behind the sync, stands inside the end of the fill's wait, once that wait began.
+/// - the clock, read behind the sync, stands inside the end of the fill's wait, once that wait began;
+/// - the fill's word is open, and the look takes it.
 ///
-/// It returns `false`, with no line, where no trip record stands.
+/// It returns `false`, with no line, where no trip record stands and where the fill's word is closed.
 ///
 /// # Errors
 ///
@@ -644,6 +646,12 @@ fn lined_behind(
             "{TRIP} of start {} was read at or behind the end of the fill's wait",
             start.1
         ));
+    }
+    if look
+        .word
+        .is_some_and(|word| word.set(crash::Word::Taken).is_err())
+    {
+        return Ok(false);
     }
     drop(end);
     lined(tag, instant, out).map(|()| true)
@@ -874,13 +882,35 @@ fn at_open(
     }
 }
 
-/// `Ended` raises its flag at its drop, so the reader of the trip record ends where the fill's scope
-/// unwinds.
-struct Ended<'f>(&'f AtomicBool);
+/// `Ended` ends the watcher of a fill at its drop, also where the fill's scope unwinds: it closes the
+/// fill's word where that is open and then raises its flag, so the watcher's last look writes no line.
+struct Ended<'f>(&'f AtomicBool, &'f OnceLock<crash::Word>);
 
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
+        let _ = self.1.set(crash::Word::Closed);
         self.0.store(true, Ordering::Release);
+    }
+}
+
+/// `Cut` passes each request to the fill's connection and keeps the error of a call that ended with no
+/// reply or at its limit, as the cell's channel words it ([`unanswered`]): the one failure of an act that
+/// an owner parked at its hold explains.
+struct Cut<'c> {
+    call: &'c mut dyn Call,
+    ended: bool,
+}
+
+impl Call for Cut<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = self.call.call(request);
+        self.ended = reply.as_ref().is_err_and(|why| unanswered(why));
+        reply
+    }
+
+    #[cfg(test)]
+    fn refused_as(&self) -> Option<&str> {
+        self.call.refused_as()
     }
 }
 
@@ -893,10 +923,15 @@ impl Drop for Ended<'_> {
 /// waits one limit of `now` for the line: the watcher reads that clock behind each look and writes no
 /// line at or behind the end of that wait, and none where the clock gives no reading.
 ///
+/// A hold explains one failure of an act: a call that ended with no reply or at its limit ([`Cut`]).
+/// Every other failure closes the fill's word, so that no line follows it, and fails the fill, whether or
+/// not a line stood ahead of it: an act that the owner refused, a reply under another session, and an
+/// acknowledged act whose row the ledger did not take. The fill's end closes the word as well.
+///
 /// # Errors
 ///
-/// The errors of the last look ([`lined_behind`]); and, with no line written, [`unreached`], behind the
-/// error of the act that failed where one did.
+/// The errors of the last look ([`lined_behind`]); the failure of an act that is no call ended by the
+/// hold; and, with no line written, [`unreached`], behind the error of the act that failed where one did.
 pub(super) fn held_fill(
     call: &mut dyn Call,
     book: &mut Book,
@@ -914,23 +949,30 @@ pub(super) fn held_fill(
         within: (&end, now),
         word: Some(&word),
     };
+    let mut call = Cut { call, ended: false };
     let (sent, printed) = std::thread::scope(|scope| {
         let watcher = scope.spawn(|| watched(held, &done, &look, out));
-        let ended = Ended(&done);
+        let ended = Ended(&done, &word);
         let sent = (pattern.acts().into_iter())
-            .try_for_each(|act| acted(call, book, session, pattern, act));
-        if sent.is_ok() {
-            // The limit stands under its lock from the reading of the wait's start: a look that finds
-            // none there read its record ahead of this wait. A clock that gives no reading leaves a
-            // limit that is passed.
-            let mut limit = end
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let stop = window(&mut || now(), base.limit_s).unwrap_or(0);
-            *limit = Some(stop);
-            drop(limit);
-            while !watcher.is_finished() && inside(now(), stop) {
-                std::thread::sleep(WATCH);
+            .try_for_each(|act| acted(&mut call, book, session, pattern, act));
+        match &sent {
+            Ok(()) => {
+                // The limit stands under its lock from the reading of the wait's start: a look that
+                // finds none there read its record ahead of this wait. A clock that gives no reading
+                // leaves a limit that is passed.
+                let mut limit = end
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let stop = window(&mut || now(), base.limit_s).unwrap_or(0);
+                *limit = Some(stop);
+                drop(limit);
+                while !watcher.is_finished() && inside(now(), stop) {
+                    std::thread::sleep(WATCH);
+                }
+            }
+            Err(_) if call.ended => {}
+            Err(_) => {
+                let _ = word.set(crash::Word::Closed);
             }
         }
         drop(ended);
@@ -938,7 +980,9 @@ pub(super) fn held_fill(
     });
     let printed = printed.map_err(|_| "the reader of the trip record panicked")??;
     match (printed, sent) {
-        (true, _) => Ok(()),
+        (true, Ok(())) => Ok(()),
+        (true, Err(_)) if call.ended => Ok(()),
+        (true, Err(why)) => Err(why),
         (false, Ok(())) => Err(unreached(ordinal, instant)),
         (false, Err(why)) => Err(format!("{why}; {}", unreached(ordinal, instant))),
     }
