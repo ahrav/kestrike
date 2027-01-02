@@ -2352,7 +2352,7 @@ fn the_native_scripts_unset_globsort_ahead_of_a_glob_and_hold_no_process_substit
 /// The statement by which the install script unsets its names stands ahead of the script's
 /// first assignment and holds each name the script assigns outside a function: by `NAME=` at
 /// the start of a line, and as the variable of a `for` on a line of no function, the arm of its
-/// last `case` among them. It also holds the eight names that the stop and `record` assign in a
+/// last `case` among them. It also holds the ten names that the stop and `record` assign in a
 /// function without `local`. A name left out keeps the attribute a start-up file gave it. The
 /// reading takes a function from the line that opens it to the closing brace or parenthesis at
 /// a first column.
@@ -2369,7 +2369,7 @@ fn the_install_script_unsets_each_name_it_assigns_outside_a_function() {
     let opens = Regex::new(r"^\w+\(\) [{(]$").expect("the pattern compiles");
     let assigned = Regex::new(r"^\s*(\w+)\+?=|\bfor (\w+)\b").expect("the pattern compiles");
     let mut inside = false;
-    let assigned_in_functions = "lock group stopped starting earlier tree work probes";
+    let assigned_in_functions = "lock group stopped starting earlier tree work probes failed size";
     let mut names: BTreeSet<&str> = assigned_in_functions.split(' ').collect();
     for (index, line) in install.iter().enumerate() {
         if inside {

@@ -7395,6 +7395,10 @@ scratch tree, prints `install.sh: the signal NAME stops the build` and exits wit
 143. A `sleep` that fails ends the grace, and the next probe that finds the group sends KILL.
 Where the removal of the scratch tree fails, `build` prints
 `install.sh: the scratch tree PATH stays, its removal failed` and keeps its exit status.
+Where `configure`, `make` or `make install` fails and no signal arrives, `build` keeps the scratch tree,
+since a step can write its cause to a file there alone. It prints
+`install.sh: the build failed with status N, and its tree PATH stays with the logs of its steps: SIZE MiB; remove it once you have read them`.
+The tree holds the SPDK clone and what was built, and the user removes it.
 A TERM of the script's
 process therefore ends the build it started before the script exits, and nothing is copied into
 PREFIX behind it. A job that fails takes the same road at the job's own exit status. The stop

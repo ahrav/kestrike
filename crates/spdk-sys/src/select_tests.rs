@@ -4958,7 +4958,7 @@ fn locked(file: &Path) -> Option<bool> {
 }
 
 /// The failing `make install` leaves a `sleep` running in the job's process group. The build's stop ends that
-/// process.
+/// process. The build's tree stays, and the build says so.
 #[test]
 fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_its_status() {
     let tree = Tree::new("install-failed-step");
@@ -5017,8 +5017,68 @@ fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_
             "{case}: PREFIX holds an entry of a build whose job failed"
         );
         let left = scratch_left(root);
-        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+        assert_eq!(left.len(), 1, "{case}: the scratch root holds {left:?}");
+        let tree = root.join(&left[0]);
+        assert!(
+            built.stderr.contains(&kept_line(7, &tree)),
+            "{case}: {}",
+            built.stderr
+        );
+        std::fs::remove_dir_all(&tree).unwrap();
     }
+}
+
+/// The head of the line by which `build` names the tree that a failed step leaves.
+fn kept_line(status: i32, tree: &Path) -> String {
+    std::format!(
+        "install.sh: the build failed with status {status}, and its tree {} stays with the logs of its steps: ",
+        tree.display()
+    )
+}
+
+/// A step can write its cause to a file of the build's tree alone and print that file's name, as the
+/// `configure` of the pinned SPDK does for ISA-L. The file can be read behind the build. The line names the
+/// tree's size and who removes it.
+#[test]
+fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
+    let tree = Tree::new("install-failed-log");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let failing = "head -c 3145728 /dev/zero > filled\n\
+                   echo 'the cause of the failure' > .step.log\n\
+                   echo \"Configuring (logfile: $PWD/.step.log)...\"\nexit 5\n";
+    build_stubs(&stub, failing, HONORING_MAKE);
+    let built = built(root, "case", None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert_eq!(built.code, Some(5), "{}", built.stderr);
+    let log = built
+        .stdout
+        .split_once("(logfile: ")
+        .and_then(|(_, rest)| rest.split_once(")..."))
+        .map(|(log, _)| Path::new(log))
+        .unwrap_or_else(|| std::panic!("the step names no log: {}", built.stdout));
+    assert_eq!(
+        read_if_present(log).as_deref(),
+        Some("the cause of the failure\n"),
+        "{}",
+        built.stderr
+    );
+    let left = scratch_left(root);
+    assert_eq!(left.len(), 1, "{left:?}");
+    let line = kept_line(5, &root.join(&left[0]));
+    let said = built
+        .stderr
+        .lines()
+        .find_map(|said| said.strip_prefix(&line));
+    assert!(
+        said.is_some_and(|rest| rest.starts_with("3 MiB") || rest.starts_with("4 MiB")),
+        "{}",
+        built.stderr
+    );
+    assert!(said.is_some_and(|rest| rest.ends_with("remove it once you have read them")));
 }
 
 /// Until `build` starts its job, `$!` names the startup file's child. The stand-in `git` fails at the clone,

@@ -84,7 +84,11 @@
 # successful probe, up to 50 times, sends KILL to a group that still holds a
 # process, waits for the job, removes its scratch tree and exits with 128
 # plus the signal's number. A signal that arrives
-# during another step takes effect when that step ends. The removal of the
+# during another step takes effect when that step ends. Where a step of that
+# job fails with no signal, `build` exits with the step's status and keeps the
+# scratch tree, which holds the logs that the steps wrote, as the one of
+# ISA-L's `configure` that SPDK names on the screen. The line that it prints
+# names the status, the tree and its size. The user removes the tree. The removal of the
 # scratch tree, and of the scratch directory of `record`, runs with HUP, INT
 # and TERM ignored. The copy into PREFIX ignores HUP, INT and TERM so those
 # signals cannot leave a partial copy.
@@ -235,7 +239,7 @@ plain() {
 }
 plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM LISTED TREE_NAME RECORD_BYTES_MAX \
   CONFIGURE MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS TOOL lock \
-  group stopped starting earlier tree work probes
+  group stopped starting earlier tree work probes failed size
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
 # to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
 # root. With the option off, every match of this script reads the bytes it names.
@@ -522,10 +526,12 @@ record() (
 )
 
 # `group` holds the job's process group ID while the job runs, and `tree` holds the scratch tree's path or is empty.
+# `failed` holds the status of a step of the build's job that failed, and the tree stays for it unless a signal
+# arrived as well.
 # CONT lets stopped group members resume and handle TERM. `rm` inherits the ignored dispositions of HUP, INT and
 # TERM.
 stop_traps() {
-  work=$1
+  work=$1 failed=
   trap 'trap "" HUP INT TERM PIPE
     [ "$starting" != 1 ] || [ "${!-}" = "$earlier" ] || group=${!-}
     if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
@@ -537,6 +543,11 @@ stop_traps() {
         sleep 0.1 && probes=$((probes + 1)) || probes=50
       done
       ! kill -s 0 "$group" 2>/dev/null || wait "$group" 2>/dev/null || :
+    fi
+    if [ -n "$failed" ] && [ -z "$stopped" ]; then
+      size=$(du -sm -- "$tree" 2>/dev/null) || :
+      echo "install.sh: the build failed with status $failed, and its tree $tree stays with the logs of its steps: ${size:+${size%%[!0123456789]*} MiB; }remove it once you have read them" >&2 || :
+      tree=
     fi
     [ -z "$tree" ] || rm -rf "$tree" || echo "install.sh: the scratch tree $tree stays, its removal failed" >&2 || :
     [ -z "$stopped" ] || echo "install.sh: the signal $stopped stops $work" >&2 || :' EXIT
@@ -666,7 +677,7 @@ build() {
   group=$! starting=
   set +m
   wait "$group" || status=$?
-  [ "$status" -eq 0 ] || exit "$status"
+  [ "$status" -eq 0 ] || { failed=$status; exit "$status"; }
   group=
   (
     # `cp`, `measure` and each other command of the copy inherit the ignored dispositions of HUP, INT and TERM.
