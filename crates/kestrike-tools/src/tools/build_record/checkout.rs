@@ -1,9 +1,10 @@
-//! The two reads of the checkout that give a build its revision, as the binder's help states
-//! them for a build command: the commit, and whether a tracked file differs from it. Git runs
+//! The reads of the checkout that a build rests on. Two give it its revision, as the binder's help
+//! states them for a build command: the commit, and whether a tracked file differs from it. The
+//! third takes one file out of that commit, whatever stands on the disk. Git runs
 //! in the checkout's top with `GIT_DIR=.git` and no other variable whose name opens with
-//! `GIT_`, so the reads are of the checkout's own repository and index, and the status read
-//! compares the index with the commit as the repository stores it, whatever a replacement ref
-//! names in that commit's place. The status read passes over an entry that the index marks
+//! `GIT_`, so the reads are of the checkout's own repository and index, and with replacement refs
+//! off, so an object is the one that the repository stores under its name, whatever a replacement
+//! ref names in its place. The status read passes over an entry that the index marks
 //! assume-unchanged or skip-worktree, as Git's status does.
 
 use std::path::Path;
@@ -18,8 +19,10 @@ pub(super) enum Source {
     Commit(String),
     /// The checked-out branch has no commit.
     Uncommitted,
-    /// A tracked file differs from the commit of this name.
-    Differing(String),
+    /// A tracked file differs from `commit`. `files` names the first entry that Git's status read
+    /// gives, in Git's own spelling, and the count of the others where there are any. The entry of a
+    /// rename is two names.
+    Differing { commit: String, files: String },
 }
 
 /// Whether `text` is a commit's full name: 40 or 64 lowercase hexadecimal digits.
@@ -28,9 +31,9 @@ fn names_commit(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(digit)
 }
 
-/// What Git left of a run with `words` in `top`, under `environ` without each variable whose
-/// name opens with `GIT_` and with `GIT_DIR=.git`, with no standard input and its standard
-/// error on the null device.
+/// What Git left of a run with `words` in `top` with replacement refs off, under `environ`
+/// without each variable whose name opens with `GIT_` and with `GIT_DIR=.git`, with no standard
+/// input and its standard error on the null device.
 ///
 /// # Errors
 ///
@@ -41,6 +44,7 @@ fn git(environ: &Environ, top: &Path, words: &[&str]) -> Result<Output, String> 
     reading.retain(|(name, _)| !named_for_git(name));
     reading.push(("GIT_DIR".into(), ".git".into()));
     let started = spawned(&reading, "git", |git| {
+        git.args(["--no-replace-objects", "-c", "core.useReplaceRefs=false"]);
         git.args(words).current_dir(top);
         git.stdin(Stdio::null());
         git.stdout(Stdio::piped()).stderr(Stdio::null());
@@ -53,7 +57,8 @@ fn git(environ: &Environ, top: &Path, words: &[&str]) -> Result<Output, String> 
 
 /// The commit of the checkout at `top` and whether its tracked files are that commit's, by
 /// `git rev-parse --verify --quiet HEAD` and by `git status --porcelain --untracked-files=no`
-/// with replacement refs and optional locks off. Under `--quiet` Git ends the first read at
+/// with optional locks off and quoted paths on. Under `--quiet` Git ends
+/// the first read at
 /// status 1 with no output for a branch that has no commit, and that one end is
 /// [`Source::Uncommitted`]: a `.git` that is no repository ends it at status 128, and that
 /// end, a signal's and every other are Git's failure.
@@ -81,9 +86,8 @@ pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
         return Err("git rev-parse --verify --quiet HEAD printed no commit's full name".to_owned());
     }
     let words = [
-        "--no-replace-objects",
         "-c",
-        "core.useReplaceRefs=false",
+        "core.quotePath=true",
         "--no-optional-locks",
         "status",
         "--porcelain",
@@ -93,8 +97,52 @@ pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
     if !changed.status.success() {
         return Err(format!("git status ended with {}", changed.status));
     }
-    Ok(match changed.stdout.is_empty() {
-        true => Source::Commit(commit.to_owned()),
-        false => Source::Differing(commit.to_owned()),
-    })
+    // A line of the read is two letters of state, a blank and a path, which Git quotes where it
+    // holds a control character or a byte outside ASCII.
+    let changed = String::from_utf8_lossy(&changed.stdout);
+    let mut paths = changed.lines().map(|line| line.get(3..).unwrap_or(line));
+    let commit = commit.to_owned();
+    let Some(first) = paths.next() else {
+        return Ok(Source::Commit(commit));
+    };
+    let files = match paths.count() {
+        0 => first.to_owned(),
+        more => format!("{first} and {more} more"),
+    };
+    Ok(Source::Differing { commit, files })
+}
+
+/// The bytes of the file `path` of the root of `commit`'s tree, by `git ls-tree` and
+/// `git cat-file blob`, which run no filter and follow no link.
+///
+/// # Errors
+///
+/// The sentences of [`git`]; one with Git's status for a read that ends otherwise than at status
+/// 0; and one for a commit that has no entry at `path` or another one than a file, such as a link or
+/// a directory.
+pub(super) fn file(
+    environ: &Environ,
+    top: &Path,
+    commit: &str,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    let read = |words: &[&str]| {
+        let done = git(environ, top, words)?;
+        match done.status.success() {
+            true => Ok(done.stdout),
+            false => Err(format!("git {} ended with {}", words[0], done.status)),
+        }
+    };
+    // An entry reads `MODE KIND OBJECT`, a tab and the path. A file's mode opens with 100, and a
+    // link is a blob of the mode 120000. Without `--full-tree` Git would take the path from where
+    // the checkout stands in the work tree, which can begin above it.
+    let listed = read(&["ls-tree", "--full-tree", commit, "--", path])?;
+    let entry = String::from_utf8_lossy(&listed);
+    let mut words = entry.split_ascii_whitespace();
+    let (Some("100644" | "100755"), Some("blob"), Some(object)) =
+        (words.next(), words.next(), words.next())
+    else {
+        return Err(format!("the commit {commit} holds no file {path}"));
+    };
+    read(&["cat-file", "blob", object])
 }

@@ -6,13 +6,15 @@
 //! named by the SHA-256 this module computes over its file.
 
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::process;
 
 use super::PACKAGES;
 use crate::environ::Environ;
+use crate::fixtures::close;
 use crate::guest_binder::sha256;
 use crate::tools::end_to_end_inputs::fresh::ran;
 use crate::tools::lane_read::built::compiled_executables;
@@ -27,13 +29,48 @@ pub(super) struct Output {
     pub(super) digest: String,
 }
 
+/// Writes what Cargo said in `built` to a new file at `path`, of mode 0600 at most: its standard
+/// error and then its standard output, which holds the compiler's errors as JSON messages. The
+/// words it gives end a sentence on what Cargo said: the file's place, or what stands at `path`
+/// where the output is not there whole. `close` closes the written file and gives the error that a
+/// file system returns no earlier than there.
+fn kept(
+    path: &Path,
+    built: &process::Output,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> String {
+    let shown = path.display();
+    let mut options = OpenOptions::new();
+    let made = options.write(true).create_new(true).mode(0o600).open(path);
+    let mut file = match made {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return format!("not kept: an entry stands at {shown}, of which nothing was touched");
+        }
+        Err(error) => return format!("not kept: {shown} is not made: {error}"),
+    };
+    let wrote = file.write_all(&built.stderr);
+    if let Err(error) = wrote.and_then(|()| file.write_all(&built.stdout)) {
+        return format!(
+            "not kept whole: the write to {shown} ended with {error}, and the file can hold a part"
+        );
+    }
+    match close(file) {
+        Ok(()) => format!("in {shown}"),
+        Err(error) => {
+            format!("not known to be kept whole: the close of {shown} ended with {error}")
+        }
+    }
+}
+
 /// Cargo's JSON messages of the release build of `programs` of `package` into `directory` at
 /// the revision `commit`.
 ///
 /// # Errors
 ///
 /// The sentences of a Cargo that does not start, and one for a build that ends otherwise than
-/// at status 0, with Cargo's status and no byte of its output.
+/// at status 0, with Cargo's status, no byte of its output and the words of [`kept`] on the file
+/// `cargo-PACKAGE.txt` of `directory`.
 fn messages(
     environ: &Environ,
     top: &Path,
@@ -53,9 +90,10 @@ fn messages(
         cargo.env("KESTRIKE_SOURCE_REVISION", commit);
     })?;
     if !built.status.success() {
+        let path = directory.join(format!("cargo-{package}.txt"));
+        let place = kept(&path, &built, close);
         return Err(format!(
-            "the build of {package} failed: cargo build ended with {}, and cargo build --locked \
-             --release -p {package} prints its diagnostics",
+            "the build of {package} failed: cargo build ended with {}, and what Cargo said is {place}",
             built.status
         ));
     }
@@ -163,3 +201,7 @@ pub(super) fn built(
         false => Err(refusals),
     })
 }
+
+#[cfg(test)]
+#[path = "outputs_tests.rs"]
+mod tests;

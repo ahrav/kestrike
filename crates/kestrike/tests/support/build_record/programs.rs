@@ -15,7 +15,7 @@ const PRINTING: &str = r#"#!/bin/sh
 # `format-set` prints a set under this file's own SHA-256 with the rows of `rows` beside it.
 case "$#:$1" in
 1:--version)
-    echo 'NAME 4203e75750356301cee51d23affda72c71fe6414'
+    echo 'NAME c740a83d1f4e1feaced5b91bd93fbac0d80d970d'
     ;;
 1:format-set)
     digest=$(/usr/bin/sha256sum "$0") || exit 2

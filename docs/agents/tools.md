@@ -1148,7 +1148,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | Rust module | File that stays: lane script, launcher, build script or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
 | `crates/kestrike-tools/build.rs` | `scripts/tool.sh` | The files above the package that the launcher's build reads, which both chaos judges hash: `CHAOS_INPUTS` in the build script lists `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, the root `Cargo.lock`, the root `Cargo.toml` and `scripts/tool.sh`, and `CHAOS_ABSENT` lists `.cargo/config`, which Cargo reads in place of `.cargo/config.toml`. `INPUTS` of `crates/kestrike-tools/tests/judge_digests.rs` and `frozen_paths` of `chaos/project.yaml` name the same files, the last with the directory `.cargo/`. The cases of `judge_digests` hold the three lists to one another and the workflow to one `STABLE` line with a pin; no case reads the launcher for the files its build reads. |
-| `crates/kestrike-tools/src/chaos_contract/projection.rs` | `scripts/tool.sh` | Which line of `.github/workflows/agent-checks.yml` pins the toolchain: the text splits at each `"`, and a pin is a field that a `"` follows, of one byte or more with no line feed or carriage return, behind a field that ends in `STABLE: ` with spaces and tabs alone between that and its line's start, where a line starts at the text's start and behind each line feed and carriage return; both refuse a text with no pin or several. `prepare` of the launcher builds with the pin, and `pin` of the Rust module gives the pin's line to both chaos digests. Both hold the one pin to the ASCII graphic bytes, 0x21 to 0x7E, and refuse a pin with any other byte: a space, a control byte, a NUL byte, which the launcher reads as 0x02, and each byte above 0x7E. The launcher tests the pin in `/usr/bin/grep`, which `/usr/bin/env -i LC_ALL=C` starts in the build's shell, so it reads bytes under every locale of its caller, and the Rust module reads the file's bytes: the launcher builds with each pin whose line the module hashes and refuses each pin the module refuses. `the_pin_line_is_the_line_of_the_launcher_s_one_pin` of `crates/kestrike-tools/src/chaos_contract/projection_tests.rs` gives the Rust module the workflow texts of `the_pin_is_read_by_the_line_rule` of `crates/kestrike-tools/tests/launcher.rs`, which runs the launcher on them with an empty environment, so under the C locale; the two tables are kept alike by hand: the launcher's holds each row of the module's, and two rows whose pin holds several bytes outside 0x21 to 0x7E. `a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale` of `launcher.rs` runs the launcher under `LC_ALL=C` and under `LC_ALL=C.UTF-8` on a plain pin and on a pin with U+2003, with a byte that is no UTF-8, with a tab, a DEL byte, a space, the byte 0x1f or the byte 0x80 and, where `nocasematch` is set, with U+212A, and compares each of its verdicts with the module's. |
+| `crates/kestrike-tools/src/chaos_contract/projection.rs` | `scripts/tool.sh` | Which line of `.github/workflows/agent-checks.yml` pins the toolchain: the text splits at each `"`, and a pin is a field that a `"` follows, of one byte or more with no line feed or carriage return, behind a field that ends in `STABLE: ` with spaces and tabs alone between that and its line's start, where a line starts at the text's start and behind each line feed and carriage return; both refuse a text with no pin or several. `prepare` of the launcher builds with the pin, and `pin` of the Rust module gives the pin's line to both chaos digests, by whose digest the tool `build-record` finds the pin of a commit's file. Both hold the one pin to the ASCII graphic bytes, 0x21 to 0x7E, and refuse a pin with any other byte: a space, a control byte, a NUL byte, which the launcher reads as 0x02, and each byte above 0x7E. The launcher tests the pin in `/usr/bin/grep`, which `/usr/bin/env -i LC_ALL=C` starts in the build's shell, so it reads bytes under every locale of its caller, and the Rust module reads the file's bytes: the launcher builds with each pin whose line the module hashes and refuses each pin the module refuses. `the_pin_line_is_the_line_of_the_launcher_s_one_pin` of `crates/kestrike-tools/src/chaos_contract/projection_tests.rs` gives the Rust module the workflow texts of `the_pin_is_read_by_the_line_rule` of `crates/kestrike-tools/tests/launcher.rs`, which runs the launcher on them with an empty environment, so under the C locale; the two tables are kept alike by hand: the launcher's holds each row of the module's, and two rows whose pin holds several bytes outside 0x21 to 0x7E. `a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale` of `launcher.rs` runs the launcher under `LC_ALL=C` and under `LC_ALL=C.UTF-8` on a plain pin and on a pin with U+2003, with a byte that is no UTF-8, with a tab, a DEL byte, a space, the byte 0x1f or the byte 0x80 and, where `nocasematch` is set, with U+212A, and compares each of its verdicts with the module's. |
 | `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/control_text/generated.rs` | `crates/kestrike-tools/build.rs` | Which modules the tools crate's build declares for its tools and for the cases of its test executable `tools`. `list` of the script takes a directory, the one entry it skips and the module names the including file reserves. `write_lists` calls it for `src/tools` with `mod.rs` and `["std", "tests"]` and writes each module as `#[path = "<root>"]` and `pub mod <id>;` into `OUT_DIR/tools.rs`, which `src/tools/mod.rs` includes, and for `tests` with `tools.rs` and `["std", "tools"]`, writing `#[path = "<root>"]` and `mod <id>;` into `OUT_DIR/cases.rs`, which `tests/tools.rs` includes. `list_within` of the Rust module restates the rule with the same three parameters, beside the file a caller reads the list for and a ceiling on the list's names: the entries passed over (a name that starts with `.`, and an entry that is neither a directory, a link to one nor named `*.rs`); the two forms of a module (`<id>.rs`, a regular file, and `<id>/` that holds a regular file `mod.rs`, with `<id>` matching `[a-z][a-z0-9_]*`); the order of the entry names' bytes; the root, `<directory>/<entry>` or `<directory>/<entry>/mod.rs`; and each refusal with its reason (a name outside UTF-8, a link, a directory with no regular file `mod.rs`, an entry that is neither a regular file nor a directory, a module name outside the pattern, a keyword of `KEYWORDS` or a reserved name, a file beside the directory of the same module). `GENERATED` of the Rust module holds the two calls' parameters with the file that includes each list, and `spliced` puts a declaration of each of those modules in the place of the include, naming each root from the including file's directory (`<entry>` or `<entry>/mod.rs`) where the script names the same file by its absolute path, where a reader of sources reads that file of a tools package, `crates/kestrike-tools` under any top: the control-text reader, which `verify-receipts admit` and the verifier's lane reader share. A reader fails on a tools package with an entry the script refuses, since such a package has no build, and where a file's generated declarations with its sibling includes pass the 8 MiB a reader takes for one root. It also fails where an outer attribute stands directly before the include: a `cfg` or `cfg_attr` there gates the whole list, and Rust ignores any other attribute on a macro call. An include inside a block is left as written, so its modules are not reached. The script's other generated lines, the assertion on the package's place, the `tools!` call and `CASES`, declare no module and are not restated. `the_restated_rule_declares_the_modules_the_build_script_wrote_for_the_checkout` of `crates/kestrike-tools/src/control_text/generated_tests.rs` includes the two files the script wrote for the build under test, holds the modules of the restated rule, written as the script writes them, to their module lines byte for byte, and holds the declarations of `spliced` to the same modules in the same order, each root naming the script's file; `each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target` of `crates/kestrike-tools/src/verify_receipts/lane_listings_tests.rs` holds the root the listing judge reads for `tools` to the cases of the build's own list. So the pair is held on the checkout's own entries. No test runs the script on an entry it refuses: `an_entry_the_build_script_refuses_is_refused_with_its_path_and_this_file_s_reason` holds each refusal to a sentence written in the case, so no case compares a refusal's reason with the script's text, and `the_keywords_and_the_list_parameters_are_the_build_script_s` holds the list `KEYWORDS` and each call's directory, skipped entry and reserved names to the script's text. An edit of the script's rule, of a parameter of either call or of the file that includes a list changes the Rust module in the same pull request. |
 | `crates/kestrike-tools/src/fis_controller/finish.rs` | `crates/kestrike-tools/src/hardware_lane/judge.rs` | The four names by which a receipt is the receipt of a launch, and their comparison: `NAMED` in both, `profile`, `role`, `episode` and `revision` in the order of the judge's reasons, each compared by Python's `!=` with a member that either side lacks read as null. `launched` of the judge's module gives a reason for each name the receipt's section records otherwise, inside a whole judgment against the manifest, and `other_launch` of the controller's module gives the first of them behind the words `the case's lane receipt`, ahead of every verdict it takes from an uncredited receipt. The judge's loop is private to its module, whose public names are the list of `crates/kestrike-tools/src/hardware_lane/mod.rs`, and `judge_launch`, its one public caller, reads the manifest and runs the registry check ahead of the loop, so the controller holds a copy. `an_uncredited_receipt_of_another_launch_is_inconclusive_and_disproves_nothing` of `crates/kestrike-tools/src/fis_controller/finish_tests.rs` asks `judge_launch` for the same receipt and launch and holds the controller's sentence to the judge's first reason, for each of the four names and for a name the receipt lacks. |
@@ -6955,21 +6955,44 @@ was made from and the format set that each output but the owner's printed. The p
 `bash scripts/tool.sh build-record -h` states each step, the record's lines, each refusal, the exit
 statuses 0, 1, 2 and 120 and what a record does not show. The entry of 2026-12-30 under "Failover
 rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons, and
-`docs/decisions/2026-12-31-1058-build-record-syncs.md` amends its choices (5) and (6), on the two syncs
+[the decision on the two syncs](../decisions/2026-12-31-1058-build-record-syncs.md) amends its choices (5)
+and (6), on the two syncs
 of the record's write and on a last line that no line feed ends.
+[The decision on the compiler's pin](../decisions/2027-01-02-0606-build-record-takes-its-compiler-from-the-commit.md)
+amends its choice (3)
+and says why the pin is the commit's, why another `RUSTUP_TOOLCHAIN` is refused and why the output of a
+failed build is kept.
 
 `DIRECTORY` is an absolute UTF-8 path at which nothing stands, with no `.`, no `..` and no brace. The run
 makes it with mode 0700 and gives it to Cargo as the target directory and as the build directory, so no
 unit of an earlier build stands there, and it starts one `cargo build --locked --release` for each of the
 three packages, each program by `--bin` and with no feature word: one build of the three would turn on
-features of shared crates that a package's own default build leaves off. Start the tool with no profile
+features of shared crates that a package's own default build leaves off. Each start of Cargo by the tool
+is under the toolchain that `STABLE` of `.github/workflows/agent-checks.yml` pins in the commit that the
+record will name, which the tool gives it as `RUSTUP_TOOLCHAIN`. The tool takes that file out of the
+commit, with replacement refs off and with no filter, and not from the disk: it refuses a commit that
+holds no such file, or a link or a directory there. It finds the pin by the launcher's rule
+(`scripts/tool.sh`): a line ends at a line feed or a carriage return, one line alone pins, and the value
+is ASCII from 0x21 to 0x7e up to the closing quote. The tool refuses a file that pins no single toolchain and a
+`RUSTUP_TOOLCHAIN` of another value than the pin, and that line names the variable and the workflow's
+path. A `cargo` on `PATH` that is not
+rustup's need not honor the variable. The launcher reads the pin from the disk ahead of the tool, builds
+the tool under it, and ends with a status of its own where the workflow holds none or two. Start the tool
+with no profile
 value and no other variable that shapes a build in the environment, as the tool `end-to-end-inputs` is
-started: it refuses them through the same check, ahead of any start of Cargo, and it refuses an ignored
-SIGCHLD. The build is a release build of every crate of the three packages under link-time optimization
+started: it refuses them through the same check, ahead of any start of Cargo and of Git. It refuses a wrong
+command line, a refused directory and an ignored SIGCHLD ahead of them. Behind those guards a shaping
+variable wins over the checkout, over the commit's pin with its selector, the caller's `RUSTUP_TOOLCHAIN`, and
+over the configuration: the run ends with the variable's line, at exit 2. A key of Cargo's configuration that
+shapes a build, which the tool reads by one start of Cargo,
+stops the run behind those and ahead of the first build: that start runs under the commit's pin, so a
+changed file is told first, at exit 1, and the key is not read. The build is a release build of every crate of the three packages
+under link-time optimization
 and takes the time and the memory of one.
 
-The run reads the checkout's commit and whether a tracked file differs from it, ahead of the builds and
-behind them, with `GIT_DIR=.git` and no other variable whose name opens with `GIT_`, and gives the commit
+The run reads the checkout's commit and whether a tracked file differs from it at its start, behind
+Cargo's read of its configuration and behind the builds,
+with `GIT_DIR=.git` and no other variable whose name opens with `GIT_`, and gives the commit
 to each build as `KESTRIKE_SOURCE_REVISION`. It takes each output from Cargo's messages: the one
 executable of the program's bin target whose message reads `fresh` false, inside `DIRECTORY`. It
 computes the output's SHA-256, starts the output by its path with an empty environment and no standard
@@ -6978,16 +7001,37 @@ digest it computed. The owner's output is started once, with `format-set`, and m
 build does, with status 2 and an empty standard output: the record gives it the print of the same
 build's inspector under both digests and says `because=it-prints-none`. Where the checkout or one output
 is refused the run prints a line that opens with `refused:` for each cause, writes no record and exits
-1; the directory then holds what Cargo built. A branch with no commit is such a refusal, by the one end
+1; the directory, where it was made, then holds what Cargo built. The line of a checkout that differs
+names the first entry of Git's status, in Git's own spelling, and counts the others: a rename's entry is
+two names. If either later checkout read finds a different commit (or none), the writer names both
+revisions and refuses: before creating `DIRECTORY` on the middle read, or after the builds on the last.
+Moves between samples or after the last sample need not be noticed. The moved-commit line includes no
+status entry. The last
+step of
+`crates/spdk-sys/native/install.sh build` changes one tracked file on most kinds of host, the install
+record under `crates/spdk-sys/src/generated/installs/`: put it back ahead of the run, and do not commit it
+for a release, whose source would then be another commit. A branch with no commit is such a refusal, by
+the one end
 that Git gives for it, status 1 and no output of `git rev-parse --verify --quiet HEAD`; every other end
 of that read without a commit's name, over a `.git` that is no repository as by a signal, is Git's
 failure and ends the run at exit 2 with Git's status. The record's text is written to a new file of
 the name `build-record.writing` in the directory, which is synced, linked at `build-record` and then
 removed, and the directory is synced behind the removal, so the record's name stands only behind a
 whole write; the help states what a failed write can leave.
-No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name and
+No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name,
+from an entry of Git's status and
 from the lines of the screen of a shaped build, which name the variables and the entries of Cargo's
-configuration that it refuses.
+configuration that it refuses. Read each such name ahead of handing the line on: a staged
+file's name need not be in any commit yet. Where the launcher's own build of the tool fails, the launcher
+prints what
+Cargo said of it. Where Cargo ends a build of the run with an error the run ends at exit 2, and what
+Cargo said stands in `DIRECTORY/cargo-PACKAGE.txt`, a new file of mode 0600 at most that the line names:
+its standard error and then its messages. Look for the cause there: a second build in another directory can
+pass where the directory's own file system was the cause. Where an entry stood at that name the line says
+so, and nothing of the entry was touched; where the file could not be made for another reason, the run
+saved nothing there, and the line gives the error; where a write failed the line gives the error, and the
+file can hold a part; and where the file's close failed, as a network file system can answer there first,
+the line gives the error and says that the file is not known to be kept whole.
 
 `kestrike-inspect formats built --record FILE [--laid FILE]... [--printed FILE]...` reads the record.
 It refuses a record that is not of the form whole, one that gives `because=it-prints-none` to another
@@ -6999,8 +7043,9 @@ capture given is equal.
 
 A record states what one run did on one host. It holds no signature, so it cannot show who wrote it,
 and it names neither the toolchain nor the native install of its build. Git's status passes over an
-entry that the index marks assume-unchanged. The run waits for Cargo and for each output it starts with
-no limit of its own, so an output that hangs holds it. No record of a real build is committed: the
+entry that the index marks assume-unchanged. The run waits for the three builds and for each output it
+starts with no limit of its own, so an output that hangs holds it. No record of a real build is
+committed: the
 fixture `crates/kestrike/tests/support/build_record/` holds a record written by hand, the 26 rows of
 its sets and `programs.rs`, the text in Rust source of the seven scripts that stand in for outputs and
 that the record's digests are written over: six print a set, and the owner's refuses every command
@@ -7008,15 +7053,19 @@ line. The checkout holds no file of a script: each case writes the scripts from 
 directory of its own.
 
 The tool's directory `crates/kestrike-tools/src/tools/build_record/` holds the words, the help and the
-order of the checks (`command.rs`), the two reads of the checkout (`checkout.rs`), the builds and the
+order of the checks (`command.rs`), the reads of the checkout and of the commit's workflow file
+(`checkout.rs`), the builds and the
 outputs (`outputs.rs`), the starts of the outputs and the form of a print (`prints.rs`) and the record's
 text and its write (`record.rs`). The unit case of `record_tests.rs` holds the order of the write's two
 syncs: it gives the write a value of the host stop layer's `Files` that notes what stands in the
 record's directory at each sync. The tool drives Cargo through `unshaped` and `ran` of
 `crates/kestrike-tools/src/tools/end_to_end_inputs/fresh.rs` and reads Cargo's messages through
-`compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. The cases of
-`crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
-commit, under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
+`compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. It finds the pin through
+`build_record::command::pin`, which takes the line that `Input::Pin` of
+`crates/kestrike-tools/src/chaos_contract/projection.rs` reads. The cases of
+`crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository, which
+starts at one fixed commit in most of them, and the case of the packages' names starts no writer. They run
+under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
 scripts, as the case wrote them into its state directory, and prints Cargo's messages; they start Git,
 `/usr/bin/sha256sum` and, for the names of the
 three packages' binary targets, the `cargo` that runs the test with `metadata --no-deps --offline` on

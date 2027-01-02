@@ -2455,22 +2455,23 @@ fn started_clean(tree: &Tree, row: &str, caller: &[(&str, &str)], fresh: Option<
     assert_eq!(fields("cargo.start"), entries, "{row}");
 }
 
-enum Pin {
+/// What a reader of the workflow's pin makes of a text.
+pub(crate) enum Pin {
     Read,
     NoneSingle,
     /// `NotInstalled` carries the pin of a failed lookup in rustup's toolchain list.
     NotInstalled(&'static str),
 }
 
-/// Each row is a workflow text and what the launcher makes of it. A line ends at `\n`, `\r\n` or a lone
+/// The texts of the launcher's line rule, each with its name and what a reader of the pin makes of it. A line ends at
+/// `\n`, `\r\n` or a lone
 /// `\r`; a pin is `STABLE: "VALUE"` after spaces or tabs alone, with text after the closing quote allowed.
 /// An empty value, a value with a space, a value without its closing quote on the line, no pin line and
 /// two pin lines each give no single pin.
-#[test]
-fn the_pin_is_read_by_the_line_rule() {
+pub(crate) fn pin_rows() -> Vec<(&'static str, String, Pin)> {
     let lf = workflow_text("\n");
     let quoted = format!("\"{PIN}\"");
-    let rows: Vec<(&str, String, Pin)> = vec![
+    vec![
         ("line feed", lf.clone(), Pin::Read),
         (
             "carriage return and line feed",
@@ -2633,8 +2634,14 @@ fn the_pin_is_read_by_the_line_rule() {
             Pin::Read,
         ),
         ("an empty file", String::new(), Pin::NoneSingle),
-    ];
-    for (row, workflow, pin) in rows {
+    ]
+}
+
+/// The launcher makes of each text of [`pin_rows`] what the row says.
+#[test]
+fn the_pin_is_read_by_the_line_rule() {
+    let lf = workflow_text("\n");
+    for (row, workflow, pin) in pin_rows() {
         let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
         fs::write(tree.workflow(), &workflow).expect("the row's workflow is written");
         let output = tree.call(&["scan-weakened-tests"]);
