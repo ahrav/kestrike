@@ -852,13 +852,15 @@ impl Trusted {
     /// that fails there returns its own refusal, with the error of a step that failed. Where the kernel
     /// reaches no directory, the creation's error stands: for an entry of another kind, for a link with no
     /// target, and for a link that the kernel follows for nobody, whose target the walk would reach. A
-    /// lookup that fails otherwise ([`reaches_nothing`]), and a failed read of the pin's kind, say nothing of
-    /// what stands there, and `made` returns that error as a read that failed.
+    /// lookup that fails otherwise ([`reaches_nothing`]), as one that may not search a directory on the
+    /// way, and a failed read of the pin's kind, say nothing of what stands there, and `made` returns that
+    /// error as a read that failed.
     ///
     /// `made` syncs `above` for a level that stands as well: a call that made the level can have ended
     /// ahead of its sync, and the caller writes its first record in the level it is given. Nothing is
-    /// removed where that sync fails, since the call made nothing, and the sync's error returns as the
-    /// creation's, as for a level the call made.
+    /// removed where the open or the sync of `above` fails there. The call made nothing, so the fault is no
+    /// creation's: the error returns as a read that failed, under the path of the directory above `level`
+    /// ([`above_of`]).
     fn made(self, above: &File, name: &OsStr, level: &Path) -> io::Result<File> {
         let unmade = |error| {
             let fault = StateDirFault::Create(error);
@@ -880,8 +882,15 @@ impl Trusted {
             let (_, stands) = self.judged(level).map_err(level_refused)?;
             met(&pin, &stands).map_err(unread)?;
             drop(pin);
-            let parent = HeldDirectory::duplicate(above.as_fd()).map_err(unmade)?;
-            Mappings::sync_in(&parent).map_err(unmade)?;
+            let unsynced = |error| {
+                level_refused(Untrusted::unexamined(
+                    above_of(level),
+                    PathFault::Unread,
+                    error,
+                ))
+            };
+            let parent = HeldDirectory::duplicate(above.as_fd()).map_err(unsynced)?;
+            Mappings::sync_in(&parent).map_err(unsynced)?;
             return Ok(stands);
         }
         Mappings::sync_in(&parent).map_err(|error| {
@@ -934,14 +943,29 @@ fn made_name(level: &Path) -> Option<&OsStr> {
     spelled[..=end].ends_with(name.as_bytes()).then_some(name)
 }
 
-/// Whether `lookup`, the error of the kernel's resolution of a spelling, answers that the kernel reaches no
-/// entry by that spelling: a name is missing, an entry on the way is no directory or may not be searched, a
-/// link is followed for nobody, or the spelling is longer than the kernel takes. Any other error, as `EIO`
-/// or a lack of descriptors, is a lookup that failed and tells nothing of what stands there.
+/// The spelling of the directory above `path`: `.` for a bare name, and `path` itself where it has none.
+fn above_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(above) if above.as_os_str().is_empty() => Path::new("."),
+        Some(above) => above,
+        None => path,
+    }
+}
+
+/// Whether `lookup`, the error of the kernel's resolution of a spelling, answers that the spelling leads to
+/// no entry: a name is missing (`ENOENT`), an entry on the way is no directory (`ENOTDIR`), a link is
+/// followed for nobody (`ELOOP`), or a name on the way is longer than its file system holds
+/// (`ENAMETOOLONG`). Any other error is a lookup that failed and tells nothing of what stands there: `EIO`,
+/// a lack of descriptors, and `EACCES`, by which the kernel says that this caller may not search a
+/// directory on the way and nothing of what stands behind it.
+///
+/// A spelling that the kernel declines for its whole length answers `ENAMETOOLONG` as well and says nothing
+/// of an entry. No caller asks here of such a spelling: [`prepare_state_dir`] and [`make_state_dir`] read
+/// the level by its spelling first and refuse that error there as a read that failed.
 fn reaches_nothing(lookup: &io::Error) -> bool {
     matches!(
         lookup.raw_os_error(),
-        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EACCES | libc::ENAMETOOLONG)
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG)
     )
 }
 
@@ -1050,7 +1074,8 @@ impl From<Unruled> for io::Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathFault {
     /// The walk failed to open the entry, determine its file system type, or
-    /// read its metadata.
+    /// read its metadata; or a making over a level that stands failed to
+    /// open or sync the entry, which is the directory above that level.
     Unread,
     /// `FileSystem` carries the `f_type` that `fstatfs` reported for an
     /// entry whose type is outside the walk's list: tmpfs, ext2/3/4, XFS,
@@ -1680,17 +1705,13 @@ pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 /// ([`Trusted::made`]), whatever the parent's path names by then. A relative `state_dir` is therefore made
 /// below the kernel's working directory or refused. The call closes as [`prepare_state_dir`] does, at the
 /// level it made or took ([`stands`]). Where the component stands, the call syncs the held parent as it
-/// does behind a creation. A spelling that names no entry to make, as one that ends in `.`, fails as the
+/// does behind a creation, and refuses a failed open or sync of that parent under the parent's path, as a
+/// read that failed. A spelling that names no entry to make, as one that ends in `.`, fails as the
 /// kernel's creation by the path does where its lookup finds nothing: with the creation's fault and the
 /// lookup's error.
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     let trusted = Trusted::read(owner)?;
-    let above = match state_dir.parent() {
-        Some(above) if above.as_os_str().is_empty() => Path::new("."),
-        Some(above) => above,
-        None => state_dir,
-    };
-    let above = trusted.taken(above)?;
+    let above = trusted.taken(above_of(state_dir))?;
     let absent = match examined(fs::symlink_metadata(state_dir)) {
         Ok(_) => None,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Some(error),

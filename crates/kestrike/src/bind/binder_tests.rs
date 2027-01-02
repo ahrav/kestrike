@@ -3923,6 +3923,10 @@ fn ramfs(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
     Ok(RAMFS_MAGIC)
 }
 
+fn tmpfs(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Ok(libc::TMPFS_MAGIC)
+}
+
 fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
     Err(io::Error::from_raw_os_error(libc::EIO))
 }
@@ -4090,12 +4094,20 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     );
     let inside = Path::new("/proc/self/cwd");
     let trusted = super::binder::Trusted::read(owner).unwrap();
-    let walked = trusted.canonical(inside);
-    let refusal = walked.expect_err("the walk refuses an entry below /proc");
-    assert_eq!(
-        (refusal.path.as_path(), refusal.fault),
-        (Path::new("/proc"), PathFault::Proc)
-    );
+    // Under the stand-in every descriptor reports tmpfs, a type of the rule's list, as on a host where
+    // `/proc` is no process file system: the name `/proc` alone refuses the entry, ahead of its owner.
+    for reader in [None, Some(tmpfs as super::binder::TypeReader)] {
+        super::binder::STAND_IN_TYPE.set(reader);
+        let walked = trusted.canonical(inside);
+        super::binder::STAND_IN_TYPE.set(None);
+        let refusal = walked.expect_err("the walk refuses an entry below /proc");
+        assert_eq!(
+            (refusal.path.as_path(), refusal.fault),
+            (Path::new("/proc"), PathFault::Proc),
+            "the type read by the stand-in: {}",
+            reader.is_some()
+        );
+    }
     let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
     assert_eq!(
         shown,
@@ -4831,10 +4843,16 @@ fn a_standing_level_keeps_its_inspection_s_error_and_is_taken_whatever_its_creat
 }
 
 /// A level that stands is taken only where the kernel resolves its spelling. The kernel is asked first, as a
-/// creation by the path asks it what stands, and where it declines, nothing is made below the level and the
-/// creation's own error returns. `kept` is a private directory, found standing behind the missing `new`, and
-/// the stand-in declines its spelling alone, as the kernel does for a directory on the way that the caller
-/// may not search. A maker that walked the standing level itself and went on would make `made` below it.
+/// creation by the path asks it what stands, and where it declines, nothing is made below the level. `kept`
+/// is a private directory, found standing behind the missing `new`, and the stand-in declines its spelling
+/// alone. An error by which the kernel says that the spelling leads to no entry leaves the creation's own
+/// error: a missing name, an entry on the way that is no directory, a name longer than the file system
+/// holds. `EACCES` is no such answer: the kernel may not search a directory on the way for this caller, and
+/// has not said what stands behind it, so the lookup's error returns as a read that failed. A maker that
+/// walked the standing level itself and went on would make `made` below it. One that told the `EACCES` as
+/// the creation's `EEXIST` would have the bind command say that the directory is none and send its operator
+/// to another directory than the one that holds the record; one that told an answer as a read that failed
+/// would name no other directory for a name that nothing stands under.
 #[test]
 fn a_standing_level_whose_spelling_the_kernel_declines_gets_nothing_made_below_it() {
     use super::binder::DECLINED;
@@ -4847,16 +4865,31 @@ fn a_standing_level_whose_spelling_the_kernel_declines_gets_nothing_made_below_i
     }
     let level = base.join("new").join("..").join("kept");
     let state = level.join("made");
-    DECLINED.set(vec![(level.clone(), libc::EACCES)]);
-    let refused = prepare_state_dir(&state, euid());
-    DECLINED.take();
-    assert_eq!(
+    let rows = [
+        (libc::EACCES, "unexamined", libc::EACCES),
+        (libc::ENOENT, "create", libc::EEXIST),
+        (libc::ENOTDIR, "create", libc::EEXIST),
+        (libc::ENAMETOOLONG, "create", libc::EEXIST),
+    ];
+    let told_for = |declined: i32| {
+        let _ = fs::remove_dir(base.join("new"));
+        DECLINED.set(vec![(level.clone(), declined)]);
+        let refused = prepare_state_dir(&state, euid());
+        DECLINED.take();
         (
+            declined,
             fs::read_dir(&kept).unwrap().count(),
             refused.map_err(|error| told(&error)),
-        ),
-        (0, Err((level, "create", Some(libc::EEXIST)))),
-        "(the entries of the standing level, the preparation)"
+        )
+    };
+    assert_eq!(
+        rows.map(|(declined, ..)| told_for(declined)),
+        rows.map(|(declined, fault, errno)| (
+            declined,
+            0,
+            Err((level.clone(), fault, Some(errno)))
+        )),
+        "(the lookup's errno, the entries of the standing level, the preparation) of each row"
     );
 }
 
@@ -10189,9 +10222,12 @@ fn a_make_whose_lookup_of_the_state_directory_answers_eio_is_refused_ahead_of_th
 /// its parent as well: a call that made it can have ended ahead of its sync, and a maker that asked no sync
 /// there would let the next bind write its record in a directory whose name no sync carried. Each call asks
 /// exactly one open and one sync of the parent, over a directory it makes and over one that stands: the
-/// steps are compared whole, so a maker that asked a second sync is rejected as well. Where the sync over a
-/// standing directory fails the call is refused with the sync's error, as behind a creation, and the
-/// directory stays.
+/// steps are compared whole, so a maker that asked a second sync is rejected as well. Where the open or the
+/// sync of the parent fails over a standing directory, the call made nothing, so it is refused as a read of
+/// the parent that failed, under the parent's path with that error, and the directory stays: a maker that
+/// told it as a failed creation would have the bind command print the error alone, with no name of the
+/// directory that holds the record. Behind a creation the sync's error is the creation's, under the path of
+/// the level, which is taken back.
 #[test]
 fn a_state_directory_is_synced_into_its_parent_once_where_a_call_makes_it_and_once_where_it_stands()
 {
@@ -10213,26 +10249,30 @@ fn a_state_directory_is_synced_into_its_parent_once_where_a_call_makes_it_and_on
         "(a making over the directory that stands, its steps)"
     );
 
+    for failed in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let (refused, _) = scripted_run(
+            &[(failed, Scripted::Errno(libc::EIO))],
+            |_| {},
+            || super::binder::make_state_dir(&made, owner),
+        );
+        assert_eq!(
+            (refused.map_err(|error| told(&error)), made.is_dir()),
+            (Err((root.clone(), "unexamined", Some(libc::EIO))), true),
+            "{failed:?}: (a making over the directory that stands whose parent's open or sync fails, the \
+             directory stands afterwards)"
+        );
+    }
     let fails = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    let (refused, _) = scripted_run(
-        &fails,
-        |_| {},
-        || super::binder::make_state_dir(&made, owner),
-    );
-    assert_eq!(
-        (refused.map_err(|error| told(&error)), made.is_dir()),
-        (Err((made.clone(), "create", Some(libc::EIO))), true),
-        "(a making over the directory that stands whose sync fails, the directory stands afterwards)"
-    );
     let unsynced = root.join("unsynced");
     let (refused, _) = scripted_run(
         &fails,
         |_| {},
         || super::binder::make_state_dir(&unsynced, owner),
     );
-    assert!(
-        refused.is_err() && !unsynced.exists(),
-        "a directory whose name no sync carried is taken back: {refused:?}"
+    assert_eq!(
+        (refused.map_err(|error| told(&error)), unsynced.exists()),
+        (Err((unsynced.clone(), "create", Some(libc::EIO))), false),
+        "(a making whose sync fails behind its creation, the directory stands afterwards)"
     );
 
     let below = root.join("above").join("below");

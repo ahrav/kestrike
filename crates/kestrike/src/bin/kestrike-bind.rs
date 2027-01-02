@@ -9871,6 +9871,53 @@ mod tests {
         assert_eq!(made, Vec::<String>::new(), "the entries the two calls left");
     }
 
+    /// A bind over a state directory that stands, under a parent that the caller may search and may not
+    /// read, is refused where the call opens that parent to sync the directory's name, and prints three
+    /// lines: the parent's path with the error, the cause, and the remedy to name no other directory. A
+    /// program whose call told that failure as a failed creation would print the error alone, with no name
+    /// of the directory that holds the record. Root reads every directory, so a run as root asks nothing.
+    #[test]
+    fn a_bind_over_a_standing_state_directory_whose_parent_cannot_be_opened_names_that_parent() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        if owner == 0 {
+            return;
+        }
+        let dir = state_scratch("unopened-parent");
+        let above = dir.join("above");
+        let state = above.join("state");
+        for made in [&above, &state] {
+            std::fs::DirBuilder::new().mode(0o700).create(made).unwrap();
+        }
+        let held = |mode| {
+            std::fs::set_permissions(&above, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        held(0o300);
+        let bound = state_dir_ready(&asked_at(&state, false), owner);
+        let stands = state.is_dir();
+        held(0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (line, slip) = bound.expect_err("a bind that cannot open the directory above");
+        let denied = io::Error::from_raw_os_error(libc::EACCES);
+        let (above, state) = (above.display(), state.display());
+        assert_eq!(
+            (printed(format!("kestrike-bind: {line}"), slip), stands),
+            (
+                vec![
+                    format!("kestrike-bind: {above}: {denied}"),
+                    format!(
+                        "kestrike-bind: cause: {above}, on the way to the state directory {state}, \
+                         could not be opened, or its file system type or metadata read: {denied}"
+                    ),
+                    format!("kestrike-bind: remedy: {UNREAD}"),
+                ],
+                true
+            ),
+            "(the lines of the bind, the state directory stands afterwards)"
+        );
+    }
+
     #[test]
     fn a_release_of_a_state_directory_that_does_not_stand_is_refused_by_name_and_makes_nothing() {
         // SAFETY: `geteuid` has no caller-side safety preconditions.
