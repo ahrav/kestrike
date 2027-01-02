@@ -874,15 +874,16 @@ situation in the situations line, and the count of the digest line.
 count line, situations line, digest rows and digests line from the row: the situations line with each name
 counted once for each run whose scenario names it, and one digest row for each
 scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
-member expression's legal alternative. The sweep of
-the alarm sets, a case of the row `fleet-scheduled-roots`, lists its scenarios
-itself and holds each to the credit it states: `UnheldLoss`, which has no
-catalog entry, states there a failed settle verdict, and that is no pass. The lane's judges are
+member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
 `fleet-scenarios` row, and `judge_fleet_cycles` and `judge_fleet_cycle_set` of
 `crates/kestrike-tools/src/selector/rows.rs` for the `fleet-cycles` row and
 the rows that `FLEET_CYCLE_SETS` names.
+The sweep of the alarm sets, a case of the row `fleet-scheduled-roots`, lists
+its scenarios itself and holds each to the credit it states: `UnheldLoss`,
+which has no catalog entry, states there a failed settle verdict, and that is
+no pass.
 `judge_fleet_scenarios` credits a member line only when it names the
 verdicts the `judged` table holds for its scenario, in their order, each
 with the word `pass`, requires as many situations as that table names for
