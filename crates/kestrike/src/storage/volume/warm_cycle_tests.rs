@@ -17,7 +17,8 @@
 //! fixture's INVALIDATE names; S is fixed by the workload whatever coverage copy a treatment builds. Each member of S
 //! is served its exact bytes, the covered object misses, the load omits exactly one entry and installs every member of
 //! S, and fill reservations occupy units disjoint from the served objects' units. The load reports the account of its
-//! slot and no cause of a refusal, and the storage takes a new reader behind it. A miss of a member of S fails
+//! slot and no cause of a refusal, the covered object alone misses, and the storage takes a new reader behind it: the
+//! cycle registers one reader ahead of the load and asks for two free records first. A miss of a member of S fails
 //! retention whatever else served, so a cold attach, which serves nothing, fails.
 //!
 //! A [`Workload`] names what the tenures fill. That of the package cases captures every object and journals none; one
@@ -78,7 +79,7 @@ use super::super::super::volume_fixture::{attach_granted, step};
 #[cfg(test)]
 use super::super::super::writable::WritableFill;
 #[cfg(test)]
-use super::super::super::{BufferArena, ExtentLease, ReadStatus, Storage};
+use super::super::super::{BufferArena, ExtentLease, ReadStatus, Registration, Storage};
 use super::super::super::{Disk, ReadEvent, ServingAuthority, Volume};
 #[cfg(test)]
 use super::super::super::{
@@ -125,6 +126,20 @@ const RESET_CASE: &str = "storage::device::spdk::hardware_tests::warm_cycle::a_c
 /// The process-kill hardware case, whose profile `pk1-process-kill` declares the witnesses this module formats.
 #[cfg(test)]
 const KILL_CASE: &str = "storage::device::spdk::hardware_tests::warm_cycle::a_killed_owner_keeps_the_retained_set_warm_for_its_restart";
+
+/// The message with which `run` fails.
+///
+/// # Panics
+///
+/// When `run` passes.
+#[cfg(test)]
+fn failure<T>(run: impl FnOnce() -> T) -> String {
+    let run = std::panic::AssertUnwindSafe(run);
+    let caught = std::panic::catch_unwind(run).map(|_| ());
+    let caught = caught.expect_err("the case lets a wrong state pass");
+    let message = caught.downcast::<String>().map(|message| *message);
+    message.unwrap_or_else(|other| other.downcast::<&str>().unwrap().to_string())
+}
 
 /// Object `n`'s payload: four metadata bytes, the key's first four, then a 40-byte body of `n`.
 #[cfg(test)]
@@ -382,8 +397,8 @@ pub(crate) struct Retained {
     /// Objects whose read failed the exact-bytes check, each with the status its read ended with: `Complete` marks a
     /// read that completed with other bytes.
     pub(crate) wrong: Vec<(u8, ReadStatus)>,
-    /// Objects whose lookup gave no object, in key order.
-    pub(crate) missed: Vec<u8>,
+    /// Objects whose lookup gave no object, in key order, each with the reason that the lookup gave.
+    pub(crate) missed: Vec<(u8, LookupError)>,
     /// How the storage answered the registration of one more reader behind the load.
     pub(crate) reader: Result<(), RegisterError>,
     /// The bytes of every member of S in `served`.
@@ -395,6 +410,8 @@ pub(crate) struct Retained {
     /// Fill reservations taken at `Live` until the payload filled, and those whose units overlap a served object's.
     pub(crate) reserved: usize,
     pub(crate) overlapping: usize,
+    /// Why the storage gave no further fill reservation behind those.
+    pub(crate) unreserved: ReserveError,
     /// From the start of tenure two's attach to the end of its first exact read.
     pub(crate) first_hit: Option<Duration>,
     /// The warm load's omitted and installed entries. `omitted` also counts an entry whose portable deadline lies at or
@@ -453,6 +470,14 @@ impl Owed {
         let mut hits = workload.eligible();
         hits.retain(|n| !self.refuses && !self.lost.contains(n));
         hits
+    }
+
+    /// The objects of a cycle of `workload` that owe no hit, in key order.
+    pub(crate) fn misses(&self, workload: &Workload) -> Vec<u8> {
+        let hits = self.hits(workload);
+        let mut misses = workload.objects();
+        misses.retain(|n| !hits.contains(n));
+        misses
     }
 
     /// The entries an open load omits for the INVALIDATE: the covered object's, unless the damage took it.
@@ -660,6 +685,23 @@ pub(crate) fn after<'a, R: Rig<'a>>(
     retained
 }
 
+/// The cycle's first reader of `storage`, registered ahead of the load, once a second one was registered beside it and
+/// gave its record back: the cycle asks for one more reader behind the load, and with no free record left a sound load
+/// would fail that rule.
+///
+/// # Panics
+///
+/// When `storage` does not hold two free reader records.
+#[cfg(test)]
+fn first_reader(storage: &Storage<TestPlatform>) -> Registration<'_, TestPlatform> {
+    let (first, second) = (storage.register(), storage.register());
+    assert!(
+        first.is_ok() && second.is_ok(),
+        "the storage holds two free reader records ahead of the cycle's first reader"
+    );
+    first.unwrap()
+}
+
 /// Tenure two: attaches a new storage over the same media under `authority`, as `treatment` builds it from `record`,
 /// loads, reaches `Live` where the load opens, and looks up and reads every object of `workload` whether it opened or
 /// refused. One reader is registered ahead of the load and one more behind it, which looks the objects up where the
@@ -667,7 +709,8 @@ pub(crate) fn after<'a, R: Rig<'a>>(
 ///
 /// # Panics
 ///
-/// When `record` gives no warm source for a treatment that loads warm.
+/// When `record` gives no warm source for a treatment that loads warm, or when the storage has no two free reader
+/// records ahead of the load.
 #[cfg(test)]
 pub(crate) fn recovered<'a, R: Rig<'a>>(
     rig: &mut R,
@@ -701,7 +744,7 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
     let eligible_bytes = eligible.iter().map(|&n| payload(n).len() as u64).sum();
     let started = Instant::now();
     let mut volume = rig.attach(&storage, authority);
-    let mut early = storage.register().unwrap();
+    let mut early = first_reader(&storage);
     let taken: Vec<_> = match treatment {
         Treatment::ReadersTaken => std::iter::from_fn(|| storage.register().ok()).collect(),
         Treatment::Warm | Treatment::Cold | Treatment::CoverageDropped | Treatment::HeldFill => {
@@ -745,6 +788,7 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
         damaged_units,
         reserved: 0,
         overlapping: 0,
+        unreserved: ReserveError::PayloadFull,
         first_hit: None,
         omitted: warm.omitted.saturating_add(warm.expired),
         installed: warm.installed,
@@ -773,8 +817,8 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
                     retained.wrong.push((n, status));
                 }
             }
-            Err(LookupError::Missing) => retained.missed.push(n),
-            Err(LookupError::Closed) if !open => retained.missed.push(n),
+            Err(reason @ LookupError::Missing) => retained.missed.push((n, reason)),
+            Err(reason @ LookupError::Closed) if !open => retained.missed.push((n, reason)),
             Err(other) => panic!("object {n}: {other:?}"),
         }
     }
@@ -782,7 +826,7 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
         storage.readiness.opened();
     }
     let mut reservations = Vec::new();
-    loop {
+    retained.unreserved = loop {
         match storage.reserve(Some(0), Some(100), &mut WorkBudget::new(1 << 20)) {
             Ok(reservation) => {
                 let (start, end) = units(reservation.locator());
@@ -791,17 +835,17 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
                 reservations.push(reservation);
             }
             Err(
-                ReserveError::PayloadFull
+                reason @ (ReserveError::PayloadFull
                 | ReserveError::ObjectSlotsFull
-                | ReserveError::CleanReserve,
+                | ReserveError::CleanReserve),
             ) => {
-                break;
+                break reason;
             }
-            Err(_) if !open => break,
+            Err(reason) if !open => break reason,
             Err(other) => panic!("a fill reservation at Live: {other:?}"),
         }
         assert!(reservations.len() <= 256, "the payload fills");
-    }
+    };
     retained.reserved = reservations.len();
     let held_fill = match treatment {
         Treatment::HeldFill => reservations.drain(..1).next(),
@@ -928,8 +972,8 @@ pub(crate) fn judge(retained: &Retained) -> Result<(), &'static str> {
 /// Where the load owes a refusal, an open names the wrong recovery by what it installed: `OpensWithNothingInstalled`,
 /// `DamageTakenAsWhole` when it installed every member of S, and `DamageTakenAsTail` when it installed some. Then
 /// `RefusalClass` stands for another refusal or cause, `RefusedLoadServes` for an object served behind it,
-/// `RefusedLoadInstalls` for an entry, and `RefusedLoadAdmits` for a storage that took a new reader or a fill
-/// reservation behind it.
+/// `RefusedLoadInstalls` for an entry, and `RefusedLoadAdmits` for a storage that gave a new reader or a fill
+/// reservation behind it, or denied one of them for another reason than its closed admission.
 ///
 /// Where the load owes an open, `LoadOpens` stands for any other end, `LiveTakesNewReader` for a storage that took no
 /// new reader behind it, `CoveredObjectMisses` when the covered object served, `ExactBytes` when a read returned
@@ -940,8 +984,11 @@ pub(crate) fn judge(retained: &Retained) -> Result<(), &'static str> {
 /// units and for zero reservations. A load that lost a unit writes no fill before its first Publish, so the rule asks
 /// nothing of the reservations that the cycle takes there.
 ///
-/// Both ends owe the account of the loaded slot, `AccountStands`, and of the loss, `FailedUnits`, `DamagedSuffixes`
-/// and `NothingWithheld`, and every residual at zero, `ResidualsZero`.
+/// Both ends owe a miss of each object that `owed` leaves no hit and of no other, `MissesStand`, each by a lookup that
+/// found no object where the load opened and by one that read admission closed behind a refusal. Both owe the account
+/// of the loaded slot, `AccountStands`, and of the loss, `FailedUnits`, `DamagedSuffixes` and `NothingWithheld`, and
+/// every residual at zero, `ResidualsZero`. `NothingWithheld` reads the slot's count of withheld entries: no field of
+/// the report gives the journal's.
 #[cfg(test)]
 pub(crate) fn judged(
     retained: &Retained,
@@ -969,7 +1016,10 @@ pub(crate) fn judged(
         if retained.installed != 0 {
             return Err("RefusedLoadInstalls");
         }
-        if retained.reader != Err(RegisterError::Closed) || retained.reserved != 0 {
+        if retained.reader != Err(RegisterError::Closed)
+            || retained.reserved != 0
+            || retained.unreserved != ReserveError::Closed
+        {
             return Err("RefusedLoadAdmits");
         }
     } else {
@@ -998,6 +1048,14 @@ pub(crate) fn judged(
         if report.cause.is_some() {
             return Err("OpenReportsNoCause");
         }
+    }
+    let reason = match owed.refuses {
+        true => LookupError::Closed,
+        false => LookupError::Missing,
+    };
+    let misses = owed.misses(workload).into_iter().map(|n| (n, reason));
+    if !misses.eq(retained.missed.iter().copied()) {
+        return Err("MissesStand");
     }
     // The slot's version is recorded with the account alone, so its absence tells an unrecorded count from a zero.
     if report.slot_version.is_none() {
@@ -1252,6 +1310,10 @@ pub(crate) struct Simulated<'a> {
     damage: Option<Damage>,
     /// A prefix unit of which each write at rest also turns one byte.
     stray: Option<u64>,
+    /// Two prefix units that stand in each other's place once the first count of commands at rest ended and until the
+    /// second one did, and how many ended.
+    crossed: Option<([usize; 2], [u64; 2])>,
+    at_rest: usize,
     grant: u32,
 }
 
@@ -1265,6 +1327,8 @@ impl<'a> Simulated<'a> {
             fault,
             damage: None,
             stray: None,
+            crossed: None,
+            at_rest: 0,
             grant: BUFFER,
         }
     }
@@ -1408,13 +1472,14 @@ fn passing() -> Retained {
     Retained {
         served: eligible(),
         wrong: Vec::new(),
-        missed: vec![COVERED],
+        missed: vec![(COVERED, LookupError::Missing)],
         reader: Ok(()),
         bytes: 44 * eligible().len() as u64,
         eligible_bytes: 44 * eligible().len() as u64,
         damaged_units: 0,
         reserved: 41,
         overlapping: 0,
+        unreserved: ReserveError::PayloadFull,
         first_hit: Some(Duration::from_micros(1)),
         omitted: 1,
         installed: eligible().len() as u64,
@@ -1521,6 +1586,25 @@ fn control_a_storage_that_takes_no_new_reader_behind_its_load_fails_by_name() {
     assert_eq!(retained.served, eligible(), "{}", witness(&retained, "sim"));
     assert_eq!(retained.reader, Err(RegisterError::ReaderLimit));
     assert_eq!(judge(&retained), Err("LiveTakesNewReader"));
+}
+
+/// A storage with one free reader record ahead of the cycle's first reader stops the cycle there: the first reader would
+/// take the last record, and a sound load would fail `LiveTakesNewReader`. With two free records the first reader
+/// leaves one behind it.
+#[test]
+fn a_storage_with_one_free_reader_record_stops_the_cycle_ahead_of_its_first_reader() {
+    let storage = storage(1);
+    let mut taken: Vec<_> = std::iter::from_fn(|| storage.register().ok()).collect();
+    taken.pop();
+    let message = failure(|| first_reader(&storage));
+    assert!(
+        message.contains("the storage holds two free reader records"),
+        "{message}"
+    );
+    taken.pop();
+    let first = first_reader(&storage);
+    assert_eq!(storage.register().map(|_| ()), Ok(()));
+    drop(first);
 }
 
 /// Control: tenure two attaches with no warm source, so its index starts empty, every member of S misses, and
@@ -1642,6 +1726,15 @@ fn the_judge_names_each_rule_an_account_breaks() {
         short(|r| r.load.report.slot_version = None),
         Err("AccountStands")
     );
+    assert_eq!(short(|r| r.missed.clear()), Err("MissesStand"));
+    assert_eq!(
+        short(|r| r.missed.push((7, LookupError::Missing))),
+        Err("MissesStand")
+    );
+    assert_eq!(
+        short(|r| r.missed[0].1 = LookupError::Closed),
+        Err("MissesStand")
+    );
     assert_eq!(short(|r| r.overlapping = 1), Err("DisjointAllocation"));
     assert_eq!(short(|r| r.reserved = 0), Err("DisjointAllocation"));
     assert_eq!(short(|r| r.residuals.filling = 1), Err("ResidualsZero"));
@@ -1738,13 +1831,14 @@ fn the_witness_prints_each_field_in_its_own_place() {
     let retained = Retained {
         served: vec![1, 2, 3],
         wrong: vec![(6, ReadStatus::Complete), (7, ReadStatus::Short)],
-        missed: vec![4, 5],
+        missed: [4, 5].map(|n| (n, LookupError::Missing)).to_vec(),
         reader: Ok(()),
         bytes: 132,
         eligible_bytes: 1012,
         damaged_units: 0,
         reserved: 17,
         overlapping: 4,
+        unreserved: ReserveError::PayloadFull,
         first_hit: Some(Duration::from_micros(2737)),
         omitted: 9,
         installed: 11,
