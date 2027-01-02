@@ -80,7 +80,9 @@
 //! outstanding job: a due view or shard-record write waits until its completion is adopted. That
 //! turn submits a due view and defers the next page job to a later turn.
 //! The job holds at most one request when
-//! `page_single` is true and at most `page_most` requests otherwise. Requests
+//! `page_single` is true and at most `page_most` requests otherwise. Its walk begins above the page the last walk
+//! took last and goes on from the shard's first page while the job has room, so one job takes the pages that wait
+//! on both sides of its start. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
 //! the write's entries only on its acknowledged commit. An unresolved write with no value of the page from the
 //! store, an unknown outcome or an unavailable re-read, holds its own page for a thirty-second of the view period
@@ -553,6 +555,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The volume read and the ended pairs the reclaim step of the View this turn adopted returned.
     reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
     page_next: Vec<PageRequest>,
+    /// The page the last walk of [`Duties::cover`] took last, above which the next walk begins. `None` once a walk
+    /// passed the shard's last page and had taken no page: the next walk begins at the first page.
     page_after: Option<u16>,
     /// A page job whose replies were all throttled or unresolved limits the next page job to one request.
     page_single: bool,
@@ -1013,7 +1017,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         self.page_quiet = None;
         let lowest = self.page_after.is_none();
-        let follows = !requests.is_empty();
         let most = if self.page_single { 1 } else { self.page_most };
         let stays = self.page_waiting.len() >= AT_ONCE;
         let ahead = match stays {
@@ -1023,18 +1026,27 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if self.cover_due(owner, &mut requests, ahead, now).is_err() {
             return withdrawn(owner);
         }
-        let (mut found, mut lapped) = (false, false);
+        // The walk begins above the page the last walk took last and, past the shard's last page, goes on from the
+        // first page while the job has room; a walk from the first page is whole in one pass. The next empty
+        // answer ends it. Ahead of that answer the pages above the start are read once more and none is taken:
+        // each flies in this job or was passed over, and no page's state changes inside the call.
+        let mut after = self.page_after;
+        let (mut found, mut lapped) = (false, lowest);
         while !stays && requests.len() < most {
-            match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
+            match owner.cover_begin_past(after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
-                    self.page_after = Some(request.page());
+                    after = Some(request.page());
+                    self.page_after = after;
                     requests.push(request);
                     found = true;
                 }
-                Ok(None) if follows || found || lapped => break,
+                Ok(None) if lapped => break,
                 Ok(None) => {
-                    self.page_after = None;
-                    lapped = true;
+                    (after, lapped) = (None, true);
+                    if !found {
+                        self.page_after = None;
+                    }
+                    // An empty job with no hold ended leaves the pages below its start to the next turn's walk.
                     let due = self.page_until.first().is_some_and(|&until| until <= now);
                     if requests.is_empty() && !due {
                         break;
@@ -2512,6 +2524,9 @@ pub use status::{Linked, STATUS_US, StorePace};
 #[cfg(test)]
 #[path = "duties_capture_tests.rs"]
 pub(crate) mod capture_tests;
+#[cfg(test)]
+#[path = "duties_cover_lap_tests.rs"]
+mod cover_lap_tests;
 #[cfg(test)]
 #[path = "duties_cover_tests.rs"]
 pub(super) mod cover_tests;
