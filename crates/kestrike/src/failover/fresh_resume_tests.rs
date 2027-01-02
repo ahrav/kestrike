@@ -298,7 +298,7 @@ fn record_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
                 });
             },
             |hold| *hold == Hold::Standby,
-            0,
+            1,
         ),
         row(
             "a named checkpoint",
@@ -749,6 +749,102 @@ fn a_hold_reruns_behind_a_read_that_returned_nothing_or_one_holder_and_parks_beh
     assert_eq!(unread, Some(Check::Local(Local::Unreadable)));
 }
 
+/// The standby's term is the admission's last: beside a record that names a standby, each other row of the admission
+/// table, and each fence of page 0 that holds the resume, holds as it does alone: with its own hold, its own Report,
+/// its own rerun and no write.
+#[test]
+fn a_named_standby_changes_no_hold_no_report_and_no_rerun_of_another_admission_term() {
+    // A host that no row of the table names: a record whose standby is its owner does not decode.
+    let other = Host::new(SPARE + 1).unwrap();
+    // Through the writers of the tree a record names a standby behind a page 0 fenced at its generation, so the
+    // fences of page 0 stand beside the table's rows.
+    let fenced = |(name, fence): (&'static str, u64)| {
+        row(
+            name,
+            move |ended, _| fence_page(&ended.store, 0, fence),
+            move |hold| *hold == Hold::Fenced(fence),
+            0,
+        )
+    };
+    let unactivated = |(name, fence): (&'static str, u64)| {
+        row(
+            name,
+            move |ended, _| fence_page(&ended.store, 0, fence),
+            |hold| *hold == Hold::Malformed,
+            0,
+        )
+    };
+    let rows = || {
+        record_rows()
+            .into_iter()
+            .chain(volume_rows())
+            .chain(device_rows())
+            .chain(fences().into_iter().map(fenced))
+            .chain(unactivated_fences().into_iter().map(unactivated))
+    };
+    let mut found = Vec::new();
+    let mut compared = 0;
+    for (name, arrange, judged, reports) in rows() {
+        for stop_at in [2, 4] {
+            let (mut alone, mut listed) = (ended(stop_at), plane());
+            arrange(&mut alone, &mut listed);
+            let alone = alone.resume_listed(&mut listed).expect_err(name);
+            let (mut ended, mut plane) = (ended(stop_at), plane());
+            shard_edit(&ended.store, |record| ShardRecord {
+                standby: Some(other),
+                ..record
+            });
+            arrange(&mut ended, &mut plane);
+            let before = (
+                shard_now_raw(&ended.store),
+                ended.writes(),
+                ended.received(),
+            );
+            let named = (before.0.as_ref())
+                .and_then(|item| ShardRecord::decode(&item.value).ok())
+                .map(|record| record.standby.is_some());
+            // A record of single reach holds no standby: the row's edit clears it.
+            let kept = name != "a record of single reach";
+            assert_eq!(
+                named,
+                Some(kept),
+                "{name}, stop at {stop_at}: premise: the stored record names a standby"
+            );
+            let resumed = ended.resume_listed(&mut plane);
+            let untouched = before
+                == (
+                    shard_now_raw(&ended.store),
+                    ended.writes(),
+                    ended.received(),
+                );
+            let sent = ended.log.borrow().clone();
+            let same = match &resumed {
+                Err(hold) => {
+                    judged(hold)
+                        && (hold.clone(), hold.clone().rerun())
+                            == (alone.clone(), alone.clone().rerun())
+                        && sent == vec!["report"; reports]
+                        && untouched
+                }
+                Ok(_) => false,
+            };
+            if !same {
+                found.push(format!(
+                    "{name} beside a named standby, stop at {stop_at}: {resumed:?} behind {sent:?}, store \
+                     untouched {untouched}; alone {alone:?} behind {reports} Reports"
+                ));
+            }
+            compared += 1;
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    assert_eq!(compared, 2 * rows().count());
+    assert!(
+        compared >= 2 * 45,
+        "the admission table lost a row: {compared}"
+    );
+}
+
 fn shard_now_raw(store: &Shared) -> Option<crate::storage::store::Item> {
     store.0.borrow().current(&Key::Shard(shard())).cloned()
 }
@@ -1194,6 +1290,7 @@ impl Device for Joined<'_> {
 fn a_fresh_report_that_lists_another_registrant_behind_the_resume_s_acquire_refuses_with_the_flip_and_no_medium_command()
  {
     let mut ended = ended(2);
+    let (writes, received) = (ended.writes(), ended.received());
     let mut device = Joined {
         card: &mut ended.card,
         joins: Some(registrant(foreign(), 9, false)),
@@ -1231,6 +1328,15 @@ fn a_fresh_report_that_lists_another_registrant_behind_the_resume_s_acquire_refu
     assert_eq!(
         (ended.refusals.before_fb, ended.refusals.flip_requests),
         (1, 1)
+    );
+    let bump_alone: Vec<usize> = (writes.iter().enumerate())
+        .map(|(at, commits)| commits + usize::from(at == 0))
+        .collect();
+    assert_eq!(
+        (ended.received(), ended.writes()),
+        (received + 1, bump_alone),
+        "the store received one write, the bump: one commit of the shard record and none of the volume record \
+         or of a coverage page"
     );
 }
 
@@ -1669,4 +1775,151 @@ fn a_late_fence_of_page_0_admits_a_standby_at_the_resume_s_acquire_and_the_resum
             "the restart fences over the late fence"
         );
     }
+}
+
+/// The standby's term covers the shard record that the admission read and the bump conditioned on its version. A
+/// standby that the reconciler names behind that bump is outside it: the resume reads the volume record for the last
+/// time behind its fresh Report, and its Confirm holds the reread record to `(g, owner, E)`, the active volume and
+/// the checkpoint, so it writes the designated record back, and the resume returns its tenure beside the standby.
+#[test]
+fn a_standby_designated_behind_the_resume_s_last_volume_read_stands_in_the_record_the_resume_closes()
+ {
+    use crate::failover::attachments::Peer;
+    use crate::failover::reconcile::{Binding, enroll_standby};
+    use crate::failover::standbys::tests::roomy;
+    use crate::failover::standbys::{Population, Zone};
+    let earlier = session(generation(), 2);
+    let late = CoveragePage {
+        fence: earlier,
+        ..CoveragePage::default()
+    };
+    let standby = Holder {
+        host: Host::new(SPARE).unwrap(),
+        instance: InstanceId::new("i-0bbbbbbbbbbbbbbb0").unwrap(),
+        ..holder()
+    };
+    let mut ended = ended(2);
+    park(&ended.store, Key::Page(shard(), 0), late.encode());
+    let commits = ended.commits(Key::Shard(shard()));
+    let raced = ended.store.clone();
+    let stood = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&stood);
+    ended.card.on = Some((
+        "look",
+        Box::new(move || {
+            let landed = raced.release();
+            assert!(matches!(landed[..], [Outcome::Committed(_)]), "{landed:?}");
+            assert_eq!(shard_now(&raced), shard_record(2), "the resume's bump");
+            let count = || raced.0.borrow().commit_count(&Key::Shard(shard()));
+            let bumped = count();
+            let gate = StandbyGate::qualified();
+            let bounds = bounds_of(limits());
+            let binding = Binding {
+                instance: standby.instance,
+                unbound: &[Peer {
+                    host: holder().host,
+                    instance: holder().instance,
+                }],
+                listing: None,
+                stated: &[],
+            };
+            let mut steps = Reconciler::new(client(&raced));
+            let recorded = steps
+                .record_standby(
+                    &gate,
+                    shard(),
+                    volume_id(),
+                    standby.host,
+                    2,
+                    &bounds,
+                    &binding,
+                )
+                .map(drop);
+            let attached = count();
+            let persist = |key| {
+                let binding = crate::failover::record::Binding {
+                    instance: standby.instance.as_str().to_owned(),
+                    volume: volume_id().as_str().to_owned(),
+                    attachment: "vol-0b-attach".to_owned(),
+                };
+                Ok(LocalRecord::fresh(binding, key, || Some([0xB7; 16])).unwrap())
+            };
+            let mut host = client(&raced);
+            let enrolled = enroll_standby(&gate, shard(), &standby, &bounds, &mut host, persist);
+            let paired = count();
+            let slot = steps.reserve(
+                &gate,
+                &Population { cap: 8 },
+                &bounds,
+                Zone(1),
+                shard(),
+                bumped_target(),
+                &roomy(standby.host),
+                |_| None,
+                |_, _, _| false,
+            );
+            let designated = slot.and_then(|slot| steps.designate(&gate, &slot, volume_id()));
+            let designated = designated.map(Read::into_value);
+            let commits = [bumped, attached, paired, count()];
+            seen.set(Some((recorded, enrolled, designated, commits)));
+        }),
+    ));
+    let resumed = ended.resume();
+    let (recorded, enrolled, designated, written) =
+        stood.take().expect("the standby ran at the look");
+    let named = ShardRecord {
+        standby: Some(standby.host),
+        ..shard_record(2)
+    };
+    assert_eq!(
+        (recorded, designated),
+        (Ok(()), Ok(named)),
+        "the late fence passes the attach's and the designation's page check"
+    );
+    let pair = enrolled.expect("the late fence passes the enrollment's page check");
+    let held = client(&ended.store)
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap()
+        .into_value();
+    assert!(held.live(standby.host).is_some());
+    assert_eq!(held.enrolled(standby.host), Some(pair));
+    let Ok(Ok(activated)) = resumed else {
+        panic!("the resume did not activate beside the standby named behind its bump: {resumed:?}");
+    };
+    assert_eq!(activated.session().target(), bumped_target());
+    assert_eq!(
+        *ended.log.borrow(),
+        [
+            "report", "register", "acquire", "report", "look", "write", "read"
+        ]
+    );
+    assert_eq!(
+        shard_now(&ended.store),
+        named,
+        "the record the resume confirmed and closed names the standby"
+    );
+    assert_eq!(
+        written,
+        [commits + 1, commits + 2, commits + 3, commits + 4],
+        "the resume's bump, the write-back of the attach, the write-back of the enrollment and the designation"
+    );
+    assert_eq!(
+        ended.commits(Key::Shard(shard())),
+        commits + 6,
+        "behind the designation the resume commits the shard record twice: its Confirm over the reread record \
+         and its close"
+    );
+    let own_session = activated.session().get();
+    assert!(own_session > earlier);
+    assert_eq!(
+        (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+        (own_session, own_session),
+        "the resume fenced over the late fence"
+    );
+    assert_eq!(
+        activated.recorded,
+        vec![own()],
+        "the tenure's recorded pairs are those of its last volume read, ahead of the standby's enrollment"
+    );
+    assert!(!ended.local.refused);
 }

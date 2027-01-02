@@ -5,13 +5,18 @@
 //! Invariants:
 //!
 //! - RESUME-UNFENCED: [`Fresh::resume`] issues its bump only after every term of `Fresh::admitted` passes. The
-//!   shard record has shared reach, names this host owner of this active volume at `E > 0`, names no standby, and has
-//!   an empty checkpoint and an empty ancestry. `foreign` returns `false` for the volume record, and [`poll::resumed`]
+//!   shard record has shared reach, names this host owner of this active volume at `E > 0`, and has an empty
+//!   checkpoint and an empty ancestry. `foreign` returns `false` for the volume record, and [`poll::resumed`]
 //!   returns [`Verdict::Continue`] for the two records and the control plane's listing. The host-local record
 //!   passes `bound_record`, which refuses a retained refusal. Page 0 of the shard's coverage holds a fence whose
 //!   generation is below the shard record's, or a fence for which `seals` returns `true`. The resume's own Report
 //!   shows an unheld reservation and either an empty registrant list or a single entry for the own pair. A term
-//!   that refuses returns its [`Hold`] before every store write, Register and Acquire.
+//!   that refuses returns its [`Hold`] before every store write, Register and Acquire. The last term holds on a
+//!   shard record that names a standby. It stands behind every other term, the Report among them, so a record that
+//!   another term refuses returns that term's [`Hold`]. It judges the shard record as the admission read it, and the
+//!   bump is an exact-version write on that read. A standby that the reconciler names behind the bump is outside the
+//!   term: the Confirm holds a reread record to `(g, owner, E)`, the active volume and the checkpoint, and writes it
+//!   back with its standby.
 //! - NoEpochReuse: the session comes from the acknowledged success of the resume's own bump, an exact-version
 //!   write against the shard record the admission read. A bump error ends the resume before Register and
 //!   Acquire with `flip` `None`.
@@ -45,8 +50,6 @@ pub(crate) enum Hold {
     Reach(Reach),
     /// The shard record names another owner, another active volume or `E = 0`.
     Tenure,
-    /// The shard record names a standby, whether or not the volume record holds an attach of that host.
-    Standby,
     /// The shard record names a checkpoint or a suffix.
     Served,
     Exhausted(SessionRefusal),
@@ -70,6 +73,9 @@ pub(crate) enum Hold {
     Registrants,
     /// The Report shows one holder.
     Held,
+    /// The shard record that the admission read names a standby, whether or not the volume record holds an attach of
+    /// that host. Every other term passed.
+    Standby,
 }
 
 impl Hold {
@@ -138,9 +144,6 @@ impl Fresh {
         if !named || record.attempts == 0 {
             return Err(Hold::Tenure);
         }
-        if record.standby.is_some() {
-            return Err(Hold::Standby);
-        }
         if record.checkpoint.is_some() || !record.ancestry.as_slice().is_empty() {
             return Err(Hold::Served);
         }
@@ -167,6 +170,9 @@ impl Fresh {
         let stored = bound_record(&self.holder, local, held).map_err(Hold::Local)?;
         self.unfenced(client, record, page_bytes)?;
         let registered = self.unheld(device, &stored)?;
+        if record.standby.is_some() {
+            return Err(Hold::Standby);
+        }
         Ok(Admitted {
             shard,
             record: stored,

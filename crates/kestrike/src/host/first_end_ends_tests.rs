@@ -277,6 +277,110 @@ fn a_resume_whose_admission_observed_nothing_ends_for_a_rerun_and_the_next_start
     }
 }
 
+/// Names `standby` in the stored shard record by an exact-version write past the store client's successor rule.
+fn name_standby(store: &Shared, standby: crate::failover::records::Host) {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Store, Write};
+    let key = Key::Shard(shard());
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let named = ShardRecord {
+        standby: Some(standby),
+        ..ShardRecord::decode(&item.value).unwrap()
+    };
+    let write = Write::Exact {
+        expect: item.version,
+        value: named.encode(),
+    };
+    let written = Store::write(&mut store.clone(), &key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
+/// The standby's term is the last of the resume's admission. A start over a record that names a standby ends for the
+/// rerun of a read that observed nothing, as it does over a record that names none, and where every other term
+/// passes it parks at the restart's own refusal behind the admission's Report, with no bump.
+#[test]
+fn a_start_whose_resume_holds_on_a_named_standby_parks_behind_its_report_and_keeps_each_rerun() {
+    let unread = Cause::Fresh(Check::Records(StoreError::Unavailable));
+    let unheld = restart::Check::Unheld;
+    let parks = (
+        Exit::Refused(Refusal::Restart(unheld.clone())),
+        Cause::Restart(unheld),
+    );
+    let unactivated = Exit::Rerun(Rerun::Unactivated);
+    let rows = [
+        ("nothing else", parks, 2),
+        ("page 0", (Exit::Rerun(Rerun::Records), unread), 1),
+        (
+            "listing",
+            (unactivated.clone(), Cause::Fresh(Check::Unobserved)),
+            1,
+        ),
+        (
+            "Report",
+            (
+                unactivated,
+                Cause::Fresh(Check::Report(Failed(Some(FAILING)))),
+            ),
+            2,
+        ),
+    ];
+    let mut found = Vec::new();
+    for (name, (exit, cause), reports) in rows {
+        let volume = first_start_ending(Behind::Bump, 2);
+        name_standby(&volume.store, c_host());
+        let record = fresh_tests::shard_now(&volume.store);
+        assert_eq!(
+            (record.standby, record.attempts),
+            (Some(c_host()), 1),
+            "{name}: premise"
+        );
+        for start in 0..2 {
+            let mut begun = Start::of(Role::Restart);
+            match name {
+                "page 0" => {
+                    let (store, mut plane) = (volume.store.clone(), fresh_tests::plane());
+                    begun.listing = Listed(Box::new(move |volume| {
+                        store.schedule(Arm::Unavailable);
+                        plane.attachments(volume)
+                    }));
+                }
+                "listing" => begun.listing = Listed(Box::new(|_| Err(Unlisted))),
+                "Report" => volume.registry.borrow_mut().fail_after = Some((1, FAILING)),
+                _ => {}
+            }
+            let ran = started(&volume, begun);
+            // The restart's own refusal stands in the status, a park's status stands for the one end that parks, and
+            // the shard record keeps its value: no bump.
+            let unheld = refused(
+                RecoveryKind::Restart,
+                RecoveryCheck::Unheld,
+                RecoveryNext::Hold,
+                2,
+            );
+            let expected = (
+                (exit.clone(), Some(cause.clone())),
+                unheld,
+                vec!["report"; reports],
+                ("driver", false, name == "nothing else"),
+                true,
+            );
+            let ended = (
+                (ran.exit, ran.cause),
+                ran.part,
+                ran.sent,
+                (ran.release, ran.marked, ran.parked.is_some()),
+                fresh_tests::shard_now(&volume.store) == record,
+            );
+            if ended != expected {
+                found.push(format!(
+                    "{name}, start {start}: {ended:?} in the place of {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 #[test]
 fn starts_whose_resume_never_reads_the_listing_or_page_0_page_for_nobody_holding_at_each_end() {
     use super::super::incarnation::tests::unheld_park::{firings, sealed, watched};
