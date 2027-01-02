@@ -4000,8 +4000,9 @@ ceiling's bytes.
   answers nobody until the former owner's serving window has passed on its
   own clock, `window_us` times 1,226,000 over 774,000 (WINDOW-WAIT in
   `crates/kestrike/src/storage/volume/fence.rs`). Its load runs inside that
-  time, so the first answer comes later by what is left of the wait when
-  the load ends, and never by more than the wait.
+  time, so the wait's own part is what is left of it when the load ends.
+  The first answer also needs a serving window that an answered Report
+  opened, and this page gives no bound for that time.
   A host that stays silent through the detector's
   span and the seal of the standby's next report loses its shards the same
   way, whatever is heard of it behind that seal: the loop ends the owner's

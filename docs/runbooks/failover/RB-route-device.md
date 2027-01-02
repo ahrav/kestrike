@@ -43,10 +43,10 @@ An owner that displaced another host writes one more line there behind its first
 fill and no INVALIDATE until the former owner's serving window has passed on its own clock. That is no fault. The
 line names the tenure, the tick of that turn and the tick at which the wait ends, on the clock of the recovery
 line's spans. Until then the owner's entry reads `recovering`, its load runs, and its clients read silence. The
-wait ends at the `until` tick, and that tick promises no service: an owner whose Reports stopped answers nobody
-behind it either, since its serving window opens on a Report that its device answers. What shows that the owner
-serves is its entry and its later Reports: `entries.serving` reads `serving` with no `entries.refusal`, and
-`entries.report_age_us` starts again with each Report. The owners that wait are a takeover's, a restart's whose volume record still names
+`until` tick is no exact end: it is that turn's tick and what was left of the wait at a later reading in the same
+turn, so the wait can end a little behind it. The tick promises no service either: an owner whose Reports stopped
+answers nobody behind it, since its serving window opens on a Report that its device answers. Whether the owner
+serves is asked by [the serving check](README.md#the-serving-check). The owners that wait are a takeover's, a restart's whose volume record still names
 another host's pair behind an ended attach or whose generation above 1 names no checkpoint yet, and a first
 acquisition's above generation 1. An owner whose load outlasts the wait writes no such line. The wait is
 `window_us` times 1,226,000 over 774,000. The row `first-hit-slow` of [RB-route-recovery](RB-route-recovery.md)
