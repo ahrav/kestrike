@@ -29,15 +29,17 @@ the reader's refusal of that word, with `--purpose pilot` and without
 it.
 
 This adds to
-[the entry of 2026-12-31 on the first unit's form](2026-12-31-0931-raw-pair-first-unit-form.md)
-and to the entry of 2026-12-20 under "What is committed" in
-[Decisions](../DECISIONS.md), the entry that opens "The raw path's
-measure of the device kind, which the entries of 2026-12-15 and
-2026-12-19 above keep committed, takes two observations more". Both stay
-as they are. The entry of 2026-12-20 says that `lines` takes a volume's
-file with both readings at every part or a page line at none: the
-reader still takes both, and the command now gives the second its
-output for a pilot alone.
+[the entry of 2026-12-31 on the first unit's form](2026-12-31-0931-raw-pair-first-unit-form.md),
+which stays as it is. It narrows one clause of the entry of 2026-12-20
+under "What is committed" in [Decisions](../DECISIONS.md), the entry
+that opens "The raw path's measure of the device kind, which the entries
+of 2026-12-15 and 2026-12-19 above keep committed, takes two
+observations more". That entry keeps its bytes, and a separate file
+cannot amend an entry of that section: the entry of 2027-01-02 at the
+end of the section names it and narrows the clause. The entry of
+2026-12-20 says that `lines` "takes a volume's file with both readings'
+records at every part or a page line at none": the reader still takes
+both, and the command now gives the second its output for a pilot alone.
 
 Reason: `verification/measurement/targets/value-rules-io2-served.md`
 says that a run of record of the raw pair is built at a head that holds
@@ -47,27 +49,28 @@ a run, and its record states each reading of the page as failed. `lines`
 is told no purpose but a pilot, so it holds the refusal itself, as it
 does for the first unit's form. The rule file's paragraph on the
 provisioned limit gains one sentence that states what the command does
-with such a file.
+with such a file. No other sentence of the rule file changes: the row of
+the rule file in
+`verification/measurement/targets/workload-io2-served.json` moves for
+that one sentence, and the row of
+`crates/kestrike-tools/src/tools/measure_raw_pair/command.rs` with the
+command.
 
-The same change brings one more sentence of that paragraph up to date.
 Behind the form of a failed page line, whose `state` stands between
-`page` and `failed`, the rule file said "The tip's programs do not yet
-keep this form." It now says "The tip's programs keep this form." The
-writer keeps it: `pageless` of
+`page` and `failed`, the rule file says "The tip's programs do not yet
+keep this form." That sentence speaks of the commit that the rule file
+names as the tip, and this change leaves it as it is. What the code
+holds at the head this entry was written at is a fact of that head and
+no word on the tip. The writer there holds the form: `pageless` of
 `crates/kestrike/src/storage/device/spdk/page_reading.rs` writes the
 member, and `page` of
 `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs`
 calls it with a state of the closed set at each reading that gave no
-page. The reader keeps it: `failed` and `paged` of
+page. The reader there holds it: `failed` and `paged` of
 `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` judge the
 order of the readings and the looks by the state, and refuse a state
 outside the closed set and a file whose failed lines hold a state at
-some and none at others. The sentence states a fact of the tip and adds
-no rule. The row of the rule file in
-`verification/measurement/targets/workload-io2-served.json` moves once
-for both sentences, and the row of
-`crates/kestrike-tools/src/tools/measure_raw_pair/command.rs` with the
-command.
+some and none at others.
 
 Limits: the cases of the tools crate hold the refusal, the pilot's
 output and the place of the refusal on made files. No stored samples

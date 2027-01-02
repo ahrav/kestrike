@@ -6284,8 +6284,11 @@ file of that form `lines` prints no line and creates no record, at exit 1, unles
 volume's file that holds no page line gives pilot lines alone as well: without `--purpose pilot` `lines`
 prints no line and creates no record for it, at exit 1, with one sentence that names the file and the
 missing page lines and no form; with it, the lines are those of the file's rows and the record states
-each reading as failed and names no form. Either refusal stands behind the reads of both files, so a pair
-that a read of either file refuses keeps that read's sentence. A call
+each reading as failed and names no form. Either refusal stands behind the reads of both files and ahead
+of the derivation. So a call that names the first unit's form beside a file with no page line ends at the
+reader's own sentence, which names that form, with `--purpose pilot` and without it, and a fault that a
+read of either file finds keeps its sentence; a fault that only the derivation or the record's creation
+would find is not reached. A call
 without `--page-lines first-unit-form` beside a first unit's file whose every page read returned reads it
 as a second unit's, also where it states `--purpose pilot`: the form of such a file is the order's to
 state, and its pilot states both words.

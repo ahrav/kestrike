@@ -323,11 +323,17 @@ line that holds a state and a file that holds no page line, and another value of
 fault. For a file of that form lines prints no line and creates no record, with exit 1 and one sentence
 on standard error that names the file, unless the call states --purpose pilot; another value of that flag
 is a usage fault. The refusal stands behind the reads of both files, so a pair that is refused for another
-cause keeps that cause's sentence. With --purpose pilot the lines are those of the file's rows. A volume's
-file that holds no page line stands under the same word and at the same place: without --purpose pilot its
-refusal, which names the file and the missing page lines and no form, stands behind the reads of both
-files, and with it the lines are those of the file's rows and the record states each reading as failed,
-since the file holds no page line, and names no form. The word changes nothing of a file that holds its
+cause keeps that cause's sentence. That holds for each cause that stands ahead of the refusal, those that
+a read of either file finds among them; a fault that only the derivation or the record's creation would
+find stands behind it and is not reached. With --purpose pilot the lines are those of the file's rows. A
+volume's file that holds no page line stands under the same word and at the same place: without --purpose
+pilot its refusal, which names the file and the missing page lines and no form, stands behind the reads of
+both files and ahead of the derivation, and with it the lines are those of the file's rows and the record
+states each reading as failed, since the file holds no page line, and names no form. So a call that names
+the first unit's form beside a file with no page line ends at the reader's own sentence, which names that
+form, with --purpose pilot and without it; a fault that a read of either file finds keeps its sentence;
+and a fault that only the derivation or the record's creation would find is not reached. The word
+changes nothing of a file that holds its
 page lines and is not of the first unit's form. A call without --page-lines first-unit-form
 beside a first unit's file whose every page read returned reads it as a second unit's, also where it
 states --purpose pilot: the form of such a file is the order's to state, and its pilot states both words.
