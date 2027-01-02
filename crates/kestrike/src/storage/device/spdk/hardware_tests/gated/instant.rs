@@ -53,6 +53,7 @@ use super::super::cell::commands::{
 use super::super::cell::exercise::{
     Exercise, FILL_RESERVE, acted, last_start, record_name, reserved, start_record,
 };
+use super::super::cell::holds::Lined;
 use super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::cell::ledger::Book;
 use super::super::cell::measure::{
@@ -61,7 +62,7 @@ use super::super::cell::measure::{
 use super::super::cell::ops::Request;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Opening};
-use super::super::cell::tools::{Clock, Printed, PrintedWithin, window};
+use super::super::cell::tools::{Clock, PrintedWithin, window};
 use super::super::cell::units::{Live, Runner, Stopped, Units, Unlaunched, unit_name};
 use super::super::cell::{binding, measure, replace, returned, said, state};
 use super::crash::{self, Shared, failed, unanswered};
@@ -752,14 +753,16 @@ fn fill_under<C: Call>(
     }
 }
 
-/// `held_printed` is [`held_filled`] with its line on standard output.
+/// `held_printed` is [`held_filled`] with its line on standard output, through the writer of the cell's
+/// fill ([`Lined`]), each write of which waits at most the exercise's limit for the descriptor to take
+/// it: a standard output that takes no byte fails the fill, and does not hold it under the ledger's lock.
 pub(super) fn held_printed<C: Call>(
     (exercise, owner): (Exercise, u32),
     instant: Instant,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (now, sync): (Shared<'_>, Synced<'_>),
 ) -> i32 {
-    let mut out = Printed;
+    let mut out = Lined(exercise.base.limit_s);
     held_filled((exercise, owner), instant, connect, (&mut out, now), sync)
 }
 
