@@ -4670,8 +4670,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         brought(20)
     ));
     page.states(&format!(
-        "Each store call is followed by one synced write to the disk of the state directory, so the rate is {AT_ONCE} \
-         over the time of the two together.",
+        "After a successful batch the owner makes the raised page watermarks durable together in the state directory \
+         before answering the purges, so the rate is {AT_ONCE} over the time of the two together.",
     ));
     let rounds = [430_usize, 2_400].map(|pages| pages.div_ceil(AT_ONCE));
     page.states(&format!(

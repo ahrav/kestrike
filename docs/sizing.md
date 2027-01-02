@@ -3847,9 +3847,10 @@ that a key takes.
 write of its key's page, and one store call carries 16 of the pages that hold
 a waiting purge. While a store call brings 16 keys or fewer, up to 1,600
 purges a second at a call of 10 ms and 800 at one of 20 ms, the page count
-costs a purge nothing. Each store call is followed by one synced write to the
-disk of the state directory, so the rate is 16 over the time of the two
-together. The two figures are then the most, at a write that takes no time.
+costs a purge nothing. After a successful batch the owner makes the raised page
+watermarks durable together in the state directory before answering the purges,
+so the rate is 16 over the time of the two together. The two figures are then
+the most, at a write that takes no time.
 Above that rate the pages that wait grow with `B`, up
 to the round of `B / 16` store calls that [a purge the owner
 declines](agents/hosted-client.md#a-purge-the-owner-declines) states, 27 calls

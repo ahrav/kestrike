@@ -9463,7 +9463,8 @@ pull request that cites a mutation report, follow
   ignores it carries the `Weakens-Test` line of
   [the pre-push checks](#pre-push-checks). A test that a record of
   `verification/obligations.json` cites or a `required` list of the inventory
-  names takes no flaky ignore, and is not taken out of either for one. It stays
+  names takes no ignore, of whatever class, in the run of that record's job or
+  of that list, and is not taken out of either for one. If it is flaky, it stays
   in the suite with an open issue as a
   [known intermittent test](#publishing-and-catching-up) until it is repaired.
   A flaky ignore needs a reviewed tracker ticket, an
