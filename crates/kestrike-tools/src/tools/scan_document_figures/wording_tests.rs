@@ -1,4 +1,4 @@
-use super::{bare, opens, plain, quantity, tells};
+use super::{SHARE, apart, bare, opens, plain, quantity, share, tells};
 
 fn refused(text: &str) -> bool {
     let read = plain(&bare(text));
@@ -126,6 +126,7 @@ fn a_share_is_read_through_signs_of_emphasis_and_a_denominator_grouped_by_a_blan
 fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count() {
     for text in [
         "The client was on step 1 of 2FA enrollment.",
+        "The key was the first 1 of 3DES.",
         "The build was from release 1.2.3 of the crate and had 2 owners.",
         "The build was from release **1.2.3** of the crate and had 2 owners.",
     ] {
@@ -141,6 +142,12 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
         "Of the gets 12 of 0x40 were late.",
         "Of the gets 2 of 5GB were late.",
         "Of the gets 2 of 5XX were late.",
+        "Of the gets 2 of 5PB were late.",
+        "Of the gets 3 of 5RPS were late.",
+        "Of the gets 1e2 of 200 were late.",
+        "Of the gets 1.5e+3 of 2000 were late.",
+        "Of the gets 0x1f of 0x40 were late.",
+        "Of the gets p/12 of 100 were late.",
         "Of the gets 1.234.567 of 2000000 were late.",
         "Of the gets 1.234.567 of 2 million were late.",
         "Of the gets 1.234.567 of the 2,000,000 were late.",
@@ -149,6 +156,22 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
     ] {
         assert!(quantity(&plain(&bare(text))), "{text}");
     }
+}
+
+#[test]
+fn a_grouped_whole_is_read_to_its_end_and_a_grouped_number_is_no_version() {
+    let found = SHARE.find("3 in 100 000 reads");
+    assert_eq!(found.map(|found| found.as_str()), Some("3 in 100 000"));
+    assert!(!apart("1.234.567"));
+    assert!(apart("1.2.3"));
+    assert!(share("1.2.3 of 5"));
+    for text in [
+        "We ran version 1.2.3 in 100 of the deployments.",
+        "The median was 1.234.567.",
+    ] {
+        assert!(refused(text), "{text}");
+    }
+    assert!(!refused("The median was read in 1.2.3."));
 }
 
 #[test]

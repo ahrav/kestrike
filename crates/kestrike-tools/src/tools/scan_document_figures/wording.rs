@@ -78,9 +78,13 @@ static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
 /// [`plain`] leaves one for each sign of emphasis.
 static SHARE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d)\s+(?:of\s+(?:(?P<whole>\d[\w.,]*)|a\s+hundred\b|its\b|the\b|raw\b)|in\s+(?:every\s+)?(?:10{{2,}}\b|10{{0,2}}(?:[,\s]0{{3}})+\b|a\s+(?:hundred|thousand|million)\b))",
+        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d|\d[\d.,]*e[+-]?\d+|0x[\da-f]+)\s+(?:of\s+(?:(?P<whole>\d[\w.,]*)|a\s+hundred\b|its\b|the\b|raw\b)|in\s+(?:every\s+)?(?:10{{0,2}}(?:[,\s]0{{3}})+\b|10{{2,}}\b|a\s+(?:hundred|thousand|million)\b))",
     ))
 });
+
+/// A number that a slash ties to a word ahead of it, as in `p/12 of 100`, and a whole in digits behind it. [`SHARE`]
+/// takes such a number for the end of a name, and ahead of another whole it is one.
+static TAIL: LazyLock<Regex> = LazyLock::new(|| compiled(r"/\d+\s+of\s+\d"));
 
 /// A word that makes a time, a rate or a share of a number that stands with no unit. [`valued`] reads the
 /// numbers.
@@ -214,19 +218,14 @@ fn share(plain: &str) -> bool {
         }
         at = number.end();
     }
-    false
+    TAIL.is_match(plain)
 }
 
-/// `name` is true for one digit with two capitals or more behind it, as `2FA`, that are neither the unit of a size nor
-/// the `XX` of a class of statuses. Every other word that begins with a digit counts as a whole, `10M` and `1e6` among
-/// them, so a form that this rule does not know is refused and not passed over.
+/// `name` is true for the two names that begin with a digit and are known to stand behind `of`. Every other word that
+/// begins with a digit counts as a whole, `10M` and `5PB` among them, so a form that this rule does not know is refused
+/// and not passed over.
 fn name(whole: &str) -> bool {
-    let whole = whole.trim_end_matches(['.', ',']);
-    let letters = whole.trim_start_matches(|c: char| c.is_ascii_digit());
-    whole.len() == letters.len() + 1
-        && letters.len() > 1
-        && letters.bytes().all(|byte| byte.is_ascii_uppercase())
-        && !["KB", "MB", "GB", "TB", "XX"].contains(&letters)
+    matches!(whole.trim_end_matches(['.', ',']), "2FA" | "3DES")
 }
 
 pub fn opens(plain: &str) -> bool {
