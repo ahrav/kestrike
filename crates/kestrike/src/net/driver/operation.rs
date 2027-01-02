@@ -1170,12 +1170,12 @@ fn count_once(count: &mut u64, changed: &mut bool, marks: &mut u8, bit: u8) {
     *marks |= bit;
 }
 
-/// The puts an engine refused at admission, by cause, as the driver counts them over every endpoint. A put counts once under a cause, at the first admission offer an engine refuses for that cause: later refusals of that put for that cause add nothing, at that endpoint or at another of its slot; one put can count under more than one cause; and a turn that does not offer a put does not refuse it. So each field is the number of puts an engine refused at least once for its cause, at most the puts submitted, and tells neither how many puts waited nor how long: behind a put that an engine refused for its room, a turn offers that engine no later put.
+/// The puts an engine refused at admission, by cause, as the driver counts them over every endpoint. A put counts once under a cause, at the first admission offer an engine refuses for that cause: later refusals of that put for that cause add nothing, at that endpoint or at another of its slot; one put can count under more than one cause; and a turn that does not offer a put does not refuse it. So each field is the number of puts an engine refused at least once for its cause, at most the puts submitted, and tells neither how many puts waited nor how long: behind a put that an engine refused for its room, a turn offers that engine no later put while the stop stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PutRefusals {
     /// No session was active.
     pub no_session: u64,
-    /// The engine had no room for the put: the session's live uploads hold the share its owner stated for them, or the session's slot cap, the request table or the wire generations refuse the request. The engine gives one cause for the four, and the count does not tell them apart.
+    /// The engine had no room for the put: where the owner stated a share for the session's uploads, its live uploads hold that share, or the one request slot left is kept for a get while uploads hold half of the slots or more, because a get holds a slot or was refused for request pressure; or the session's slot cap, the request table or the wire generations refuse the request. The engine gives one cause for all of these, and the count does not tell them apart.
     pub request_pressure: u64,
     /// The shard's route does not admit the session's tenure.
     pub unrouted: u64,
@@ -1198,7 +1198,7 @@ impl PutRefusals {
 pub struct InvalidateRefusals {
     /// No session was active.
     pub no_session: u64,
-    /// The INVALIDATE did not leave: the session had spent its send sequence, the frame failed to seal, or the transport refused the frame or failed to send it. The engine gives one cause for all of them, and the count does not tell them apart.
+    /// The engine did not report the INVALIDATE taken on that offer: the session had spent its send sequence, the frame failed to seal, or the transport refused the frame or failed to send it. The engine gives one cause for all of them, and the count does not tell them apart.
     pub request_pressure: u64,
     /// The shard's route does not admit the session's tenure.
     pub unrouted: u64,

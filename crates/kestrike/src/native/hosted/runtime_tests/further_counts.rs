@@ -1,4 +1,4 @@
-//! What the hosted client's counters tell of a failed poll and of a recovery of the client's port: the four members behind the port's seven, and the port's link, which the look writes with the port's two.
+//! What the hosted client's counters tell of a failed poll and of a recovery of the client's port: the four members behind the port's seven, and the port's link, which the look writes with the port's two; and how the request driver's counts of the puts and the invalidates that an engine refused reach the snapshot through the polling turn's report.
 //!
 //! Each of the two decision cases compares the whole snapshots of two runs that differ in one cause: a link that fails the client's calls beside an owner that stays silent, and a port that recovers beside one that stands. A service tells the two causes of a pair apart only where their snapshots differ. Each other case holds the sentences of the contract on the four that its comment names: one sentence, or the sentences that one run shows, in sequence where the case names its turns.
 //!
@@ -754,7 +754,7 @@ fn the_cpu_time_read_is_of_the_polling_thread_s_own_clock_while_that_thread_runs
     assert_eq!(handle.poll_cpu_us(), None, "behind the stop");
 }
 
-/// The invalidates an engine refused and the count of finished turns as the snapshot behind each turn of `reads` holds them, each beside its turn, over the mock port with no owner. An invalidate is submitted behind the first turn, so the second turn starts it and offers it to an engine with no session, and no later turn counts anything.
+/// The invalidates an engine refused and the count of finished turns as the snapshot behind each turn of `reads` holds them, each beside its turn, over the mock port with no owner. An invalidate is submitted behind the first turn, so the second turn starts it, offers it to an engine with no session and ends it, and no later turn counts anything.
 fn refused_invalidate_read_behind(reads: &[u32]) -> Vec<(u32, Option<InvalidateRefusals>, u64)> {
     let mut read = Vec::new();
     let last = *reads.last().expect("a turn to read behind");
@@ -764,7 +764,7 @@ fn refused_invalidate_read_behind(reads: &[u32]) -> Vec<(u32, Option<InvalidateR
         |_, handle, turn| {
             if turn == 1 {
                 let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + 60_000_000);
-                // The ticket is let go: no case here reads the terminal, and the body ends with the invalidate pending.
+                // The ticket is let go: the second turn ends the invalidate, and no case here reads its completion.
                 let _ = submitted.expect("the table takes the invalidate");
             }
             if reads.contains(&turn) {

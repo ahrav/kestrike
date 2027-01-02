@@ -1,4 +1,4 @@
-//! The driver admits a GET on its first turn even when three uploads fill the session's upload share, counts once the put that the share turns away, and counts a put's wait for a source slot at the supply that fails, its admission's among them.
+//! The driver admits a GET on its first turn even when three uploads fill the session's upload share, counts once the put that either arm of the share's gate turns away, and counts a put's wait for a source slot once, under a mark of its own, in the turn of the supply that fails, its admission's among them.
 
 use crate::net::OwnerConfig;
 use crate::net::datagram::PeerId;
@@ -302,7 +302,7 @@ fn a_put_the_upload_share_turns_away_counts_once_for_request_pressure_beside_a_f
     });
 }
 
-/// The source slots under a device reference, and those that hold a fragment under none: a fragment that a step copied and that no send has handed to the link.
+/// The source slots that a device reference holds at this call, and those that hold a fragment while none does. The reading is of who holds each slot now: it does not tell whether a send ever handed the fragment to the link.
 fn sources(scene: &Scene<'_, '_>) -> (usize, usize) {
     let sources = scene.driver.client().sources();
     let lent = sources.iter().filter(|slot| slot.device_held());

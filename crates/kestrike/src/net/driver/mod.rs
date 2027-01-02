@@ -265,7 +265,7 @@ pub struct Counters {
     pub put_refusals: PutRefusals,
     /// The invalidates an engine refused at admission, by the cause the engine returned, an invalidate once a cause, as [`InvalidateRefusals`] states.
     pub invalidate_refusals: InvalidateRefusals,
-    /// The puts whose supply an engine refused for want of a source slot, a put once, at the first of its fragments that the engine refuses so: no source slot is free, or the engine keeps the last free one for another fragment. A fragment the engine refuses ahead of the owner's grant adds nothing. The count holds no admission refusal, and it tells neither how many turns a put waited for a slot nor how long.
+    /// The puts whose supply an engine refused for want of a source slot, a put once, at the first of its fragments that the engine refuses so: no source slot is free, or the engine keeps the last free one for another fragment. A fragment the engine refuses as not ready adds nothing. The count holds no admission refusal, and it tells neither how many turns a put waited for a slot nor how long.
     pub put_source_waits: u64,
 }
 

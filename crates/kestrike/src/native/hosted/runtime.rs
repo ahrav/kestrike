@@ -2315,7 +2315,7 @@ impl Polling {
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters and each endpoint's row as this turn left them are recorded first, in one report, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters and rows that hold the turn.
         // THE ROWS ARE READ WHERE A TURN COULD HAVE CHANGED ONE: the driver's word is asked once a turn, and a turn under a false word hands the report no rows, so the report keeps the rows it holds, which are the driver's.
         let changed = driver.peers_changed();
-        // THE REFUSED PUTS AND INVALIDATES ARE READ WHERE A TURN COULD HAVE COUNTED ONE: that word is asked once a turn as well, and a turn under a false word reads none of the three counts and hands the report none, so the report keeps those it holds, which are the driver's. An idle turn then carries the driver's other counters alone.
+        // THE REFUSED PUTS AND INVALIDATES ARE READ WHERE THE DRIVER COUNTED AN OPERATION: the word of its refusals, which a get that an engine refused sets as well, is asked once a turn too, and a turn under a false word reads none of the three counts and hands the report none, so the report keeps those it holds, which are the driver's. An idle turn then carries the driver's other counters alone.
         let counted = driver.refusals_changed();
         let rows = driver.peers();
         #[cfg(test)]

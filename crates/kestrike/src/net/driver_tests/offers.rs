@@ -550,7 +550,7 @@ fn negative_control_a_put_counted_at_each_refused_offer_reads_five_behind_five_t
     the_put_refused_in_five_turns_counts_once();
 }
 
-/// THE REFUSALS' WORD follows the counts. Four gets in flight hold the engine's four request slots, and the word is taken. A turn that offers no operation leaves the word false. A put is then submitted: the turn whose offer the engine refuses counts the put and sets the word, and the asking takes it; the next turn, in which the engine refuses the put again and the driver counts nothing, leaves it false. The put is cancelled and a get submitted, which the engine refuses for a request slot: that turn counts the get and sets the word again.
+/// THE REFUSALS' WORD follows the counts. Four gets in flight hold the engine's four request slots, and the word is taken. A turn that offers no operation leaves the word false. A put is then submitted: the turn whose offer the engine refuses counts the put and sets the word, and the asking takes it; the next turn, in which the engine refuses the put again and the driver counts nothing, leaves it false. The put is cancelled and a get submitted, which the engine refuses for receive pressure: that turn counts the get and sets the word again.
 ///
 /// The case rejects a word that a count does not set, which reads false behind the turn that counted the put or the get; a word that each refused offer sets, which reads true behind the put's second refusal; and an asking that leaves the word standing.
 #[test]
@@ -607,7 +607,7 @@ fn the_refusals_word_reads_true_behind_a_turn_that_counted_an_operation_and_fals
         assert_eq!(
             since(gets_refused(&scene), refused),
             [0, 1, 0, 0],
-            "premise: the turn counted the get for a request slot"
+            "premise: the turn counted the get for receive pressure"
         );
         assert!(
             scene.driver.refusals_changed(),
