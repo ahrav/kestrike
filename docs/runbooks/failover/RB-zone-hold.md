@@ -685,10 +685,10 @@ escalate to `{escalation_owner}` with the rows.
   back before the run releases the lock; the abandonment record names the last claim or record of going on that
   the two persons' search returned and gives the time at which that search was completed under the lock, and
   where its read-back failed the two persons record here, with the next write `{evidence_store}` takes for that
-  run, that it failed and when they released the lock and stopped. Where the Action requires a stop or pause
-  behind the last claim or record returned, the abandonment record names it beside that claim or record, by the
-  run's record of it. A run that wrote a record of going on (or, for RB-zone-return, a claim) and records a stop
-  or a pause behind it, its staying stopped or paused behind the pass that wrote one among
+  run, that it failed and when they released the lock and stopped. Where the two persons' search returned a
+  record of going on, the abandonment record names beside the last claim or record of going on returned the stop
+  or the pause of the run on which it rests, by the run's record of it. A run that wrote a record of going on
+  and records a stop or a pause behind it, its staying stopped or paused behind the pass that wrote one among
   them, names in that record the last claim or record of going on that it recorded ahead of the stop or the
   pause, by its `zone`, its `version` and its time. For each question this step sends to this runbook's
   escalation owner, the persons who sent it record here, with the next write `{evidence_store}` takes from this

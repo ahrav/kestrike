@@ -438,8 +438,8 @@
 - **Precondition:** step 1, and the provider's check or the hosts' entries show an outage.
 - **Target proof:** as step 1.
 - **Action:** escalate to `{escalation_store}`; take no write. Read the same fields every `{store_poll}`. A unit that
-  step R1 keeps stopped publishes no `status.json`: read the hosts' entries and the provider's check of step 1 in its
-  place. While a shard row reads `Unobserved`, the zone's count of lost volumes holds that shard's volume only where
+  step R1 keeps stopped publishes no new `status.json`: beside those fields read the hosts' entries and the provider's
+  check of step 1 as well. While a shard row reads `Unobserved`, the zone's count of lost volumes holds that shard's volume only where
   an earlier tick judged it lost: a
   volume that fails while its shard is unread raises `volume-lost` on the first status of a tick that reads
   the shard, and none before it, and `store-unread` is the sign meanwhile
@@ -451,11 +451,9 @@
   (writer boot and sequence) and its entry for that host, shard and volume. Where `entries.watermark` names `log`,
   follow [a host owner's failed watermark log](#a-host-owners-failed-watermark-log). Where it names `regression`,
   `checkpoint` or `namespace`, go to [the restore section](#store-restore). `{store_wait}` passes with no recovery:
-  escalate again to `{escalation_owner}` and keep observing. For a unit that step R1 keeps stopped, the observing ends
-  when a readable, healthy provider's check and comparable owner entries show that the outage has cleared. Keep
-  observing while those reads are inconclusive. That end shows the hosts and the provider, and nothing of the
-  reconciler: `complete.store`, which step 3 and the header's Verification ask, stays unread while the unit is held.
-  Record it as unread, with the hold. This step starts nothing, also not for that read: follow step R1's rules on the
+  escalate again to `{escalation_owner}` and keep observing. For a unit that step R1 keeps stopped, `complete.store`,
+  which step 3 and the header's Verification ask, stays unread while the unit is held: record it as unread, with the
+  hold. This step starts nothing, also not for that read: follow step R1's rules on the
   unit's return, its referral behind the hold among them.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -1083,9 +1081,9 @@ them.
   `hold` line and each start that line called for was issued, and `left` where the rollback made neither
   act. The `end` line is written behind its `written` alone: a try that printed
   `taken out` leaves the hold standing for every reader, and the run reads the holds again under the lock
-  ahead of its next try. Then release the lock. `returned` states the boot setting and that any start that the line
-  called for was issued, not that it succeeded. If a start was issued, record its command's exit status separately; an
-  `active` reading shows the unit's state at that read alone. Where the start was issued and `is-active` prints
+  ahead of its next try. Then release the lock. `returned` states the boot setting and an issued start: an `active` reading
+  shows the unit's state at that read alone. If a start was issued, record its command's exit status separately.
+  Where the start was issued and `is-active` prints
   another word than `active`, write the `end` line with the values read all the same, release the lock, and take the
   unit to [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by its exit status, since
   that step repairs nothing under a standing hold. The enable and the start stand ahead of the `end` line, and a cut
