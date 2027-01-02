@@ -3858,14 +3858,16 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 }
 
 /// Whether the directory `state` holds an entry `name`, asked of the entry itself: the lookup follows no link, so
-/// a link whose target is absent stands, and only a lookup that finds no entry reads as none.
+/// a link whose target is absent stands, and only a lookup that finds no entry reads as none. `state` is the
+/// directory that the owner lock holds, so the answer is of that directory, whatever stands at the name the
+/// lock saved for it.
 ///
 /// # Errors
 ///
 /// In words: a lookup that failed for another reason, which shows neither an entry nor its absence.
 #[cfg(test)]
-fn entry_stands(state: &Path, name: &str) -> Result<bool, String> {
-    match std::fs::symlink_metadata(state.join(name)) {
+fn entry_stands(state: &crate::bind::HeldDirectory, name: &str) -> Result<bool, String> {
+    match state.link_metadata(OsStr::new(name)) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!(
@@ -3874,14 +3876,17 @@ fn entry_stands(state: &Path, name: &str) -> Result<bool, String> {
     }
 }
 
-/// The host key of the directory `state`: the 32 bytes of its `host.key`, a private regular file of `owner`.
+/// The host key of the directory `state`, which the owner lock holds: the 32 bytes of its `host.key`, a private
+/// regular file of `owner`, read through that directory.
 ///
 /// # Errors
 ///
 /// In words: an entry that is no such file of 32 bytes, a link among them.
 #[cfg(test)]
-fn host_key(state: &Path, owner: u32) -> Result<[u8; 32], String> {
-    crate::bind::private_read(&state.join("host.key"), 32, owner)
+fn host_key(state: &crate::bind::HeldDirectory, owner: u32) -> Result<[u8; 32], String> {
+    use std::os::unix::fs::MetadataExt;
+    let private = |meta: &std::fs::Metadata| meta.mode() & 0o777 == 0o600 && meta.uid() == owner;
+    Mappings::read_bytes_in(state, OsStr::new("host.key"), 32, private)
         .ok()
         .and_then(|key| key.try_into().ok())
         .ok_or_else(|| {
@@ -3896,15 +3901,15 @@ fn host_key(state: &Path, owner: u32) -> Result<[u8; 32], String> {
 /// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
 /// call then takes the pair they record. A record stands where the directory holds an entry of its name
 /// ([`entry_stands`]), a link whose target is absent among them: the helper writes through no link and over no
-/// entry, and panics where it cannot tell whether one stands. The instance is the one an attach reads
+/// entry, and panics where it cannot tell whether one stands. Each look, each read of the host key and each
+/// creation goes through the directory that the lock holds, so a record is looked for and laid in that directory
+/// and in no other that stands at the lock's saved name by then. The instance is the one an attach reads
 /// ([`shown_identity`]), and a host that shows none panics ahead of any write. A case that attaches as `entry`
 /// and as no other holds the directory to it ahead of this call and behind it ([`recorded_as`]).
 #[cfg(test)]
 fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
     use crate::failover::identity::Incarnation;
-    use std::fs;
-    use std::os::unix::fs::OpenOptionsExt;
     let (instance, _) = shown_identity(host).unwrap_or_else(|why| panic!("{why}"));
     let volume = lock.mappings().unwrap().nvme.unwrap().volume;
     let az = metadata
@@ -3915,18 +3920,14 @@ fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metad
     let owner = lock
         .check_authority_directory()
         .expect("a 0700 state directory of this user outside /run");
-    let state = lock.state_dir().to_path_buf();
-    let stands = |name: &str| entry_stands(&state, name).unwrap_or_else(|why| panic!("{why}"));
+    let state = lock.directory();
+    let stands = |name: &str| entry_stands(state, name).unwrap_or_else(|why| panic!("{why}"));
     let private = |name: &str, bytes: &[u8]| {
         if stands(name) {
             return;
         }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(state.join(name))
-            .unwrap();
+        let created = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+        let mut file = state.entry(OsStr::new(name), created, 0o600).unwrap();
         std::io::Write::write_all(&mut file, bytes).unwrap();
         file.sync_all().unwrap();
     };
@@ -3935,7 +3936,7 @@ fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metad
     crate::entropy::os_entropy(low.try_into().unwrap()).unwrap();
     crate::entropy::os_entropy(high.try_into().unwrap()).unwrap();
     private("host.key", &fresh);
-    let key = host_key(&state, owner).unwrap_or_else(|why| panic!("{why}"));
+    let key = host_key(state, owner).unwrap_or_else(|why| panic!("{why}"));
     let assignment = Assignment {
         instance: instance.clone(),
         volume: volume.clone(),
@@ -3996,7 +3997,8 @@ fn held_to_entry(record: &crate::failover::record::LocalRecord, entry: u32) -> R
 /// directory with no `assignment` entry and no local record passes the assignment's holds, and a `host.key`
 /// entry that stands in it is the private key [`recorded`] signs under ([`host_key`]); the directory, an
 /// empty one or one that holds such a key alone, is then written as [`recorded`] writes it. Behind the write
-/// the local record is read anew and held to the entry again.
+/// the local record is read anew and held to the entry again. Each look and each read of the step is of the
+/// directory that `lock` holds, whatever stands by then at the name the lock saved for it.
 ///
 /// # Errors
 ///
@@ -4058,8 +4060,7 @@ fn recorded_by<M: crate::bind::Metadata>(
     if let Some(record) = &standing {
         held_to_entry(record, entry)?;
     }
-    let state = lock.state_dir().to_path_buf();
-    if entry_stands(&state, "assignment")? {
+    if entry_stands(lock.directory(), "assignment")? {
         let signed = lock.verified_assignment().map_err(|error| {
             format!("the state directory's assignment does not verify: {error:?}")
         })?;
@@ -4103,8 +4104,8 @@ fn recorded_by<M: crate::bind::Metadata>(
         return Err(
             "the state directory holds a local record and no assignment that owns it".to_owned(),
         );
-    } else if entry_stands(&state, "host.key")? {
-        host_key(&state, owner)?;
+    } else if entry_stands(lock.directory(), "host.key")? {
+        host_key(lock.directory(), owner)?;
     }
     recorded(lock, host, &connect(), entry);
     held_to_entry(&local(lock).map_err(unread)?, entry)

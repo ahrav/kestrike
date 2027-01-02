@@ -1156,19 +1156,107 @@ fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
 }
 
 /// An entry whose lookup fails reads neither as standing nor as absent. The fixture's `assignment` stands and
-/// a name the directory does not hold is absent; a lookup below `assignment`, a regular file, fails as the
-/// lookup of no absent entry does, and the answer is the failure in words. A check that took each failed
+/// a name the directory does not hold is absent; the lookup of a name longer than a file system takes fails as
+/// the lookup of no absent entry does, and the answer is the failure in words. A check that took each failed
 /// lookup for an absent entry would answer that nothing stands there.
 #[test]
 fn an_entry_whose_lookup_fails_reads_neither_as_standing_nor_as_absent() {
     let setup = Setup::new();
-    assert_eq!(entry_stands(&setup.state, "assignment"), Ok(true));
-    assert_eq!(entry_stands(&setup.state, "absent"), Ok(false));
-    let below = entry_stands(&setup.state.join("assignment"), "assignment");
-    let failed = below.expect_err("a lookup below a regular file");
+    let held = setup.lock.directory();
+    assert_eq!(entry_stands(held, "assignment"), Ok(true));
+    assert_eq!(entry_stands(held, "absent"), Ok(false));
+    let long = "n".repeat(256);
+    let failed = entry_stands(held, &long).expect_err("a lookup of a name of 256 bytes");
+    let words = format!("the state directory's entry `{long}` cannot be inspected: ");
+    assert!(failed.starts_with(&words), "{failed}");
+}
+
+/// Moves the directory at `named`, the name an owner lock saved for its state directory, aside beside it, and
+/// lays an empty directory of mode 0700 at that name.
+fn moved_aside(named: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::rename(named, named.with_extension("aside")).unwrap();
+    let mut stand_in = std::fs::DirBuilder::new();
+    stand_in.mode(0o700).create(named).unwrap();
+}
+
+/// The names of the entries of the directory at `path`.
+fn names(path: &Path) -> Vec<std::ffi::OsString> {
+    let listed = std::fs::read_dir(path).unwrap();
+    listed.map(|entry| entry.unwrap().file_name()).collect()
+}
+
+/// The records' step looks into the directory that its lock holds. A run as entry 0 stands over a directory with
+/// no local record and the fixture's assignment, which is entry 1's. Behind the step's read of the local record
+/// the directory is moved aside, and an empty directory stands at the name the lock saved. The step finds the
+/// assignment in the held directory and turns the start down with no connection, in the words of the lock's
+/// own check, which finds the held directory at its name no more. A step that looked the saved name up would
+/// read the stand-in, find no assignment and no host key there, and connect.
+#[test]
+fn the_records_step_finds_an_assignment_in_the_held_directory_behind_a_move_of_its_name() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let named = setup.lock.state_dir().to_path_buf();
+    std::fs::remove_file(named.join("authority")).unwrap();
+    let (asked, moved) = (Cell::new(0), Cell::new(false));
+    let local = |lock: &OwnerLock| {
+        let read = lock.local();
+        if !moved.replace(true) {
+            moved_aside(lock.state_dir());
+        }
+        read
+    };
+    let connect = || {
+        asked.set(asked.get() + 1);
+        Placement
+    };
+    let step = || recorded_by(&mut setup.lock, &host, 0, connect, local);
+    let ended = catch_unwind(AssertUnwindSafe(step)).ok();
     assert!(
-        failed.starts_with("the state directory's entry `assignment` cannot be inspected: "),
-        "{failed}"
+        moved.get(),
+        "premise: the step read the local record, and the directory moved behind that read"
+    );
+    let unverified = "the state directory's assignment does not verify: StateDirectory";
+    assert_eq!(
+        (ended, asked.get(), names(&named)),
+        (Some(Err(unverified.to_owned())), 0, Vec::new()),
+        "the step's end, its metadata connections, and the entries of the directory at the saved name"
+    );
+}
+
+/// The records helper lays its records in the directory that its lock holds. The directory holds no local
+/// record, no assignment and no host key. Behind the helper's check of the directory and ahead of its first
+/// creation the directory is moved aside, and an empty directory stands at the name the lock saved. The helper
+/// creates the host key and the assignment in the held directory, and the stand-in stays empty; the fresh path
+/// then refuses a directory that its name reaches no more, and the helper panics there. A helper that created
+/// by the saved name would write the key and the assignment into the stand-in.
+#[test]
+fn the_records_helper_lays_its_records_in_the_held_directory_behind_a_move_of_its_name() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let named = setup.lock.state_dir().to_path_buf();
+    for name in ["authority", "assignment", "host.key"] {
+        std::fs::remove_file(named.join(name)).unwrap();
+    }
+    let checked = named.clone();
+    let moved = crate::bind::ahead_of("directoryChecked", move || moved_aside(&checked));
+    let helper = || recorded(&mut setup.lock, &host, &Placement, 1);
+    let ended = catch_unwind(AssertUnwindSafe(helper));
+    drop(moved);
+    let held = setup.lock.directory();
+    let laid = |name: &str| held.link_metadata(OsStr::new(name)).is_ok();
+    assert_eq!(
+        (
+            names(&named),
+            laid("host.key"),
+            laid("assignment"),
+            ended.is_err(),
+        ),
+        (Vec::new(), true, true, true),
+        "the entries of the directory at the saved name, the key and the assignment in the held directory, \
+         and the helper's end at the fresh path"
     );
 }
 
