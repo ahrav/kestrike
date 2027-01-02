@@ -298,10 +298,13 @@ pub(crate) fn attributed(before: &str) -> bool {
 
 /// An `include!` in each spelling of the standard library's paths, with the lexer's blanks
 /// between its tokens: U+200E or U+200F ahead of the `!` or inside the path parts no call.
+/// A raw identifier is the identifier of its word, so the name and the crate of the path
+/// each stand with or without `r#`, and the match starts at the call's first token: a
+/// match from the word `include` would leave `r#` ahead of it, where no item starts.
 static INCLUDED: LazyLock<regex::Regex> = LazyLock::new(|| {
     let gap = blank();
     compiled(&format!(
-        r"(?:(?:::{gap}*)?(?:core|std){gap}*::{gap}*|::{gap}*)?\binclude{gap}*!"
+        r"(?:(?:::{gap}*)?(?:\br#)?(?:core|std){gap}*::{gap}*|::{gap}*)?(?:\br#|\b)include{gap}*!"
     ))
 });
 
