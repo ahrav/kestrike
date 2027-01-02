@@ -65,8 +65,11 @@
 //!   predecessor's. One write waits for the key: the fence write that would store in format 2 a page of format 1
 //!   that holds an entry or is saturated, which the table of the formats takes under a count of one alone
 //!   (PLACEMENT). Stored in format 2 that page blocks other keys under every other count, so the pass asks the
-//!   key ahead of that write, under the same bounds and by the same answers, and writes only behind an absent
-//!   key or the empty page at its first version. A count turned down there leaves the page as it was stored, in
+//!   key ahead of that write, by the same answers, and writes only behind an absent key or the empty page at its
+//!   first version. An answer of that key is no gain of the fence: those asks stand under the fence's span as it
+//!   counts for a pass, from the last pass that fenced a page and from the fence's start where none has, and
+//!   under its limit; the key is asked once whatever the clock reads there as well. A count turned down there
+//!   leaves the page as it was stored, in
 //!   the format under which the table refuses it for every other count, and a key that returned no value inside
 //!   the bounds ends the fence [`FenceRefused::Unresolved`] at that key with no page written. That fence asks the
 //!   key again behind its write, as every fence does, so a page written at the key between the two asks turns
@@ -188,10 +191,23 @@ pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
 /// read returned a value.
 pub const FENCE_PACE_US: u64 = 1_000;
 
+/// The bounds that end the asks of the key one past the page count behind a read that returned no value
+/// (PAGE-COUNT). The key is asked once under each of them.
+#[derive(Clone, Copy)]
+enum Asks {
+    /// A store with no clock: this many asks in all, and one where the count is zero.
+    Rounds(usize),
+    /// A store with a clock: the key is asked again while less than [`FENCE_SPAN_US`] has passed since `gained`
+    /// and less than [`FENCE_LIMIT_US`] since `started`, the instant the fence began at.
+    Within { started: u64, gained: u64 },
+    /// A store with a clock that returned no instant for the span to count from: no further ask.
+    Once,
+}
+
 /// The bounds under which a fence step outside [`Fencing::fenced`] asks the key one past the page count ahead of
-/// a write that stores in format 2 a page of format 1 that blocks a key (PAGE-COUNT): the rounds and the start
-/// of a fence that holds no clock and one round, so the step asks once.
-const ONE_ASK: (usize, Option<u64>) = (1, None);
+/// a write that stores in format 2 a page of format 1 that blocks a key (PAGE-COUNT): those of a fence that
+/// holds no clock and one round, so the step asks once.
+const ONE_ASK: Asks = Asks::Rounds(1);
 
 /// `fence_calls` returns two store calls for each [`AT_ONCE`] pages, a partial group included.
 pub const fn fence_calls(pages: NonZeroU16) -> u64 {
@@ -1921,16 +1937,18 @@ pub enum FencingRefusal {
 }
 
 /// [`Fencing::fenced`] refuses if construction fails, a step withdraws, a coverage page remains unfenced when its
-/// passes end, or the key one past the record's page count stays unread behind them until a bound of the fence ends
-/// its reads.
+/// passes end, or the key one past the record's page count stays unread until a bound of the fence ends its
+/// reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FenceRefused {
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unfenced when the passes end; or, with every page fenced, each read of the key one past
-    /// the record's count, which `page` then names, returned no value until the fence's span, its limit, a pause
-    /// for which the store returned no instant or, under a store with no clock, its rounds ended those reads
-    /// (PAGE-COUNT).
+    /// Page `page` remains unfenced when the passes end; or each read of the key one past the record's count,
+    /// which `page` then names, returned no value until the fence's span, its limit, a pause for which the store
+    /// returned no instant or, under a store with no clock, its rounds ended those reads (PAGE-COUNT). The fence
+    /// reads that key in two places, and `page` is the same number in both: behind its last page write, with
+    /// every page fenced, and ahead of the write that would store in format 2 a page of format 1 that blocks a
+    /// key, with that page unfenced.
     Unresolved {
         page: u16,
     },
@@ -1952,7 +1970,10 @@ pub enum Withdraw {
     /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
     /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal. [`Fencing::fenced`]
     /// also returns it for the key one past the record's page count, which `page` then names, where the store
-    /// holds a page there that is not the empty page at its first version (PAGE-COUNT).
+    /// holds an item there that is not the empty page at its first version (PAGE-COUNT): a page that is not
+    /// empty or stands above its first version, or bytes that decode as no page. It reads that key behind its
+    /// last page write and, ahead of the write that would store in format 2 a page of format 1 that blocks a key,
+    /// with no page written.
     Malformed { page: u16 },
     /// Page `page` is stored in format 1 and would mean something else under format 2, by which the tenure places
     /// every key ([`keeps_meaning`]): the shard has more than one page, and the page holds an entry or is
@@ -2406,7 +2427,8 @@ impl Fencing {
     /// fence's span, counted from the end of the pass that fenced the last page, and within its limit, counted
     /// from its start, and under a store with no clock `rounds` times at most; the reads that a bound ends
     /// refuse `Unresolved` at that key's page. A pass that would store in format 2 a page of format 1 that blocks
-    /// a key asks that key ahead of its write as well, with the span counted from the end of the pass's reads, and
+    /// a key asks that key ahead of its write as well, with the span counted from the last pass that fenced a page,
+    /// and from the fence's start where none has, since an answer of that key is no gain, and
     /// refuses by the same answers with that page as it was stored.
     pub fn fenced<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
@@ -2451,14 +2473,31 @@ impl Fencing {
                 break;
             }
             let before = fencing.fenced;
-            let passed = (fencing.fence_pages(client, &carried, width, (rounds, started)))
+            // PAGE-COUNT: an answer of the key one past the count is no gain. A pass that asks it ahead of a write
+            // asks under the span of the passes, which counts from the last gained page and from the start where
+            // the fence gained none.
+            let ahead = match started.zip(gained) {
+                Some((started, gained)) => Asks::Within { started, gained },
+                None => Asks::Rounds(rounds),
+            };
+            let passed = (fencing.fence_pages(client, &carried, width, ahead))
                 .map_err(FenceRefused::Fence)?;
             let past = record.pages.get();
             if passed.past_unread {
                 return Err(FenceRefused::Unresolved { page: past });
             }
             if fencing.complete() {
-                let asked = fencing.past_count(client, rounds, started);
+                // The span of these asks counts from this instant, the end of the pass that fenced the last page,
+                // which is the fence's last gain. A store with a clock that returns no instant here gives the asks
+                // no bound to go on under, so the key is asked once.
+                let behind = match started {
+                    None => Asks::Rounds(rounds),
+                    Some(started) => match client.pause(0) {
+                        Some(gained) => Asks::Within { started, gained },
+                        None => Asks::Once,
+                    },
+                };
+                let asked = fencing.past_count(client, behind);
                 return match asked.map_err(FenceRefused::Fence)? {
                     Progress::Done => Ok(fencing),
                     Progress::Unresolved => Err(FenceRefused::Unresolved { page: past }),
@@ -2549,13 +2588,15 @@ impl Fencing {
     /// [`Progress::Done`]. The key is asked once whatever the clock reads: a fence that fenced its last page is
     /// complete but for this answer, and a limit that its last pass overran turns no complete fence down. The
     /// bounds end the asks behind the first. A read that returns no value is asked
-    /// again behind a pause of [`FENCE_WAIT_US`], as a page's read is, by the store's kind. Under a store with a
-    /// clock, where `started`, the instant [`Fencing::fenced`] began at, is `Some`, it is asked again while less
-    /// than [`FENCE_SPAN_US`] has passed since the call began, which behind the pass that fenced the last page is
-    /// the fence's last gain, and less than [`FENCE_LIMIT_US`] since `started`; a pause that returns no instant
-    /// ends it as it ends the passes, and where the pause at the call's start returns none the key is asked that
-    /// once, by no count of rounds. Under a store with no clock it is asked `rounds` times at most. Where a bound
-    /// of the fence, or the count of `rounds`, ends the reads with no value returned, the answer is
+    /// again behind a pause of [`FENCE_WAIT_US`], as a page's read is, by `asks`, the bounds its caller states.
+    /// Under a store with a clock it is asked again while less than [`FENCE_SPAN_US`] has passed since the instant
+    /// the caller's span counts from and less than [`FENCE_LIMIT_US`] since the fence began. Behind the pass that
+    /// fenced the last page that instant is the end of that pass, which is the fence's last gain. Ahead of a
+    /// write it is the end of the last pass that fenced a page, and the fence's start where none has: an answer
+    /// of this key is no gain, so the asks ahead of a write start no span of their own. A pause that returns no
+    /// instant ends the asks as it ends the passes, and where the store gave the caller no instant for the span
+    /// the key is asked that once, by no count of rounds. Under a store with no clock it is asked as often as the
+    /// caller's rounds at most. Where a bound ends the reads with no value returned, the answer is
     /// [`Progress::Unresolved`], which the fence refuses as [`FenceRefused::Unresolved`] at that key's page.
     ///
     /// # Errors
@@ -2565,14 +2606,9 @@ impl Fencing {
     fn past_count<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
-        rounds: usize,
-        started: Option<u64>,
+        asks: Asks,
     ) -> Result<Progress, Withdraw> {
         let page = self.coverage.pages.get();
-        // The span counts from this instant: the end of the pass that fenced the last page, or the end of a pass's
-        // reads where the key is asked ahead of a write. A store with a clock that returns no instant here gives
-        // the asks no bound to go on under, so the key is asked once.
-        let clock = started.map(|started| client.pause(0).map(|gained| (started, gained)));
         let mut asked = 0;
         loop {
             match client.unwritten(Key::Page(self.shard, page)) {
@@ -2582,13 +2618,15 @@ impl Fencing {
                 Err(error) => return Err(Withdraw::Store(error)),
             }
             asked += 1;
-            let again = match clock {
-                Some(None) => false,
-                Some(Some((started, gained))) => client.pause(FENCE_WAIT_US).is_some_and(|now| {
-                    now.saturating_sub(gained) < FENCE_SPAN_US
-                        && now.saturating_sub(started) < FENCE_LIMIT_US
-                }),
-                None => {
+            let again = match asks {
+                Asks::Once => false,
+                Asks::Within { started, gained } => {
+                    client.pause(FENCE_WAIT_US).is_some_and(|now| {
+                        now.saturating_sub(gained) < FENCE_SPAN_US
+                            && now.saturating_sub(started) < FENCE_LIMIT_US
+                    })
+                }
+                Asks::Rounds(rounds) => {
                     client.pause(FENCE_WAIT_US);
                     asked < rounds.max(1)
                 }
@@ -2883,8 +2921,8 @@ impl Fencing {
     /// a page read in this call is stored in format 1 and a page of the shard is neither fenced nor read in this
     /// call, it writes nothing (PLACEMENT): `width` bounds how many of the pages it read a call writes, never which
     /// call may write. Where a page it would write is stored in format 1 and blocks a key, it first asks the key one
-    /// past the page count ([`Fencing::past_count`], under `rounds` and `started`, the bounds of the caller's
-    /// fence) and writes only behind a pass: a key that holds any other page withdraws, and one that returned no
+    /// past the page count ([`Fencing::past_count`], under `ahead`, the bounds the caller's fence gives those
+    /// asks) and writes only behind a pass: a key that holds any other page withdraws, and one that returned no
     /// value inside the bounds leaves every page unwritten, which the returned [`Passed`] states (PAGE-COUNT).
     /// The returned [`Passed`] counts page writes and remaining unfenced input
     /// pages for this call. `pages` names each page once, in ascending order: the hold counts the call's reads
@@ -2902,7 +2940,7 @@ impl Fencing {
         client: &mut Client<S, L>,
         pages: &[u16],
         width: usize,
-        (rounds, started): (usize, Option<u64>),
+        ahead: Asks,
     ) -> Result<Passed, Withdraw> {
         debug_assert!(
             pages.is_sorted_by(|page, next| page < next),
@@ -2993,7 +3031,7 @@ impl Fencing {
         // the count answers first, so a record that counts fewer pages than the shard holds is refused with the
         // page as it was stored.
         if (basis.iter()).any(|(_, read)| blocks_by_prefix(read.value())) {
-            match self.past_count(client, rounds, started) {
+            match self.past_count(client, ahead) {
                 Ok(Progress::Done) => {}
                 Ok(Progress::Unresolved) => {
                     let unfenced = pages.iter().filter(|&&page| self.known(page).is_none());

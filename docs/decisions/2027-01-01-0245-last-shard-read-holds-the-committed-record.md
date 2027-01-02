@@ -182,19 +182,23 @@ pair, as Report #2 showed it.
 What follows the refusal turns on whether a same-host restart would judge
 the rule. A restart holds no earlier record. Its first read is
 `Restart::records`, `Restart::judge` and `completable` in `restart.rs`
-and `takeover.rs`, and the client's read under them, and it
-judges a record by itself and never against another. The rules of
-`SuccessorRule`, each by that code, with the function that is its place:
+and `takeover.rs`, and the client's read under them. The sequence's own
+checks judge a record by itself and never against another. The client's
+read holds it to the marks that this host's watermark log kept of the
+shard, which are its version, its generation, `E` and its checkpoint
+(`client.rs`, `storage/store/watermark.rs`), and to nothing else of an
+earlier record. The rules of `SuccessorRule`, each by that code, with the
+function that is its place and with what a first read cannot tell:
 
 | Rule | A restart's first read judges it | The takeover's turn-down |
 | --- | --- | --- |
 | `Ancestry` | No. `Restart::judge` refuses a suffix beside no checkpoint (`Check::SuffixOnly`) and compares no suffix with an earlier record. | holds |
-| `Checkpoint` | No. `completable` judges the named checkpoint against the layout and the writer's bound, ahead of the rule in the takeover as well; a checkpoint moved back or a lowered cut is compared with nothing. | holds |
-| `Pages` | No. No first read reads a count. The fence behind the restart's bump refuses a lowered count at the key one past it, with one `E` taken, and no step refuses a raised one. | holds |
+| `Checkpoint` | In part. `completable` judges the named checkpoint against the layout and the writer's bound, ahead of the rule in the takeover as well. The client's read holds the checkpoint to the one that this host's log kept: it refuses as a regression a record at that generation that names an earlier checkpoint, or the same one with another slot or unit count (`Watermark::check_checkpoint` in `storage/store/watermark.rs`, beside `check_presence`, which holds the record to the checkpoint that the last read named), for the takeover's own last read as well. What a first read cannot tell: a lowered cut, which no mark keeps, and a checkpoint that differs from one this host's log never held. | holds |
+| `Pages` | No. No first read reads a count, and no mark keeps one. The fence behind the restart's bump, with one `E` taken, refuses a lowered count at the key one past it where that key holds a page that is not the empty page at its first version. No step refuses a raised count as a count: where a key below it holds no page, the fence withdraws at that page's read, as it does for a page that is absent or misplaced under a rightful count, and where blank pages stand at every key below it, the raise passes. | holds |
 | `PageCap` | No. `completable` refuses a cap below the empty page, ahead of the rule in the takeover as well; another cap is compared with nothing. | holds |
 | `Namespace` | Yes. The client's read refuses a record of another store instance and withdraws (`Client::namespaced` in `client.rs`), for the takeover's own last read as well. | keeps its rerun; not reachable at the rule |
 | `Identity` | Yes. The client's read decodes the bytes as the record of its key (`Client::read` in `client.rs`). | keeps its rerun; not reachable at the rule |
-| `Tenure` | In part. Behind the tenure compare it holds the reach, the label, the binding and a standby that the read clears. `Restart::records` judges the reach (`Check::Reach`) and no first read the other three. | reads `Superseded` and keeps its rerun |
+| `Tenure` | In part. Behind the tenure compare it holds the reach, the label, the binding and a standby that the read clears. `Restart::records` judges the reach (`Check::Reach`). A label and a binding stand in a record of single reach alone (`ShardRecord::decode` in `records.rs` reads neither from a record of shared reach), so a record that changed either is of another reach and refuses there. What a first read cannot tell is a standby that the read clears. | reads `Superseded` and keeps its rerun |
 | `Shard`, `Source`, `Lineage`, `Layout`, `Events`, `State`, `Modification`, `Pairs` | A volume record's rules: the last read judges a shard record. | none |
 | `Fence`, `Saturation`, `Blocked` | A coverage page's rules. | none |
 
@@ -541,7 +545,13 @@ gains one row, the key one past the page count, never written and read at
 most as often as the fence has rounds, since the fleet's store has no
 clock. The table grants that key, and the pages below the count, only to
 an incarnation whose ending shows that it reached its fence, and the key
-only beside a write of every page below the count. Thirty-three count or
+only beside a write of every page below the count. The row is of the
+page forms that those histories seed: every page of the fleet stands in
+the present format, and a fence over such pages reads the key behind its
+last page write alone. The fence that asks the key ahead of a write, over
+a page of format 1 that blocks a key, is outside the row: a turn-down
+there sends reads of the key and no page write, and no fleet history
+seeds such a page. Thirty-three count or
 list the
 store requests of a fence or of a whole start and take one more read in
 each count or list. One arms a fault behind the fence's last request,
@@ -583,8 +593,12 @@ first version. A count turned down there leaves the page as it was
 stored, in the format under which the table refuses it for every other
 count. That fence asks the key again behind its write, as every fence
 does: the ask ahead holds the stored format, and the ask behind the last
-page write holds what it holds for every fence. It is one store read
-more, once for each such shard, whose page stands in format 2 afterwards.
+page write holds what it holds for every fence. Where the first pass
+that writes the page succeeds, that is one store read more, once for each
+such shard, whose page stands in format 2 afterwards. It is no bound on a
+fence that goes again: a pass whose write of the page did not commit is
+followed by a pass that asks the key ahead of its write once more, and a
+turn-down at the key sends reads of it and no write.
 Every other fence keeps its one read behind its last page write; the
 write of an empty page of format 1 changes no key that the stored page
 blocks. What the two asks leave unestablished: a page written at the key

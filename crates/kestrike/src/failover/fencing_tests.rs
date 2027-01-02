@@ -2753,6 +2753,71 @@ fn a_fence_whose_last_pass_overran_its_limit_asks_the_key_one_past_its_count_onc
     }
 }
 
+/// PAGE-COUNT: a read of the key one past the count ahead of a write is no gain, so its asks stand under the span
+/// that counts from the fence's last gained page, and from the fence's start where it gained none. The one page of
+/// the shard stands in format 1 and saturated, so each pass asks that key ahead of the write that would store the
+/// page in format 2, and the table throttles every write of the page. A call of the double takes 10 ms: a pass is
+/// the page's read, the key's read, the write and a pause of 1 ms, 31 ms in all. The store answers the key in 967
+/// passes, which end at 29,977 ms, inside the span. The next pass reads the page, which ends at 29,987 ms, and
+/// from there the store returns no value for the key: the one ask ends at 29,997 ms and the wait behind it at
+/// 30,097 ms, past the 30 s that count from the fence's start. The key keeps that one ask whatever the clock
+/// reads, as a pass that began inside the bounds owes its reads, and no second ask goes out past the span. So the
+/// fence asks the key once in that pass and ends `Unresolved` at that key at 30,097 ms, with the page as it was
+/// stored and no write behind the ask.
+///
+/// A fence that counts the span of those asks from the end of the pass's reads asks the key until 30 s have
+/// passed since 29,987 ms, 273 times at 110 ms an ask and its wait, and ends at 60,017 ms with no page gained. It
+/// fails the count of the reads and the elapsed time.
+#[test]
+fn a_fence_whose_store_stops_answering_the_key_one_past_its_count_ahead_of_a_write_ends_unresolved_at_the_span_of_its_last_gain()
+ {
+    const PASS_US: u64 = 3 * WIDE_CALL_US + FENCE_PACE_US;
+    let answered = usize::try_from((FENCE_SPAN_US - 1) / PASS_US).unwrap();
+    assert_eq!(answered, 967, "the passes that end inside the span");
+    let record = record_of(1);
+    let store = Shared::new();
+    let earlier = session_at(record.generation.get(), 0);
+    let stored = crate::storage::store_tests::stored_page(1, earlier.get(), true, &[]);
+    let created = store
+        .clone()
+        .write(&Key::Page(shard(), 0), &Write::Create(stored.clone()));
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    // The table answers the page's read and the key's read in each of the first passes and the page's read in
+    // the next; no later read of the key is answered: the script holds twice the asks of a whole span.
+    let mut arms = vec![Arm::Pass; 2 * answered + 1];
+    arms.extend(vec![Arm::Unavailable; 2 * 273]);
+    schedule(&store, &arms);
+    let throttled = |asked: Asked| {
+        let say = match asked.write {
+            true => Say::Held,
+            false => Say::Table,
+        };
+        vec![say; asked.pages.len()]
+    };
+    let run = started_over(Wide::ruled(&store, throttled), &record, 1);
+    store.0.borrow_mut().unschedule();
+    assert_eq!(run.held(), Err(FenceRefused::Unresolved { page: 1 }));
+    assert_eq!(
+        (run.reads.len(), run.writes.len()),
+        (2 * answered + 2, answered),
+        "each pass read the page and asked the key once: no second ask went out past the span, and the last pass wrote nothing"
+    );
+    assert_eq!(
+        run.elapsed_us,
+        FENCE_SPAN_US + 97_000,
+        "the asks end at the first wait that reaches the span that began at the fence's start"
+    );
+    let mut waits = vec![FENCE_PACE_US as usize; answered];
+    waits.push(FENCE_WAIT_US as usize);
+    assert_eq!(run.waits, waits);
+    let held = store.0.borrow().current(&Key::Page(shard(), 0)).cloned();
+    assert_eq!(
+        held.map(|item| item.value),
+        Some(stored),
+        "the page as it was stored"
+    );
+    assert_eq!(commits(&store, 1), [1], "no write of the page committed");
+}
 /// A store with a clock that returns no instant once it was sent a write, as a store's pause does where the wait
 /// would reach the deadline of an ask it saved. It counts the reads of one key.
 struct Stopped {

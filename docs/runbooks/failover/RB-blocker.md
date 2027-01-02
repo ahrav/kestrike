@@ -4974,11 +4974,17 @@ the entry and the page, or for `Fencing(PageCap)`, which names no page, with the
 host's fencing bound (`intervals` of its host inputs, or 1 where that input reads 0), as on a successor host of a single-reach
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
 remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A refusal as
-`Malformed` at the page whose number is the shard record's `pages` names no damaged page either: the fence read
-the key one past the record's page count and found a page there that is not the empty page at its first version
-(PAGE-COUNT, the coverage layer's rule of a record's page count), so the record counts fewer pages than stand. That page is kept as it
-is, no page is rewritten, and the record's count goes to the escalation: escalate to `{escalation_owner}` with the
-entry where a report holds one, the host's refusal with its page number, and the shard record's `pages`
+`Malformed` at the page whose number is the shard record's `pages` names no page that the record counts: the
+fence read the key one past the record's page count and found an item there that is not the empty page at its
+first version (PAGE-COUNT, the coverage layer's rule of a record's page count). The fence reads that key in two
+places, and the refusal's page number is the same in both: behind its last page write, with every page that the
+record counts fenced, and, where the one page of a shard stands in page format 1 and holds an entry or is
+saturated, ahead of the write of that page as well, with no page written. The refusal has two meanings, and it
+tells neither from the other: the item is a coverage page that is not empty or stands above its first version,
+or its bytes decode as no coverage page. It shows neither that the item is a sound page nor that the record's
+count is wrong. Keep the item as it is and rewrite no page: escalate to `{escalation_owner}` with the
+entry where a report holds one, the host's refusal with its page number, the item under that key with its bytes
+and its version, and the shard record's `pages`
 ([reading a store record](README.md#reading-a-store-record)). A page that reads
 saturated and also holds entries is a damaged page, and the first test of the fence that it fails names its
 refusal (`Fencing::checked`, the coverage layer's check of a read page). That order holds among the checks of a
@@ -5008,8 +5014,11 @@ reads with no value,
 writes of unknown outcome, a store table that throttles the fence's writes and an earlier owner that goes on writing
 one page end it the same way, and
 `hold-store` does not fire for it. Where the refusal names the page whose number is the shard record's `pages`,
-no page is unfenced: the fence fenced every page the record counts, and the key one past the count did not answer
-inside the fence's bounds (`FenceRefused::Unresolved` at that number); the next start of that host asks it again.
+it names no page of the record: the key one past the count did not answer inside the fence's bounds
+(`FenceRefused::Unresolved` at that number). That number says neither how far the fence came nor what the
+pages hold: the fence asks that key behind its last page write, with every page that the record counts fenced,
+and, where the one page of a shard stands in page format 1 and holds an entry or is saturated, ahead of the
+write of that page, with no page fenced. The next start of that host asks it again.
 Beside such an owner the start is refused 30 s behind the last page that it fenced
 (`FENCE_SPAN_US`), and the next start of that host fences again: read the earlier owner's host as
 [step 2](#step-2-read-the-owners-recovery-fields) reads an owner. [RB-store-degraded step 3](RB-store-degraded.md#step-3-verify-the-backlog-drains)

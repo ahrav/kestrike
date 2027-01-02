@@ -4049,6 +4049,13 @@ pub(crate) const RESTART_UNJUDGED: &str = "a restart cell lacks the incarnations
 /// of every page below that count, since the fence reads that key behind its last page write. An incarnation
 /// that ended ahead of its fence, as one does at a bump or a compare-and-swap whose reply was unknown, is granted
 /// no page key.
+///
+/// The page rows are of the page forms that the fleet's histories seed: every page of a fleet shard stands in
+/// the present format, and over such pages a fence reads the key at the count behind its last page write alone.
+/// A fence over a page of format 1 that holds an entry or is saturated asks that key ahead of its write as
+/// well: a turn-down there sends reads of the key and no page write, and a write of the page that did not
+/// commit is followed by one more ask ahead of the next. The table grants neither, and no history of the fleet
+/// seeds such a page.
 /// `None` for a key no incarnation touches: another volume, another shard's record, a coverage page past the key
 /// at the shard record's page count, or a page key of an incarnation the table grants none.
 fn restart_intended(

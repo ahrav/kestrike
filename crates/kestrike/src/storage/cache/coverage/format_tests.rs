@@ -229,14 +229,19 @@ fn a_fence_turned_down_at_the_key_past_its_count_leaves_a_format_1_page_as_it_wa
 /// the fence of a one-page shard whose page stands in format 1 and blocks a key, by its saturation or by an
 /// entry, asks that key twice: ahead of the write that stores the page in format 2, and behind it as every fence
 /// does. The fence of an empty format-1 page, whose write changes no key the stored page blocks, asks once,
-/// behind its write.
+/// behind its write. The answer behind the write decides on the road that changes a format as well: where the
+/// key is absent at the ask ahead of the write and a page under an earlier tenure's fence stands there once the
+/// write of page 0 has committed, the fence is turned down `Malformed` at that key, with page 0 in format 2 under
+/// the refused tenure's fence. That is what the two asks leave open: a page written at the key between them.
 ///
 /// A fence that asks ahead of every write of a format-1 page fails the third list, and one that leaves out
-/// either ask of the first two fails those.
+/// either ask of the first two fails those. One that sends the read behind the write and lets the answer of the
+/// ask ahead stand for it passes the three lists, ends fenced over the page at the key and fails the last
+/// outcome.
 #[test]
 fn the_fence_of_a_format_1_page_that_blocks_a_key_asks_the_key_past_its_count_on_both_sides_of_its_write()
  {
-    use super::super::super::store::sim::{Recorder, Request};
+    use super::super::super::store::sim::{Point, Recorder, Request, hooked};
     let sent = |page: Vec<u8>| {
         let (store, record) = planted(&[page]);
         let recorder = Recorder::new(&store);
@@ -262,6 +267,32 @@ fn the_fence_of_a_format_1_page_that_blocks_a_key_asks_the_key_past_its_count_on
     assert_eq!(
         sent(stored(1, earlier().get(), false, &[])),
         [(false, 0), (true, 0), (false, 1)]
+    );
+    let (store, record) = planted(&[stored(1, earlier().get(), true, &[])]);
+    let raced = store.clone();
+    let behind_the_write = hooked(
+        &store,
+        Key::Page(shard(), 0),
+        Point::AfterWrite,
+        move || {
+            let fenced = stored(2, earlier().get(), false, &[]);
+            let created = raced
+                .clone()
+                .write(&Key::Page(shard(), 1), &Write::Create(fenced));
+            assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+        },
+    );
+    let mut client = Client::open(behind_the_write, MemLog::default()).unwrap();
+    let fenced = Fencing::fenced(&mut client, &record, &later(), INTERVALS, ROUNDS);
+    assert_eq!(
+        fenced.err(),
+        Some(FenceRefused::Fence(Withdraw::Malformed { page: 1 })),
+        "the read behind the write finds a page that a tenure fenced"
+    );
+    assert_eq!(
+        held(&store, 0),
+        (stored(2, later().get(), true, &[]), 2),
+        "page 0 stands in format 2 under the refused tenure's fence"
     );
 }
 
