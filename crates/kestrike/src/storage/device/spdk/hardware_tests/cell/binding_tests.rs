@@ -9169,17 +9169,23 @@ fn a_stand_in_written_over_a_file_held_open_for_writing_starts_while_the_handle_
 }
 
 /// [`executable`] writes no byte of a stand-in on the thread that calls it: across the call, the count of
-/// bytes that the thread passed to its own writes, the `wchar` of `/proc/thread-self/io`, rises by less than
-/// the stand-in's length in bytes. A helper that wrote the text itself, through the path or to a new file
-/// that it then renamed, would raise the count by that length, as the premise's write of the same text
-/// does.
+/// bytes that the thread passed to its own writes, the `wchar` of `/proc/thread-self/io`, rises by nothing
+/// at all, and so by less than the stand-in's length in bytes. A helper that wrote the text itself, through
+/// the path or to a new file that it then renamed, would raise the count by that length, as the premise's
+/// write of the same text does, and one that wrote a part of the text here, one byte of it, would raise the
+/// count by that part.
 ///
 /// The count is the thread's own. It holds no write of another thread, the test harness's among them, and
 /// none of a child: the kernel adds a reaped child's count to the process's count, which
-/// `/proc/self/io` gives, and to no thread's. The helper hands the text to its writer as an argument of the
+/// `/proc/self/io` gives, and to no thread's. So the count does not see a write that another thread of this
+/// process makes during the call: a helper that wrote the text on a second thread would pass this case,
+/// which asks the calling thread alone. The helper hands the text to its writer as an argument of the
 /// child's command, which is no write; a helper that sent the text to a child through a pipe would write it
-/// on this thread and fail here as well. The bound is the stand-in's length and not zero, so a write of
-/// fewer bytes on this thread during the call passes. Where `/proc/thread-self/io` cannot be read or gives
+/// on this thread and fail here as well. The case asserts the rise twice. The bound comes first, a rise
+/// below the stand-in's length: a helper that writes the whole text here fails it whatever else the thread
+/// wrote during the call. The rise of zero stands beside it: a helper that writes any byte on this thread
+/// fails it, and it holds because the call writes nothing here, since it starts the child, reads the child's
+/// output, sets the new file's mode and renames the file. Where `/proc/thread-self/io` cannot be read or gives
 /// no count as `wchar`, the case fails with a message that names that premise.
 #[test]
 fn a_stand_in_s_text_is_written_by_no_write_of_the_thread_that_calls_the_helper() {
@@ -9209,6 +9215,10 @@ fn a_stand_in_s_text_is_written_by_no_write_of_the_thread_that_calls_the_helper(
         (true, true),
         "(the count rose by less than the text's length across the helper's call, the stand-in holds the \
          text): the count rose by {by_the_helper}"
+    );
+    assert_eq!(
+        by_the_helper, 0,
+        "the count of bytes this thread wrote rose across the helper's call"
     );
 }
 
