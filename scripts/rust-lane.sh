@@ -3621,7 +3621,7 @@ barriers() {
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
   exe=$(bash scripts/tool.sh scan-barriers select --cargo-json "$EVIDENCE/build.json") \
-    || fail "no unique kestrike library-test executable in the build"
+    || fail "the build's kestrike library-test executable was not selected; the line on standard error says why"
   mapfile -t callers < <(bash scripts/tool.sh json-field --lines verification/barriers/expected.json callers)
   deadline 10m "$exe" --exact --test-threads=1 "${callers[@]}" > "$EVIDENCE/callers.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -3673,7 +3673,7 @@ tag_compare() {
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the release library-test build exited $code"; }
   exe=$(bash scripts/tool.sh scan-tag-compare select --cargo-json "$EVIDENCE/build.json") \
-    || fail "no unique kestrike library-test executable in the build"
+    || fail "the build's kestrike library-test executable was not selected; the line on standard error says why"
   mapfile -t callers < <(bash scripts/tool.sh json-field --lines verification/tag-compare/expected.json callers)
   deadline 10m "$exe" --exact --test-threads=1 "${callers[@]}" > "$EVIDENCE/callers.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
