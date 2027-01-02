@@ -2427,6 +2427,48 @@ fn two_runs_wanted_over_a_window_that_rests_cost_the_low_mark_s_lack_once() {
     drop(leases);
 }
 
+/// Two uploads wait for runs, a lease on every fourth unit but one leaves one place for a run, and an upload of the key
+/// at unit 3 holds it there. The window names that victim at each call. With two runs wanted the mark of 8 counts whole
+/// charges, and it lacks 5 units beside the 3 that count with no whole charge free. The hand makes them up in its turns
+/// beside the window, and once they are back they count, so no later call evicts. A hand that has its turn behind each
+/// refusal goes on for as long as that upload stays open.
+#[test]
+fn two_runs_wanted_over_a_window_whose_victim_an_upload_holds_cost_the_low_mark_s_lack_once() {
+    let body = KEPT as usize * IO_UNIT - 2048;
+    let storage = storage_capped(UNITS, Some(watermarks(8, 1)), body);
+    for n in 1..=31u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    free(&storage, &[2, 10, 18, 26]);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (5..=31u8)
+        .filter(|n| n % 4 == 0 || *n == 30)
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    let attempt = begin(&storage, &key(4)).unwrap();
+    refuse_four(&storage);
+    let round = || {
+        let calls = [(); 32].map(|()| maintain(&storage));
+        let _ = storage.certify(&mut generous()).unwrap();
+        storage.service(&mut generous()).unwrap();
+        let evicted: usize = calls.iter().map(|report| report.evicted).sum();
+        (evicted, calls.iter().all(|report| report.replacing > 0))
+    };
+    let stood = [round(), round()];
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (domain.free_units, domain.longest_run, stood[1]),
+        (8, 3, (0, true)),
+        "premise: the units meet their mark and each call meets the refusal: {stood:?}"
+    );
+    storage.await_runs(2, 0, 0);
+    let waiting = [(); 4].map(|()| round());
+    assert_eq!(waiting, [(5, true), (0, true), (0, true), (0, true)]);
+    assert_eq!(storage.maintain_totals().placed, 0);
+    attempt.abort();
+    drop(leases);
+}
+
 /// Two uploads wait for runs of four units, each round the journal takes one block and certifies it, and a reader in
 /// grace holds the slots of each eviction. The runs named for the uploads stay on their way until the reader leaves.
 #[test]
@@ -2667,6 +2709,7 @@ fn small_fills_go_on_beside_a_live_put_of_the_window_s_first_victim() {
         let mut claim = claimed.unwrap_or_else(|error| {
             panic!("small fill {n}: {error:?} behind {held} calls: {domain:?}")
         });
+        assert_eq!(held, 0, "small fill {n} gets its unit at its first try");
         claim.mark_written();
         let completed = claim.complete(numbered(2 * keys + n), u64::MAX, &mut work());
         completed.ok().unwrap().publish(TRIES, &mut work()).unwrap();
