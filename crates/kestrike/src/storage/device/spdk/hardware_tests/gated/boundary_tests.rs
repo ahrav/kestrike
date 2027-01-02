@@ -21,7 +21,7 @@ use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::boundary::{
     ASKED, ATTACH_ASKED, CODE, COPY, DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR,
-    VOLUME, asked_standby, dated, marking, probing, refusing, standby_refused,
+    VOLUME, asked_standby, dated, marking, probing, refusing, standby_refused, stands,
 };
 use super::commands_tests::{FIRST_BOOT, based};
 use super::owner_tests::SEED;
@@ -92,7 +92,7 @@ impl Former {
         publish(&record_name("open", 1), open_record(base, 1, &opened));
         drop(words);
         let gated = json!({
-            "form": 2,
+            "form": 3,
             "run": base.run,
             "cycle": base.cycle,
             "ordinal": 1,
@@ -105,6 +105,8 @@ impl Former {
             "seed": seed,
             "keys": KEYS,
             "queue": null,
+            "ceiling_ns": 1_000_000,
+            "recovery": null,
         });
         publish(&record_name("gated", 1), format!("{gated}\n"));
         Self {
@@ -854,6 +856,10 @@ fn probe_records_a_reply_that_its_operation_does_not_produce_under_the_reply_s_o
             [Outcome::Hit, Outcome::Miss],
         ),
         (
+            [Replied::Refused, served(Vec::new(), false)],
+            [Outcome::Refused, Outcome::Hit],
+        ),
+        (
             [served(vec![7], true), Replied::Miss],
             [Outcome::Mismatched, Outcome::Miss],
         ),
@@ -1027,6 +1033,19 @@ fn probe_states_the_end_of_a_former_that_nobody_heard_from_the_end_record_of_its
         assert_eq!(Record::parse(&probed), Ok(expected), "{what}");
         assert_eq!((probe.connects.get(), owner.asked.len()), (0, 0), "{what}");
     }
+}
+
+/// A look at the former's end record shows none only where the name is absent. A look that failed shows nothing.
+#[test]
+fn a_look_that_failed_at_a_name_shows_no_absent_entry() {
+    use std::io::{Error, ErrorKind};
+    let looked =
+        |kind: ErrorKind| stands::<()>(Err(Error::from(kind))).map_err(|error| error.kind());
+    assert_eq!(looked(ErrorKind::NotFound), Ok(false));
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::NotADirectory] {
+        assert_eq!(looked(kind), Err(kind));
+    }
+    assert!(stands(Ok(())).unwrap());
 }
 
 #[test]

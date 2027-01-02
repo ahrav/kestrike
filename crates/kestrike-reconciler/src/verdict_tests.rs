@@ -778,6 +778,9 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
             return ExitCode::from(viewers::sealed(&config, field.as_ref()));
         }
         Command::Report { config, file } => return ExitCode::from(viewers::report(&config, &file)),
+        Command::RunningFile { kept } => {
+            return ExitCode::from(running_file::word(&kept, running_file::manager));
+        }
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

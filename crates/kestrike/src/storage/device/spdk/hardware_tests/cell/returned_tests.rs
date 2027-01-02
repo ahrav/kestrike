@@ -304,7 +304,7 @@ impl Cycle {
         };
         publish(&self.held(), &record_name("open", ordinal), &line);
         let noted = serde_json::json!({
-            "form": 2,
+            "form": 3,
             "run": self.base().run,
             "cycle": self.base().cycle,
             "ordinal": ordinal,
@@ -317,6 +317,8 @@ impl Cycle {
             "seed": SEED,
             "keys": KEYS,
             "queue": null,
+            "ceiling_ns": 1_000_000,
+            "recovery": null,
         });
         let name = record_name("gated", ordinal);
         publish(&self.held(), &name, &format!("{noted}\n"));
@@ -657,31 +659,42 @@ fn a_second_fill_is_refused_behind_refills_or_a_refused_open_and_taken_by_the_ca
     assert_eq!(b.held, kept(&pattern, 3));
 }
 
+/// The successor's first fill is the cycle's first pattern, under the successor's session. Where the former
+/// owner's fill connected and wrote no row, so that the pattern record stands over a ledger with no act, the
+/// successor's fill exits 2 and sends nothing: that fill is no second pattern, and the former owner may hold
+/// an act that the ledger lacks. A fill of the successor that was cut takes no second either.
 #[test]
-fn the_successor_s_first_fill_is_the_first_pattern_and_its_own_cut_fill_takes_no_second() {
+fn the_successor_s_first_fill_is_the_first_pattern_where_no_fill_ran_ahead_of_it_and_its_own_cut_fill_takes_no_second()
+ {
     let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
     let acts = pattern.acts();
     for reach in REACHES {
-        for emptied in [false, true] {
-            let cycle = Cycle::new(reach);
-            if emptied {
-                cycle.patterned();
-                cycle.rows(&[], (1, 1));
-            }
-            cycle.succeed();
-            assert_eq!(cycle.fill(&mut owner(&pattern, (2, 1))), 0, "{reach:?}");
-            let ledger = cycle.ledger();
-            let rows = (ledger.lines.iter()).map(|line| (line.op, line.key, line.version));
-            let first = acts.iter().map(|act| (act.op, act.key, act.version));
-            assert!(rows.eq(first), "versions 1 and 2, {reach:?}");
-            assert!(
-                ledger
-                    .lines
-                    .iter()
-                    .all(|line| line.session == session(2, 1))
-            );
-        }
+        let cycle = Cycle::new(reach);
+        cycle.succeed();
+        assert_eq!(cycle.fill(&mut owner(&pattern, (2, 1))), 0, "{reach:?}");
+        let ledger = cycle.ledger();
+        let rows = (ledger.lines.iter()).map(|line| (line.op, line.key, line.version));
+        let first = acts.iter().map(|act| (act.op, act.key, act.version));
+        assert!(rows.eq(first), "versions 1 and 2, {reach:?}");
+        assert!(
+            ledger
+                .lines
+                .iter()
+                .all(|line| line.session == session(2, 1))
+        );
+
+        let emptied = Cycle::new(reach);
+        emptied.patterned();
+        emptied.rows(&[], (1, 1));
+        emptied.succeed();
+        let (standing, mut b) = (listed(&emptied.held()), owner(&pattern, (2, 1)));
+        assert_eq!(
+            (emptied.fill(&mut b), b.asked),
+            (2, 0),
+            "a pattern record over a ledger with no act, {reach:?}"
+        );
+        assert_eq!(listed(&emptied.held()), standing, "{reach:?}");
 
         let cut = Cycle::new(reach);
         cut.succeed();
@@ -1129,7 +1142,7 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
             let (exit, result) = entered.check(Arm::Event, None);
             let left = "a start that left a record of an owner or a stop and no open record";
             // A record of the recording disk shows a takeover's cycle, which this check refuses wherever it stands.
-            let disk = ["pending", "fence", "overwrite", "readback"].contains(kind);
+            let disk = ["pending", "fence", "overwrite", "readback", "late"].contains(kind);
             match (kind, place) {
                 (kind, place) if disk || (place == 2 && !["tenure", "killed"].contains(kind)) => {
                     assert_eq!(

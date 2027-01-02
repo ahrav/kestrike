@@ -10,7 +10,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::super::admit::{Checkout, WORKFLOW};
-use super::super::command::{Judged, judged};
+use super::super::command::{Judged, UNREAD_RUN, judged};
+use super::super::credit::{NO_CONTRACT_LINE, Refused, UNBOUND_DIGEST};
 use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
 use super::super::pointer_links::{Judge, Selection, text, texts};
@@ -19,16 +20,16 @@ use super::super::records::records_of;
 use super::super::row::{Mutant, Run, verdict};
 use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
-use super::super::unheld::{LANE_SCRIPT, mount_cases};
+use super::super::unheld::{LAB_CASES, LANE_SCRIPT, MOUNT_CASE, listed_cases};
 use super::super::values::said;
 use super::{
-    Attempt, Ended, HOMES, Held, JOBS, LIBRARY_BUILD, LIBRARY_SELECTIONS, LINE_BOUNDS, PROFILE,
-    RECIPE, REQUIRE_BODY, Rerun, STREAM_LIMIT, THREADS, Workspace, borne, built, child, children,
-    excluded, failed, first_ended, halt, held, inherited, pinned, settled, stored, unrerunnable,
-    worded,
+    Attempt, CONTRACT, Ended, HOMES, Held, JOBS, LAB_LOG, LIBRARY_BUILD, LIBRARY_SELECTIONS,
+    LINE_BOUNDS, PROFILE, RECIPE, REQUIRE_BODY, Rerun, STREAM_LIMIT, THREADS, Workspace, borne,
+    built, child, children, excluded, failed, first_ended, halt, held, inherited, pinned, settled,
+    stored, unrerunnable, worded,
 };
 use crate::environ::{self, Environ};
-use crate::json::Value;
+use crate::json::{Object, Value};
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
@@ -472,15 +473,9 @@ fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
     let repository = repository("row-lock", &[("Cargo.lock", b"version = 4\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = Temporary(make_temp_dir("row-lock-tmp-", beside).expect("a directory"));
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
+    let Some(scratch) = Temporary::private("row-lock-tmp-") else {
         return;
-    }
+    };
     let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
     for caller in [None, Some("/elsewhere/Cargo.lock")] {
         let mut environ = tracked_tree::environ();
@@ -515,15 +510,9 @@ fn the_command_s_own_children_hold_a_home_of_their_copy_and_the_caller_s_install
     let repository = repository("row-home", &[("Cargo.lock", b"version = 4\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = Temporary(make_temp_dir("row-home-tmp-", beside).expect("a directory"));
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
+    let Some(scratch) = Temporary::private("row-home-tmp-") else {
         return;
-    }
+    };
     let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
     let here = std::env::current_dir().expect("the working directory reads");
     let caller = "/caller/home";
@@ -1244,16 +1233,11 @@ fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
     let repository = repository("row-kept", &[("a.txt", b"a\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = make_temp_dir("row-kept-tmp-", beside).expect("a directory beside it");
-    let scratch = Temporary(scratch);
+    let Some(scratch) = Temporary::private("row-kept-tmp-") else {
+        return;
+    };
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
-    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
-    if !shared.is_empty() {
-        return;
-    }
     let copies = || {
         fs::read_dir(&scratch.0)
             .expect("the directory lists")
@@ -1846,8 +1830,9 @@ fn singles(catalog: &Value) -> [(String, String); 2] {
 /// `stopped` lays in `evidence` what a run of the workspace lane leaves where its suite's own
 /// judge turns the run down, and returns `credit`'s judgment of it by the read-only path, over
 /// the receipt that the lane's receipt step saves there. The lane stops at that judgment,
-/// ahead of its `contract` step, so the evidence holds each file that a completed receipt of
-/// the lane binds but `contract.txt`: the record of the judged commit, which the lane writes
+/// ahead of its `contract` step and of its lab step, so the evidence holds each file that a
+/// completed receipt of the lane binds but `contract.txt` and `lab-test.txt`: the record of
+/// the judged commit, which the lane writes
 /// ahead of its first build, the pins, the two listings, the passing run of each case that
 /// mounts outside the hold, as the lane's script lists them, the suite's output, in which the
 /// test `ok` passes and the test `red` fails under the first test process that the script
@@ -1860,11 +1845,13 @@ fn singles(catalog: &Value) -> [(String, String); 2] {
 ///
 /// `stopped` holds the refusals that `credit` returns ahead of the first under a record to
 /// the order and the words that a row's judgment of such a run rests on: the absent
-/// `contract.txt` is refused first, as an evidence file the receipt binds no digest for, the
-/// suite's own refusals stand behind it, and the contract case's missing line is the last.
+/// `contract.txt` and then the absent `lab-test.txt` are refused first, each as an evidence
+/// file the receipt binds no digest for, the suite's own refusals stand behind them, and the
+/// contract case's missing line and then the lab log that cannot be read for the run of the
+/// script's lab cases are the last.
 fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Judged {
     let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
-    let mounted = mount_cases(&script).expect("the script lists the cases that mount");
+    let mounted = listed_cases(&script, MOUNT_CASE).expect("the script lists the cases that mount");
     let unheld: String = mounted
         .iter()
         .map(|case| format!("test {case} ... ok\n"))
@@ -1939,9 +1926,11 @@ fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Jud
     let codes: Vec<&str> = unrecorded.iter().map(|refused| refused.code).collect();
     let order = [
         "unbound-input",
+        "unbound-input",
         "selection-refused",
         "raw-failed",
         "zero-executions",
+        "missing-result",
         "missing-result",
     ];
     assert_eq!(codes, order);
@@ -1949,11 +1938,17 @@ fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Jud
         .lines()
         .find_map(|line| line.strip_prefix("CONTRACT_CASE="));
     let case = case.expect("the script names its contract case");
-    let absent = [unrecorded[0], unrecorded[4]].map(|refused| said(&refused.reason).to_string());
+    let lab = listed_cases(&script, LAB_CASES).expect("the script lists its lab cases");
+    let absent = [0, 1, 5, 6].map(|at| said(&unrecorded[at].reason).to_string());
     let words = [
         "the receipt binds no digest for contract.txt".to_owned(),
+        "the receipt binds no digest for lab-test.txt".to_owned(),
         format!(
             "the protocol contract case {case} has no passing line in the contract.txt the receipt binds"
+        ),
+        format!(
+            "lab-test.txt cannot be read for the run of {} in the lab step: the evidence holds no bytes of a digest the receipt names for it",
+            lab.join(" and of ")
         ),
     ];
     assert_eq!(absent, words);
@@ -1996,12 +1991,13 @@ fn ended(checkout: &Checkout<'_>, lane: &Judged, record: &str) -> (u8, String) {
 }
 
 /// A run of the lane that its suite's own judge turned down is refused in the suite's words.
-/// `credit` refuses the `contract.txt` that such a run never wrote twice under no record: as
-/// an evidence file whose digest the receipt does not bind, ahead of the suite's own refusal,
-/// and as the contract case's missing line, ahead of the records' refusals. A row whose own
+/// `credit` refuses the `contract.txt` and the `lab-test.txt` that such a run never wrote
+/// twice each under no record: as an evidence file whose digest the receipt does not bind,
+/// ahead of the suite's own refusal, and, ahead of the records' refusals, as the contract
+/// case's missing line and as the lab log that cannot be read. A row whose own
 /// test passed in the run ends as a tool failure, exit 2, whose line gives the reason of the
-/// suite's saved report. A judgment that takes a refusal of the absent file for the run's own
-/// names the file, and its line says nothing of what the suite refused.
+/// suite's saved report. A judgment that takes a refusal of an absent file for the run's own
+/// names that file, and its line says nothing of what the suite refused.
 #[test]
 fn a_row_whose_test_passed_in_a_run_its_suite_turned_down_is_refused_by_the_suite_s_reason() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2015,10 +2011,10 @@ fn a_row_whose_test_passed_in_a_run_its_suite_turned_down_is_refused_by_the_suit
 }
 
 /// A row whose own test failed in a run that its suite's judge turned down is a mismatch by
-/// that test, exit 1: the refusals of the `contract.txt` that the stopped run never wrote
-/// decide no row. A judgment that lets one of them decide ends the row as a tool failure,
-/// exit 2, with a line that names the file and no test, so a run in which the row's own check
-/// failed gives no mismatch.
+/// that test, exit 1: the refusals of the `contract.txt` and of the `lab-test.txt` that the
+/// stopped run never wrote decide no row. A judgment that lets one of them decide ends the
+/// row as a tool failure, exit 2, with a line that names its file and no test, so a run in
+/// which the row's own check failed gives no mismatch.
 #[test]
 fn a_row_whose_test_failed_in_a_run_its_suite_turned_down_is_a_mismatch_by_that_test() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2028,4 +2024,135 @@ fn a_row_whose_test_failed_in_a_run_its_suite_turned_down_is_a_mismatch_by_that_
     let lane = stopped(&checkout, &scratch.0, &ok, &red);
     let line = format!("mismatch: {row}: workspace missing-result: {red} has no ok outcome");
     assert_eq!(ended(&checkout, &lane, &row), (1, line));
+}
+
+/// `below` is the object that `receipt` holds under the names of `path`, one below the other,
+/// for a change of one of its members.
+fn below<'a>(receipt: &'a mut Value, path: &[&str]) -> &'a mut Object {
+    let mut at = receipt;
+    for name in path {
+        let Value::Object(members) = at else {
+            panic!("{name} stands below no object of the receipt");
+        };
+        let member = members.get_mut(name);
+        at = member.unwrap_or_else(|| panic!("the receipt holds no {name}"));
+    }
+    match at {
+        Value::Object(members) => members,
+        _ => panic!("{path:?} names no object of the receipt"),
+    }
+}
+
+/// `each_stands` holds that each of the four refusals of the two unwritten files decides a
+/// row over `record` on the run `lane`: the stopped run, under a receipt that the caller
+/// changed in one member. The four are the refusals under no record that carry `credit`'s
+/// words for a `contract.txt` or a `lab-test.txt` that the receipt binds no digest of, for
+/// the contract case's missing line and for the lab log that cannot be read, taken by the
+/// names of those words, at the places to which [`stopped`] holds them. The row ends as a
+/// tool failure, exit 2, whose line gives the refusal's code and reason: by the first of the
+/// four on the run as it stands, and by each of the four on the run with the other three taken
+/// out. A judgment that passes one of them over gives the suite's saved reason in its place.
+fn each_stands(checkout: &Checkout<'_>, lane: &Judged, record: &str) {
+    let absent = |refused: &Refused| {
+        let reason = said(&refused.reason).to_string();
+        let unbound = reason.strip_prefix(UNBOUND_DIGEST);
+        let unread = reason.strip_prefix(LAB_LOG);
+        refused.record == Value::Null
+            && (unbound == Some(CONTRACT)
+                || unbound == Some(LAB_LOG)
+                || reason.ends_with(NO_CONTRACT_LINE)
+                || unread.is_some_and(|run| run.starts_with(UNREAD_RUN)))
+    };
+    let places = 0..lane.refusals.len();
+    let four: Vec<usize> = places
+        .clone()
+        .filter(|&at| absent(&lane.refusals[at]))
+        .collect();
+    assert_eq!(four, [0, 1, 5, 6], "{:?}", lane.refusals);
+    let line = |at: usize| {
+        let (code, reason) = (lane.refusals[at].code, said(&lane.refusals[at].reason));
+        format!("tool-failure: {record}: workspace {code}: {reason}")
+    };
+    assert_eq!(ended(checkout, lane, record), (2, line(four[0])));
+    for &kept in &four {
+        let left = places
+            .clone()
+            .filter(|at| *at == kept || !four.contains(at));
+        let alone = Judged {
+            records: lane.records.clone(),
+            refusals: left.map(|at| lane.refusals[at].clone()).collect(),
+            receipt: lane.receipt.clone(),
+            imported_sha256: None,
+            passed: lane.passed.clone(),
+        };
+        assert_eq!(ended(checkout, &alone, record), (2, line(kept)));
+    }
+}
+
+/// The four refusals of the two unwritten files stand in a row's judgment under a receipt
+/// whose saved report reads credited: a lane whose suite's judge credited the run goes on to
+/// its `contract` step and to its lab step, so no stop ahead of both left the files unwritten.
+/// The case lays the stopped run and sets `credited` of the receipt's saved report to true.
+/// A build that passes the four over without reading that member, for every completed
+/// receipt that binds neither file, ends the row by the suite's saved reason here.
+#[test]
+fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_whose_saved_report_reads_credited()
+{
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let scratch = Directory::new("row-stopped-report-credited");
+    let mut lane = stopped(&checkout, &scratch.0, &ok, &red);
+    below(&mut lane.receipt, &["selection", "report"]).insert("credited", Value::Bool(true));
+    each_stands(&checkout, &lane, &row);
+}
+
+/// The four refusals stand in a row's judgment under a receipt that binds a digest of
+/// `contract.txt` and none of `lab-test.txt`: such a receipt shows a lane that reached its
+/// `contract` step, which is another state than a stop ahead of both steps. The case lays the
+/// stopped run and binds `contract.txt` in the receipt's `inputs`, under the digest that the
+/// receipt binds for the commit's record. `credit` refuses no unbound digest of a file that a
+/// stored receipt binds, so the case holds the arm's rule on its two inputs, the refusal and
+/// the receipt, and not a run that `credit` would give. A build that reads the binding of
+/// `lab-test.txt` alone takes this receipt for the stopped lane's and passes the four over.
+#[test]
+fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_that_binds_the_contract_file_alone()
+ {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let scratch = Directory::new("row-stopped-contract-bound");
+    let mut lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let inputs = below(&mut lane.receipt, &["inputs"]);
+    let digest = inputs
+        .get("commit.txt")
+        .expect("the receipt binds the commit's record");
+    let digest = digest.clone();
+    inputs.insert(CONTRACT, digest);
+    each_stands(&checkout, &lane, &row);
+}
+
+/// The four refusals stand in a row's judgment under a receipt that binds a digest of
+/// `lab-test.txt` and none of `contract.txt`: a receipt that binds the lab step's log shows a
+/// lane that reached that step, which is another state than a stop ahead of both steps. The
+/// case lays the stopped run and binds `lab-test.txt` in the receipt's `inputs`, under the
+/// digest that the receipt binds for the commit's record. `credit` refuses no unbound digest
+/// of a file that a stored receipt binds, so the case holds the arm's rule on its two inputs,
+/// the refusal and the receipt, and not a run that `credit` would give. A build that reads
+/// the binding of `contract.txt` alone takes this receipt for the stopped lane's and passes
+/// the four over.
+#[test]
+fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_that_binds_the_lab_log_alone() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let scratch = Directory::new("row-stopped-lab-log-bound");
+    let mut lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let inputs = below(&mut lane.receipt, &["inputs"]);
+    let digest = inputs
+        .get("commit.txt")
+        .expect("the receipt binds the commit's record");
+    let digest = digest.clone();
+    inputs.insert(LAB_LOG, digest);
+    each_stands(&checkout, &lane, &row);
 }

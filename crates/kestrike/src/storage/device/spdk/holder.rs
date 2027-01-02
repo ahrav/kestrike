@@ -47,6 +47,9 @@ pub trait Holder {
         false
     }
 
+    #[inline(always)]
+    fn unwritten(&self) {}
+
     /// Whether the driver's native calls ended: the holder's bound for its range passed, or the driver
     /// reported [`SeatPhase::Quiet`].
     #[inline(always)]

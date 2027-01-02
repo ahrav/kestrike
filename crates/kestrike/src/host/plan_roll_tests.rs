@@ -70,7 +70,10 @@ struct Left {
     resumes: u32,
     refused_ahead_of_the_exit: u32,
     refused: u32,
+    /// The PUTs that ended, each once.
     sent: u64,
+    /// The PUTs that began, each once: `sent`, and the one that was out as the tenure ended.
+    began: u64,
     cut: Option<Volume>,
     durable_at_the_cut: u64,
     block_of: BTreeMap<u64, u64>,
@@ -154,6 +157,7 @@ fn stream_of(
     roll_tests::reset();
     let mut named = volume.shard().checkpoint;
     let (mut upload, mut sent, mut published) = (None, 0_u64, BTreeMap::new());
+    let mut began = 0_u64;
     let mut members = 0_u64;
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
@@ -242,7 +246,10 @@ fn stream_of(
             }
             next_put_us = round.now + offer.fast_us;
         }
-        if let Some(outcome) = put(client, &mut upload, named, &object(n, version), round.now).0 {
+        let asks = upload.is_none();
+        let ended = put(client, &mut upload, named, &object(n, version), round.now).0;
+        began += u64::from(asks && upload.is_some());
+        if let Some(outcome) = ended {
             sent += 1;
             if outcome == UploadOutcome::Published {
                 published.insert(n, version);
@@ -265,6 +272,7 @@ fn stream_of(
         refused_ahead_of_the_exit: ahead,
         refused,
         sent,
+        began,
         cut: cut_volume,
         durable_at_the_cut,
         block_of,
@@ -287,17 +295,17 @@ fn standby_named() -> (Plan, u64, Volume) {
 
 #[test]
 fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
-    let _pace = super::BlockAChange::held();
-    let mut refusals = Vec::new();
     let (ahead, own) = (
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    for (by_margin, kinds, publications) in [
+    let rows = [
         ((false, false), [ahead, ahead], (2, 2)),
         ((true, true), [own, own], (2, 1)),
         ((true, false), [own, ahead], (2, 1)),
-    ] {
+    ];
+    let refusals = super::on_threads(rows, |(by_margin, kinds, publications)| {
+        let _pace = super::BlockAChange::held();
         let (plan, bytes, volume) = standby_named();
         let cut = (Cut::Never, by_margin.0);
         let offer = Offer {
@@ -328,7 +336,6 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             second.refused_ahead_of_the_exit, 0,
             "{by_margin:?}: PUTs refused ahead of the second tenure's roll"
         );
-        refusals.push(refused);
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
@@ -343,8 +350,9 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             );
         }
         assert!(second.last_published_version.len() > 900);
-    }
-    let (ahead, by_margin, behind) = (refusals[0], refusals[1], refusals[2]);
+        refused
+    });
+    let [ahead, by_margin, behind] = refusals;
     assert!(
         ahead.0 < by_margin.0 && ahead.1 < by_margin.1 && behind.1 < by_margin.1,
         "the PUT tries refused in each tenure: {ahead:?} and {behind:?} against {by_margin:?}"
@@ -1505,7 +1513,7 @@ fn six_tenures_in_a_row(put_us: u64) {
     let (plan, bytes, volume) = standby_named();
     let ahead = ExitKind::Roll { publish: false };
     let (mut under, mut passes) = (Vec::new(), Vec::new());
-    let (mut sent, mut refused) = (0_u64, 0_u64);
+    let (mut began, mut published) = (0_u64, 0_u64);
     for tenure in 0..6_u64 {
         let role = match tenure {
             0 => Role::Fresh,
@@ -1528,7 +1536,10 @@ fn six_tenures_in_a_row(put_us: u64) {
         assert_eq!(left.refused_ahead_of_the_exit, 0, "tenure {tenure}");
         under.push(left.under_the_bound_at_the_open.expect("the log opened"));
         passes.push(left.checkpoint_changes);
-        (sent, refused) = (sent + left.sent, refused + u64::from(left.refused));
+        (began, published) = (
+            began + left.began,
+            published + left.sent - u64::from(left.refused),
+        );
     }
     assert_eq!(
         passes, [2; 6],
@@ -1548,10 +1559,17 @@ fn six_tenures_in_a_row(put_us: u64) {
         );
     }
     assert!(
-        sent > 6 * KEYS && 100 * refused <= sent,
-        "the tenures answered {sent} PUTs and refused {refused} of them, each behind its roll's start; 99 \
-         in 100 are published"
+        began > 6 * KEYS && 100 * published >= 99 * began,
+        "the tenures took {began} PUTs and published {published} of them; the rest fell behind \
+         the start of a tenure's roll, and 99 in 100 are published"
     );
+}
+
+/// The client asks for its next PUT with no time stated between them. The 99 in 100 are of the PUTs that began in the
+/// six tenures together, one that was out as its tenure ended among them.
+#[test]
+fn six_tenures_with_no_pause_between_their_puts_publish_99_puts_in_100() {
+    six_tenures_in_a_row(0);
 }
 
 /// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
@@ -2143,7 +2161,6 @@ fn twelve_planned_restarts_under_a_stream_of_puts_leave_each_acknowledged_put_fo
 fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart_serves_with_that_queue()
  {
     use super::{LIMITS, QUEUE, STATED};
-    let _pace = super::BlockAChange::held();
     let config = Config {
         volume_iops: Some(64_000),
         endpoint: OWNER.endpoint,
@@ -2152,7 +2169,9 @@ fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart
     };
     let plan = planned(&config).expect("the rated lab configuration plans");
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
-    for (kept, stated, slots) in [(None, (192, 192), 32), (Some(128), (128, 192), 31)] {
+    let rows = [(None, (192, 192), 32), (Some(128), (128, 192), 31)];
+    super::on_threads(rows, |(kept, stated, slots)| {
+        let _pace = super::BlockAChange::held();
         roll_tests::reset();
         QUEUE.set(kept);
         STATED.set(None);
@@ -2197,5 +2216,5 @@ fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart
             (Some(slots), Some(slots)),
             "{kept:?}: the write room of the tenure and of its restart"
         );
-    }
+    });
 }

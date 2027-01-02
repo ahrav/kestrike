@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-program-words-put-passes-by-its-last-published-attempt",
+  "kind": "contract-change",
+  "changed": "The invariant of b-program-words in verification/obligations.json, with the word put of the program kestrike-client in crates/kestrike/src/native/hosted/words.rs. One clause changes: a served start writes ok for the word put by the last of its attempts that ended Published, where the clause read by the last of its attempts. The word now goes on behind an attempt that ended Published and whose two reads of the deciding endpoint's session differ: it rests and submits the same key, version and bytes again inside the step's limit, until one attempt holds the same session at both reads. So an attempt that ends otherwise can follow one that published, and the reply is then the published attempt's: ok, with the put Published. No other clause of the invariant changes: the words' lines, their exits by the reply, and what check requests asks under each arm stand as they stood.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-program-words",
+    "reason": "The record's invariant states by which attempt the word put passes, so that it stays true of a word that puts again behind a publication it read no session for. The record's cases run each request word against a scripted service and read the exit by the reply's first word, which the changed clause leaves as it was; the cases of the word itself, in the module's own tests over the simulated link, hold that a put that published and then drew no answer replies ok with its published attempt."
+  }
+}

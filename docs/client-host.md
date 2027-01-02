@@ -14,7 +14,7 @@ User=root
 LimitMEMLOCK=infinity
 LimitCORE=1
 TimeoutStopSec=180
-ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:8x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
+ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:32x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
 ```
 
 `serve` sends `READY=1` once the dataplane is up, so the unit is
@@ -42,10 +42,57 @@ holds. A dump that a host holds of this process
 stays on that host and is sent to nobody.
 
 `--peer` and `--endpoint` name one owner process: its address, its base port
-and its endpoint identifier. A shard that moves to its standby, behind a
+and its endpoint identifier. A unit names its shard's owner alone, as the
+unit above does, or the owner and its standby, with a second `--peer` and a
+second `--endpoint`: each `--endpoint` is the identifier of the owner at the
+`--peer` of the same place, the first for the first and the second for the
+second, whatever words stand between them. Either of the two may be the
+standby: the
+unit's one slot lists both in the order of the `--peer` words, a request is
+offered to the first one first, and the shard's route, which moves to the
+owner of the higher tenure, says which of them takes it. `--shard`,
+`--principal`, `--key-file` and `--slots` are given once and hold for both
+owners. A third `--endpoint` is refused with the usage, at 2, and so is a
+line with no `--endpoint`, as any missing word is: neither writes a record.
+Where every word stands and reads, one `--endpoint` for two `--peer` words,
+two for one, and a third `--peer` are words the configuration's checks
+refuse: the start ends at 1 with an `end` record whose `failed` reads
+`unstarted`.
+
+A shard that moves to its standby, behind a
 takeover, a planned handoff or a drain of its owner's host, answers at the
 standby's address from then on, and the unit keeps the words it was started
-with. Where the former owner is gone or has closed its endpoint, the unit's
+with. A unit that names both owners can follow the move with no restart. Its
+driver attempts a session with each owner it names by itself, at the start
+and, while that owner does not answer, again inside the session policy's
+backoff. An owner's READY binds the shard's route only where it answers the
+opening that is pending and the route admits its tenure, and the slot's next
+request then goes to that owner. Where an owner's session reads up at a
+tenure the route no longer admits, the driver opens it anew behind the
+leaving of the owner that served or behind a request, and while no owner of
+the slot holds the route a request ends `OwnerUnavailable` with nothing
+sent. A get in flight at the former owner that the route's move decides
+ends `Failed`, and a put `Unknown` where a frame of it was handed to a send
+call and `NotStarted` where none was; a request whose deadline comes first
+ends `Expired`. None is sent to the other owner, and an object that owner
+does not hold reads `Missing`; the program's word `put` submits the same
+object again as a new write, which goes to the owner that then holds the
+route. Such a unit needs of each owner's host what a
+unit of one owner needs of its one: a next hop for each owner's address in
+the mappings, which the bind writes from its own `--peer` words, so the bind
+ahead of the start names both addresses; the client's own address on a
+`client.<n>` line of each owner's configuration at that owner's start, with
+the unit's principal and the client's base port, and the principal's key in
+the key file that configuration names; and each owner's endpoint identifier
+as the `--endpoint` of its `--peer`'s place. A `--peer` with no
+next hop in the mappings fails the start at its stations stage, and a client
+under an identifier that is not its owner's opens no session there, which no
+outcome tells from an owner that does not answer. The runbooks' steps that
+read a unit's `--peer` are written for a unit that names one owner, and no
+runbook covers a unit that names two.
+
+A unit that names one owner stays with it. Where the former owner is gone or
+has closed its endpoint, the unit's
 requests for the shard fail until the shard returns to the owner at `--peer`,
 or the unit is started again with the successor's `--peer` and `--endpoint`
 over mappings that record a next hop for that address. A second unit of the
@@ -103,21 +150,32 @@ the word changes nothing. A host with no guest IOMMU cannot start under
 
 The `--pool` and `--page` words above back the arena with ten pages of
 2 MiB: 1,024 receive buffers of 16,384 bytes, 508 header buffers of 4,096
-bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and
+bytes and 32 response buffers of 16,384 bytes are 19,382,272 bytes, and
 ten times 2,097,152 are 20,971,520. A case of the crate reads the
 `ExecStart` line of this page and holds its pools and their ten pages.
 
 The response buffers are the client's source slots: a put copies each
-fragment into one and holds it until the owner receipts it. The unit lends
-eight for its one endpoint, 131,072 bytes. A client of several endpoints
-divides the pool, so it lends eight for each. Under four slots an endpoint
+fragment into one and holds it until the owner receipts it. The unit lends 32
+for its one owner, 524,288 bytes. The largest object is 31 full fragments, and 32
+where the owner asks a short first one, so a put that is alone never waits for a
+slot. All puts of a client share its slots: a service that keeps several large
+puts in flight can lend 32 for each, and then none waits for a slot of another's.
+How much of a put may be under way at once is a limit of its own. A unit of an
+owner and its standby divides the pool equally between
+its two clients, one for each owner, so it lends 32 for each with
+`--pool read-response:64x16384` in the place of the unit's 32, which the ten
+pages and the unit's `--engine-bytes` still hold. A pool of one buffer for
+two owners is refused ahead of every stage, as the other words the
+configuration's checks refuse are. Under four slots an endpoint
 the client sends no fragment ahead of READY; from four on, `k` puts of one
-fragment go ahead at once with `k + 1` slots. With one slot the puts in
-flight leave one behind another:
+fragment go ahead at once with `k + 1` slots. A put of two fragments or more
+toward an owner on `nvme` sends up to 16 ahead until it reads READY, and its
+count is at most what the client's other puts leave of half of its slots: 16 of
+the unit's 32. With one slot the puts in flight leave one behind another:
 
 | Source slots a client | 1 | 2 | 4 | 6 | 8 | 16 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ebs`, 16 puts a client in flight | 9,953 | 19,753 | 34,542 | 35,015 | 34,731 | 34,713 |
+| `ebs` at a stated rate, 16 puts a client in flight | 9,953 | 19,753 | 34,542 | 35,015 | 34,731 | 34,713 |
 | `nvme`, 11 puts a client in flight | not read | 19,993 | 27,490 | 27,492 | 27,492 | 25,201 |
 
 The cells are puts of 4,096 bytes published a second by a planned owner of
@@ -131,16 +189,25 @@ whole object ahead of the client's first receipt. Its gets may hold 32
 receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes
 of the ten pages. They come from the receive buffers that `--reserve`
 leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a
-start with more is refused at its driver's stage as `Driver(Boxes)`. A build
+start with more is refused at load as `Config(Boxes)`, ahead of every stage. A unit
+of an owner and its standby holds as many at each of the two: 32 receive
+buffers for each of the
+`--slots` at each owner, so these pools take 6 slots at the most for a unit of
+two owners, 384 of the 424 buffers, and a seventh is refused the same way.
+A build
 ahead of this window took 16 buffers for each slot and 26 slots from the same
 pools: a unit of 14 slots or more needs a larger pool ahead of the new build.
-Beside the 600 of `--reserve` a pool takes 32 buffers more for each slot, up
+Beside the 600 of `--reserve` the pool of a unit of one owner takes 32 buffers more for each slot, up
 to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds
 the port's receive ring and a batch, and the port asks for a ring of the
 largest power of two that is at most half the pool's count: 512 below 2,048
-buffers and 1,024 from there on. A pool of 2,048 buffers or more therefore
+buffers, 1,024 from there to 4,095 and 2,048 from 4,096 to 8,191, within the
+device's maximum. A pool of 4,096 to 8,191 buffers therefore takes a
+`--reserve` of 2056 under `--batch 8` and one of 2,048 to 4,095
 takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is
-refused at the driver's stage as well.
+refused at the driver's stage, behind every stage of the bring-up, where it
+lies below the ring in use plus the batch. A device whose maximum holds the
+ring smaller admits a reserve as much smaller.
 
 A short hit whose frames arrive behind the train of a large one waits in the
 client's receive ring: its wait is the bytes ahead of it, up to a whole object
@@ -149,6 +216,7 @@ for each large hit, over the bytes a second that the client's thread reads.
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
 ([Under a stated rate](sizing.md#under-a-stated-rate)): 112 for an io2 volume
+of 32,000 operations a second or more
 on a driver that keeps 192 commands, 96 of them a client's gets. A client
 uses what it asks with `--slots`, and each slot it asks takes 32 receive
 buffers, whatever the owner offers. So `--slots 80` takes 2,560, which
@@ -161,7 +229,9 @@ volume of 98,304 slots the session holds 120, 24 of them a client's puts.
 
 Those are the slots of an owner with two clients. The one client of an owner
 at that rate gets 144 slots, 128 of them for gets, and reaches them all with
-`--slots 144`, which takes 4,608 receive buffers, 75,497,472 bytes. An owner
+`--slots 144`, which takes 4,608 receive buffers beside a `--reserve` of 2056:
+`--pool packet-receive:6664x16384`, 109,182,976 bytes. That start charges more
+than 134217728 holds, and `--engine-bytes 268435456` holds it. An owner
 with more gives each client gets of its own and holds the others in common for
 whichever client asks: each of two clients gets 112 slots, 96 of them for
 gets, and each of five clients gets 82, 76 of them for gets, of which 13 are
@@ -332,13 +402,19 @@ line:
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
 
-A start that its registration or its port's attach refuses has its network
-function shown stopped ahead of everything its release gives back. Where
-that stop is not shown, the start parks with its arena mapped and its
+A start that its registration or its port's attach refuses, or whose
+environment a refused page hold left live and not ready, has its network
+function shown stopped, and then reset through its port with the reset read
+back, ahead of everything its release gives back. A clear of bus mastering
+alone returns no such start. Where
+that stop or that reset is not shown, and so where the function has no port
+in the start's environment, also where it reads quiet, the start parks with its arena mapped and its
 registration standing where one was made, and its `end` record names
 `PortStop` as held where the record was published: the reading of the two
 records below then refuses a later start in that state directory until the
-record is removed.
+record is removed. That start ends held, and the host then wants a reboot by
+a platform reset: the process stays until the host or the device is
+confirmed contained from outside.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage
@@ -501,11 +577,24 @@ recovery"). Three of them shape a caller that reads at a low rate:
   put of which a frame may have reached the owner: the put may have
   published, and the client sends it no second time. A caller that still
   wants the change submits it as a new write, in order with the key's other
-  writers.
+  writers. The program's word `put` is such a caller, and the one writer of
+  its keys: behind an attempt that ended otherwise than `Published`,
+  `Stopped` or `Contained` it rests 5 ms and submits the same key, version
+  and bytes again. It also puts again behind an attempt that ended
+  `Published` and whose two reads of the deciding endpoint's row differ,
+  since a session that came between them need not have published the put.
+  It ends at the first attempt that ends `Published` with the same session
+  at both of its reads, at an attempt that ends `Stopped` or `Contained`,
+  at a submit that the table refuses for another cause than `Busy`, or
+  where `--limit-ms` leaves no time for a further one, and its reply
+  states the count of its attempts.
 - **The first request behind a pause can fail while the owner serves.** A
-  client with no request in flight sends no probe, and it opens a session
+  client with no request in flight sends no probe, and a unit of one owner
+  opens a session
   again only behind a request of its own that drew no answer or found no
-  session (`crates/kestrike/src/net/driver/policy.rs`). Where the owner
+  session (`crates/kestrike/src/net/driver/policy.rs`); a unit of two owners
+  also opens one behind the leaving of the owner that served, toward its
+  other owner. Where the owner
   restarted during the pause, the first get behind it goes out on a session
   the owner no longer holds and ends as the first item states, however long
   the owner has served again. A get in flight when the new session arrives
@@ -523,12 +612,19 @@ What a caller can count on from an INVALIDATE that the owner acknowledged:
   coverage page holds 4 intervals of one key: a fifth that neither meets nor
   touches the four makes the page hold one interval from their lowest
   version to their highest, which keeps out the versions between them too.
-  A coverage page that is full keeps out every version of every key on it,
-  the keys that no INVALIDATE named among them
+  A coverage page is written saturated where one more entry would take it past
+  its largest size, or where the store refuses it for its size. Just that size does not
+  by itself saturate a page: an unsaturated page of it still takes PUTs of the keys
+  that no INVALIDATE named.
+  A saturated page holds for every key on it, those keys among them: from then on
+  the owner takes no PUT of any of
+  them, and from its next restart or a standby's takeover on each of them
+  reads missing. Until then an object of a key that no INVALIDATE named can
+  still be served
   ([Invalidated keys](sizing.md#invalidated-keys)).
 - **So a PUT of a version that no INVALIDATE named can be refused,** for the
   shard's life: it ends `Failed` with status 30, and with status 27 where the
-  owner knows the page full when the PUT begins
+  owner knows the page saturated when the PUT begins
   (`docs/agents/hosted-client.md`, "Status and endpoint"). The same version
   sent again is refused again. A version above every interval that was sent
-  for its key meets that refusal on a full page alone.
+  for its key meets that refusal on a saturated page alone.

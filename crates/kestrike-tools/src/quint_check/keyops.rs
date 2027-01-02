@@ -72,6 +72,61 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         )?;
         cases.push(forms::settled(case, TWO)?);
     }
+    cases.extend(spared()?);
+    Ok(cases)
+}
+
+/// The cases of the two versions: `safety` under [`VERSIONS`] over three units and over two, `SparedLiesAbove`
+/// alone and each witness under that step, the run and each mutant, in the forms of the cases above.
+fn spared() -> Result<Vec<Case>, Refusal> {
+    let stepped = |case: Case, settings: &[(&str, &str)]| {
+        let mut f = case.fields().clone();
+        f.step = Some(VERSIONS.into());
+        forms::settled(Case::try_from(f)?, settings)
+    };
+    let mut safety = forms::safety(FAMILY_NAME)?.fields().clone();
+    safety.name.push_str("-versions");
+    let mut safety_two = safety.clone();
+    safety_two.name.push_str("-two-units");
+    let alone = CaseFields {
+        family: FAMILY_NAME.into(),
+        invariant: Some(SPARED.into()),
+        ..CaseFields::new(format!("keyops-{SPARED}"))
+    };
+    let mut cases = vec![
+        stepped(Case::try_from(safety)?, VERSIONS_BOUND)?,
+        stepped(
+            forms::settled(Case::try_from(safety_two)?, TWO)?,
+            VERSIONS_BOUND,
+        )?,
+        stepped(Case::try_from(alone)?, SHORT)?,
+    ];
+    for witness in SPARED_WITNESSES {
+        cases.push(stepped(forms::reach(FAMILY_NAME, witness)?, SHORT)?);
+    }
+    let ((name, recipe), outcome) = SPARED_RUN;
+    let [run, reached] =
+        forms::directed(FAMILY_NAME, &format!("keyops-run-{name}"), recipe, outcome)?;
+    let mut reached = reached.fields().clone();
+    reached.invariant = Some("unreached".into());
+    reached.extra = format!(
+        "  val unreached = not(turn == {} and ({outcome}))\n",
+        recipe.len()
+    );
+    cases.push(forms::settled(run, TWO)?);
+    cases.push(forms::settled(Case::try_from(reached)?, TWO)?);
+    for &(name, invariant, recipe, mutation) in SPARED_MUTANTS {
+        let states = recipe.len() + 1;
+        let case = forms::mutant(
+            FAMILY_NAME,
+            format!("keyops-mutant-{name}"),
+            invariant,
+            &[recipe],
+            mutation,
+            Some(Integer::from(states)),
+        )?;
+        cases.push(forms::settled(case, TWO)?);
+    }
     Ok(cases)
 }
 
@@ -138,10 +193,21 @@ pub(super) const FAMILY: Family = Family {
         )
     },
     argv: |case, quint, directory, port, _| {
-        if case.fields().command == Command::Replay {
-            Ok(forms::replay_argv(REPLAY_TEST))
-        } else {
-            forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+        let f = case.fields();
+        match (f.step.as_deref(), f.invariant.as_deref()) {
+            _ if f.command == Command::Replay => Ok(forms::replay_argv(REPLAY_TEST)),
+            (Some(VERSIONS), Some(invariant)) => {
+                let main = format!("{FAMILY_NAME}Case");
+                Ok(forms::verify_argv(
+                    quint,
+                    directory,
+                    port,
+                    &main,
+                    invariant,
+                    Some(VERSIONS),
+                ))
+            }
+            _ => forms::instance_argv(case, quint, directory, port, FAMILY_NAME),
         }
     },
     binds_traces: Traces::Bound(declaration),
@@ -216,6 +282,42 @@ type Mutant = (
     &'static [&'static str],
     forms::Mutation,
 );
+
+const SPARED: &str = "SparedLiesAbove";
+
+/// The step of a storage whose attempts carry two versions, and the bound of the safety searches under it.
+const VERSIONS: &str = "stepVersions";
+const VERSIONS_BOUND: &[(&str, &str)] = &[("BOUND", "14")];
+
+const SPARED_WITNESSES: [&str; 4] = [
+    "witnessSparedResident",
+    "witnessSparedAttempt",
+    "witnessHistory",
+    "witnessLeftUnderLease",
+];
+
+/// An INVALIDATE up to version 1 ends the resident of version 1 and leaves the attempt of version 2, which
+/// publishes. Once service returned the first unit, a second such INVALIDATE leaves the new resident and
+/// revokes an attempt of version 1 beside it, whose publication is refused. A third, behind which the
+/// coverage does not admit the resident, ends it.
+#[rustfmt::skip]
+const SPARED_RUN: forms::Run = (
+    ("spare", published!["release(0)", "beginAt(2)", "reserve(2)", "receive(2)", "writeDone(1, true)", "invalidateSparing(1, true)", "publish(2, 2)", "certify", "service", "serviceFills", "begin", "reserve(3)", "receive(3)", "writeDone(0, true)", "invalidateSparing(1, true)", "lookup", "publish(3, 2)", "invalidateSparing(1, false)", "lookup"]),
+    r#"ev.res == "Missing" and st.ended == Set(1, 2) and st.voided == Set(3) and st.pubs.size() == 2"#,
+);
+
+#[rustfmt::skip]
+const SPARED_MUTANTS: &[Mutant] = &[
+    ("spare-judges-the-attempt-by-the-resident", SPARED, &["beginAt(2)", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "release(0)", "begin", "invalidateSparing(1, true)"],
+        ("val current = st.fills.filter(f => not(f.revoked) and not(f.version > high and admits))",
+         "val current = st.fills.filter(f => not(f.revoked) and not(resident(st).exists(x => st.slots.get(x).version > high) and admits))")),
+    ("refused-invalidate-ends-the-mapping", "RejectOwnsNothing", published!["invalidateRefused(1, false)"],
+        ("if (st.closed) st else if (refused) { ...st, fills: voided.fills, voided: voided.voided } else ended) }",
+         "if (st.closed) st else ended) }")),
+    ("leave-frees-the-slot", "EvictNoReuse", published!["leave"],
+        (r#"if (res != "Removed") st else unmap(st, v))"#,
+         r#"if (res != "Removed") st else returned(unmap(st, v), v))"#)),
+];
 
 #[rustfmt::skip]
 const MUTANTS: &[Mutant] = &[

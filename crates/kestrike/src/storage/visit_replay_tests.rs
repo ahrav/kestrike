@@ -43,8 +43,16 @@ use super::test_platform::TestPlatform;
 use super::volume_fixture::{BUFFER, Device, arena_with, read_back, settle};
 use super::{AllocationId, ExtentLease, LookupError, ReadStatus, WorkBudget};
 use crate::index::Key;
+use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/visit.qnt");
+/// The model's `step`, whose six choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet key = KEYS.oneOf()
+    nondet n = SIZES.oneOf()
+    nondet keep = Set(false, true).oneOf()
+    any {publish(key, n, keep), invalidate(key), certify, release, read, visit}
+  }";
 const STATE: &str = "visitCase::visit::st";
 /// Metadata bytes of every object, as `sequence_write_tests` reserves them.
 const METADATA: usize = 24;
@@ -335,11 +343,9 @@ fn committed_visit_traces_replay_and_reach_every_step_choice() {
         );
     }
     // `init` and every choice of the model's `step`.
-    assert!(
-        std::str::from_utf8(MODEL).unwrap().contains(
-            "    any {publish(key, n, keep), invalidate(key), certify, release, read, visit}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let outcomes: BTreeSet<(&str, &str)> = reached
         .iter()
@@ -368,6 +374,13 @@ fn fixture(name: &str) -> &'static str {
         .find(|(fixture, _)| *fixture == name)
         .unwrap()
         .1
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_visit_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver changes one production call a model step stands for,

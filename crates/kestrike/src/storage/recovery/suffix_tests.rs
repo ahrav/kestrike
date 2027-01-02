@@ -56,12 +56,17 @@ pub(super) fn layout(blocks: u64) -> Layout {
     }
 }
 
-pub(super) fn opened(
+pub(super) fn opened(region: (SuffixLimits, u64), range: (u64, u64), floor: u64) -> SuffixLog {
+    opened_as(false, region, range, floor)
+}
+
+pub(super) fn opened_as(
+    short_removals: bool,
     (limits, blocks): (SuffixLimits, u64),
     (start, end): (u64, u64),
     floor: u64,
 ) -> SuffixLog {
-    let mut log = SuffixLog::default();
+    let mut log = SuffixLog::under(short_removals);
     let suffix = Suffix {
         session: SESSION,
         start,
@@ -1247,7 +1252,7 @@ pub(crate) fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntr
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, .. } => (Some(*identity), None),
         Record::Replace { old, new, .. } => (Some(*old), Some(new)),
-        Record::Move(_) => (None, None),
+        Record::Move(_) | Record::Short { .. } => (None, None),
     }
 }
 
@@ -2266,30 +2271,33 @@ fn an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record() {
 }
 
 #[test]
-fn no_block_ends_more_remove_records_than_removes_a_block_and_some_block_ends_that_many() {
+fn no_block_ends_more_remove_records_than_the_form_written_allows_and_some_block_ends_that_many() {
+    use super::delta::removals_written_a_block;
     let blocks = 64;
-    let mut log = opened((LIMITS, blocks), (0, blocks), 0);
-    let mut ended: HashMap<u64, u64> = HashMap::new();
-    let appended = 40 * super::delta::removes_a_block() as usize;
-    for slot in 0..appended {
-        let position = removal(&mut log, slot);
-        *ended.entry(position >> LSN_SHIFT).or_default() += 1;
-        while let Some((lsn, _)) = take(&mut log) {
-            log.written(lsn);
+    for (short, expected) in [(false, 55), (true, 159)] {
+        let mut log = opened_as(short, (LIMITS, blocks), (0, blocks), 0);
+        let allowed = removals_written_a_block(short);
+        let mut ended: HashMap<u64, u64> = HashMap::new();
+        let appended = 40 * expected as usize;
+        for slot in 0..appended {
+            let position = removal(&mut log, slot);
+            *ended.entry(position >> LSN_SHIFT).or_default() += 1;
+            while let Some((lsn, _)) = take(&mut log) {
+                log.written(lsn);
+            }
         }
+        let whole = |lsn: &&u64| **lsn + 1 < log.head();
+        let most = (ended.keys().filter(whole))
+            .map(|lsn| ended[lsn])
+            .max()
+            .expect("premise: the records fill blocks");
+        assert_eq!(
+            (most, allowed),
+            (expected, expected),
+            "{appended} records ended in {} blocks: {ended:?}",
+            log.head()
+        );
     }
-    let whole = |lsn: &&u64| **lsn + 1 < log.head();
-    let most = (ended.keys().filter(whole))
-        .map(|lsn| ended[lsn])
-        .max()
-        .expect("premise: the records fill blocks");
-    assert_eq!(
-        (most, super::delta::removes_a_block()),
-        (55, 55),
-        "{} records ended in {} blocks: {ended:?}",
-        appended,
-        log.head()
-    );
 }
 
 /// Blocks of 41 one-extent INSERTs of 96 bytes each, 3,936 of a block's 3,980 payload bytes: the log takes each
@@ -4507,4 +4515,66 @@ fn a_hastened_block_goes_with_the_command_that_carries_the_last_block_sealed_ahe
         let taken = take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len()));
         assert_eq!(taken, Some((0, blocks)), "hastened: {hastened}");
     }
+}
+
+/// Draws records, writes, ends and floors over logs of 128 blocks that turn and keep INVALIDATE-ROOM. `alone` counts, for each field of the published state, the records that move that field alone and a published word with it, so a state that omits a field fails the case.
+#[test]
+fn a_record_that_leaves_the_published_state_moves_no_published_word() {
+    let limits = SuffixLimits {
+        queue_blocks: 16,
+        uncertified: 64,
+        ..LIMITS
+    };
+    let words = |log: &SuffixLog| (log.due(), log.ends_stamp(), log.room_stamp());
+    let mut rng = SplitMix64::new(0x05EE_D0FA_C0DE);
+    let mut unit = Box::new([0; UNIT_LEN]);
+    let (mut stood, mut alone, mut now) = (0, [0; 3], 0);
+    for round in 0..200 {
+        let mut log = opened((limits, 128), (0, 128), 0);
+        log.turns();
+        log.runs(4, [0, 1_000_000][round % 2]);
+        log.paces(1_000_000, 8);
+        for _ in 0..400 {
+            now += rng.below(3) * 10_000_000;
+            let old = wide(rng.below(64) as usize, 0, 1);
+            let record = match rng.below(12) {
+                0 => widest(),
+                1..=3 => remove(&old, Cause::Invalidate),
+                4..=6 => remove(&old, Cause::Evict),
+                _ => insert(1, 8),
+            };
+            let (state, before) = (log.published_state(), words(&log));
+            let appended = log.append(now, &record).is_ok();
+            let (left, after) = (log.published_state(), words(&log));
+            if left == state {
+                assert_eq!(after, before, "{record:?} in round {round}");
+                stood += u32::from(appended);
+            } else if after != before {
+                let fields = [left.0 != state.0, left.1 != state.1, left.2 != state.2];
+                if fields.iter().filter(|moved| **moved).count() == 1 {
+                    let field = fields.iter().position(|moved| *moved).unwrap();
+                    alone[field] += 1;
+                }
+            }
+            match rng.below(256) {
+                0..=127 => {
+                    if let Some(lsn) = log.take(&mut unit) {
+                        log.written(lsn);
+                    }
+                }
+                128..=159 => log.certified(u64::MAX),
+                160 => {
+                    log.covered(log.durable().saturating_sub(rng.below(32)));
+                    log.extend(u64::MAX);
+                }
+                161..=168 => log.hasten(log.head()),
+                169..=216 => log.flush_due(now),
+                _ => {
+                    log.seal_cut();
+                }
+            }
+        }
+    }
+    assert!(stood > 1_000, "{stood} records left the state");
+    assert!(alone.iter().all(|moved| *moved > 0), "{alone:?}");
 }

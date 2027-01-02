@@ -21,6 +21,9 @@
 /// - W8, behind W7 and by the sweep: A1 and A2 for the displaced volume.
 /// - A1, V on a lost host, V read ahead of S: S back unchanged. A2: V retired, at the version read ahead of A1.
 /// - A3, V reads retired: R open at the next attempt with the mark it holds.
+///
+/// The scheduler `omitting` adds one read to `step`: a loop whose disk list omits the disk of V gives the claim up
+/// on a live host, by A1 and A2 (`omitted`).
 module succession {
   /// Every action takes a turn below `BOUND`. Where `CLOSED`, the count stands still at the last such turn, so the
   /// search behind a case's prefix runs until it finds no new state.
@@ -302,6 +305,16 @@ module succession {
       becomes(at(p, seen(l, live)))
     }
   }
+  /// The loop's read of the V that R records returns while the loop's disk list omits V's disk, as it did at an
+  /// earlier tick: the loop gives the claim up as it does behind a lost host, whatever V's host is. A later
+  /// read finds the disk listed.
+  action omitted(p: int): bool = {
+    val l = w.loops.get(p)
+    all {
+      l.pc == "volume",
+      becomes(at(p, seen(l, false)))
+    }
+  }
   /// The loop's next write reaches the store and its reply returns. A refused write sends the loop back to its reads.
   action request(p: int): bool = {
     val l = w.loops.get(p)
@@ -409,6 +422,12 @@ module succession {
     hostLoss(disk)
   }
   action step = any {loops, lands, owners, hosts}
+  action omits = {
+    nondet p = LOOPS.oneOf()
+    omitted(p)
+  }
+  /// `step` with a loop's read of a created disk that its disk list omits.
+  action omitting = any {step, omits}
 
   /// No shard record names a retired volume.
   val activeNotRetired = HOMES.forall(sh => w.vols.get(w.shards.get(sh).vol).state != "retired")
@@ -474,6 +493,9 @@ module succession {
   val witnessClaimFenced = wrote("A1") and note.task == ""
   val witnessClaimRetired = wrote("A2") and note.task == ""
   val witnessNextAttempt = wrote("A3")
+  /// A loop retires the created disk of its claim while the disk's host is live.
+  val witnessOmittedRetired = wrote("A2") and not(note.late) and note.task == ""
+    and not(w.down.contains(note.disk))
   /// The store refuses W3, W5, W6, W7 and A2 behind another process's write of the record.
   val witnessClaimRefused = refused("W3")
   val witnessAttachRefused = refused("W5")

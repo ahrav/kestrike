@@ -273,6 +273,8 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
 
 const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit";
 const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
+#[cfg(kestrike_tsan)]
+const BESIDE_ATOMICS: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::each_child_executes_beside_threads_of_atomic_operations";
 const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
 const FULL_STREAM: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_refused_input_exits_2_where_the_error_stream_is_a_full_device";
 const FULL_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device";
@@ -294,7 +296,6 @@ const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tes
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const OUTLIVED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status";
 const STARTED_MERGE: &str = super::merge_tests::STARTED;
-const UNREAD_WRITER: &str = super::binding_tests::UNREAD_WRITER;
 const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
 const STAYS: &str = "cell launcher fixture: stays alive as process ";
 const ENDS: &str = "cell launcher fixture: ends by itself";
@@ -762,7 +763,6 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FILTERED_MERGE, 1),
         (OUTLIVED, 3),
         (STARTED_MERGE, 2),
-        (UNREAD_WRITER, 4),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [
@@ -1484,6 +1484,42 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     );
     assert_eq!(refused, 0);
     scratch.held();
+}
+
+#[cfg(kestrike_tsan)]
+#[test]
+fn each_child_executes_beside_threads_of_atomic_operations() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    crate::exact_child::run(BESIDE_ATOMICS, Duration::from_secs(600), || {
+        let stopped = AtomicBool::new(false);
+        let refused = std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    let word = AtomicU64::new(0);
+                    while !stopped.load(Ordering::Acquire) {
+                        word.fetch_add(1, Ordering::AcqRel);
+                    }
+                });
+            }
+            let refused =
+                (0..2000).find_map(|_| {
+                    match crate::exact_child::ExactChild::spawn_under("true", &[], "", &[]) {
+                        Ok(child) => match child.finish(Instant::now() + CHILD_WAIT) {
+                            crate::exact_child::Outcome::Failed { status, .. }
+                                if status.success() =>
+                            {
+                                None
+                            }
+                            ended => Some(format!("{ended:?}")),
+                        },
+                        Err(error) => Some(error.to_string()),
+                    }
+                });
+            stopped.store(true, Ordering::Release);
+            refused
+        });
+        assert!(refused.is_none(), "{refused:?}");
+    });
 }
 
 // The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.

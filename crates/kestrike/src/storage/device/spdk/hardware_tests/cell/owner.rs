@@ -30,7 +30,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    Platform, QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -70,18 +70,20 @@ impl Refused {
         }
     }
 
-    fn shape(reason: impl Into<String>) -> Self {
+    /// `reason` holds the text of the cause behind `code`.
+    pub(crate) fn because(code: &str, reason: impl Into<String>) -> Self {
         Self {
             reason: Some(reason.into()),
-            ..Self::new("shape")
+            ..Self::new(code)
         }
     }
 
+    fn shape(reason: impl Into<String>) -> Self {
+        Self::because("shape", reason)
+    }
+
     pub(crate) fn store(reason: &str) -> Self {
-        Self {
-            reason: Some(reason.to_owned()),
-            ..Self::new("store")
-        }
+        Self::because("store", reason)
     }
 
     pub(crate) fn behind(self, stop: Result<(), Cut>) -> Self {
@@ -429,6 +431,18 @@ impl Shape {
         &self,
         warm: bool,
     ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
+        let bare = || self.plan_sharing(warm, false);
+        match self.values().shared_tails {
+            true => self.plan_sharing(warm, true).or_else(|_| bare()),
+            false => bare(),
+        }
+    }
+
+    fn plan_sharing(
+        &self,
+        warm: bool,
+        shared_tails: bool,
+    ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
         let layout = self.layout()?;
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
@@ -445,11 +459,15 @@ impl Shape {
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
         if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
-            volume.payload_parts = parts;
+            super::binding::parted(&mut volume, parts);
         }
-        (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
+        super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
         if values.kept_tails {
             volume.kept_bytes = values.kept_bytes;
+        }
+        volume.shared_tails = shared_tails;
+        super::binding::head_form! {
+            volume.short_removals = values.short_removals;
         }
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
@@ -502,7 +520,7 @@ impl Shape {
                     .unwrap_or(0),
             ),
             lease_limit: lease_limit(held),
-            object_rights: (held + 1).max(8),
+            object_rights: (held + 1 + usize::from(shared_tails)).max(8),
             reader_limit: 2,
             volume,
         };
@@ -534,7 +552,7 @@ impl Shape {
             format!("storage: {:?}", crate::storage::InitError::Envelope(error))
         })?;
         let validated = match values.kept_tails {
-            true => crate::host::plan::keeping(config, validated, &index, total).1,
+            true => super::binding::kept(config, validated, &index, total),
             false => validated,
         };
         Ok((layout, validated, index))
@@ -559,6 +577,11 @@ pub(crate) trait Attach {
     /// A warm load's wait calls `turn` before each attempt. The default answer leaves the wait to the rig's patience.
     fn turn(&mut self) -> Turn {
         Turn::Patience
+    }
+
+    /// `open` asks `unstated` whether it may load an owner line that states no format ID. Under the default answer such a line opens cold as `Unauthorized`.
+    fn unstated(&self) -> bool {
+        false
     }
 }
 
@@ -746,6 +769,23 @@ pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
 ) -> Option<u32> {
     let warm = tenure.filter(|_| record.open == Opened::Warm)?;
     super::binding::warm_reads_peak(warm.volume())
+}
+
+/// `unstated` is the open record's member `format_id` for a warm open that took an owner line without an ID: `owner_line` holds `stated none`, and `volume` holds `read`, the ID in the volume's root blocks, in 32 lowercase hexadecimal digits.
+pub(crate) fn unstated(read: u128) -> serde_json::Value {
+    serde_json::json!({"owner_line": "stated none", "volume": format!("{read:032x}")})
+}
+
+/// `opened_row` is the row of `record` with the member [`unstated`] builds where `tenure` took an owner line without an ID.
+pub(crate) fn opened_row<D: crate::storage::Disk>(
+    record: &OpenRecord,
+    tenure: Option<&Tenure<'_, '_, D>>,
+) -> serde_json::Value {
+    let mut row = record.row(warm_reads_peak(record, tenure));
+    if let Some(read) = tenure.and_then(|tenure| tenure.unstated) {
+        row["format_id"] = unstated(read);
+    }
+    row
 }
 
 /// Each `open` takes fresh `Storages` for its tenure to borrow. It uses `first` for the initial attach and `fallback` so a cold attach after a refused warm load starts with an empty index.
@@ -1069,6 +1109,8 @@ pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
     marks: Marks,
     layout: Layout,
     shape: Shape,
+    /// The format ID that the volume read, where the open took an owner line that states none.
+    unstated: Option<u128>,
 }
 
 /// The owner file a clean stop writes behind its checkpoint units: the device's serial, the tenure's session and the checkpoint, in one line that parses only if writing it again gives the same bytes.
@@ -1388,12 +1430,15 @@ fn warm<'s, 'a, R: CellRig<'a>>(
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(super::binding::events(&volume));
+    // A volume that read no ID is refused under every line, one without an ID included.
+    let differs =
+        |read: Option<u128>| read.is_none() || file.format.is_some_and(|id| read != Some(id));
     let refused = |volume: &RigVolume<'s, 'a, R::Disk>| {
         let outcome = volume.metadata_outcome();
         let warm = volume.recovery_report().warm;
         if outcome != MetadataOutcome::Open {
             Some(label(&outcome))
-        } else if super::binding::FORMAT_IDS && super::binding::format_id(volume) != file.format {
+        } else if super::binding::FORMAT_IDS && differs(super::binding::format_id(volume)) {
             Some("OtherDevice".to_owned())
         } else if warm.first_damage.is_some() {
             Some("Damage".to_owned())
@@ -1509,7 +1554,7 @@ fn standing<'a, R: CellRig<'a>>(
     dir: &Path,
 ) -> Result<Option<Result<OwnerFile, &'static str>>, Refused> {
     let bytes = state::read_bounded(dir, state::OWNER, state::OWNER_LIMIT)
-        .map_err(|_| Refused::new("owner-file"))?;
+        .map_err(|error| Refused::because("owner-file", format!("{error:?}")))?;
     // `open` treats a zero-byte owner file as absent and selects a cold open.
     Ok(bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| {
         let text = (bytes.len() <= state::OWNER_LIMIT)
@@ -1639,7 +1684,7 @@ fn custody_cut(code: &str, error: &std::io::Error) -> Cut {
     }
 }
 
-/// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
+/// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. So does a file that states no format ID, or whose line [`authorized`] does not hold, both with the code `Unauthorized`; where `attach` answers [`Attach::unstated`], a file without an ID needs the authorization alone, and the tenure keeps the ID that the volume read for [`opened_row`]. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -1695,7 +1740,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 }
             }
         }
-        let stated = |file: &OwnerFile| file.format.is_some() || !super::binding::FORMAT_IDS;
+        let unstated = hooks.attach.unstated() || !super::binding::FORMAT_IDS;
+        let stated = |file: &OwnerFile| file.format.is_some() || unstated;
         if let Some(file) = placing
             && !(stated(file) && authorized(held.as_ref(), rig.serial(), file)?)
         {
@@ -1720,11 +1766,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                             record.reason_code = label(&MetadataOutcome::Open);
                             let marks = Marks::new(dir, (held, rig.serial()));
                             let shape = carried;
+                            let read = super::binding::format_id(&volume);
                             return Ok(Tenure {
                                 volume,
                                 marks,
                                 layout,
                                 shape,
+                                unstated: read.filter(|_| file.format.is_none()),
                             });
                         }
                         Err(code) => record.reason_code = code,
@@ -1776,14 +1824,12 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             marks,
             layout,
             shape,
+            unstated: None,
         })
     })();
     match attempt {
         Ok(tenure) => {
-            if let Err(unlocked) = rig.arena().platform().lock_program() {
-                let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
-                super::said::said(line);
-            }
+            super::binding::lock_program(rig.arena());
             (record, Some(tenure))
         }
         Err(refused) => {
@@ -1843,6 +1889,7 @@ fn stopped<'a, R: CellRig<'a>>(
         marks,
         layout,
         shape,
+        unstated: _,
     } = tenure;
     let placed = (&marks, layout, &shape);
     let written = checkpoint(rig, placed, &mut volume, journal, admit, draw);
@@ -1909,10 +1956,12 @@ fn staged<D: crate::storage::Disk>(
     let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
     let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        if let Some(entry) = storage.capture_next(counter).map_err(capture)? {
-            let copied = cut.push(&entry, &budget);
-            copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
-        }
+        let mut copied = Ok(());
+        let walked = storage.capture_walk(counter, 1, |entry, captured| {
+            copied = cut.push_captured(entry, captured, &budget);
+        });
+        walked.map_err(|unvisited| capture(unvisited.error))?;
+        copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
     }
     cut.save(storage.capture_saved(counter).map_err(capture)?);
     if let Some(pair) = storage.capture_key_pair() {
@@ -2050,7 +2099,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, dir, shape, state_owner, admit)
+    zero_by(rig, dir, shape, state_owner, &mount_root, admit)
 }
 
 /// `held` must point through a descriptor the caller keeps open on the state directory. [`state_private`] follows that link. Store admission, owner-file retirement, and store removal use the held directory even if its original path names another directory.
@@ -2060,15 +2109,28 @@ pub(crate) fn zero_held<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, held, shape, state_private, admit)
+    zero_by(rig, held, shape, state_private, &mount_root, admit)
 }
 
-/// `zero_by` is the one helper of [`zero`] and [`zero_held`]. Ahead of its first gate reading, and so ahead of the owner file's retirement, the driver's start and the first write, it runs [`removal_admitted`] on the state directory as it stands. A refusal there is the one the cleanup behind the writes would return, in that cleanup's words, and it returns with no gate reading and no driver: the owner file, both stores' entries, the markers and the device's bytes stand unchanged. The cleanup behind the writes and the driver's stop, [`remove_store_owned`], runs the same admissions again, since the directory can change meanwhile.
+/// `zero_with` is [`zero`] under the mount reader `mounted`, which a case hands in the place of [`mount_root`].
+#[cfg(test)]
+pub(super) fn zero_with<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    dir: &Path,
+    shape: &Shape,
+    mounted: Mounted<'_>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
+    zero_by(rig, dir, shape, state_owner, mounted, admit)
+}
+
+/// `zero_by` is the one helper of [`zero`], [`zero_held`] and [`zero_with`]. Ahead of its first gate reading, and so ahead of the owner file's retirement, the driver's start and the first write, it runs [`removal_admitted`] on the state directory as it stands, under the mount reader `mounted`. A refusal there is the one the cleanup behind the writes would return, in that cleanup's words, and it returns with no gate reading and no driver: the owner file, both stores' entries, the markers and the device's bytes stand unchanged. The cleanup behind the writes and the driver's stop, [`remove_store_owned`], runs the same admissions again under the same reader, since the directory can change meanwhile.
 fn zero_by<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
     shape: &Shape,
     owner: fn(&Path) -> Result<u32, Cut>,
+    mounted: Mounted<'_>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
@@ -2084,7 +2146,7 @@ fn zero_by<'a, R: CellRig<'a>>(
     if cap != shape.bytes {
         return Err(Cut::new(format!("capacity {cap}")));
     }
-    removal_admitted(dir, &mount_root, owner(dir)?)?;
+    removal_admitted(dir, mounted, owner(dir)?)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
     retire_owner((held.as_ref(), rig.serial()), dir)
@@ -2194,7 +2256,7 @@ fn zero_by<'a, R: CellRig<'a>>(
     };
     match fault {
         Some(fault) => Err(fault.behind(stopped)),
-        None => stopped.and_then(|()| remove_store_owned(dir, &mount_root, owner(dir)?)),
+        None => stopped.and_then(|()| remove_store_owned(dir, mounted, owner(dir)?)),
     }
 }
 
@@ -2239,6 +2301,15 @@ fn admitted(root: &File, what: &str, mounted: Mounted<'_>) -> Result<(), Cut> {
     }
 }
 
+/// `entry_admitted` opens the entry at `name` of `dir` itself, with no link followed ([`state::unfollowed`]), and hands it to [`admitted`] as `what`. An absent name passes: no entry stands there for a mount to cover.
+fn entry_admitted(dir: &Path, name: &str, what: &str, mounted: Mounted<'_>) -> Result<(), Cut> {
+    let entry = state::unfollowed(dir, name);
+    match entry.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))? {
+        Some(entry) => admitted(&entry, what, mounted),
+        None => Ok(()),
+    }
+}
+
 fn record(name: &str) -> bool {
     use crate::failover::records::VolumeId;
     use crate::net::ownership::Shard;
@@ -2261,22 +2332,29 @@ fn record(name: &str) -> bool {
         || (name.strip_prefix("volume-")).is_some_and(|id| VolumeId::new(id).is_some())
 }
 
-fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
+/// `listed` requires each entry to have a valid record name and to be a regular file owned by `owner` with mode 0600. [`admitted`] rejects mount points because `clear` must unlink every returned name after marker publication and store rename. If [`state::unfollowed`] finds a listed name absent, `listed` returns `soak-store NotFound`.
+fn listed(root: &File, owner: u32, mounted: Mounted<'_>) -> Result<Vec<std::ffi::CString>, Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let listing = format!("/proc/thread-self/fd/{}", root.as_raw_fd());
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(listing).map_err(failed)? {
+    for entry in std::fs::read_dir(&listing).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let name = entry.file_name();
         let meta = entry.metadata().map_err(failed)?;
-        let private = meta.uid() == owner && meta.mode() & 0o777 == 0o600;
+        let private = meta.uid() == owner && meta.mode() & 0o7777 == 0o600;
         if !meta.is_file() || !private || !name.to_str().is_some_and(record) {
             return Err(Cut::new(format!(
                 "soak-store holds {}, which is no record of the store",
                 name.to_string_lossy()
             )));
         }
+        // A record's name is UTF-8, so the lossy form is the name itself.
+        let text = name.to_string_lossy();
+        let what = format!("soak-store's record {text}");
+        let entry = state::unfollowed(Path::new(&listing), &text).map_err(failed)?;
+        let entry = entry.ok_or_else(|| failed(std::io::ErrorKind::NotFound.into()))?;
+        admitted(&entry, &what, mounted)?;
         names.push(std::ffi::CString::new(name.as_bytes()).map_err(|_| Cut::new("soak-store"))?);
     }
     Ok(names)
@@ -2396,6 +2474,7 @@ fn state_private(dir: &Path) -> Result<u32, Cut> {
 
 fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
     use std::os::unix::fs::MetadataExt;
+    // The two directory checks, this one and the store directory's in `store_admitted`, read the permission bits and no special bit, where a record's check in `listed` reads both: a directory made in a set-group-ID directory inherits that bit, whatever mode its creation names.
     if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o777 != 0o700 {
         return Err(Cut::new("the state directory is no private directory"));
     }
@@ -2436,12 +2515,14 @@ fn store_admitted(
             return Err(Cut::new("soak-store is no private directory of its owner"));
         }
         admitted(&root, "soak-store", mounted)?;
-        let names = listed(&root, owner)?;
+        let names = listed(&root, owner, mounted)?;
         Ok(Store { line, names, root })
     };
     let staged = held(&removed, "the removed soak-store")?;
     let staged = staged.map(admit).transpose()?;
     let live = held(&store, "soak-store")?.map(admit).transpose()?;
+    // A file bound over the marker covers the line that a removal published, and a publish over it or an unlink of it fails.
+    entry_admitted(dir, RETIRING, "the retirement marker", mounted)?;
     let marker = retirement(dir)?;
     if let Some(staged) = &staged
         && marker.as_ref() != Some(&staged.line)
@@ -2454,20 +2535,19 @@ fn store_admitted(
     Ok((staged, live, marker.is_some()))
 }
 
-/// `staging_admitted` refuses an entry at the staging name of the marker `name` that is no regular file, which a publish of that marker would fail on.
+/// `staging_admitted` refuses every entry at the staging name of the marker `name`, a regular file among them, also an empty one. The record writer refuses a publish of that marker over an entry there, or removes the entry where it judges it the empty stage of a cut publish. This admission holds no copy of that judgment, so no entry that it passes stops a removal at its marker's publish. A marker's writer that is killed between its link and its rename leaves the marker's whole file at this name. Every later command that runs this admission for the marker refuses that file. The hand that runs the cell's commands removes it once no command of the cell holds the owner lock. The refusal opens with the staging name, so it names the file to remove.
 fn staging_admitted(dir: &Path, name: &str, what: &str) -> Result<(), Cut> {
-    match std::fs::symlink_metadata(dir.join(format!("{name}.tmp"))) {
-        Ok(meta) if !meta.file_type().is_file() => Err(Cut::new(format!(
-            "the {what} marker's staging name is no file"
+    let staging = format!("{name}.tmp");
+    match std::fs::symlink_metadata(dir.join(&staging)) {
+        Ok(_) => Err(Cut::new(format!(
+            "{staging}, the {what} marker's staging name, holds an entry"
         ))),
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(Cut::new(format!("soak-store {:?}", error.kind())))
-        }
-        _ => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Cut::new(format!("soak-store {:?}", error.kind()))),
     }
 }
 
-/// `removal_admitted` runs the admissions of the live store's removal on the state directory as it stands and changes no entry: [`store_admitted`] at the kept name, then at the live name, and [`other_unmarked`] over the two. It returns the live name's admission and the kept store. [`remove_store_owned`] runs it ahead of its first change, and [`zero_by`] ahead of its first gate reading, so a zeroing refuses, with the owner file, both stores, the markers and the device unchanged, what these admissions of the cleanup behind its writes would refuse. A kept store that no keep marker names passes, as it passes that cleanup. Behind these admissions the cleanup can still fail at a step of its own, such as an entry that cannot be unlinked or renamed; in a zeroing that failure comes behind the owner file's retirement and the device's writes, which it does not undo.
+/// `removal_admitted` runs the admissions of the live store's removal on the state directory as it stands and changes no entry: [`store_admitted`] at the kept name, then at the live name, and [`other_unmarked`] over the two. It returns the live name's admission and the kept store. [`remove_store_owned`] runs it ahead of its first change, and [`zero_by`] ahead of its first gate reading, so a zeroing refuses, with the owner file, both stores, the markers and the device unchanged, what these admissions of the cleanup behind its writes would refuse. A kept store that no keep marker names passes, as it passes that cleanup. These admissions refuse a record of a store that is a mount point as the opened entry shows it, the retirement marker where it is one, and every entry at that marker's staging name, a regular file among them, also an empty one. Behind them the cleanup can still fail at a step of its own, where an entry changes behind its admission or the file system fails a step; in a zeroing that failure comes behind the owner file's retirement and the device's writes, which it does not undo.
 fn removal_admitted(
     dir: &Path,
     mounted: Mounted<'_>,
@@ -2616,11 +2696,13 @@ fn emptied(dir: &Path, store: &Store, mounted: Mounted<'_>) -> Result<(), Cut> {
     unmarked(dir, RETIRING)
 }
 
-/// `kept_admitted` applies [`store_admitted`] at `KEPT`. A kept store's identity must match a line of the keep marker. The returned flag is `false` for a first-line match (the store a keep moved aside) and for an absent kept store, and `true` for a second-line match (the earlier kept store, which that keep retires). A refusal names the kept store and the unchanged state.
+/// `kept_admitted` applies [`store_admitted`] at `KEPT`. It refuses a keep marker that is a mount point ([`entry_admitted`]) ahead of reading the marker's lines. A kept store's identity must match a line of the keep marker. The returned flag is `false` for a first-line match (the store a keep moved aside) and for an absent kept store, and `true` for a second-line match (the earlier kept store, which that keep retires). A refusal names the kept store and the unchanged state.
 fn kept_admitted(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(Admitted, bool), Cut> {
     let refused = "the kept soak-store is refused, and it and the soak-store stand as they were";
     let cut = |what: &str| Cut::new(format!("{refused}: {what}"));
     let found = store_admitted(dir, KEPT, mounted, owner).map_err(|shape| cut(&shape.what))?;
+    // A recovery unlinks the keep marker behind its install's rename, and an unlink of a mount point fails.
+    entry_admitted(dir, KEEPING, "the keep marker", mounted).map_err(|bound| cut(&bound.what))?;
     let marker = keeping(dir).map_err(|unread| cut(&unread.what))?;
     let kept = found.1.as_ref().map(|kept| kept.line.as_str());
     let lines = marker.as_deref().map(keep_lines);
@@ -2763,13 +2845,13 @@ pub(super) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
 
-/// `condemned_at_draw` is [`condemned`] as a draw reads it. With no retirement marker it returns `Ok(false)` and reads no other entry. With a marker and an entry at the live name, it returns whether the marker names that directory, read through [`names`], and reads neither side name. With a marker and no entry at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory, through [`unmarked`]: the sync runs ahead of the unlink, so a crash between the two leaves no staging directory without its marker. It removes the marker from a private directory of this user alone ([`state_private`]), as every removal, keep and recovery of the store holds the state directory to that rule ahead of its first change. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
+/// `condemned_at_draw` is [`condemned`] as a draw reads it. With no retirement marker it returns `Ok(false)` and reads no other entry. It refuses a marker that is a mount point ([`entry_admitted`]) ahead of the marker's line: a file bound over the marker covers the line that a removal published, and the draw acts on the line it reads. With a marker and an entry at the live name, it returns whether the marker names that directory, read through [`names`], and reads neither side name. With a marker and no entry at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory, through [`unmarked`]: the sync runs ahead of the unlink, so a crash between the two leaves no staging directory without its marker. It removes the marker from a private directory of this user alone ([`state_private`]), as every removal, keep and recovery of the store holds the state directory to that rule ahead of its first change. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
 ///
 /// The caller holds the owner lock of the state directory from this call's read of the marker through the store's making. `dir` is the path of the lock's descriptor of that directory: each step resolves `dir` again, and [`state_private`] reads the directory behind a link at its last component. For the directory's own path the caller uses [`condemned_at_named_draw`].
 ///
 /// # Errors
 ///
-/// A marker that does not read, the refusal of [`names`] for the entry at the live name or, with no entry there, for the entry at the kept or the staging name, a state directory that is no private directory of this user where the marker is to be removed, and a failed sync or unlink of the marker's removal, where a sync that fails ahead of the unlink leaves the marker in place. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
+/// A marker that is a mount point or whose mount state does not read, a marker that does not read, the refusal of [`names`] for the entry at the live name or, with no entry there, for the entry at the kept or the staging name, a state directory that is no private directory of this user where the marker is to be removed, and a failed sync or unlink of the marker's removal, where a sync that fails ahead of the unlink leaves the marker in place. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
 pub(crate) fn condemned_at_draw(dir: &Path) -> Result<bool, Cut> {
     condemned_at_draw_with(dir, &mount_root)
 }
@@ -2788,6 +2870,7 @@ fn condemned_at_draw_by(
     mounted: Mounted<'_>,
     owner: fn(&Path) -> Result<u32, Cut>,
 ) -> Result<bool, Cut> {
+    entry_admitted(dir, RETIRING, "the retirement marker", mounted)?;
     let Some(marker) = retirement(dir)? else {
         return Ok(false);
     };

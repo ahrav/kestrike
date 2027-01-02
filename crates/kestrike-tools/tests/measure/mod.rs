@@ -705,15 +705,30 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
 
 const OPEN: &str = "KESTRIKE_MEASURE_OPEN";
 
+/// The time that one call of `open_regular` on a FIFO with no writer has for its refusal. It must
+/// not pass, and the child that makes the call reads it on its own monotonic clock.
+const REFUSAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The time that the started child has from its start to its end. It must not pass: it holds the
+/// start of the test executable beside the open, and it stops a child whose open blocks on the
+/// FIFO, which has no end.
+const CHILD: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The child reads the monotonic clock around its one call of `open_regular`, says in its line
+/// what the call took and fails where the call took [`REFUSAL`] or more.
 #[test]
 fn a_started_child_opens_the_path_its_variable_names() {
     let Some(path) = std::env::var_os(OPEN) else {
         return;
     };
-    match kestrike_tools::measure::input::open_regular(Path::new(&path)) {
-        Ok(_) => println!("opened"),
-        Err(error) => println!("refused: {error}"),
+    let began = std::time::Instant::now();
+    let opened = kestrike_tools::measure::input::open_regular(Path::new(&path));
+    let took = began.elapsed();
+    match opened {
+        Ok(_) => println!("opened; the call took {took:?}"),
+        Err(error) => println!("refused: {error}; the call took {took:?}"),
     }
+    assert!(took < REFUSAL, "the open took {took:?}");
 }
 
 #[test]
@@ -725,14 +740,18 @@ fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
     command
         .args(["--exact", case, "--nocapture", "--test-threads", "1"])
         .env(OPEN, &fifo);
-    let limit = std::time::Duration::from_secs(5);
-    let started = std::panic::AssertUnwindSafe(|| crate::restart::bounded(command, limit));
+    let started = std::panic::AssertUnwindSafe(|| crate::restart::bounded(command, CHILD));
     let ended = std::panic::catch_unwind(started);
     fs::remove_file(&fifo).expect("the fifo is removed");
     fs::remove_dir(scratch.released()).expect("the scratch directory is removed");
     let output = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     let shown = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{}: {shown}", output.status);
+    let failed = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{}: {shown}{failed}",
+        output.status
+    );
     assert!(
         shown.contains("refused: the opened file is no regular file"),
         "{shown}"

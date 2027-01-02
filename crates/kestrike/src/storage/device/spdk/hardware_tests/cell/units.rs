@@ -1051,10 +1051,10 @@ fn unread(error: std::io::Error) -> String {
 }
 
 /// `none_above` refuses an entry above the last start `last` at the name of a record that only an owner of a
-/// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, successor,
-/// returned and gated records and its record of its last status, the pending, fence, overwrite and readback
-/// records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that this
-/// history holds no start of.
+/// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, loaded, successor,
+/// returned and gated records and its record of its last status, the pending, fence, overwrite, readback and
+/// late records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that
+/// this history holds no start of.
 ///
 /// # Errors
 ///
@@ -1075,8 +1075,25 @@ pub(crate) fn beside_refused(last: u64) -> String {
     format!("a clean end record, {end}, stands beside a refused open, {open}")
 }
 
+/// A gated command's rule over the status that [`stop_exit`] read off the start history, and over whether the stop itself
+/// ended a unit.
+#[cfg(test)]
+pub(crate) type StopRule = fn(&Base, i32, bool) -> Result<i32, String>;
+
+#[cfg(test)]
+thread_local! {
+    /// It holds nothing unless a gated command gave its own rule to the stop that it runs on this thread.
+    pub(crate) static STOP_RULE: std::cell::Cell<Option<StopRule>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
-    stop_exit_by(dir, base, ended_now, &mut opening)
+    let exit = stop_exit_by(dir, base, ended_now, &mut opening)?;
+    #[cfg(test)]
+    if let Some(rule) = STOP_RULE.get() {
+        return rule(base, exit, ended_now);
+    }
+    Ok(exit)
 }
 
 pub(crate) type Opens<'o> =
@@ -1118,7 +1135,7 @@ pub(crate) fn stop_exit_with(
         }
     }
     let mut opened = false;
-    for kind in ["ready"].into_iter().chain(DISK) {
+    for kind in ["ready", "hold"].into_iter().chain(DISK) {
         for ordinal in ordinals(dir, kind).map_err(unread)? {
             if opening(dir, ordinal, base)?.is_none() {
                 let name = record_name(kind, ordinal);

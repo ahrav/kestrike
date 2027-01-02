@@ -2,9 +2,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::super::fill;
 use super::super::super::owner_fixture::write_tokens;
+use super::super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
 use super::super::volume_tests::{ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting};
-use super::super::write::{HOLD_WRITES, RunState};
+use super::super::write::RunState;
 use super::*;
+use crate::storage::device::sim::SimDisk;
 
 const HOLD: usize = HOLD_WRITES as usize;
 
@@ -16,16 +18,24 @@ fn start(storage: &Storage<TestPlatform>, sets: &Sets<'_>, index: usize) -> u64 
     device_byte(storage, sets[index].0.locator()) as u64
 }
 
+const BROAD: AttachShape = AttachShape {
+    table_depth: 48,
+    ..AttachShape::EBS
+};
+
 fn broad<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let shape = AttachShape {
-        table_depth: 48,
-        ..AttachShape::EBS
-    };
-    let (volume, control) =
-        attach_shaped(storage, arena, &shape, device_granting(&shape, BUFFER)).expect("attach");
+    broad_over(storage, arena, device_granting(&BROAD, BUFFER))
+}
+
+fn broad_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    device: (SimDisk, SimControl),
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let (volume, control) = attach_shaped(storage, arena, &BROAD, device).expect("attach");
     assert!(
         volume.write_room() >= 39,
         "premise: the table leaves the writes the 39 commands of the hdd kind's plan"
@@ -531,6 +541,40 @@ fn a_parted_member_of_another_incarnation_ends_stale_in_both_commands_and_leaves
 }
 
 #[test]
+fn a_run_goes_to_the_device_under_a_name_and_one_refused_for_room_stays_first_and_goes_at_the_next_flush()
+ {
+    let storage = broad_storage(16);
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = broad(&storage, &arena);
+    let sets = adjacent(&storage, &mut volume, &[1; 4]);
+    control.clear_capture();
+    let (named, _) = control.named_writes();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    for upload in [0, 2] {
+        assert_eq!(offer_set(&mut volume, &arena, &sets, upload), Ok(()));
+    }
+    volume.flush_writes();
+    assert_eq!(accepted_writes(&control), [], "the first run is refused");
+    assert_eq!(volume.open_runs.len(), 2, "and holds back the second");
+    volume.flush_writes();
+    let sent = [0, 2].map(|upload| (start(&storage, &sets, upload), UNIT));
+    assert_eq!(accepted_writes(&control), sent, "in the order of places");
+    let lanes = control.named_writes();
+    assert_eq!(
+        lanes,
+        (named + 2, None),
+        "each run named, no name behind it"
+    );
+    drain_broad(&mut volume, &control);
+    for upload in [0, 2] {
+        holds_its_bytes(&storage, &volume, &control, &sets, upload);
+    }
+}
+
+#[test]
 fn one_two_and_three_uploads_go_out_each_at_its_flush_below_two_writes_at_the_device() {
     for uploads in 1..=3 {
         let storage = broad_storage(16);
@@ -613,13 +657,15 @@ fn mixed(state: &mut u64) -> usize {
     (word ^ (word >> 31)) as usize
 }
 
-fn arrivals(seed: u64) {
+fn arrivals(seed: u64, limit: Option<u64>) -> [usize; 2] {
     const UPLOADS: usize = 32;
     let mut state = seed;
     let storage = broad_storage(96);
     let arena = arena_with(4, 48);
     let (mut volume, control) = broad(&storage, &arena);
     volume.bound_open_writes(39);
+    volume.pace = Pace::at(limit);
+    let (mut now, mut changes) = (0, [0; 2]);
     let mut sets: Sets<'_> = Vec::new();
     let mut waiting: Vec<(usize, u32)> = Vec::new();
     let mut out = Vec::with_capacity(16);
@@ -655,8 +701,14 @@ fn arrivals(seed: u64) {
             5 => control.tick(1),
             _ => {
                 let allowance = mixed(&mut state) % 9;
-                volume.begin_write_turn(allowance as u32, 0);
+                now += limit.map_or(0, |_| mixed(&mut state) as u64 % 120_000);
+                let hold = volume.pace.hold();
+                volume.begin_write_turn(allowance as u32, now);
                 let before = states(&volume);
+                if !before.is_empty() && volume.pace.hold() != hold {
+                    changes[hold as usize - 1] += 1;
+                }
+                let hold = volume.pace.hold();
                 poll(&mut volume, &mut out);
                 volume.flush_writes();
                 let sent = accepted_writes(&control);
@@ -677,8 +729,8 @@ fn arrivals(seed: u64) {
                 );
                 let at_device = volume.write_held - volume.waiting_runs();
                 assert!(
-                    left.is_empty() || at_device >= HOLD_WRITES || sent.len() == allowance,
-                    "seed {seed}, step {step}: {left:?} wait behind {at_device} writes"
+                    left.is_empty() || at_device >= hold || sent.len() == allowance,
+                    "seed {seed}, step {step}: {left:?} wait behind {at_device} writes at a hold of {hold}"
                 );
                 written.extend(sent);
             }
@@ -696,13 +748,13 @@ fn arrivals(seed: u64) {
             if volume.write_at(sets[index].1, buffer, offset).is_ok() {
                 offset += len / UNIT;
             }
-            volume.begin_write_turn(8, 0);
+            volume.begin_write_turn(8, now);
             control.tick(1);
             poll(&mut volume, &mut out);
         }
     }
     for _ in 0..256 {
-        volume.begin_write_turn(8, 0);
+        volume.begin_write_turn(8, now);
         control.tick(1);
         poll(&mut volume, &mut out);
         volume.flush_writes();
@@ -737,12 +789,250 @@ fn arrivals(seed: u64) {
     for index in 0..sets.len() {
         holds_its_bytes(&storage, &volume, &control, &sets, index);
     }
+    changes
 }
 
 #[test]
 fn over_random_arrivals_each_byte_is_written_once_in_the_order_of_places_and_every_upload_ends() {
     for seed in 0..64 {
-        arrivals(seed);
+        assert_eq!(arrivals(seed, None), [0; 2], "seed {seed}: one hold");
+    }
+}
+
+#[test]
+fn over_random_arrivals_a_hold_that_the_rate_moves_both_ways_passes_no_run_over_and_every_upload_ends()
+ {
+    let mut changes = [0; 2];
+    for seed in 0..64 {
+        let seen = arrivals(seed, Some(150_000));
+        changes = [changes[0] + seen[0], changes[1] + seen[1]];
+    }
+    assert!(
+        changes.iter().all(|&count| count > 64),
+        "premise: the hold rises and falls while runs wait: {changes:?}"
+    );
+}
+
+#[test]
+fn a_run_behind_two_writes_waits_for_the_end_of_both_where_the_hold_falls_to_one() {
+    let storage = broad_storage(16);
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = broad(&storage, &arena);
+    let sets = adjacent(&storage, &mut volume, &[1; CASE + 2]);
+    volume.pace = Pace::at(Some(1));
+    volume.begin_write_turn(8, 0);
+    occupy(&mut volume, &arena, &control, &sets);
+    assert_eq!(offer_set(&mut volume, &arena, &sets, CASE), Ok(()));
+    volume.flush_writes();
+    let mut out = Vec::with_capacity(8);
+    for ended in 0..HOLD {
+        volume.begin_write_turn(8, Pace::WINDOW_US + ended as u64);
+        assert_eq!(volume.pace.hold(), HOLD_NEAR_FULL);
+        assert_eq!(
+            volume.turn_write_room(),
+            8,
+            "{ended} of the two ended: the turn owes the run no command"
+        );
+        volume.flush_writes();
+        assert_eq!(
+            (accepted_writes(&control).len(), states(&volume).len()),
+            (HOLD, 1),
+            "{ended} of the two ended"
+        );
+        control.tick(1);
+        poll(&mut volume, &mut out);
+    }
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[HOLD..],
+        [(start(&storage, &sets, CASE), UNIT)],
+        "the end of the second write sends the run"
+    );
+    drain_broad(&mut volume, &control);
+    holds_its_bytes(&storage, &volume, &control, &sets, CASE);
+}
+
+#[test]
+fn a_run_behind_one_write_leaves_beside_it_in_the_turn_that_raises_the_hold_to_two() {
+    let storage = broad_storage(16);
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = broad(&storage, &arena);
+    let sets = adjacent(&storage, &mut volume, &[1; 6]);
+    control.clear_capture();
+    volume.pace = Pace::at(Some(1));
+    volume.begin_write_turn(8, 0);
+    assert_eq!(offer_set(&mut volume, &arena, &sets, 0), Ok(()));
+    volume.flush_writes();
+    volume.begin_write_turn(8, Pace::WINDOW_US);
+    assert_eq!(volume.pace.hold(), HOLD_NEAR_FULL, "premise");
+    assert_eq!(offer_set(&mut volume, &arena, &sets, 2), Ok(()));
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), volume.turn_write_room()),
+        (1, 8),
+        "the run waits for the one write"
+    );
+    volume.begin_write_turn(8, 2 * Pace::WINDOW_US);
+    assert_eq!(volume.pace.hold(), HOLD_WRITES, "a window with no write");
+    assert_eq!(volume.turn_write_room(), 7, "the turn owes the run one");
+    volume.flush_writes();
+    assert_eq!(control.outstanding(), 2, "the first write still stands");
+    assert_eq!(
+        accepted_writes(&control),
+        [0, 2].map(|index| (start(&storage, &sets, index), UNIT))
+    );
+    drain_broad(&mut volume, &control);
+    for index in [0, 2] {
+        holds_its_bytes(&storage, &volume, &control, &sets, index);
+    }
+}
+
+#[test]
+fn a_volume_that_no_owner_turn_drives_keeps_the_hold_of_two_at_any_rate() {
+    let storage = broad_storage(16);
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = broad(&storage, &arena);
+    let sets = adjacent(&storage, &mut volume, &[1; 14]);
+    volume.pace = Pace::at(Some(1));
+    let mut out = Vec::with_capacity(8);
+    for round in 0..2 {
+        control.clear_capture();
+        for at in 0..3 {
+            assert_eq!(
+                offer_set(&mut volume, &arena, &sets, 6 * round + 2 * at),
+                Ok(())
+            );
+            volume.flush_writes();
+        }
+        assert_eq!(
+            (accepted_writes(&control).len(), states(&volume).len()),
+            (HOLD, 1),
+            "round {round}"
+        );
+        for _ in 0..3 {
+            control.tick(1);
+            poll(&mut volume, &mut out);
+        }
+        volume.flush_writes();
+        drain_broad(&mut volume, &control);
+    }
+}
+
+#[test]
+fn a_payload_write_counts_in_the_rate_once_at_its_acceptance_as_a_run_and_as_its_own_command() {
+    const UNITS: [u32; 3] = [1, 1, 4];
+    let bytes: u64 = UNITS.iter().map(|&units| u64::from(units * UNIT)).sum();
+    for (counted, hold) in [(bytes, HOLD_NEAR_FULL), (bytes + 1, HOLD_WRITES)] {
+        let storage = storage_changed(1, |volume| {
+            volume.write_join = 2 * UNIT;
+            volume.slot_count = 16;
+        })
+        .expect("valid");
+        let arena = arena_with(4, 16);
+        let (mut volume, control) = broad(&storage, &arena);
+        let sets = adjacent(&storage, &mut volume, &UNITS);
+        control.clear_capture();
+        volume.pace = Pace::at(Some(4 * counted));
+        volume.begin_write_turn(8, 0);
+        assert_eq!(offer_set(&mut volume, &arena, &sets, 0), Ok(()));
+        assert_eq!(offer_set(&mut volume, &arena, &sets, 1), Ok(()));
+        control.refuse_next(super::super::volume_tests::queue_full());
+        volume.flush_writes();
+        assert_eq!(accepted_writes(&control), [], "premise: the queue is full");
+        volume.flush_writes();
+        assert_eq!(offer_set(&mut volume, &arena, &sets, 2), Ok(()));
+        let first = start(&storage, &sets, 0);
+        assert_eq!(
+            accepted_writes(&control),
+            [
+                (first, 2 * UNIT),
+                (first + 2 * u64::from(UNIT), UNITS[2] * UNIT)
+            ],
+            "premise: one run of two uploads and one command above the join"
+        );
+        volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(volume.pace.hold(), hold, "{counted} bytes a window");
+        drain_broad(&mut volume, &control);
+    }
+}
+
+/// The driver serves `MEDIA` bytes of a device that is as long or four times as long: the rate of an `st1` volume follows the volume's length, whatever part of it the owner is given.
+#[test]
+fn an_hdd_volume_takes_its_edge_from_the_length_of_its_device_and_an_ebs_volume_has_none() {
+    use super::super::super::volume_fixture::{MEDIA, OfKind, config_for, facts_for};
+    use crate::bind::DeviceKind;
+    use crate::storage::device::sim::{SimConfig, media, sim_attached_on};
+    let opened = |mut pace: Pace| {
+        pace.begin_turn(0);
+        pace
+    };
+    let pace = |device: u64| {
+        let storage = broad_storage(8);
+        let arena = arena_with(4, 8);
+        let config = SimConfig {
+            queue_depth: u32::from(BROAD.table_depth),
+            ..config_for(7)
+        };
+        let facts = facts_for(device, BUFFER);
+        let part = sim_attached_on(config, media(device), facts, 0);
+        let (volume, _control) = broad_over(&storage, &arena, part);
+        let served = volume.table.geometry().capacity();
+        assert_eq!(served, MEDIA, "premise: what the driver serves");
+        opened(volume.pace)
+    };
+    let mut ebs = pace(MEDIA);
+    ebs.sent(u32::MAX);
+    ebs.begin_turn(Pace::WINDOW_US);
+    assert_eq!(ebs.hold(), HOLD_WRITES, "ebs");
+    let _hdd = OfKind::hold(|facts| facts.kind = DeviceKind::Hdd);
+    let near = |length| AttachShape::near_full_rate(DeviceKind::Hdd, length);
+    let of = |length| opened(Pace::of(near, length));
+    assert_ne!(
+        of(MEDIA),
+        of(4 * MEDIA),
+        "premise: the length moves the edge"
+    );
+    for device in [MEDIA, 4 * MEDIA] {
+        assert_eq!(pace(device), of(device), "a device of {device} bytes");
+    }
+}
+
+#[test]
+fn a_rate_that_reaches_the_edge_inside_a_turn_moves_the_hold_at_the_start_of_the_next_turn() {
+    let storage = broad_storage(16);
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = broad(&storage, &arena);
+    let sets = adjacent(&storage, &mut volume, &[1; 8]);
+    control.clear_capture();
+    volume.pace = Pace::at(Some(4 * u64::from(UNIT)));
+    volume.begin_write_turn(8, 0);
+    volume.begin_write_turn(8, Pace::WINDOW_US - 1);
+    for (sent, index) in [0, 2].into_iter().enumerate() {
+        assert_eq!(offer_set(&mut volume, &arena, &sets, index), Ok(()));
+        assert_eq!(volume.turn_write_room(), 7 - sent as u32, "one run is owed");
+        volume.flush_writes();
+        assert_eq!(
+            (volume.pace.hold(), accepted_writes(&control).len()),
+            (HOLD_WRITES, sent + 1),
+            "the first write brought the window to the edge, and the turn keeps its hold"
+        );
+    }
+    let mut out = Vec::with_capacity(8);
+    control.tick(1);
+    poll(&mut volume, &mut out);
+    volume.begin_write_turn(8, Pace::WINDOW_US);
+    assert_eq!(volume.pace.hold(), HOLD_NEAR_FULL);
+    assert_eq!(offer_set(&mut volume, &arena, &sets, 4), Ok(()));
+    assert_eq!(volume.turn_write_room(), 8, "no run is owed");
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), control.outstanding()),
+        (2, 1),
+        "the run waits for the one write"
+    );
+    drain_broad(&mut volume, &control);
+    for index in [0, 2, 4] {
+        holds_its_bytes(&storage, &volume, &control, &sets, index);
     }
 }
 

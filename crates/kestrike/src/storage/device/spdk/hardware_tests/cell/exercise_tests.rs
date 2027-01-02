@@ -1571,7 +1571,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the control arm of a check of a return or of a successor finds its accepted open under such a session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned and gated records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure record, the open record of each ready, pending, fence, overwrite and readback record, and the last start's start, open and end records",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned and gated records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure record, the open record of each ready, hold, pending, fence, overwrite, readback and late record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the state directory goes between the two removals: without it a loss of power can bring the entry back with no mark beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
@@ -1579,7 +1579,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
-        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
+        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
@@ -1605,7 +1605,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(words.contains(&reserve), "{reserve}");
     let unbounded = format!(
-        "may leave the lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's handoff directory and the soak-store directory of its authority's draw, with a staging name for the tenure record and one for the publishes behind it) pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
+        "may leave the lifecycle lock file; the owner refuses its entry with the code history where the entries and its reserve of {} (the tenure, took, open, ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's handoff directory and the soak-store directory of its authority's draw, with a staging name for the tenure record and one for the publishes behind it), with one more for each record that a gated start leaves ahead of its tenure record, its takeover's form and its instant, pass {budget}, and refuses behind its attach where the entries and the {} of that reserve it has yet to write pass {budget}; its check at its handback that its start is still the last reads the start records with no such bound, so that an owner that stopped cleanly past the bound still clears its custody mark and hands the device back",
         super::exercise::OWNER_RESERVE,
         super::exercise::OWNER_REMAINDER,
         budget = super::exercise::SCAN_ENTRIES
@@ -2699,15 +2699,17 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
 }
 
 /// The kinds of the records that only an owner that entered its start writes, beside the cell's own four, each behind
-/// the start's tenure record: a gated owner's endings record, its recording disk's four, its instant, successor,
+/// the start's tenure record: a gated owner's endings record, its recording disk's five, its instant, loaded, successor,
 /// returned and gated records and its record of its last status, and the fixture owner's hold record.
-pub(super) const ENTERED: [&str; 11] = [
+pub(super) const ENTERED: [&str; 13] = [
     "endings",
     "pending",
     "fence",
     "overwrite",
     "readback",
+    "late",
     "instant",
+    "loaded",
     "successor",
     "returned",
     "gated",
@@ -4953,7 +4955,7 @@ fn a_generation_that_returns_behind_a_later_one_is_refused_as_a_stale_session() 
     }
 }
 
-/// The four lines are written out here by hand, for the run `made-run-1`, cycle 4 and start 1 of [`base`].
+/// The five lines are written out here by hand, for the run `made-run-1`, cycle 4 and start 1 of [`base`].
 #[test]
 fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form_is_no_end_record()
 {
@@ -4970,6 +4972,11 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
         "\"run\":\"made-run-1\",\"status\":1}\n"
     );
+    const LAUNCHED: &str = concat!(
+        "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,",
+        "\"launch\":\"0123456789abcdef0123456789abcdef\",\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n"
+    );
+    let id = "0123456789abcdef0123456789abcdef";
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), &cycle.base);
     assert_eq!(end_record(base, 1, Ended::Clean), CLEAN);
@@ -4977,6 +4984,15 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
     assert_eq!(pending_end_record(base, 1), PENDING);
     let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
     assert_eq!(caused_end_record(base, 1, lost).as_deref(), Some(CAUSED));
+    let launched = Base {
+        launch: Some(super::inputs::Launch {
+            id: id.to_owned(),
+            state: (1, 1),
+        }),
+        ..base.clone()
+    };
+    let stated = caused_end_record(&launched, 1, lost);
+    assert_eq!(stated.as_deref(), Some(LAUNCHED));
     assert_eq!(ended(dir, 1, base), Ok(None), "no end record");
     let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_798_106_403_700);
     let lodge = |line: &str| {
@@ -4990,11 +5006,20 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         (FAILED, 1, false, None),
         (PENDING, 1, true, None),
         (CAUSED, 1, false, Some(lost.to_owned())),
+        (LAUNCHED, 1, false, Some(lost.to_owned())),
     ] {
         lodge(line);
         assert_eq!(ending(dir, 1, base), Ok(Some((status, claimed))), "{line}");
         assert_eq!(end_status(dir, 1, base), Ok(Some(status)), "{line}");
-        assert_eq!(ended(dir, 1, base), Ok(Some((cause, written))), "{line}");
+        assert_eq!(
+            ended(dir, 1, base),
+            Ok(Some((
+                cause,
+                (line == LAUNCHED).then(|| id.to_owned()),
+                written
+            ))),
+            "{line}"
+        );
     }
     let longest = "c".repeat(256);
     let line = CAUSED.replace(lost, &longest);
@@ -5003,7 +5028,10 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         Some(&*line)
     );
     lodge(&line);
-    assert_eq!(ended(dir, 1, base), Ok(Some((Some(longest), written))));
+    assert_eq!(
+        ended(dir, 1, base),
+        Ok(Some((Some(longest), None, written)))
+    );
     assert_eq!(caused_end_record(base, 1, &"c".repeat(257)), None);
     assert_eq!(caused_end_record(base, 1, ""), None);
     let refused = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());
@@ -5013,6 +5041,7 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
             CAUSED.replace(lost, &"c".repeat(257)),
         ),
         ("an empty cause", CAUSED.replace(lost, "")),
+        ("a launch of another form", LAUNCHED.replace(id, "0123")),
         (
             "a cause that is a number",
             CAUSED.replace("\"Exit::Rerun(ControllerEvent): DeviceRequest\"", "7"),

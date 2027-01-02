@@ -33,6 +33,13 @@
 //! payload to the fill; a fragment behind a missing one is credited and
 //! acknowledged like any other. The traces `revoked_behind_base` and
 //! `revoked_behind_base_failed` hold that schedule.
+//!
+//! The model's `endRevoked` is the end of an upload that an invalidation
+//! revoked ahead of its READY. The replay sends the upload's PREPARE, which
+//! meets the revoked record, and requires the `Contended` error and no write
+//! command. The traces `revoked_ahead` and `revoked_ahead_successor` hold
+//! that schedule, the second beside a successor that begins while the
+//! revoked upload still stands.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -51,6 +58,13 @@ use crate::storage::owner_fixture::write_tokens;
 use crate::storage::{CommandToken, DeviceStatus, WorkBudget};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/put.qnt");
+/// The model's `step`, whose nine choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet i = FRAGS.oneOf()
+    nondet w = RANGES.oneOf()
+    nondet ok = Set(true, false).oneOf()
+    any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}
+  }";
 const STATE: &str = "putCase::put::st";
 /// The key every trace uploads.
 const NAME: u8 = 5;
@@ -61,7 +75,7 @@ const STAGES: [&str; 5] = ["idle", "authority", "ready", "draining", "ended"];
 /// The values of the model's `succ`.
 const SUCCESSORS: [&str; 4] = ["none", "writing", "published", "failed"];
 
-const FIXTURES: [(&str, &str); 17] = fixtures!["put_replay_fixtures";
+const FIXTURES: [(&str, &str); 19] = fixtures!["put_replay_fixtures";
     "published",
     "out_of_order",
     "successor",
@@ -76,6 +90,8 @@ const FIXTURES: [(&str, &str); 17] = fixtures!["put_replay_fixtures";
     "revoked_at_completion",
     "revoked_behind_base",
     "revoked_behind_base_failed",
+    "revoked_ahead",
+    "revoked_ahead_successor",
     "step_a",
     "step_b",
     "step_c",
@@ -422,7 +438,8 @@ impl Replay {
                 self.serial = reply.allocation;
                 return Ok([vec!["AUTHORITY".into()], sent(scene, 0)]);
             }
-            "prepare" => {
+            // A revoked upload ends ahead of its READY where its PREPARE meets the revoked record.
+            "prepare" | "endRevoked" => {
                 let header = scene.frame(
                     1,
                     Kind::PutPrepare,
@@ -700,12 +717,10 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}")),
         );
     }
-    // `init` and every choice of the model's `step`.
-    assert!(
-        std::str::from_utf8(MODEL).unwrap().contains(
-            "    any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
+    // `init`, every choice of the model's `step`, and `endRevoked` of `stepWaits`, which two recipes take.
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let actions: BTreeSet<&str> = reached.iter().map(|(act, _)| act.as_str()).collect();
     assert_eq!(
@@ -715,6 +730,7 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
             "cancel",
             "data",
             "differ",
+            "endRevoked",
             "init",
             "invalidate",
             "prepare",
@@ -731,6 +747,7 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
         ("data", "Contended"),
         ("differ", "ConflictingData"),
         ("cancel", "Cancelled"),
+        ("endRevoked", "Contended"),
         ("sterminal", "RESULT"),
         ("sterminal", "DeviceError"),
     ] {
@@ -739,6 +756,13 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
             "{outcome:?}"
         );
     }
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_put_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver drops one thing the model's step stands for, and the

@@ -25,6 +25,8 @@ pub(crate) struct Asked {
     pub(crate) key: u64,
     pub(crate) submitted_us: u64,
     pub(crate) answered_us: u64,
+    /// Microseconds the caller's thread spent waiting for a processor during the request.
+    pub(crate) unplaced_us: u64,
     pub(crate) answer: String,
     pub(crate) status: Option<String>,
 }
@@ -32,6 +34,10 @@ pub(crate) struct Asked {
 impl Asked {
     pub(crate) fn admitted(&self) -> bool {
         matches!(self.answer.as_str(), "hit" | "miss" | "acked")
+    }
+
+    fn ready_us(&self) -> u64 {
+        self.answered_us.saturating_sub(self.unplaced_us)
     }
 }
 
@@ -134,6 +140,7 @@ pub(crate) fn judged(
             answered_us,
             answer,
             status,
+            ..
         } = asked;
         findings.push(format!(
             "{what}: {op} of key {key}, submitted {submitted_us}, answered {answered_us} as {answer} {status:?}"
@@ -141,7 +148,8 @@ pub(crate) fn judged(
     };
     for asked in requests {
         let (submitted, answered) = (asked.submitted_us, asked.answered_us);
-        let road = (answered.saturating_sub(end)).saturating_sub(away_in(away, end, answered));
+        let ready = asked.ready_us();
+        let road = (ready.saturating_sub(end)).saturating_sub(away_in(away, end, ready));
         let behind = submitted >= end || road > ROAD_US;
         if asked.admitted() && closed && answered <= back && behind {
             found(&mut findings, "admitted behind the computed end", asked);
@@ -151,7 +159,7 @@ pub(crate) fn judged(
             found(&mut findings, "refused while the window stood", asked);
         }
         let kept =
-            (answered.saturating_sub(submitted)).saturating_sub(away_in(away, submitted, answered));
+            (ready.saturating_sub(submitted)).saturating_sub(away_in(away, submitted, ready));
         if kept > deadline_us && !across {
             let what = "kept longer than the Report deadline while the window stood";
             found(&mut findings, what, asked);
@@ -165,19 +173,20 @@ pub(crate) fn judged(
     let last_admission = (requests.iter().rev())
         .find(|asked| asked.admitted() && asked.answered_us <= back)
         .map(ends);
-    let first_behind = (requests.iter())
-        .find(|asked| asked.admitted() && asked.answered_us > back)
-        .map(ends);
+    let first_behind = (requests.iter()).find(|asked| asked.admitted() && asked.answered_us > back);
     match first_behind {
         None if history == History::Past && returned.is_some() => {
             findings.push("no request is admitted behind the return".to_owned());
         }
-        Some((_, answered))
+        Some(asked)
             if closed
-                && (answered.saturating_sub(back))
-                    .saturating_sub(away_in(away, back, answered))
-                    > deadline_us =>
+                && (asked.ready_us().saturating_sub(back)).saturating_sub(away_in(
+                    away,
+                    back,
+                    asked.ready_us(),
+                )) > deadline_us =>
         {
+            let answered = asked.answered_us;
             findings.push(format!(
                 "the first admission behind the return at {back} is answered at {answered}, more than \
                  the Report deadline behind it"
@@ -206,7 +215,7 @@ pub(crate) fn judged(
         first_timely_behind: returned,
         first_refusal,
         last_admission,
-        first_behind,
+        first_behind: first_behind.map(ends),
         bins,
         longest,
         findings,
@@ -297,6 +306,15 @@ pub(crate) fn boot_us() -> Option<u64> {
     boot_ticks().map(|ticks| ticks / 1_000)
 }
 
+/// Returns the calling thread's cumulative processor wait in microseconds, or 0 if reading `schedstat` or parsing its wait field fails.
+fn unplaced_us() -> u64 {
+    let stated = std::fs::read_to_string("/proc/thread-self/schedstat");
+    let waited = stated
+        .ok()
+        .and_then(|text| text.split(' ').nth(1)?.parse::<u64>().ok());
+    waited.unwrap_or(0) / 1_000
+}
+
 pub(crate) fn request(turn: u64, keys: u64) -> Request {
     let keys = keys.clamp(1, LOAD_KEYS);
     let asked = |op, key, version| Request {
@@ -362,6 +380,7 @@ pub(crate) fn load(
         return (asked, unread());
     };
     for turn in 0.. {
+        let unplaced = unplaced_us();
         let Some(submitted_us) = boot_us() else {
             return (asked, unread());
         };
@@ -382,6 +401,7 @@ pub(crate) fn load(
             key: request.key,
             submitted_us,
             answered_us,
+            unplaced_us: unplaced_us().saturating_sub(unplaced),
             answer,
             status: remote.refused_as().map(str::to_owned),
         });

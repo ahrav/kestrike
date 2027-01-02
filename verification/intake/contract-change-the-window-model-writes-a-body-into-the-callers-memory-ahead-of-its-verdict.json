@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-the-window-model-writes-a-body-into-the-callers-memory-ahead-of-its-verdict",
+  "kind": "contract-change",
+  "changed": "No record of verification/obligations.json changes its invariant. The code changed ahead of this row: Client::poll_into copies a GET fragment's body into the range the caller lends for it while it computes the frame's tag, ahead of the verdict and of the session's check, and writes zeros there where it drops the frame. quint/window.qnt spoke of leases and held no byte of the caller's memory. The model gains dest, copied and aimed with the actions copy and verdict, and stepInto adds both to the choices of step, so the 96 earlier cases keep their counts. Three properties join safety: CopiedHoldsItsManifest, GoodRangeStays and DroppedLeavesZeros. window-safety-lent searches stepInto at BOUND 14 and holds 4,428,726 distinct states. Four controls are new: a failed frame whose range keeps its bytes breaks DroppedLeavesZeros, a fragment that reads as copied from the write on and two frames that both take one range break CopiedHoldsItsManifest, and a range lent while the window holds its fragment breaks GoodRangeStays. LIMITS: the caller's rule, to read a range only behind a lease that says copied, is a premise, since the model has no step that reads; no trace of the model is replayed against the client.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/window.qnt",
+    "reference": "CopiedHoldsItsManifest",
+    "reason": "A range that the client hands out as copied holds its own manifest's body: CopiedHoldsItsManifest states it, and two of the four controls break it."
+  }
+}

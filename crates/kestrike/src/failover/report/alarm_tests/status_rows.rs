@@ -146,7 +146,8 @@ fn document_shows(row: &Value, earlier: Option<&str>) -> String {
         ("tick", Some(records), _) => format!(
             "the condition on every tick of the run so far, since the flag does not come back within one run: \
              with `tick` at {records} or more the row has fired where the evaluator accepted {records} of those \
-             statuses in a row. Earlier ticks: {}",
+             statuses in a row, and at a lower `tick` it can have fired too, since the evaluator counts on across \
+             runs that each end in warm-up. Earlier ticks: {}",
             earlier.unwrap()
         ),
         other => panic!("no rendering of {other:?}"),

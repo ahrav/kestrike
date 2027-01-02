@@ -16,9 +16,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use super::binder::{Left, Released, mappings_path};
-use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
+use super::binder_tests::{
+    ALLOWLISTED, LATER_BOOT, bind_eni, bind_volume, new_binder, rebooted, request,
+};
 use super::expected_identity_tests::recorded_on_vfio;
-use super::fixture::{BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, data_opened};
 use super::identity::ControllerIdentity;
 use super::names;
 
@@ -112,7 +114,7 @@ fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_
 /// listing, since the fake kernel then holds `ip -4 -o route show table all
 /// dev ens6` among its command lines. It writes no driver file and publishes
 /// no record. The fake kernel notes a process when it is fed, so the count
-/// of its starts is held to 0 beside it: a bind that started its three `ip`
+/// of its starts is held to 0 beside it: a bind that started its four `ip`
 /// programs ahead of the check would feed them nothing.
 #[test]
 fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leaves_no_record() {
@@ -134,6 +136,50 @@ fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leav
         assert_eq!(answer, Err(refusal.to_owned()));
         assert!(!mappings_path(&fixture.state_dir()).exists(), "{files:?}");
     }
+}
+
+/// A bind over an earlier boot's record judges the names files as a bind with no record does, and its refusal
+/// leaves ahead of the record's write. Behind a reboot the fixture's ENI stands recorded alone, and the bind
+/// beside a table named `all` answers the check's refusal: it starts no `ip` program, feeds none a command and
+/// writes no driver file, and the earlier boot's record stands byte for byte. With the file gone the next call
+/// binds over that record.
+#[test]
+fn a_bind_over_an_earlier_boot_s_record_refused_for_the_names_files_keeps_that_record_byte_for_byte()
+ {
+    let (files, refusal) = TABLE_ALL;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let earlier = rebooted(&fixture, &binder, (false, true));
+    for (file, text) in files {
+        fixture.file(file, text);
+    }
+    binder.kernel.runs.borrow_mut().clear();
+    binder.kernel.processes.borrow_mut().clear();
+    binder.kernel.writes.borrow_mut().clear();
+    let started = binder.kernel.starts.borrow().len();
+    let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
+    let over = request(false, true, &metadata, &manifest, &[]);
+    let answer = (binder.bind_earlier(&over).0)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    assert_eq!(answer, Err(refusal.to_owned()));
+    assert_eq!(binder.kernel.starts.borrow().len(), started);
+    assert_eq!(
+        noted(&binder.kernel),
+        (Vec::new(), 0, true),
+        "(the command lines, the ip processes, no driver write) of the refused bind"
+    );
+    let record = mappings_path(&fixture.state_dir());
+    assert_eq!(fs::read(&record).ok(), Some(earlier));
+    for (file, _) in files {
+        fs::remove_file(fixture.root.join(file)).expect("premise: the planted names file");
+    }
+    let next = binder.bind_earlier(&over).0;
+    let (cleared, mappings) = next.expect("the next call binds over the kept record");
+    assert_eq!(
+        (cleared.as_str(), mappings.boot.as_str()),
+        (BOOT, LATER_BOOT)
+    );
 }
 
 /// The names files of the tool's source, which hold the same bytes at its tags 6.1.0 and 6.10.0. Two of them
@@ -437,29 +483,59 @@ fn a_release_whose_interface_left_restores_its_controller_beside_names_files_the
     }
 }
 
+/// Whether a watch on the directory the fixture plants as `/etc/iproute2` reads an open while `act` runs, and
+/// the control: whether a second watch on that directory reads one while the check runs on the fixture's
+/// host. A watch on a directory reads the open of each entry of it, so the check's open of a planted file
+/// tells.
+fn opened_under_the_planted_directory(fixture: &Fixture, act: impl FnOnce()) -> (bool, bool) {
+    let planted = fixture.root.join("etc/iproute2");
+    let opened = data_opened(&planted, act);
+    let control = data_opened(&planted, || drop(names::check(&fixture.host)));
+    (opened, control)
+}
+
 /// A record that holds no interface hands `ip` no word, so its release reads no names file: it restores the
-/// controller beside a table named `all`. The record is written through the mappings' writer, and no bind of
-/// the volume runs.
+/// controller beside a table named `all`, and no entry of the planted directory is opened while it runs. The
+/// record is written through the mappings' writer, and no bind of the volume runs.
 #[test]
 fn a_release_of_a_record_with_no_interface_reads_no_names_file() {
     let fixture = Fixture::new(4096);
     fixture.file("etc/iproute2/rt_tables", "7\tall\n");
     recorded_on_vfio(&fixture, ControllerIdentity::EBS).expect("premise: the record");
     let binder = new_binder(&fixture);
-    binder
-        .release(&[])
+    let mut released = None;
+    let opened =
+        opened_under_the_planted_directory(&fixture, || released = Some(binder.release(&[])));
+    assert_eq!(
+        opened,
+        (false, true),
+        "(an open under the planted directory by the release, by the check)"
+    );
+    released
+        .expect("the act ran")
         .expect("a release of a record with no interface");
     assert!(!mappings_path(&fixture.state_dir()).exists());
 }
 
 /// A bind that names no interface hands `ip` no word, so it reads no names file: it binds the volume beside a
-/// table named `all`.
+/// table named `all`, and no entry of the planted directory is opened while it runs.
 #[test]
 fn a_bind_that_names_no_interface_reads_no_names_file() {
     let fixture = Fixture::new(4096);
     fixture.file("etc/iproute2/rt_tables", "7\tall\n");
     let binder = new_binder(&fixture);
-    bind_volume(&binder, VOLUME, ALLOWLISTED).expect("a bind of a volume alone");
+    let mut bound = None;
+    let opened = opened_under_the_planted_directory(&fixture, || {
+        bound = Some(bind_volume(&binder, VOLUME, ALLOWLISTED));
+    });
+    assert_eq!(
+        opened,
+        (false, true),
+        "(an open under the planted directory by the bind, by the check)"
+    );
+    bound
+        .expect("the act ran")
+        .expect("a bind of a volume alone");
 }
 
 /// A capture records a type of service as `ip` lists it, under a name or as `0x` and hexadecimal digits, and

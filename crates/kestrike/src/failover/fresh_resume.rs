@@ -56,6 +56,10 @@ pub(crate) enum Hold {
     Origin,
     Local(Local),
     Page(StoreError),
+    /// Page 0 holds a fence that is neither a session's nor a seal, or fails the form check of a coverage page. A page
+    /// of the older page format that holds an entry or reads saturated, in a shard of more than one page, fails it:
+    /// the keys it blocks lie where that format placed them, and the check places keys by the format this build
+    /// writes.
     Malformed,
     /// Page 0 holds this fence, whose generation is the shard record's or a later one.
     Fenced(u64),

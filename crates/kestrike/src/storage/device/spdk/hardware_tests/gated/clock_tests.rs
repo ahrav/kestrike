@@ -875,6 +875,11 @@ fn a_restart_under_an_untrusted_shipped_reader_opens_emptied_and_takes_a_fill_ag
         (&restart["clock"], &restart["load"]),
         (&untrusted, &counted(0, 2))
     );
+    let recovery = &record(&setup, "cell-gated.2")["recovery"];
+    assert_eq!(
+        (&recovery["installed"], &recovery["omitted"]),
+        (&0.into(), &2.into())
+    );
     assert!(opening(&setup.state, 2).emptied());
     let seen = replied(&replies);
     assert_eq!(

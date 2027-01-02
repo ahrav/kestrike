@@ -522,7 +522,7 @@ fn a_start_refuses_no_capacity_and_a_cpu_the_thread_can_not_take() {
     }
     assert_eq!(kind(4, Some(1 << 20)), invalid);
     let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let outside = (0..1024).find(|&cpu| !permitted.contains(cpu));
+    let outside = (0..1024).rev().find(|&cpu| !permitted.contains(cpu));
     let outside = outside.expect("a CPU number below 1,024 outside the permitted set");
     let started: std::io::Result<BodyChecker<'static, u32>> =
         Checker::start(4, Some(outside), &ring);

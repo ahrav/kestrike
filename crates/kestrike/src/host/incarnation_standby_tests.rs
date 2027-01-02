@@ -982,7 +982,7 @@ fn one_view_period(requests: &[(bool, Key)]) -> Result<(), &'static str> {
 #[test]
 fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period() {
     let world = World {
-        unenrolled: true,
+        other: Some(d_record),
         ..World::standby()
     };
     fence_page_zero(&world.store);
@@ -1078,7 +1078,7 @@ fn control_a_park_that_ends_at_once_and_stores_no_stop_fails_the_one_view_period
 #[test]
 fn a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_caller_s_persist_step() {
     let world = World {
-        unenrolled: true,
+        other: Some(d_record),
         ..World::standby()
     };
     fence_page_zero(&world.store);
@@ -1853,10 +1853,16 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         if kept {
             world.registry.borrow_mut().budget = Some(0);
         }
+        // The fixture's own record, written out: the warm volume's shard record names its owner at generation 3
+        // and `E = 4`, and the fence of the owner's pair changes none of the three.
         let role = match unnamed {
             true => Role::Unnamed,
             false => Role::Standby {
-                target: Target::of(&shard_now(&world.store)),
+                target: Target {
+                    generation: ShardGeneration::new(3).expect("a generation"),
+                    owner: crate::failover::restart::tests::host(),
+                    attempts: 4,
+                },
             },
         };
         let drive = Drive {
@@ -2692,7 +2698,8 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
                     registry: stage.registry.clone(),
                     media: Some(stage.media.clone()),
                     standby: true,
-                    unenrolled: false,
+                    other: None,
+                    unformatted: None,
                 };
                 let client = Client::open(store.clone(), MemLog::default()).unwrap();
                 let gates = (&HostGate::qualified(), StandbyGate::qualified());

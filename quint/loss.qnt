@@ -13,7 +13,14 @@
 /// write. The record of a shard's first volume names none until a flip of its shard displaces it: shard 1's starts
 /// provisioned, the unused record `Reconciler::provision` leaves until the volume's first use, and shard 2's starts
 /// active. The operator also runs a step whose caller names the shard by hand (`typed`), the step that puts those
-/// judgments to another shard's volume.
+/// judgments to another shard's volume. A case can open its history with first volume records as the create of
+/// a shard's first records stores them, each naming its shard and provisioned: a flip writes the record it
+/// displaces there as well.
+///
+/// The scheduler `withdrawing` adds three things to `step`. A reconciler's loop withdraws an attempt by its own
+/// choice (`withdraw`): it abandons the created, unheld volume whatever its health and takes it out of the shard
+/// record's spare slot ahead of its retirement, as `Reconciler::retire_spare` does. The operator abandons such a
+/// volume by hand and retires one by hand, whatever its health. And a lost volume reads healthy again (`relent`).
 module loss {
   const BOUND: int
   /// A shard's replacement receipt for the generation after the first: the attempt, its phase (`open`, `issued`,
@@ -79,11 +86,14 @@ module loss {
   pure val AVAILABLE = "available"
   pure val IMPAIRED = "impaired"
   pure val LOST = "lost"
+  /// The health of a volume that the control plane reported lost and reports healthy again.
+  pure val RETURNED = "returned"
   pure val ABSENT = 0
   pure val PROVISIONED = 1
   pure val ACTIVE = 2
   pure val RETIRED = 3
-  /// The receipt writes; the other writes are `provision`, `retire`, `fence`, `displace`, `spare` and `flip`.
+  /// The receipt writes; the other writes are `provision`, `retire`, `fence`, `displace`, `spare`, `unspare` and
+  /// `flip`.
   pure val RWRITES = Set("start", "latch", "hold", "issue", "record", "release", "raise")
   pure val NONE: Receipt = {exists: false, attempt: 0, phase: "", vol: 0, held: false, released: false, ver: 0}
   pure val IDLE: Proc = {op: "idle", shard: 0, pc: "", lost: Set(), others: 0, seen: 0, rc: NONE, obs: NONE, sver: 0,
@@ -128,7 +138,8 @@ module loss {
   pure def same(a: Receipt, b: Receipt): bool = {...a, ver: 0} == {...b, ver: 0}
   /// The count of the other shard's impaired or lost volumes.
   pure def othersOf(s: State, shard: int): int =
-    s.vols.keys().filter(v => s.vols.get(v).shard != shard and s.vols.get(v).health != AVAILABLE).size()
+    s.vols.keys().filter(v =>
+      s.vols.get(v).shard != shard and Set(IMPAIRED, LOST).contains(s.vols.get(v).health)).size()
   /// Whether the observation shows the shard record's active volume lost: `decide`'s `Provision` or `Hold`. The
   /// decision reads the observation alone; `s` gives the `decide-reads-host-loss` mutation the lost hosts.
   pure def evidence(s: State, p: Proc, rec: ShardRec): bool = p.lost.contains(rec.active)
@@ -145,7 +156,7 @@ module loss {
     else if (p.pc == "release") {...p.rc, held: false, released: true, ver: p.rc.ver + 1}
     else nextAttempt(p.rc, p.others)
   pure def writes(p: Proc): bool =
-    RWRITES.contains(p.pc) or Set("provision", "retire", "fence", "displace", "spare", "flip").contains(p.pc)
+    RWRITES.union(Set("provision", "retire", "fence", "displace", "spare", "unspare", "flip")).contains(p.pc)
   /// Whether the store commits the process's write: a create on an absent record, any other write at its version.
   pure def lands(s: State, p: Proc): bool =
     if (p.pc == "start") not(s.rcpts.get(p.shard).exists)
@@ -158,7 +169,8 @@ module loss {
   /// its step's shard reread admits, whatever the stored record holds when the write commits. The create's volume
   /// record names the shard of its receipt; the flip's `fence` write raises the version of the record of the spare
   /// it activates and changes no field of it, and its `displace` write names the flip's shard on the first volume
-  /// it displaces and leaves that record at or past active; a retired-state write keeps the name.
+  /// it displaces and leaves that record at or past active; a retired-state write keeps the name. A withdrawal's
+  /// `unspare` write clears the spare slot of the shard record it read.
   pure def committed(s: State, p: Proc): State =
     if (RWRITES.contains(p.pc)) {
       val r = receiptWrite(p)
@@ -176,28 +188,38 @@ module loss {
     else if (p.pc == "displace") {...s,
       vrecs: s.vrecs.set(first(p.shard), {state: displacedState(s.vrecs.get(first(p.shard)).state), shard: p.shard,
         ver: p.dver + 1})}
-    else if (p.pc == "spare") {...s, shards: s.shards.set(p.shard, {...s.shards.get(p.shard), spare: p.vol, ver: p.sver + 1}),
-      spares: s.spares.union(Set(activation(p, s.shards.get(p.shard))))}
+    else if (p.pc == "spare" or p.pc == "unspare") {...s,
+      shards: s.shards.set(p.shard,
+        {...s.shards.get(p.shard), spare: if (p.pc == "spare") p.vol else 0, ver: p.sver + 1}),
+      spares: s.spares.union(if (p.pc == "spare") Set(activation(p, s.shards.get(p.shard))) else Set())}
     else {...s, shards: s.shards.set(p.shard, {g: 2, active: p.vol, spare: 0, ver: p.sver + 1}),
       flips: s.flips.union(Set(activation(p, s.shards.get(p.shard))))}
+  /// Whether `p` runs an abandon: the receipt steps `retire` with `abandon`, or a loop's withdrawal.
+  pure def abandons(p: Proc): bool = p.op == "abandon" or p.op == "withdraw"
   /// The process after its write is acknowledged.
   pure def acked(p: Proc): Step =
     if (p.pc == "issue") go({...p, rc: receiptWrite(p)}, "call")
     else if (p.pc == "provision") go(p, "record")
-    else if (p.pc == "retire") (if (p.op == "abandon") go({...p, vver: 0}, "current") else done("retire"))
+    else if (p.pc == "retire") (if (abandons(p)) go({...p, vver: 0}, "current") else done("retire"))
     else if (p.pc == "spare") go(p, "reread")
+    else if (p.pc == "unspare") go(p, "retire")
     else if (p.pc == "fence") go({...p, vver: 0, rc: NONE}, if (p.dver > 0) "displace" else "recheck")
     else if (p.pc == "displace") go({...p, dver: 0}, "recheck")
     else if (p.pc == "latch" or p.pc == "hold") done("held")
     else done(p.pc)
   /// The process after its write is refused on its condition.
   pure def refused(p: Proc): Step = if (p.pc == "provision") go(p, "provRead") else done("condition")
-  /// The process after its read returns what the store holds.
+  /// The process after its read returns what the store holds. The record of the volume a flip displaces reads
+  /// as naming no shard where it names the flip's shard short of active: the flip owes that record the same
+  /// write, which leaves it active. A retirement and an abandon of `retire` with
+  /// `abandon` refuse a volume the shard record names spare; a withdrawal goes on to take it out of the slot
+  /// where the volume's record names its shard.
   pure def reads(s: State, p: Proc): Step = {
     val r = s.rcpts.get(p.shard)
     val rec = s.shards.get(p.shard)
     val vrec = s.vrecs.get(p.vol)
-    val displaced = s.vrecs.get(first(p.shard))
+    val stood = s.vrecs.get(first(p.shard))
+    val displaced = {...stood, shard: if (stood.shard == p.shard and stood.state < ACTIVE) 0 else stood.shard}
     if (p.op == "replacement" and p.pc == "shard")
       if (rec.g != 1) done("outside")
       else if (not(evidence(s, p, rec))) done("retain")
@@ -223,15 +245,17 @@ module loss {
     else if (p.op == "release")
       if (not(r.exists)) done("absent")
       else if (r.held) go({...p, rc: r}, "release") else done("unheld")
-    else if (p.op == "abandon" and p.pc == "observe")
+    else if (abandons(p) and p.pc == "observe")
       if (r.exists and r.phase == "created" and not(r.held) and p.lost.contains(r.vol))
         go({...p, lost: Set(), obs: r, vol: r.vol}, "volume")
       else done("nothing")
-    else if (p.op == "abandon" and p.pc == "volume")
+    else if (abandons(p) and p.pc == "volume")
       if (vrec.state == RETIRED) go(p, "current") else go({...p, vver: vrec.ver, vshard: vrec.shard}, "named")
     else if (p.op == "retire" and p.pc == "volume")
       if (vrec.state == ABSENT) done("absent")
       else go({...p, vver: vrec.ver, vshard: vrec.shard}, if (vrec.state == RETIRED) "settle" else "named")
+    else if (p.op == "withdraw" and p.pc == "named" and rec.spare == p.vol)
+      if (belongs(p.vshard, p.shard)) go({...p, sver: rec.ver}, "unspare") else done("foreign")
     else if (p.pc == "named")
       if (rec.active == p.vol or rec.spare == p.vol) done("named")
       else if (not(belongs(p.vshard, p.shard))) done("foreign")
@@ -240,12 +264,12 @@ module loss {
       if (rec.active == p.vol) done("named")
       else if (not(belongs(p.vshard, p.shard))) done("foreign")
       else done("settled")
-    else if (p.op == "abandon" and p.pc == "current")
+    else if (abandons(p) and p.pc == "current")
       if (r.attempt == p.obs.attempt + 1 and r.phase == "open") done("replayed")
       else if (r.attempt == p.obs.attempt and r.phase == "created" and r.vol == p.vol and r.held) done("held")
       else if (not(same(r, p.obs))) done("stale")
       else go({...p, rc: r}, "due")
-    else if (p.op == "abandon")
+    else if (abandons(p))
       if (rec.g == 1) go(p, "raise") else done("stale")
     else if (p.op == "flip" and p.pc == "shard")
       if (rec.g != 1) done("past")
@@ -319,17 +343,34 @@ module loss {
   /// The operator starts a step whose caller names the shard by hand: the retirement of `vol` under `shard`, for a
   /// volume of the other shard or for the shard's own first volume once the control plane reported it lost, or the
   /// flip steps under `shard` for the volume the other shard's receipt records as created or for the other shard's
-  /// first volume. The step takes no observation and carries no receipt.
-  action typed(op: str, shard: int, vol: int): bool = {
+  /// first volume. The step takes no observation and carries no receipt. With `free`, the retirement also takes
+  /// the shard's own first volume whatever its health and the volume the shard's receipt records as created.
+  action typedAs(op: str, shard: int, vol: int, free: bool): bool = {
     val theirs = receipts.get(other(shard))
+    val mine = receipts.get(shard)
     val started = {...IDLE, op: op, shard: shard, pc: if (op == "flip") "shard" else "volume", vol: vol}
     all {TYPED.contains(op), SHARDS.contains(shard), volumes.keys().contains(vol), count,
       processes.get(OPERATOR).op == "idle",
       op == "retire" implies (volumes.get(vol).shard != shard
-        or (vol == first(shard) and volumes.get(vol).health == LOST)),
+        or (vol == first(shard) and (free or volumes.get(vol).health == LOST))
+        or (free and mine.phase == "created" and mine.vol == vol)),
       op == "flip" implies ((theirs.phase == "created" and theirs.vol == vol) or vol == first(other(shard))),
       st' = {...st, procs: processes.set(OPERATOR, started),
         ev: {...envEvent("typed", shard), op: op, pc: started.pc, vol: vol}}
+    }
+  }
+  action typed(op: str, shard: int, vol: int): bool = typedAs(op, shard, vol, false)
+  /// A process starts an abandon by its own choice, whatever the health of the volume its shard's receipt records
+  /// as created: a reconciler's loop withdraws the attempt (`withdraw`), and the operator abandons by hand, with
+  /// the count of the other shard's impaired or lost volumes that the control plane holds. The step may abandon
+  /// each volume of its shard.
+  action withdraw(p: int, shard: int): bool = {
+    val seen = if (othersOf(st, shard) == 0) 0 else 1
+    val started = {...IDLE, op: if (p == OPERATOR) "abandon" else "withdraw", shard: shard, pc: "observe",
+      lost: volumes.keys().filter(v => volumes.get(v).shard == shard), seen: seen, others: seen}
+    all {PROCS.contains(p), SHARDS.contains(shard), count, processes.get(p).op == "idle",
+      st' = {...st, procs: processes.set(p, started),
+        ev: {...envEvent("begin", shard), proc: p, op: started.op, pc: started.pc, seen: seen}}
     }
   }
   /// The process's next store request reaches the store and its reply returns.
@@ -394,19 +435,20 @@ module loss {
         ev: {...event("call", p, proc, if (not(reply)) "unknown" else out.kind, st, stored, false), kept: known}}
     }
   }
-  /// The control plane reports volume `v` lost; a lost volume stays lost.
-  action lose(v: int): bool = all {st.vols.keys().contains(v), count, st.vols.get(v).health != LOST,
-    st' = {...st, vols: st.vols.set(v, {...st.vols.get(v), health: LOST}), ev: envEvent("lose", v)}
+  /// The control plane's report of volume `v` moves from a health of `was` to `now`.
+  action reports(v: int, was: Set[str], now: str, act: str): bool = all {
+    volumes.keys().contains(v), count, was.contains(volumes.get(v).health),
+    st' = {...st, vols: volumes.set(v, {...volumes.get(v), health: now}), ev: envEvent(act, v)}
   }
-  action impair(v: int): bool = all {st.vols.keys().contains(v), count, st.vols.get(v).health == AVAILABLE,
-    st' = {...st, vols: st.vols.set(v, {...st.vols.get(v), health: IMPAIRED}), ev: envEvent("impair", v)}
-  }
-  action recover(v: int): bool = all {st.vols.keys().contains(v), count, st.vols.get(v).health == IMPAIRED,
-    st' = {...st, vols: st.vols.set(v, {...st.vols.get(v), health: AVAILABLE}), ev: envEvent("recover", v)}
-  }
+  /// The control plane reports volume `v` lost.
+  action lose(v: int): bool = reports(v, Set(AVAILABLE, IMPAIRED, RETURNED), LOST, "lose")
+  action impair(v: int): bool = reports(v, Set(AVAILABLE), IMPAIRED, "impair")
+  action recover(v: int): bool = reports(v, Set(IMPAIRED), AVAILABLE, "recover")
+  /// The control plane reports the lost volume `v` healthy again.
+  action relent(v: int): bool = reports(v, Set(LOST), RETURNED, "relent")
   /// Host `h` is lost; its volume's health is unchanged.
-  action hostLoss(h: int): bool = all {HOSTS.contains(h), count, not(st.hostLost.contains(h)),
-    st' = {...st, hostLost: st.hostLost.union(Set(h)), ev: envEvent("hostLoss", h)}
+  action hostLoss(h: int): bool = all {HOSTS.contains(h), count, not(lostHosts.contains(h)),
+    st' = {...st, hostLost: lostHosts.union(Set(h)), ev: envEvent("hostLoss", h)}
   }
 
   pure def terminal(s: State, shard: int, attempt: int): bool = {
@@ -432,13 +474,15 @@ module loss {
   val issuedTokens = st.issued
   val retireWrites = st.retires
   val lostHosts = st.hostLost
+  /// Whether the control plane reported the first volume of shard `s` lost, whatever it reports now.
+  def reported(s: int): bool = Set(LOST, RETURNED).contains(volumes.get(s).health)
   /// A shard has a receipt only when the control plane reported its first active volume lost: the replacement
   /// step's decision reads volume loss alone.
-  val receiptNeedsLoss = SHARDS.forall(s => receipts.get(s).exists implies volumes.get(s).health == LOST)
+  val receiptNeedsLoss = SHARDS.forall(s => receipts.get(s).exists implies reported(s))
   /// A provider call names only such a shard: the create step's receipt read refuses an absent receipt.
-  val callNeedsLoss = SHARDS.forall(s => providerCalls.exists(c => c.shard == s) implies volumes.get(s).health == LOST)
+  val callNeedsLoss = SHARDS.forall(s => providerCalls.exists(c => c.shard == s) implies reported(s))
   /// A generation changes only for such a shard: a flip starts only for a volume a receipt records.
-  val flipNeedsLoss = SHARDS.forall(s => shardRecs.get(s).g > 1 implies volumes.get(s).health == LOST)
+  val flipNeedsLoss = SHARDS.forall(s => shardRecs.get(s).g > 1 implies reported(s))
   /// No receipt, provider call or generation change for a shard whose first active volume the control plane never
   /// reported lost: a host loss alone creates nothing.
   val HostLossCreatesNothing = receiptNeedsLoss and callNeedsLoss and flipNeedsLoss
@@ -493,7 +537,9 @@ module loss {
   /// the volume it made is retired.
   val advanceIsTerminal = SHARDS.forall(s =>
     1.to(receipts.get(s).attempt - 1).forall(a => terminal(st, s, a)))
-  /// Only a volume the control plane reported lost is retired.
+  /// Only a volume the control plane reported lost is retired. The statement holds of a history of `step`, whose
+  /// abandon starts over a created volume it observed lost; a withdrawal and the operator's hand retire a
+  /// volume of any health, and `withdrawnSafety` leaves the statement out.
   val retiredIsLost =
     volRecs.keys().forall(v => volRecs.get(v).state == RETIRED implies volumes.get(v).health == LOST)
   val AttemptAdvancesOnlyOnTerminal = advanceIsTerminal and retiredIsLost
@@ -540,6 +586,13 @@ module loss {
     shardRecs.get(s).spare != 0 implies volRecs.get(shardRecs.get(s).spare).shard == s)
   val safety = HostLossCreatesNothing and CorrelatedHold and HeldReadCreatesNothing and OnlyOperatorReleases
     and ReleaseIsFinal and CreateAfterIssue and OneVolumePerToken and AttemptAdvancesOnlyOnTerminal
+    and EveryVolumeRecorded and ActivatesOnlyUnheld and ShardFromRecords and RetireUnderNamedShard
+    and NameUnderNamedShard
+
+  /// What holds of a history of `withdrawing`: each statement of `safety` but `retiredIsLost`. A retired volume
+  /// may read healthy there, and `namedActiveNotRetired` holds that no shard record names one active.
+  val withdrawnSafety = HostLossCreatesNothing and CorrelatedHold and HeldReadCreatesNothing and OnlyOperatorReleases
+    and ReleaseIsFinal and CreateAfterIssue and OneVolumePerToken and advanceIsTerminal
     and EveryVolumeRecorded and ActivatesOnlyUnheld and ShardFromRecords and RetireUnderNamedShard
     and NameUnderNamedShard
 
@@ -616,6 +669,14 @@ module loss {
   /// An abandon step refuses a lost volume a flip named spare before the flip commits.
   val witnessAbandonNamedSpare = ev.op == "abandon" and ev.res == "named" and shardRecs.get(ev.shard).g == 1
     and shardRecs.get(ev.shard).spare != 0
+  /// A loop's withdrawal takes the volume a flip named spare out of the shard record.
+  val witnessSpareWithdrawn = ev.act == "write" and ev.pc == "unspare" and ev.res == "ok"
+  /// The operator's abandon by hand refuses an available volume the shard record names spare.
+  val witnessHandRefusesSpare = ev.op == "abandon" and ev.proc == OPERATOR and ev.res == "named"
+    and shardRecs.get(ev.shard).spare == ev.vol and volumes.get(ev.vol).health == AVAILABLE
+  /// A retirement by hand retires the volume its shard's receipt records as created while it reads available.
+  val witnessRetiredByHand = ev.op == "retire" and ev.res == "retire" and receipts.get(ev.shard).vol == ev.vol
+    and volumes.get(ev.vol).health == AVAILABLE
   /// A release finds no receipt.
   val witnessReleaseAbsent = ev.op == "release" and ev.res == "absent" and not(receipts.get(ev.shard).exists)
   /// A release finds an existing receipt unheld and writes nothing.
@@ -667,7 +728,7 @@ module loss {
     call(p, result, reply)
   }
   action health = {
-    nondet v = st.vols.keys().oneOf()
+    nondet v = volumes.keys().oneOf()
     any {lose(v), impair(v), recover(v)}
   }
   action hosts = {
@@ -681,4 +742,21 @@ module loss {
     typed(op, shard, vol)
   }
   action step = any {starts, requests, calls, health, hosts, hands}
+  action withdrawals = {
+    nondet p = PROCS.oneOf()
+    nondet shard = SHARDS.oneOf()
+    withdraw(p, shard)
+  }
+  action returns = {
+    nondet v = volumes.keys().oneOf()
+    relent(v)
+  }
+  action byHand = {
+    nondet shard = SHARDS.oneOf()
+    nondet vol = volumes.keys().oneOf()
+    typedAs("retire", shard, vol, true)
+  }
+  /// `step` with a loop's withdrawal, the operator's abandon and retirement by hand of a volume of any health,
+  /// and the return of a lost volume.
+  action withdrawing = any {step, withdrawals, returns, byHand}
 }

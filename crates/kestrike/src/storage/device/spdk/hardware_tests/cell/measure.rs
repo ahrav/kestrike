@@ -82,11 +82,19 @@ pub(crate) fn load_figures(text: &str) -> Option<String> {
         .then(|| figures.join(" "))
 }
 
-/// `opened` returns the regular file at `path`, opened for reading, and `None` for any other entry. It takes the entry through [`state::unfollowed`], by the directory ahead of the path's last name and that name: the entry is pinned with no link followed at its last name and nothing opened for data, its type is read on the pin, and a regular file is opened through the pin's descriptor path and handed on only where its device and inode are the pin's. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. For an entry of another type that helper hands on the pin, which `opened` refuses by its own read of the type. A last name that is not UTF-8 reads as no entry.
-fn opened(path: &Path) -> Option<File> {
-    let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
-    let file = state::unfollowed(dir, name).ok()??;
-    file.metadata().ok()?.is_file().then_some(file)
+/// `opened` returns the regular file at `path`, opened for reading, `Ok(None)` where no entry stands at the path's last name, and an error for any other entry. It takes the entry through [`state::unfollowed`], by the directory ahead of the path's last name and that name: the entry is pinned with no link followed at its last name and nothing opened for data, its type is read on the pin, and a regular file is opened through the pin's descriptor path and handed on only where its device and inode are the pin's. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. For an entry of another type that helper hands on the pin, which `opened` refuses by its own read of the type. A path with no directory ahead of its last name, or whose last name is not UTF-8, is an error.
+fn opened(path: &Path) -> io::Result<Option<File>> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let Some((dir, name)) = path.parent().zip(name) else {
+        return Err(io::Error::other("the path names no entry"));
+    };
+    let Some(file) = state::unfollowed(dir, name)? else {
+        return Ok(None);
+    };
+    match file.metadata()?.is_file() {
+        true => Ok(Some(file)),
+        false => Err(io::Error::other("the entry is no regular file")),
+    }
 }
 
 fn within(file: File, limit: usize) -> Option<Vec<u8>> {
@@ -99,7 +107,7 @@ fn within(file: File, limit: usize) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    within(opened(path)?, limit)
+    within(opened(path).ok()??, limit)
 }
 
 /// `mount` returns the mount id of `file` and whether `file` is the root of that mount. A call that returns 0 and wrote no record reads as one that gave no mount id.
@@ -140,6 +148,16 @@ fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
 }
 
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    shown_or_absent(root, own, path, limit).ok().flatten()
+}
+
+/// `shown_or_absent` is one checked read of the entry at `path` under `root`, with its three answers kept apart. `Ok(Some)` holds the bytes of a regular file that stands on the mount of `root`, `limit` of them at most. `Ok(None)` is an absent entry: no entry stands at the path's last name in the directory the path leads to, so a caller that needs the kernel's own absence hands a path through a directory it holds by [`held_directory`]. Every other outcome is an error: a root that [`base`] does not admit, a link at the last name, an entry of another type, an entry on another mount than the root's, and a file past `limit` or one that does not read. The steps are [`opened`]'s and the comparison of the two mounts, with the root held across it.
+pub(crate) fn shown_or_absent(
+    root: &Path,
+    own: libc::c_long,
+    path: &Path,
+    limit: usize,
+) -> io::Result<Option<Vec<u8>>> {
     shown_where(root, own, path, limit, |_| true)
 }
 
@@ -149,13 +167,18 @@ fn shown_where(
     path: &Path,
     limit: usize,
     admits: impl FnOnce(&File) -> bool,
-) -> Option<Vec<u8>> {
-    let (_held, base) = base(root, own)?;
-    let file = opened(path)?;
-    if mount(&file)?.0 != base || !admits(&file) {
-        return None;
+) -> io::Result<Option<Vec<u8>>> {
+    let unshown = |why: &str| io::Error::other(why.to_owned());
+    let (_held, base) = base(root, own).ok_or_else(|| unshown("the root shows no mount"))?;
+    let Some(file) = opened(path)? else {
+        return Ok(None);
+    };
+    if mount(&file).map(|(id, _)| id) != Some(base) || !admits(&file) {
+        return Err(unshown("the entry is on another mount than its root"));
     }
-    within(file, limit)
+    let read = within(file, limit);
+    read.map(Some)
+        .ok_or_else(|| unshown("the entry is past its bound or did not read"))
 }
 
 pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
@@ -163,9 +186,14 @@ pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
 }
 
 fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
+    held_directory(sys, libc::SYSFS_MAGIC, dir)
+}
+
+/// `held_directory` returns the directory at `dir`, opened with no link followed at its last name, where it stands on the mount of `root`, a root that [`base`] admits for the file system type `own`. A name looked up through the returned descriptor is looked up in that directory, whatever `dir` names later, so a name that is missing there is missing from a directory of the root's mount.
+pub(crate) fn held_directory(root: &Path, own: libc::c_long, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
-    let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
+    let found = base(root, own).zip(mount(&opened));
     match found.is_some_and(|((_held, base), (id, _))| base == id) {
         true => Ok(opened),
         false => Err(io::Error::other("the directory is on another mount")),
@@ -2465,9 +2493,9 @@ pub(crate) fn release(
 ///
 /// `sealed_by` calls `retire` at most once and hands it the files it holds, the newest first. These are the files of this seal: the file that each of its publications returned, and `stood`. `retire` takes an entry from the record's name only while that name holds a file it is handed, and it never unlinks the record's name itself: the retirement of [`sealed`] goes through [`state::unlinked`], which renames the entry to a name of this process, compares it there with the handed file and unlinks that name at a further lookup. So a record of this seal that stands at the record's name, or has returned to it, is taken whichever of the seal's files it is, and an entry there that is none of them stays, or is put back where a removal took it aside. The entry that is unlinked is the handed file only while no other writer changes the name aside between that comparison and the unlink, as the doc of [`state::unlinked`] states. Behind a first publication whose error [`state::foreign_staging`] or [`state::replaced`] reads true for, `sealed_by` publishes no second time and hands `retire` the file that this publication returned and then `stood`: a staging conflict refuses the publication ahead of its rename and returns no file, and an error of kind `AlreadyExists` that follows the rename reads as a staging conflict as well and returns the file that the rename installed. Where the amended publication fails, replaced or not, it hands `retire` the file that the amended publication returned, then the file that the first publication returned, then `stood`. On each of these roads it calls `retire` also where it holds no file, with none. `retire` returns whether it was handed a file and no removal of it removed an entry or failed: every one found the record's name absent or holding another file. Behind such a retirement no removal has synced the state directory for the seal's own renames, and `sealed_by` calls `settle` once, with [`UNREMOVED`], unless it called `settle` for a replaced publication ahead of that retirement. Where `sealed_by` holds no file, nothing is removed and nothing more is synced, and an entry at the record's name stays there. Where a removal fails at or ahead of its rename aside, the entry stays at the record's name; where the unlink behind that rename fails, the entry stands at the name aside and the record's name is vacant; where the return of another writer's entry to the record's name fails, that entry stands at the name aside; and where the directory's open or sync behind the unlink fails, the entry is unlinked and the removal's durability is unproven. The end reads exit 1 on each of these roads, and the seal says no line for a failed removal.
 ///
-/// Where the error of the first or of the amended publication reads [`state::replaced`], one look at the record's name behind the rename, the writer's or the publication's own, read another file than the one this publication wrote: one that another writer renamed onto that name behind the seal's rename, or one that took the staging name behind the publication's check of it and that the seal's own rename installed, which can hold bytes its writer had not finished or synced, or be a hard link of this seal's first record or of the record that stood at the name ahead of the seal. The error says nothing of the entry at the name when `sealed_by` acts: another writer can have put the written file back, or removed the entry, behind that look. `sealed_by` writes nothing over the entry at the name, and it calls `settle` once, with [`REPLACED`], the sync of the state directory behind that publication's return. It then retires as behind every other failed publication, and takes an entry from the record's name only while that name holds a file of this seal, under the limit that the doc of [`state::unlinked`] states. Behind a replaced first publication it hands `retire` the file that this publication returned and then `stood`, and behind a replaced amended publication the amended publication's file, the first publication's file and then `stood`. Where a hard link of a record that the seal holds stood at the staging name for the publication's rename, that rename changed nothing and the name keeps that record, the seal's first one or the one that stood there ahead of the seal, which can read exit 0, and the retirement removes it, while an entry of another inode keeps its inode and its bytes. It calls no second `settle` behind that retirement, also where the retirement removed nothing. Where the sync fails, or where a directory sync of one of this seal's own publications failed ahead of it, the durable entry at the record's name is unknown and can be the seal's first record, which can read exit 0: a later sync that passes does not prove that the changes of an earlier failed sync are durable, and the seal says no line for the earlier failure. Where the writer's look read another file and its own directory sync failed as well, the publication reports the replacement alone, so the seal does not learn of that failed sync.
+/// Where the error of the first or of the amended publication reads [`state::replaced`], one look at the record's name behind the rename, the writer's or the publication's own, read another file than the one this publication wrote: one that another writer renamed onto that name behind the seal's rename, or one that took the staging name behind the publication's check of it and that the seal's own rename installed, which can hold bytes its writer had not finished or synced, or be a hard link of this seal's first record or of the record that stood at the name ahead of the seal. The error says nothing of the entry at the name when `sealed_by` acts: another writer can have put the written file back, or removed the entry, behind that look. `sealed_by` writes nothing over the entry at the name, and it calls `settle` once, with [`REPLACED`], the sync of the state directory behind that publication's return. It then retires as behind every other failed publication, and takes an entry from the record's name only while that name holds a file of this seal, under the limit that the doc of [`state::unlinked`] states. Behind a replaced first publication it hands `retire` the file that this publication returned and then `stood`, and behind a replaced amended publication the amended publication's file, the first publication's file and then `stood`. Where a hard link of a record that the seal holds stood at the staging name for the publication's rename and the record's name still linked that same file, that rename changed nothing and the name keeps that record, the seal's first one or the one that stood there ahead of the seal, which can read exit 0, and the retirement removes it, while an entry of another inode keeps its inode and its bytes. It calls no second `settle` behind that retirement, also where the retirement removed nothing. Where the sync fails, or where a directory sync of one of this seal's own publications failed ahead of it, the durable entry at the record's name is unknown and can be the seal's first record, which can read exit 0: a later sync that passes does not prove that the changes of an earlier failed sync are durable, and the seal says no line for the earlier failure. Where a look, the writer's or the publication's own, read another file and the writer's directory sync failed as well, the publication reports the replacement alone, and the seal does not say that its own sync failed: behind a first publication the end's `unsynced` word is then the replacement's kind and not the failed sync's, and behind an amended one it stays the first publication's.
 ///
-/// The rule reaches a replacement that the publication reports and no other. In both forms of the cell a publication reports one where its own look behind the writer's successful return reads another file. In the head form it also reports one where the writer's look at the record's name behind its rename, ahead of its directory sync, reads another file, whether or not that sync fails as well; a look of the writer that itself fails reports none, and the publication returns the look's error where the directory sync passed and the sync's error otherwise. The start form's writer takes no look: there a replacement beside a failed directory sync returns the sync's error, and the amended publication replaces the entry at the name. In the head form as well, a publication whose writer's look read the written file and whose directory sync fails returns that sync's error, also where another writer's entry took the record's name behind that look, and behind that error the amended publication replaces the entry at the name; where the amended publication fails ahead of its rename, `retire` is handed the first publication's file, which the name no longer holds, and the other writer's entry stays.
+/// The rule reaches a replacement that the publication reports and no other. In both forms of the cell a publication reports one where its own look behind the writer's return reads another file by device and inode, beside the writer's success and beside an error of the writer that follows its rename, a failed directory sync's among them. In the head form it also reports one where the writer's look at the record's name behind its rename, ahead of its directory sync, reads another file, whether or not that sync fails as well; the start form's writer takes no look. A look that finds the name absent, and a look that fails, report none, and neither withdraws one that the writer's look reported. Behind a first publication whose error then reads neither as a replacement nor as a staging conflict the seal publishes its amended record, which at a vacant name is written over nobody's file. The publication takes no look behind an error of the writer that hands no file back: one ahead of a completed rename and, in the head form, a failed unlock of the written file behind it. An entry that takes the name behind the publication's own look and ahead of the amended publication's rename is not seen, and the amended publication replaces it; where the amended publication fails ahead of its rename, `retire` is handed the first publication's file, which the name no longer holds, and the other writer's entry stays.
 pub(crate) fn sealed_by(
     mut ended: Ended,
     stood: Option<File>,
@@ -3339,7 +3367,7 @@ fn free_pages(count: &Path) -> Option<u64> {
 /// `free_pages_of` reads `count` only through a sysfs descriptor on the same mount as `sys`.
 pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
     let sysfs = |file: &File| on(file, libc::SYSFS_MAGIC);
-    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs)?;
+    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs).ok()??;
     let count = String::from_utf8(bytes).ok()?;
     let count = count.trim();
     let canonical = count == "0" || !count.starts_with('0');

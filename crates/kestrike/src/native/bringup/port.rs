@@ -165,7 +165,7 @@ pub(super) struct Over<'b, 'r, P: Platform> {
     clippy::too_many_arguments,
     reason = "the stages' own arguments, the caller with its listener and the body"
 )]
-pub(super) fn lent<'b, 'e, P, S, C, E, R>(
+pub(super) fn lent<'b, 'e, P, S, C, E, B, O, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
     supervisor: &Arc<dyn Supervisor>,
@@ -175,11 +175,13 @@ pub(super) fn lent<'b, 'e, P, S, C, E, R>(
     ran: &mut Vec<ReleaseStage>,
     caller: &'b mut C,
     told: fn(&mut C, Stage),
-    body: impl FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
-) -> (Result<R, StartError<E>>, EnaPort<'e>)
+    body: impl FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (B, R),
+    back: impl FnOnce(&mut S, &mut Vec<ReleaseStage>, B) -> O,
+) -> (Result<R, StartError<E>>, O)
 where
     P: Platform,
     S: Stages<P>,
+    O: From<EnaPort<'e>>,
 {
     let Over {
         arena,
@@ -195,7 +197,7 @@ where
     });
     let wire = match wire {
         Ok(wire) => wire,
-        Err(error) => return (Err(StartError::Wire(error)), port),
+        Err(error) => return (Err(StartError::Wire(error)), port.into()),
     };
     *budget = staged;
     told(caller, Stage::Wire);
@@ -204,7 +206,9 @@ where
     let burst = stages.burst(port, wire, pools, registration, watch, config.batch, budget);
     let transport = match burst {
         Ok(burst) => burst,
-        Err(BurstRefusal { error, port, .. }) => return (Err(StartError::Burst(error)), port),
+        Err(BurstRefusal { error, port, .. }) => {
+            return (Err(StartError::Burst(error)), port.into());
+        }
     };
     told(caller, Stage::Burst);
     let dataplane = Dataplane {
@@ -217,15 +221,22 @@ where
         budget,
     };
     let (returned, value) = body(dataplane, caller);
-    let port = match returned {
+    (Ok(value), back(stages, ran, returned))
+}
+
+pub(super) fn port_of<'e, P: Platform, S: Stages<P>>(
+    stages: &mut S,
+    ran: &mut Vec<ReleaseStage>,
+    returned: Returned<'_, 'e>,
+) -> EnaPort<'e> {
+    match returned {
         Returned::Transport(burst) => {
             let port = stages.port_back(burst);
             ran.push(ReleaseStage::PortBack);
             port
         }
         Returned::Port(port) => port,
-    };
-    (Ok(value), port)
+    }
 }
 
 pub(super) fn stopped<P: Platform, S: Stages<P>, E>(

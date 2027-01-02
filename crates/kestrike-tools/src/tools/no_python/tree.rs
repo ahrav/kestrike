@@ -1066,13 +1066,15 @@ pub fn started(
     started_of(start, tree, paths, PARENT_LISTING, spare)
 }
 
-/// `started_of` returns the starting lines that `tree` holds in the files at `paths`, each with
-/// its path, in the listing's order. `paths` holds each path once, ascending. It lists the
-/// whole tree, asks Git for the regular files at those paths alone and reads each as [`read`]
+/// `started_of` returns the starting lines of the files that the listing of `tree` gives at
+/// `paths`, each with its path, in the listing's order. `paths` holds each path once, ascending.
+/// It lists the whole tree, looks no path up in it, asks Git for the regular files listed at
+/// those paths alone, each by its listed id, and reads each as [`read`]
 /// reads a file of a tree it judges, so a line counts where the rule takes it as a starting
 /// line in that file. A line that the class on a program's name takes counts as well where a
-/// form of a literal's text or of the code stands on it, though the read gives it as a finding
-/// of that class alone. So of a file in which the read finds a line of the class, the function
+/// form of a literal's text or of the code stands on it outside the rule's own two directories
+/// or, in a shell text, where the line scan takes it, though the read gives it as a finding of
+/// that class alone. So of a file in which the read finds a line of the class, the function
 /// reads the bytes a second time, by the file's id and under [`WHOLE`], and the file's lines
 /// are those of [`forms`], each once, in the place of the starting lines that the read gave: a
 /// line that the class alone takes is none. It reads no other file of the tree, and no file a
@@ -1087,9 +1089,10 @@ pub fn started(
 /// # Errors
 ///
 /// `started_of` returns an error in each case that [`read_within`] lists, with [`STALL`] as
-/// `limit`, where the files read are those at `paths` alone, the error of [`output_of`] where
-/// the listing takes more than `most` bytes or the memory for it is refused and where the
-/// second read of a file fails, and [`full`] where `spare` does not hold the lines or the
+/// `limit`, where the files read are those at `paths` alone, the error of [`entered_of`] where
+/// the listing takes more than `most` bytes or the memory for it, which grows with what Git
+/// writes, is refused, the error of [`output_of`] where the second read of a file fails, and
+/// [`full`] where `spare` does not hold the lines or the
 /// allocator refuses the copy of one, or of an entry at an asked path: the read is handed a
 /// copy of those entries, made behind reservations that can fail, and the listing's own stay
 /// here for their ids. Where [`forms`] does not hold the pieces of a source it returns the
@@ -1102,10 +1105,7 @@ pub fn started_of(
     most: u64,
     spare: &mut usize,
 ) -> Result<Vec<Line>, String> {
-    let args = listing(tree)?;
-    let records = held_within(start, &args, STALL, Bound::Whole(most))?;
-    let listed = entries(&records, tree);
-    let mut listed = listed.map_err(|sentence| format!("{}: {sentence}", command(&args)))?;
+    let mut listed = entered_of(start, tree, most)?;
     listed.retain(|(path, _)| paths.binary_search(&path.as_slice()).is_ok());
     let spent = || full(Spent::Listed);
     let copy = |bytes: &[u8]| copied(bytes).map_err(|_| spent());
@@ -1138,9 +1138,8 @@ pub fn started_of(
             continue;
         }
         // The read gives a line of the class on a program's name as a finding of that class
-        // alone, also where a form of a literal's text stands on it. So the file is read a
-        // second time, by its id and under the bound on one file, and its starting lines are
-        // those of `forms`, in the place of the ones the read gave: each line counts once.
+        // alone, also where it is a starting line as well. So the file is read a second time,
+        // and its starting lines are those of `forms`, in the place of the ones the read gave.
         let path = placed(&entry[0]);
         let at = listed.binary_search_by(|(known, _)| known.as_slice().cmp(path));
         let id = at.ok().and_then(|index| listed[index].1.as_deref());
@@ -1150,7 +1149,7 @@ pub fn started_of(
                 preview(path, SHOWN)
             ));
         };
-        let bytes = held_within(start, &["cat-file", "blob", id], STALL, Bound::Whole(WHOLE))?;
+        let bytes = output_of(start, &["cat-file", "blob", id], WHOLE)?;
         let answer = forms(path, &bytes).ok_or_else(|| {
             format!(
                 "{}: the pieces of the Rust source and the lists read from them take more than the \
@@ -1787,6 +1786,67 @@ mod tests {
         let refused = crate::heap::limited(limit, || faults(&found, &left));
         assert_eq!(refused, Err(Spent::Listed));
         assert_eq!(faults(&found, &left).map(|lines| lines.len()), Ok(2));
+    }
+
+    /// Both bounded reads of a child's output stand behind reservations that can fail. The first
+    /// stream here holds 65,536 bytes, and the thread's allocator refuses a request above
+    /// 65,535: `ceiled` asks for the 65,536 bytes of its first read, and `capped` for its cap
+    /// of 65,535 bytes and one more. Each gives an error of the kind `OutOfMemory`, and with no
+    /// limit each gives the stream's bytes. `capped` asks for that room ahead of its first read, so
+    /// it gives the error for a stream of one byte as well, where a read that turns to the growing
+    /// one behind a refused reservation gives the byte. `ceiled` reserves again as its output
+    /// grows. Under a limit of 65,536 bytes it returns a stream of that length, and a stream of one
+    /// byte more, which takes a second and larger request, gives an error of the same kind. It
+    /// gives that error also where its cap is 65,536 bytes, so that the first piece fills the cap
+    /// and the one byte behind it, by which `held_within` tells a listing above the cap, is refused,
+    /// and where its cap is 65,538 bytes, which the refused byte would not fill. A stream of 65,536
+    /// bytes is returned also where that is its cap: the piece fills the cap, and no byte stands
+    /// behind it. The 65,537 bytes under the cap of 65,536 come once more in pieces of 32,768,
+    /// 32,768 and 1, as a pipe may give them, and the error is the same. The case holds that kind
+    /// and no word of the sentence that `held_within` writes from the error. A read that takes a
+    /// refusal for the end of the stream, at every piece or only where it holds its cap already,
+    /// gives an empty listing, which reads as a tree with no entry, or the first 65,536 bytes of a
+    /// longer one. A read that takes a piece shorter than it has room for as the end of the stream
+    /// gives the first 32,768. A read that asks for the room of one byte more as soon as it holds
+    /// its cap refuses a listing whose length is the cap. A read that reserves by an allocation
+    /// that aborts, for its first piece, for a later one or for each piece that ends below its
+    /// cap, ends the test executable.
+    #[test]
+    fn a_refused_reservation_for_a_child_s_output_is_an_error_under_both_bounds() {
+        use std::io::Read;
+
+        use super::{capped, ceiled};
+
+        let stream = vec![b'a'; 65_536];
+        let read = || [ceiled(&stream[..], 65_535), capped(&stream[..], 65_535)];
+        let refused = crate::heap::limited(65_535, read);
+        let kinds = refused.map(|held| held.map_err(|error| error.kind()));
+        let memory = io::ErrorKind::OutOfMemory;
+        assert_eq!(kinds, [Err(memory), Err(memory)]);
+        let short = crate::heap::limited(65_535, || capped(&stream[..1], 65_535));
+        assert_eq!(short.map_err(|error| error.kind()), Err(memory));
+        for held in read() {
+            assert!(held.expect("the memory is given") == stream);
+        }
+        let longer = vec![b'a'; 65_537];
+        let rows = [
+            (65_536, 65_537),
+            (65_537, 65_537),
+            (65_537, 65_536),
+            (65_536, 65_536),
+            (65_537, 65_538),
+        ];
+        let grown = || rows.map(|(length, most)| ceiled(&longer[..length], most));
+        let lengths = crate::heap::limited(65_536, grown)
+            .map(|held| held.map(|bytes| bytes.len()).map_err(|error| error.kind()));
+        let (all, none) = (Ok(65_536), Err(memory));
+        assert_eq!(lengths, [all, none, none, all, none]);
+        let pieces = longer[..32_768].chain(&longer[32_768..65_536]);
+        let pieces = pieces.chain(&longer[65_536..]);
+        let held = crate::heap::limited(65_536, || ceiled(pieces, 65_536));
+        let length = held.map(|bytes| bytes.len()).map_err(|error| error.kind());
+        assert_eq!(length, none);
+        assert!(ceiled(&longer[..], 65_537).expect("the memory is given") == longer);
     }
 
     /// The copy of a line that the second read of a first parent's file gives stands behind a

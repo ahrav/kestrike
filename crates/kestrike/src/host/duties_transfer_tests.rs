@@ -25,6 +25,9 @@ mod admission_tests;
 #[path = "duties_transfer_writes_tests.rs"]
 mod writes_tests;
 
+#[path = "duties_transfer_membership_tests.rs"]
+mod membership_tests;
+
 #[path = "handoff_replay_tests.rs"]
 mod handoff_replay_tests;
 
@@ -69,7 +72,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// The cause that withdraws the authority at the transfer's withdrawal, before the planned withdrawal.
     static WITHDRAWN_FIRST: Cell<Option<crate::failover::serving::Cause>> = const { Cell::new(None) };
-    /// Whether the lane refuses the transfer's submit, as a lane with `DEPTH` jobs outstanding does.
+    /// Whether the lane refuses the transfer's next submit, as a lane with `DEPTH` jobs outstanding does.
     static REFUSE_TRANSFER: Cell<bool> = const { Cell::new(false) };
     /// The machine state from whose first turn on the harness feeds the duties one frozen clock reading.
     static FREEZE_AT: Cell<Option<crate::failover::planned::State>> = const { Cell::new(None) };
@@ -105,6 +108,8 @@ thread_local! {
     /// on the first turn where `due(duties)` returns true.
     static LARGE_FILL: Cell<Option<(Due, usize)>> = const { Cell::new(None) };
     static LARGE_FILLED: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The error that ended the FILL of [`LARGE`], where one did.
+    static LARGE_REFUSED: Cell<Option<crate::storage::FillPublishError>> = const { Cell::new(None) };
     /// In each harness tenure, the first `GATE_SEALED` turns satisfying `duties.roll_sealed()` consume the gate
     /// budget. The harness holds the pool gate only on those turns where `busy_turn` is false.
     static GATE_SEALED: Cell<u32> = const { Cell::new(0) };
@@ -172,9 +177,9 @@ pub(super) fn withdrawn_first() -> Option<crate::failover::serving::Cause> {
     WITHDRAWN_FIRST.with(Cell::get)
 }
 
-/// Whether the lane refuses the transfer's submit.
-pub(super) fn refuses_transfer() -> bool {
-    REFUSE_TRANSFER.with(Cell::get)
+/// Whether [`Lane::submit`](crate::host::lane::Lane::submit) refuses this one submit of the transfer's job.
+pub(crate) fn refuses_transfer() -> bool {
+    REFUSE_TRANSFER.take()
 }
 
 /// Runs `body` with the transfer's completion held for `turns` owner turns.
@@ -662,6 +667,46 @@ fn requested(
     )
 }
 
+/// What [`committed_transfer`] left.
+pub(crate) struct TransferLeft {
+    /// The shard record ahead of the owner's tenure.
+    pub(crate) before: ShardRecord,
+    /// The shard record the tenure left.
+    pub(crate) left: ShardRecord,
+    pub(crate) store: crate::storage::store::sim::Shared,
+    pub(crate) media: crate::storage::device::sim::Media,
+    /// The reservation table, in which the former owner's pair holds and the standby's is not registered.
+    pub(crate) registry: crate::storage::gate_fixture::Control,
+    pub(crate) exit: Exit,
+    /// The last status of the request the tenure tracked.
+    pub(crate) status: Option<crate::failover::report::ExitStatus>,
+}
+
+/// `volume`, the warm volume, behind a transfer to its named standby that the owner's duties committed, for a case
+/// that runs the hosts' next incarnations over it. The transfer runs with the recovery helpers inline, so no encode of
+/// the serving tenure waits on a host thread.
+pub(crate) fn committed_transfer(volume: Volume) -> TransferLeft {
+    let before = record_of(&volume.0);
+    let requested = crate::host::serve::tests::inline(|| {
+        requested(
+            (volume, transfer_request, at_open),
+            Answer::Commit,
+            super::roll_tests::deadline(),
+            |_| {},
+        )
+    });
+    let (store, media) = requested.volume;
+    TransferLeft {
+        before,
+        left: requested.record,
+        store,
+        media,
+        registry: requested.registry,
+        exit: requested.exit,
+        status: requested.status,
+    }
+}
+
 /// The duties the harness drives.
 type TestDuties<'l> = super::Duties<
     'l,
@@ -762,6 +807,7 @@ fn requested_with(
             let mut filling: super::tests::Filling<'_> = None;
             let mut filling_large: super::tests::Filling<'_> = None;
             LARGE_FILLED.set(None);
+            LARGE_REFUSED.set(None);
             GATED_TURNS.set(0);
             let volume_clock = stage.clock.clone();
             let mut clocked = None;
@@ -855,6 +901,7 @@ fn requested_with(
                             u64::MAX,
                         );
                         LARGE_FILLED.set(published.map(|published| published.is_ok()));
+                        LARGE_REFUSED.set(published.and_then(Result::err));
                     }
                     let freeze = FREEZE_AT.with(Cell::get);
                     if freeze.is_some()
@@ -1056,11 +1103,24 @@ const LARGE: u8 = 78;
 
 type Due = fn(&TestDuties<'_>) -> bool;
 
-/// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
-/// the first object or step that failed.
+/// [`standby_serves_exactly`] for the warm volume's objects.
 fn standby_serves(left: &Requested) -> Result<(), String> {
-    use super::step_tests::{Choices, Reached, run_cycle_as, warm_objects};
-    let mut held = warm_objects();
+    standby_serves_exactly(left, super::step_tests::warm_objects())
+}
+
+/// Runs the standby's tenure over what `requested` left, its restart and its serve of exactly `held` over the keys of
+/// [`KEYS`](super::step_tests::KEYS): each object of `held` is served with its bytes and each other of those keys
+/// answers missing. `Err` names an object of `held` outside those keys, the first object or step of the serving tenure
+/// that failed, or the count of the answers where that tenure ended clean ahead of the last key. A refused restart and
+/// a bring-up that ends short of `Live` panic in the harness.
+fn standby_serves_exactly(
+    left: &Requested,
+    mut held: super::step_tests::Held,
+) -> Result<(), String> {
+    use super::step_tests::{Choices, KEYS, Reached, run_cycle_as};
+    if let Some(n) = held.keys().find(|n| !KEYS.contains(n)) {
+        return Err(format!("object {n}: held outside the keys {KEYS:?}"));
+    }
     let (mut choices, mut reached) = (Choices::of(1), Reached::default());
     crate::host::serve::tests::inline(|| {
         run_cycle_as(
@@ -1072,8 +1132,11 @@ fn standby_serves(left: &Requested) -> Result<(), String> {
             (&mut held, &mut choices, &mut reached),
             None,
         )
-        .map(drop)
-    })
+    })?;
+    match reached.checks {
+        judged if judged == KEYS.count() as u64 => Ok(()),
+        judged => Err(format!("the standby answered for {judged} of {KEYS:?}")),
+    }
 }
 
 /// NoEmissionAfterTransfer and TransferNamesStandby: an accepted transfer request withdraws the serving tenure,
@@ -1257,14 +1320,22 @@ fn a_refused_transfer_ends_in_one_same_host_restart() {
 fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() {
     use crate::failover::report::{ExitStatus, Restart};
     let before = record_of(&warm().0);
-    REFUSE_TRANSFER.with(|cell| cell.set(true));
-    let left = requested(
-        (warm(), transfer_request, at_open),
-        Answer::Commit,
-        super::roll_tests::deadline(),
-        |_| {},
+    REFUSE_TRANSFER.set(true);
+    let gate_home = std::rc::Rc::new(Cell::new(false));
+    let seen = gate_home.clone();
+    let left = probed(
+        move |turn| seen.set(turn.duties.standby.is_some()),
+        || {
+            requested(
+                (warm(), transfer_request, at_open),
+                Answer::Commit,
+                super::roll_tests::deadline(),
+                |_| {},
+            )
+        },
     );
-    REFUSE_TRANSFER.with(|cell| cell.set(false));
+    assert!(!REFUSE_TRANSFER.take(), "the lane refused the one submit");
+    assert!(gate_home.get(), "the refused job's gate is home");
     assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(
         (left.record.owner, left.record.standby, left.record.attempts),
@@ -6661,7 +6732,7 @@ fn an_exit_that_meets_under(
             let (delivered_at, handed_at, counts, quarantined) = &probe;
             let storage = owner.storage();
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let named = cut.is_some();
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             if owner.transfer().is_some() && handed_at.get().is_none() {
@@ -6915,7 +6986,7 @@ fn a_roll_that_falls_due_between_the_units_of_a_spaced_pass_takes_the_standing_c
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum First {
     MeetsAPass,
-    RunsItsOwn,
+    StartsItsExit,
 }
 
 /// What [`a_restart_sent_again`] showed.
@@ -6960,7 +7031,7 @@ fn a_restart_sent_again(
             let storage = owner.storage();
             session.set(Some(owner.tenure().get()));
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             let ends = storage.with_suffix(|log| (log.head(), log.exit_reach()));
             let over = cut
@@ -7005,9 +7076,9 @@ fn a_restart_sent_again(
                         capture.policy.changed_bytes(u64::MAX);
                         phase = 2;
                     }
-                    First::RunsItsOwn => {
+                    First::StartsItsExit => {
                         let record = read.expect("the tenure holds its record");
-                        duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 1_000));
+                        duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 300));
                         duties.view_at = 0;
                         phase = 3;
                     }
@@ -7028,6 +7099,7 @@ fn a_restart_sent_again(
                     duties.view_at = 0;
                     phase = 4;
                 }
+                3 if resumed && quiet => capture.policy.changed_bytes(u64::MAX),
                 _ => {}
             }
         },
@@ -7119,16 +7191,16 @@ fn a_restart_sent_again_past_the_reach_or_a_minute_later_waits_for_the_pass() {
 }
 
 #[test]
-fn a_restart_sent_again_behind_one_that_ran_its_own_pass_drops_that_pass_within_the_same_reach() {
+fn a_restart_sent_again_behind_one_that_ended_inside_its_exit_drops_a_pass_within_the_same_reach() {
     let margin = super::step_tests::wide().margin;
-    let ran = (First::RunsItsOwn, 0);
-    let again = a_restart_sent_again(past_half(), margin, Meets::Between, ran);
+    let started = (First::StartsItsExit, 0);
+    let again = a_restart_sent_again(past_half(), margin, Meets::Between, started);
     let (head, cut, half) = again.met.expect("the second request was delivered");
     assert!(head - cut > half, "premise: {again:?}");
     assert_eq!(
         (&again.exit, again.passes),
         (&Exit::Rerun(crate::host::Rerun::Planned), (1, 1)),
-        "the first restart started its machine and ended at its deadline inside its own pass: {again:?}"
+        "the first restart started its machine and ended at its deadline, and the second drops the pass behind it: {again:?}"
     );
     assert_eq!(again.record.cut, cut, "the standing checkpoint: {again:?}");
 }
@@ -7378,5 +7450,58 @@ fn a_kept_checkpoint_stands_only_while_the_view_and_the_read_name_it() {
         seen.get(),
         Some([true, false, false, false]),
         "named by both, a view of a later cut, no read, and the cut of an earlier checkpoint: {met:?}"
+    );
+}
+
+/// A request accepted while a due roll waits for its admission takes over the tenure's exit with the checkpoint for
+/// which the roll dropped the pass: it starts over that checkpoint up to three quarters of the region, and runs a
+/// pass of its own one block past them. An accepted restart starts no elective pass (`Duties::restart_accepted`);
+/// beside an accepted transfer one starts while the log goes on, and the transfer drops it as well.
+#[test]
+fn a_request_accepted_behind_a_due_roll_s_drop_starts_over_the_checkpoint_the_roll_kept() {
+    use crate::failover::planned::ExitKind;
+    let region = crate::storage::warm_sim::region();
+    let behind_the_roll = |request: fn(&ShardRecord) -> Vec<u8>, behind: u64| {
+        let kept = Rc::new(Cell::new(None));
+        let probe = Rc::clone(&kept);
+        let looks = move |_: &TestOwner<'_>, duties: &mut TestDuties<'_>| {
+            if probe.get().is_none() {
+                let record = *(duties.read.as_ref())
+                    .expect("the tenure holds its record")
+                    .value();
+                let waits = duties.roll_waits_over(record.cut);
+                duties.deliver(&request(&record));
+                probe.set(Some(waits));
+            }
+        };
+        let met = an_exit_whose_log_goes_on((Asks::Roll, Meets::Between), (behind, region), looks);
+        assert_eq!(
+            kept.get(),
+            Some(true),
+            "premise: the roll kept its cut and waits: {met:?}"
+        );
+        (met.started, met.passes)
+    };
+    let half = region / 2;
+    let ran = [
+        behind_the_roll(restart_request, half + 1),
+        behind_the_roll(restart_request, kept_reach()),
+        behind_the_roll(transfer_request, kept_reach()),
+        behind_the_roll(restart_request, kept_reach() + 1),
+    ];
+    let restart = Some(ExitKind::Restart);
+    let transfer = Some(ExitKind::Transfer {
+        target: crate::failover::takeover::tests::c_host(),
+    });
+    assert_eq!(
+        ran,
+        [
+            (restart, (1, 1)),
+            (restart, (1, 1)),
+            (transfer, (1, 2)),
+            (restart, (2, 1)),
+        ],
+        "the wrong form ends the roll's kept cut at the request's acceptance, and the request runs the pass that the \
+         roll dropped"
     );
 }

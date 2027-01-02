@@ -243,7 +243,7 @@ impl CapturePolicy {
         pressed.then_some((self.interval(), self.config.paced_unit_ns))
     }
     pub fn graded(&self) -> bool {
-        self.config.fast_unit_ns.saturating_mul(2) < self.config.paced_unit_ns
+        self.config.fast_unit_ns.saturating_mul(3) < self.config.paced_unit_ns
     }
     pub fn presses(&self) -> bool {
         self.config.fast_unit_ns < self.config.paced_unit_ns

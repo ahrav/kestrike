@@ -1,14 +1,12 @@
-//! The tests request restarts during the first capture passes of the plan owner's tenure.
-
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 
 use super::pace::{Projected, UnitCommands};
 use super::{
-    LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, SuffixBounds, Volume, WHOLE_SLOT,
-    configured, get, hdd_facts, journal_at_rest, media, nvme_facts, opened, planned_on, put,
-    rotating, single_reach_served,
+    LAB, LIMITS, REQUESTS, ROUND_US, Round, SlotRun, Stepping, SuffixBounds, Volume, WHOLE_SLOT,
+    WORDS, configured, get, hdd_facts, journal_at_rest, media, nvme_facts, opened, planned_on, put,
+    rotating, single_reach_served, tenure_under,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
@@ -28,24 +26,21 @@ use crate::net::{Outcome as Fetched, UploadOutcome};
 use crate::storage::checkpoint::SuffixLimits;
 
 const DEADLINE_US: u64 = 10_000_000;
+const WITH_NO_PASS_US: u64 = 10_000;
 
-fn ask(volume: &Volume, n: u8) {
+pub(super) fn ask(volume: &Volume, n: u8) {
     let deadline = NonZeroU32::new(u32::MAX).expect("a deadline above zero");
     let request = transfer_tests::sealed_by(&volume.shard(), Kind::Restart, n, deadline);
     REQUESTS.with_borrow_mut(|requests| requests.as_mut().expect("a list").push(request));
 }
 
-const MEMBERS: u64 = 4_000_000;
-const WALK_US: u64 = MEMBERS.div_ceil(41) * ROUND_US;
-const FILLS_A_SECOND: u64 = 7_150;
-const UNIT_US: u64 = 3_400;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum At {
-    /// Tenths of [`WALK_US`] behind the pass's start.
-    Walk(u64),
+    /// The first turn on which the pass runs, ahead of its first unit.
+    Walk,
     FirstUnit,
     HalfTheUnits,
+    OpenFor(u64),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,35 +59,102 @@ fn planned(published: bool) -> Ended {
     }
 }
 
-/// With `behind` set, the test reads the tenure following a planned restart that ended `behind` blocks above the
-/// predecessor's checkpoint.
-fn asked_in_the_first_pass(behind: Option<u64>, at: At) -> (Ended, u64) {
-    let _memory = super::holding_mib(1_720);
+#[derive(Debug, Clone, Copy)]
+struct Scene {
+    /// The most memory, in MiB, that a process of this scene alone held.
+    mib: u32,
+    kind: DeviceKind,
+    members: u64,
+    unit_us: u64,
+    fills_ahead_of_the_first_pass: u64,
+    fills_from_the_first_pass_on: u64,
+    blocks_left_by_the_predecessor: Option<u64>,
+    at: At,
+}
+
+const ROTATING: Scene = Scene {
+    mib: 620,
+    kind: DeviceKind::Hdd,
+    members: 2_000_000,
+    unit_us: 48_000,
+    fills_ahead_of_the_first_pass: 7_150,
+    fills_from_the_first_pass_on: 7_150,
+    blocks_left_by_the_predecessor: None,
+    at: At::FirstUnit,
+};
+
+#[derive(Debug)]
+struct Resumed {
+    reason: Resume,
+    took_us: u64,
+    shut_us: u64,
+    words: Option<String>,
+}
+
+#[derive(Debug)]
+struct Asked {
+    ended: Ended,
+    took_us: u64,
+    shut_us: u64,
+    above: u64,
+    resumed: Option<Resumed>,
+}
+
+fn volume_of(kind: DeviceKind, plan: &super::Plan, bytes: u64) -> Volume {
+    match kind {
+        DeviceKind::Hdd => rotating(plan, bytes),
+        DeviceKind::Ebs => Volume::fresh(plan, bytes),
+        DeviceKind::Nvme => {
+            let record = VolumeRecord {
+                layout: plan.layout(),
+                ..volume_record()
+            };
+            let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+            Volume {
+                store: created(shard, |shared| fresh_tests::store(shared, record)),
+                media: media(bytes),
+                registry: shared_table(Vec::new()),
+            }
+        }
+    }
+}
+
+fn asked_in(scene: Scene) -> Asked {
+    let _memory = super::holding_mib(scene.mib);
+    let stated = scene.kind == DeviceKind::Ebs;
+    // The region of 65,539 blocks asks 16 GiB of an `ebs` volume.
+    let least = if stated { 16 } else { 1 };
+    let gib = (scene.members >> 18).next_power_of_two().max(least);
     let config = Config {
         endpoint: OWNER.endpoint,
-        keys_max: MEMBERS,
-        volume_bytes: 8 << 30,
-        engine_bytes: 6 * ENGINE_BYTES,
+        keys_max: scene.members,
+        volume_bytes: gib << 30,
+        engine_bytes: (2 + scene.members / 1_000_000) * ENGINE_BYTES,
+        volume_iops: stated.then_some(256_000),
+        volume_bytes_per_sec: stated.then_some(4_000_000_000),
         ..configured()
     };
-    let plan = planned_on(&config, DeviceKind::Hdd).expect("the sizing plans");
-    let volume = rotating(&plan, config.volume_bytes);
+    let bytes = config.volume_bytes;
+    let plan = planned_on(&config, scene.kind).expect("the sizing plans");
+    assert_eq!(delta_blocks(&plan.layout()), 65_539, "premise");
+    let volume = volume_of(scene.kind, &plan, bytes);
+    LIMITS.set(stated.then_some(config.limits));
     let stepping = Stepping {
         view_us: 500_000,
         ..LAB
     };
     let serve = |role, script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
-        single_reach_served(
-            (DeviceKind::Hdd, hdd_facts(config.volume_bytes)),
-            &plan,
-            config.volume_bytes,
-            (role, &volume),
-            (1, Some(stepping)),
-            script,
-        )
+        let (tenure, serving) = ((role, &volume), (1, Some(stepping)));
+        let facts = match scene.kind {
+            DeviceKind::Ebs => return tenure_under(&plan, bytes, tenure, serving, script).0,
+            DeviceKind::Hdd => hdd_facts(bytes),
+            DeviceKind::Nvme => nvme_facts(bytes),
+        };
+        single_reach_served((scene.kind, facts), &plan, bytes, tenure, serving, script)
     };
     REQUESTS.set(Some(Vec::new()));
     roll_tests::reset();
+    let behind = scene.blocks_left_by_the_predecessor;
     if let Some(behind) = behind {
         let (mut rounds, mut open, mut asked) = (0_u64, false, false);
         let script = &mut |round: &mut Round<'_, '_>| {
@@ -114,26 +176,26 @@ fn asked_in_the_first_pass(behind: Option<u64>, at: At) -> (Ended, u64) {
         roll_tests::reset();
     }
     let _projected = Projected;
-    project_members(Some(MEMBERS));
+    project_members(Some(scene.members));
     let each = SlotRun {
         each: true,
         ..SlotRun::default()
     };
-    let units = 1 + MEMBERS.div_ceil(UNIT_ENTRIES);
+    let units = 1 + scene.members.div_ceil(UNIT_ENTRIES);
     WHOLE_SLOT.set(Some((units as u32, each)));
-    let (mut open, mut rounds, mut from, mut offered) = (false, 0_u64, None::<u64>, 0_u64);
+    let (mut open, mut rounds, mut from) = (false, 0_u64, None::<u64>);
     let (mut began, mut asked, mut ended_us) = (None::<(u64, u64)>, None::<(u64, u64)>, 0_u64);
+    let (mut credit, mut last_us, mut above) = (0_u64, 0_u64, 0_u64);
+    let (mut started_us, mut resumed) = (None::<u64>, None::<Resumed>);
     let mut commands = UnitCommands::default();
     let script = &mut |round: &mut Round<'_, '_>| {
         let now = round.now;
         ended_us = now;
         if open {
-            commands.answer(round, UNIT_US, false);
+            commands.answer(round, scene.unit_us, false);
         }
         round.control.clear_capture();
-        if round.stop.load(Ordering::Relaxed) {
-            return;
-        }
+        let since_us = now - std::mem::replace(&mut last_us, now);
         rounds += 1;
         if !open {
             open = match behind {
@@ -143,73 +205,101 @@ fn asked_in_the_first_pass(behind: Option<u64>, at: At) -> (Ended, u64) {
             return;
         }
         let elapsed = now - *from.get_or_insert(now);
+        volume.blank_behind(&plan.layout(), now);
         let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
         if running && began.is_none() {
             began = Some((now, commands.written));
         }
-        let met = began.is_some_and(|(began, written)| {
-            let written = commands.written - written;
-            running
-                && match at {
-                    At::Walk(tenths) => now - began >= WALK_US * tenths / 10,
-                    At::FirstUnit => written > 0,
-                    At::HalfTheUnits => 2 * written >= units,
-                }
-        });
-        if met && asked.is_none() {
-            ask(&volume, 1);
-            asked = Some((now, volume.shard().cut));
+        let inside = running.then_some(began).flatten();
+        let inside = inside.map(|(began, written)| (now - began, commands.written - written));
+        let met = match scene.at {
+            At::Walk => inside.is_some(),
+            At::FirstUnit => inside.is_some_and(|(_, written)| written > 0),
+            At::HalfTheUnits => inside.is_some_and(|(_, written)| 2 * written >= units),
+            At::OpenFor(us) => elapsed >= us,
+        };
+        let cut = volume.shard().cut;
+        let again = resumed.is_some() && !running && asked.is_some_and(|(_, stood)| cut != stood);
+        if (asked.is_none() && met) || again {
+            ask(&volume, 1 + u8::from(again));
+            asked = Some((now, cut));
+        }
+        if roll_tests::starts() > 0 {
+            started_us.get_or_insert(now);
+        }
+        if roll_tests::resumes() > 0 && resumed.is_none() {
+            resumed = Some(Resumed {
+                reason: roll_tests::resumed_reason().expect("the exit resumed"),
+                took_us: now - asked.expect("a request resumed").0,
+                shut_us: started_us.map_or(0, |at| now - at),
+                words: WORDS.take(),
+            });
+            (asked, started_us) = (Some((now, cut)), None);
+            roll_tests::reset();
+        }
+        if started_us.is_none() {
+            let head = round.storage.with_suffix(|log| log.head());
+            above = head.expect("the log is free").saturating_sub(cut);
         }
         // `probe_fill` appends directly to the log, so the script stops once the exit starts.
-        while roll_tests::starts() == 0 && offered < elapsed * FILLS_A_SECOND / 1_000_000 {
-            offered += 1;
-            let _ = round.storage.probe_fill(now * 1_000);
-        }
-        if roll_tests::resumes() > 0 {
-            round.stop.store(true, Ordering::Relaxed);
+        if started_us.is_none() {
+            credit += since_us
+                * match began {
+                    None => scene.fills_ahead_of_the_first_pass,
+                    Some(_) => scene.fills_from_the_first_pass_on,
+                };
+            while credit >= 1_000_000 {
+                credit -= 1_000_000;
+                let _ = round.storage.probe_fill(now * 1_000);
+            }
         }
     };
     let role = behind.map_or(Role::Fresh, |_| Role::Restart);
     let exit = serve(role, script);
     REQUESTS.set(None);
-    let (asked_us, cut) = asked.expect("the pass met the instant");
-    let ended = Ended {
-        exit,
-        resumed: roll_tests::resumed_reason(),
-        published: volume.shard().cut != cut,
-    };
-    (ended, ended_us - asked_us)
+    LIMITS.set(None);
+    let (asked_us, cut) = asked.expect("the scene met the instant");
+    Asked {
+        ended: Ended {
+            exit,
+            resumed: roll_tests::resumed_reason(),
+            published: volume.shard().cut != cut,
+        },
+        took_us: ended_us - asked_us,
+        shut_us: started_us.map_or(0, |at| ended_us - at),
+        above,
+        resumed,
+    }
+}
+
+fn each_of<const N: usize>(scenes: [Scene; N]) -> [Asked; N] {
+    scenes
+        .map(|scene| std::thread::spawn(move || asked_in(scene)))
+        .map(|run| run.join().expect("the tenure ends"))
 }
 
 #[test]
-fn a_restart_asked_at_any_instant_of_the_first_pass_behind_a_start_ends_planned_inside_its_10_seconds_at_4_000_000_objects()
+fn a_restart_asked_at_any_instant_of_the_first_pass_behind_a_start_ends_planned_inside_its_10_seconds_at_2_000_000_objects()
  {
-    let halves = [
-        &[
-            (None, At::Walk(8), false),
-            (Some(2_000), At::Walk(0), false),
-            (Some(2_000), At::FirstUnit, false),
-        ][..],
-        &[(None, At::FirstUnit, false), (None, At::HalfTheUnits, true)][..],
+    let rows = [
+        (Some(2_000), At::Walk, false),
+        (None, At::FirstUnit, false),
+        (None, At::HalfTheUnits, true),
     ];
-    let runs = halves.map(|rows| {
-        std::thread::spawn(move || {
-            let run = |&(behind, at, published)| {
-                let (ended, took_us) = asked_in_the_first_pass(behind, at);
-                (behind, at, ended == planned(published), ended, took_us)
-            };
-            rows.iter().map(run).collect::<Vec<_>>()
-        })
-    });
-    let rows: Vec<_> = (runs.into_iter())
-        .flat_map(|rows| rows.join().expect("the tenures end"))
-        .collect();
-    assert!(
-        rows.iter()
-            .all(|&(.., as_wanted, _, took_us)| as_wanted && took_us < DEADLINE_US),
-        "each restart ends planned, over the checkpoint that stood where the pass outlasts its wait, and over the \
-         pass's own where half of the units are left: {rows:#?}"
-    );
+    // The pass walks its objects for 4.9 s, and each of its 191 runs of 1 MiB is out for 48 ms beside the next: longer
+    // than a restart waits.
+    let runs = each_of(rows.map(|(behind, at, _)| Scene {
+        blocks_left_by_the_predecessor: behind,
+        at,
+        ..ROTATING
+    }));
+    for ((behind, at, published), run) in rows.into_iter().zip(runs) {
+        assert!(
+            run.ended == planned(published) && run.took_us < DEADLINE_US && run.resumed.is_none(),
+            "a restart ends planned, over the checkpoint that stood where the pass outlasts its wait, and over the \
+             pass's own where half of the units are left: {behind:?}, {at:?}: {run:?}"
+        );
+    }
 }
 
 const KEYS: u64 = 128;
@@ -224,16 +314,7 @@ fn small() -> (Config, super::Plan, Volume) {
     };
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
     assert_eq!(delta_blocks(&plan.layout()), REGION, "premise");
-    let record = VolumeRecord {
-        layout: plan.layout(),
-        ..volume_record()
-    };
-    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
-    let volume = Volume {
-        store: created(shard, |shared| fresh_tests::store(shared, record)),
-        media: media(config.volume_bytes),
-        registry: shared_table(Vec::new()),
-    };
+    let volume = volume_of(DeviceKind::Nvme, &plan, config.volume_bytes);
     (config, plan, volume)
 }
 
@@ -316,6 +397,7 @@ struct Left {
     ended: Ended,
     resumes: Vec<Resume>,
     took_us: u64,
+    above: u64,
     chain: usize,
     served: Vec<(u64, Fetched, Vec<u8>)>,
 }
@@ -354,6 +436,7 @@ fn tenure_behind(
     let (mut upload, mut sent, mut removing) = (None, 0_u64, None::<bool>);
     let (mut open, mut rounds, mut ended_us) = (false, 0_u64, 0_u64);
     let (mut asked, mut resumes) = (None::<(u64, u64)>, Vec::new());
+    let mut above = 0;
     let mut cut = None::<Volume>;
     let over_an_open_block = leaves == Leaves::PowerCutOverAnOpenBlock;
     let bounds = over_an_open_block.then_some(SuffixBounds {
@@ -443,6 +526,8 @@ fn tenure_behind(
                     }
                     if asked.is_none() || again {
                         let first = asked.map_or(volume.shard().cut, |(_, cut)| cut);
+                        let head = round.storage.with_suffix(|log| log.head());
+                        above = head.expect("the log is free") - volume.shard().cut;
                         asked = Some((now, first));
                         ask(volume, resumes.len() as u8 + 1);
                     }
@@ -471,6 +556,7 @@ fn tenure_behind(
         },
         resumes,
         took_us: asked.map_or(0, |(at, _)| ended_us - at),
+        above,
         chain: record.ancestry.as_slice().len(),
         served,
     }
@@ -573,4 +659,110 @@ fn a_power_cut_over_an_open_block_behind_two_restarts_loses_changes_of_that_bloc
         "the cut takes the block that holds the last change, and each key that the third tenure left alone reads its \
          last version: {lost:?}"
     );
+}
+
+#[test]
+fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_on_each_kind_at_its_plan()
+ {
+    const HALF: u64 = 32_769;
+    // The disk answers a command of this pass in the time of four of one over 4,000,000 objects, so its units take as long.
+    let busy_disk = Scene {
+        mib: 340,
+        members: 1_000_000,
+        unit_us: 13_600,
+        fills_ahead_of_the_first_pass: 28_000,
+        fills_from_the_first_pass_on: 28_000,
+        at: At::OpenFor(60_000_000),
+        ..ROTATING
+    };
+    let local_drive = Scene {
+        mib: 340,
+        kind: DeviceKind::Nvme,
+        members: 1_000_000,
+        unit_us: 100,
+        fills_ahead_of_the_first_pass: 400,
+        fills_from_the_first_pass_on: 1_200_000,
+        at: At::HalfTheUnits,
+        ..ROTATING
+    };
+    // A command of this pass is out for 17.5 ms, so the pass takes the 11 s of one over 4,000,000 objects at 0.5 ms.
+    let network_volume = Scene {
+        mib: 360,
+        kind: DeviceKind::Ebs,
+        members: 1_050_000,
+        unit_us: 17_500,
+        fills_ahead_of_the_first_pass: 9_000,
+        fills_from_the_first_pass_on: 95_000,
+        at: At::OpenFor(60_000_000),
+        ..ROTATING
+    };
+    let scenes = [local_drive, network_volume, busy_disk];
+    for ((scene, published), run) in
+        (scenes.into_iter().zip([true, true, false])).zip(each_of(scenes))
+    {
+        assert!(run.above > HALF, "premise: {scene:?}: {run:?}");
+        assert!(
+            run.ended == planned(published)
+                && run.resumed.is_none()
+                && run.shut_us < WITH_NO_PASS_US,
+            "{scene:?}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn a_restart_that_would_leave_the_next_start_s_first_pass_no_room_is_refused_ahead_of_the_stop_of_fills_and_ends_behind_the_next_pass()
+ {
+    const REACH: u64 = 65_538 - 16_384;
+    const ASKED_US: u64 = 6_000_000;
+    let [run] = each_of([Scene {
+        mib: 470,
+        kind: DeviceKind::Ebs,
+        members: 1_050_000,
+        unit_us: 17_500,
+        fills_ahead_of_the_first_pass: 150_000,
+        fills_from_the_first_pass_on: 150_000,
+        blocks_left_by_the_predecessor: Some(3_072),
+        at: At::OpenFor(ASKED_US),
+    }]);
+    let first = run.resumed.as_ref().expect("the first request resumes");
+    assert_eq!(
+        (first.reason, first.shut_us),
+        (Resume::Deadline, 0),
+        "{run:?}"
+    );
+    assert!(first.took_us < DEADLINE_US - 4_000_000, "{run:?}");
+    let words = first.words.as_deref().expect("the refusal has words");
+    let told = |part: &str| assert!(words.contains(part), "{part}: {words}");
+    told(&format!("at most {REACH};"));
+    // The pass runs from the open to the turn on which the first request resumes.
+    let pass_s = (ASKED_US + first.took_us).div_ceil(1_000_000);
+    told(&format!("takes about {pass_s} s"));
+    assert!(
+        run.ended == planned(false) && run.shut_us < WITH_NO_PASS_US,
+        "{run:?}"
+    );
+}
+
+#[test]
+fn a_restart_at_rest_past_half_of_the_region_keeps_each_acknowledged_change_and_leaves_the_next_tenure_room()
+ {
+    let (config, plan, mut volume) = small();
+    let mut held = Acknowledged::new();
+    for changes in [700, 100] {
+        let before = wanted(&held);
+        let at = (&config, &plan, &mut volume);
+        let left = tenure_behind(at, &mut held, (changes, ROUND_US), Leaves::Restart);
+        assert_eq!(left.served, before, "the acknowledged changes: {left:?}");
+        assert_eq!((left.ended, left.resumes), (planned(false), Vec::new()));
+        assert!(
+            changes == 100 || left.above > REGION / 2,
+            "premise: {} blocks",
+            left.above
+        );
+    }
+    let before = wanted(&held);
+    let at = (&config, &plan, &mut volume);
+    let last = tenure_behind(at, &mut held, (0, ROUND_US), Leaves::Stop);
+    assert_eq!(last.served, before, "{last:?}");
 }

@@ -1,43 +1,46 @@
 //! A takeover history that loses the owner's host behind a fill acknowledged while the owner's store client was in an
-//! outage, in two arms told apart by where the block of the fill's INSERT stood at the loss.
+//! outage, in three arms told apart by where the block of the fill's INSERT stood at the loss.
 //!
 //! The property is the one the obligation record
 //! `a-fill-acknowledged-under-a-store-fault-is-served-where-its-block-landed-and-is-the-tail-where-it-did-not` states,
 //! by the rows "An acknowledged mutation" and "The unflushed tail of a suffix" of `docs/durability-guarantees.md`: a
-//! whole record that landed ahead of its suffix's first hole, in a block that the store had not certified, replays at
-//! the recovery behind the loss, and a record that did not land may be lost with the tail.
+//! whole record that landed ahead of its suffix's first hole, whether or not the store had certified its block, replays
+//! at the recovery behind the loss, and a record that did not land may be lost with the tail.
 //!
 //! The history. Tenure A leaves objects 1 to 4 in its checkpoint and is lost. C takes the shard over, loads warm and
 //! opens its suffix over the record that names that checkpoint. An outage then stops every request of C's own store
-//! client ([`OwnStore`]) and stands to C's end; the world's store stays whole for every other reader. C reads the
-//! shard record and is refused, and runs one store step on the read it holds, which has nothing to certify and sends
-//! nothing. With the log idle, C fills [`FILL`], and the fill's publication acknowledges it. The publication is the
-//! owner's own and stands in for a client's reply. C's host is lost where its `serve` call returns, with no close and
-//! no quiesce. The reconciler designates a fresh host D, which takes over, loads warm and then reads every object.
+//! client ([`OwnStore`]); it ends ahead of C's last store step in one arm and stands to C's end in the others. The
+//! world's store stays whole for every other reader. C reads the shard record and is refused, and runs one store step
+//! on the read it holds, which has nothing to certify and sends nothing. With the log idle, C fills [`FILL`], and the
+//! fill's publication acknowledges it. The publication is the owner's own and stands in for a client's reply. C's host
+//! is lost where its `serve` call returns, with no close and no quiesce. The reconciler designates a fresh host D,
+//! which takes over, loads warm and then reads every object.
 //!
 //! The arms ([`Arm`]) differ in what C does between the fill and its loss. In `Kept` a capture pass seals the block, C's
 //! rounds land it, and a second store step tries to certify it: the outage stops the step's one write, so the certified
-//! end stays at the suffix's start. In `Tail` C runs no capture pass, no round and no store step behind the fill, so
-//! the record stays in the open block. In either arm C's client reads the shard record once more at the loss and is
-//! refused. No tenure of the history runs a Publish, so no checkpoint captures the fill.
+//! end stays at the suffix's start. `Certified` runs what `Kept` runs, and then the outage ends: C's client reads the
+//! shard record, and a third store step, on the read C still holds, certifies the block. In `Tail` C runs no capture
+//! pass, no round and no store step behind the fill, so the record stays in the open block. At the loss C's client
+//! reads the shard record once more, which the outage refuses in `Kept` and `Tail` and not in `Certified`. No tenure of
+//! the history runs a Publish, so no checkpoint captures the fill.
 //!
 //! The position ([`Position`]) is read with no GET, ahead of D's takeover, and each arm requires its own as a premise:
 //! the log's head and queue around the fill give the record's last block, and at the loss the durable prefix is C's
 //! account of that block and the block's unit is the medium's. A run in which the two disagree, or whose medium still
-//! holds a command, is neither arm's and fails its premise.
+//! holds a command, is no arm's and fails its premise.
 //!
-//! The arms share one judge ([`judge_recovery`]), which takes the retained set: `Kept` retains the fill and `Tail` does
-//! not. The control judges a run placed as `Tail` by the judge of `Kept`, with the fill joined to the oracle's retained
-//! set though its block never landed. D's load restores no entry for it, and the oracle fails the history by its rule
-//! "a retained entry outside every damage set was lost on host loss".
+//! The arms share one judge ([`judge_recovery`]), which takes the retained set: `Kept` and `Certified` retain the fill
+//! and `Tail` does not. The control judges a run placed as `Tail` by the judge of the other two, with the fill joined
+//! to the oracle's retained set though its block never landed. D's load restores no entry for it, and the oracle fails
+//! the history by its rule "a retained entry outside every damage set was lost on host loss".
 //!
 //! What the history does not show. C runs no serving duties and its owner holds no store client: the test drives the
 //! suffix's open, the capture pass and the store steps, so the outage reaches no code of the owner, and the history
-//! shows nothing of how the duties or a serving window behave in one. It runs no position in which the store had
-//! certified the block and none in which the block's write is outstanding, whose neighbors are the arms `Landed` and
-//! `Lost` of `held_write`. The tail count tells no lost INSERT from none and names no object: C's suffix is the last of
-//! the ancestry and no tenure wrote the last block of its reservation, so the suffix has a hole in either arm, and a
-//! load counts a suffix's first hole alone. `Tail` alone asserts the count.
+//! shows nothing of how the duties or a serving window behave in one. It runs no position in which the block's write is
+//! outstanding, whose neighbors are the arms `Landed` and `Lost` of `held_write`. The tail count tells no lost INSERT
+//! from none and names no object: C's suffix is the last of the ancestry and no tenure wrote the last block of its
+//! reservation, so the suffix has a hole in each arm, and a load counts a suffix's first hole alone. `Tail` alone
+//! asserts the count.
 
 use super::held_write::durable;
 use super::readmitted::{Sweep, Tenured, firsts, loaded, read_sweep};
@@ -57,6 +60,9 @@ use crate::storage::{Basis, CaptureEntry, RecoveryReport};
 const FILL: u8 = 5;
 /// The actor of C's own store client, the one that the outage names.
 const C_ACTOR: u32 = 1;
+/// The end of the outage on the clock of C's faults. The clock stands at 0, and `Certified` alone moves it here, behind
+/// the refused certification.
+const HEAL: u64 = 1;
 /// The latest bound of the one reading D's clock provider gives ([`open`]).
 const D_LATEST: u64 = TEST_EARLIEST + 2_000_000;
 
@@ -72,13 +78,17 @@ fn bounds() -> SuffixBounds {
 /// Where C leaves the block of the fill's INSERT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arm {
-    /// On the medium, at or above the certified end: sealed and landed, and never certified.
+    /// On the medium, at or above the certified end: sealed and landed, and never certified, since the outage stopped
+    /// the one certification that C tried.
     Kept,
+    /// On the medium, below the certified end: landed as in `Kept`, and certified behind the outage's end.
+    Certified,
     /// Off the medium: the record stays in the open block.
     Tail,
 }
 
-/// C's own client of the world's store inside its outage, with the shard record C read ahead of it.
+/// C's own client of the world's store and its outage, with the read of the shard record that C holds: the one it made
+/// ahead of the outage, or the one that the certification behind the outage's end returned.
 struct OwnStore {
     client: StoreClient<Faulted<Shared>, MemLog>,
     faults: Rc<RefCell<ActorFaults>>,
@@ -89,7 +99,7 @@ struct OwnStore {
 
 impl OwnStore {
     /// Opens the client of `serving`'s tenure, reads the shard record, which names the tenure's open suffix, and starts
-    /// the outage, which has no end.
+    /// the outage, which ends at [`HEAL`].
     fn in_an_outage(world: &World, serving: &Serving<'_>) -> Self {
         let faults = Rc::new(RefCell::new(ActorFaults::default()));
         let reach = Faulted {
@@ -104,7 +114,7 @@ impl OwnStore {
         let session = serving.owner.tenure().get();
         let named = held.value().checkpoint;
         let possible = PossiblyNamed::new((world.shard, session), layout(), named);
-        faults.borrow_mut().outage(Some(C_ACTOR), 0, u64::MAX);
+        faults.borrow_mut().outage(Some(C_ACTOR), 0, HEAL);
         Self {
             client,
             faults,
@@ -186,6 +196,26 @@ impl OwnStore {
             "premise: the outage stops the certification of the landed block"
         );
     }
+
+    /// The outage ends, a read of the shard record is refused no more, and the store step on the read C still holds
+    /// certifies the landed block. The step writes over the version of that read, so its commit in one write shows that
+    /// the stopped certification changed no record. C holds the step's read from here on.
+    fn certifies_behind_the_heal(&mut self, serving: &Serving<'_>) {
+        self.faults.borrow_mut().set_now(HEAL);
+        assert!(!self.refused(), "premise: the outage ends at the heal");
+        let stepped = self.step(serving);
+        self.held = stepped.expect("premise: the store step behind the heal commits");
+        let sent = Sent {
+            reads: 3,
+            writes: 2,
+            stopped: 2,
+        };
+        assert_eq!(
+            self.sent(),
+            vec![(self.key, sent)],
+            "premise: C's client sent one read and one write behind the heal, and neither was stopped"
+        );
+    }
 }
 
 /// Where the fill's INSERT stood when C's host was lost, read with no GET.
@@ -262,10 +292,14 @@ fn lose_c(world: &mut World, arm: Arm, joined: bool) -> Suffix {
         let mut own = OwnStore::in_an_outage(world, serving);
         own.refuses_a_read_beside_an_idle_step(serving);
         let last = acknowledged(world, serving);
-        if arm == Arm::Kept {
+        let landed = arm != Arm::Tail;
+        if landed {
             serving.capture_pass();
             serving.run_until_quiet();
             own.refuses_the_certification(serving);
+        }
+        if arm == Arm::Certified {
+            own.certifies_behind_the_heal(serving);
         }
         if joined {
             let resident = world.join_fill(serving, FILL);
@@ -277,7 +311,7 @@ fn lose_c(world: &mut World, arm: Arm, joined: bool) -> Suffix {
         assert_eq!(
             (record, record.ancestry.as_slice().last()),
             (*own.held.value(), Some(&suffix)),
-            "premise: the store's record stands as C read it ahead of the outage, and its last suffix is C's log's"
+            "premise: the store's record stands as C holds it, and its last suffix is C's log's"
         );
         let unit = block_unit(last);
         let held = whole_block_records(&world.unit(unit), suffix.session, last);
@@ -298,13 +332,12 @@ fn lose_c(world: &mut World, arm: Arm, joined: bool) -> Suffix {
             inserted,
         };
         // A's cut is 0 and no tenure ahead of C recorded a suffix, so C's first block is LSN 0.
-        let landed = arm == Arm::Kept;
         let expected = Position {
             basis: Some(Basis::Report),
-            outage: true,
+            outage: arm != Arm::Certified,
             last: 0,
             durable: u64::from(landed),
-            certified: 0,
+            certified: u64::from(arm == Arm::Certified),
             reserved: 7,
             outstanding: 0,
             untouched: !landed,
@@ -367,10 +400,11 @@ fn run(arm: Arm, joined: bool) -> Seen {
     recovered(world, suffix)
 }
 
-/// What each arm asks of D's recovery, with objects 1 to `kept` retained, the fill among them for `Kept` and not for
-/// `Tail`: [`World::judged`] passes the history with each retained entry served and none excused; the load installs
-/// those entries and counts no damage, no unread unit or block, no omission, no expiry and no other loss but its tails,
-/// which the judge leaves unread; and the GETs return the exact bytes of those objects and a miss for every other.
+/// What each arm asks of D's recovery, with objects 1 to `kept` retained, the fill among them for `Kept` and
+/// `Certified` and not for `Tail`: [`World::judged`] passes the history with each retained entry served and none
+/// excused; the load installs those entries and counts no damage, no unread unit or block, no omission, no expiry and
+/// no other loss but its tails, which the judge leaves unread; and the GETs return the exact bytes of those objects and
+/// a miss for every other.
 ///
 /// # Errors
 ///
@@ -389,6 +423,7 @@ fn judge_recovery(seen: &Seen, kept: u8) -> Result<(), Verdict> {
     clean.installed = u64::from(kept);
     // A tail is no loss that names an object, and reads issued twice and the root's decision are no losses.
     clean.suffix_tails = warm.suffix_tails;
+    clean.suffix_ends = warm.suffix_ends;
     (clean.second_reads, clean.cold_root) = (warm.second_reads, warm.cold_root);
     clean.slot_version = Some(0);
     assert_eq!(
@@ -421,6 +456,15 @@ fn a_fill_whose_block_landed_uncertified_ahead_of_the_loss_is_served_its_exact_b
     judge_recovery(&seen, FILL).expect("the judgment passes with the fill retained");
 }
 
+/// A fill acknowledged under the outage whose block landed and was certified behind the outage's end, ahead of the
+/// loss: the next recovery serves it with its exact bytes. A replay that reads a suffix from its certified end, and not
+/// from its start, passes the case above and loses this fill.
+#[test]
+fn a_fill_whose_block_was_certified_behind_the_heal_is_served_its_exact_bytes() {
+    let seen = run(Arm::Certified, true);
+    judge_recovery(&seen, FILL).expect("the judgment passes with the fill retained");
+}
+
 /// A fill acknowledged under the outage whose record was in the open block at the loss: the next recovery installs the
 /// checkpoint's entries, counts the suffix's unflushed tail and no other loss, and misses the fill.
 #[test]
@@ -434,10 +478,10 @@ fn a_fill_left_in_the_open_block_at_the_loss_misses_behind_a_load_that_counts_a_
     );
 }
 
-/// The control: the judge of `Kept` over a run placed as `Tail`, with the fill joined to the retained set though its
-/// block never left C. The oracle fails that entry as a retained entry that D's load did not restore, and D serves
-/// every other object. The same placement with the fill off the retained set passes in the case above, so the join alone
-/// makes the failure.
+/// The control: the judge of `Kept` and `Certified` over a run placed as `Tail`, with the fill joined to the retained
+/// set though its block never left C. The oracle fails that entry as a retained entry that D's load did not restore,
+/// and D serves every other object. The same placement with the fill off the retained set passes in the case above, so
+/// the join alone makes the failure.
 #[test]
 fn control_a_fill_joined_to_the_retained_set_with_its_block_off_the_medium_fails_retention() {
     let lost = "a retained entry outside every damage set was lost on host loss";

@@ -4186,7 +4186,8 @@ fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_
         (Owner::Lost, Cause::GoneRelisted),
         (Owner::Serving, Cause::GoneRelisted),
     ];
-    for (is, cause) in table {
+    crate::failover::sim::on_threads(table.len(), |at| {
+        let (is, cause) = table[at];
         let row = format!("{is:?} {cause:?}");
         let mut held = Held::new(is);
         let owner = held.owner;
@@ -4222,7 +4223,7 @@ fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_
         });
         assert!(gone, "{row}: no End behind the cause");
         held.cell.clean();
-    }
+    });
 }
 
 #[test]

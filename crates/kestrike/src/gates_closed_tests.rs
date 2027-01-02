@@ -20,8 +20,9 @@
 //!    cfg alone, with its listed parameters and no generic parameter, which could carry the name of the type
 //!    a parameter spells. Each gate type is declared once, in its file, with the field list [`FIELDS`] gives it
 //!    and no `Default` among its attributes.
-//! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose one parameter is the
-//!    authenticated assignment, and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
+//! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose two parameters are the
+//!    authenticated assignment and the evidence that the host built the program (`BuiltHere`),
+//!    and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
 //!    field list that holds a field and no public one, since a type with no field is constructed wherever it is
 //!    named, and no `Default`; the qualification is declared under the lab cfg alone. The `impl` blocks of the
 //!    two types hold the functions [`METHODS`] lists and no other, none with `mut` in its signature, so no
@@ -68,6 +69,10 @@
 //!    commands carry ([`LANE_MARKER`]). A build script of the two packages spells the name of each variable it
 //!    sets for the compiler's environment: behind each `rustc-env=` of its text stands an identifier, which the
 //!    clause then reads by its letters.
+//!    The name of the variable in which a lab build names the instance that builds it ([`BUILDER`]) is held as the
+//!    marker's is, but that no script sets it: the lane's lab step names none. It stands in `host/built_here.rs`, in the
+//!    one item that takes it into the binary where the crate is compiled ([`WORD`]), and in the files that
+//!    [`BUILDER_SOURCES`] lists beside it.
 //!
 //! A seventh clause stands beside the six, named in the findings it produces as each of them is:
 //!
@@ -258,16 +263,22 @@
 //! shows that each block fails to compile; the error code a block states is checked by a nightly toolchain's run
 //! alone. A `cfg` attribute on an enclosing `impl` or module only narrows the builds that compile a function, so
 //! the rule reads the function's own.
+//!
+//! Each case that plants in a copy of [`tree`] holds `ONE_TREE` of the closed-clients guard from its first
+//! statement to its end: it holds a copy of the workspace's sources of its own, and the lock bounds how many of
+//! those copies stand at once in the test process, whose peak resident memory the workspace lane holds to
+//! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to the copies of one case. A case that reads [`tree`] and copies
+//! nothing takes no lock. A new case that holds such a copy takes it.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::clients_closed_tests::{
-    Files, binary_sources, edited, members, string_fields, workspace,
+    Files, ONE_TREE, binary_sources, edited, members, string_fields, workspace,
 };
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
@@ -310,7 +321,7 @@ type Admitted = (
 
 /// The parameter list of a gate type's lab constructor and of the qualification's constructor, as tokens.
 const BY_QUALIFICATION: &str = "_qualification : & LabQualification";
-const BY_ASSIGNMENT: &str = "assignment : & AuthenticatedAssignment";
+const BY_ASSIGNMENT: &str = "assignment : & AuthenticatedAssignment , _here : BuiltHere";
 
 /// The six constructors of the gate types and the one construction site of the qualification and of the verified
 /// assignment. A subject's first row names the file that declares it.
@@ -383,7 +394,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 35] = [
+const LAB_SOURCES: [&str; 36] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
@@ -395,6 +406,7 @@ const LAB_SOURCES: [&str; 35] = [
     RULE,
     CONFIG,
     GATE,
+    BUILT,
     HOST_MOD,
     PROVISION,
     SERVING,
@@ -542,6 +554,27 @@ const LANE_FLAGS: &str = "\n  lab_flags=\"--cfg kestrike_lab ";
 /// The lab guard's marker: the environment variable in which a setter of the lab cfg names itself, which the
 /// guard reads.
 const MARKER: &str = "KESTRIKE_LAB_SETTER";
+
+/// The environment variable in which a lab build names the instance that builds it.
+const BUILDER: &str = "KESTRIKE_LAB_INSTANCE";
+
+/// The sources that hold [`BUILDER`]: the file whose one item reads it ([`WORD`]), this file, and the owner binary's
+/// cases, of which one gives it to a child to show that a running program does not read it.
+const BUILDER_SOURCES: [&str; 3] = [
+    BUILT,
+    RULE,
+    "crates/kestrike-aws/src/bin/kestrike-owner/run/tests.rs",
+];
+
+/// The file whose one item reads [`BUILDER`].
+const BUILT: &str = "crates/kestrike/src/host/built_here.rs";
+
+/// The one item that reads [`BUILDER`], as it stands in [`BUILT`]. `option_env!` reads the variable where the
+/// crate is compiled, so the running host's environment gives the program no other name.
+const WORD: &str = concat!(
+    "#[cfg(kestrike_lab)]\n",
+    "const BUILT_ON: Option<&str> = ::core::option_env!(\"KESTRIKE_LAB_INSTANCE\");\n",
+);
 
 /// The Rust sources that hold the marker's name: this file, which holds it as text, and the gate's file, whose
 /// guard reads it. A test [`TEXT_CASES`] lists holds it beside them.
@@ -2368,6 +2401,21 @@ fn marker_findings(files: &Reading) -> Vec<String> {
             "clause 6: {LANE} holds {MARKER} outside the one assignment of its lab step's marker"
         ));
     }
+    for (path, _) in files.holding(BUILDER) {
+        if !BUILDER_SOURCES.contains(&path.as_str()) {
+            found.push(format!(
+                "clause 6: {path} holds {BUILDER}, and BUILDER_SOURCES does not list the file"
+            ));
+        }
+    }
+    let quoted = format!("\"{BUILDER}\"");
+    let words = [quoted.as_str(), WORD].map(|held| text(BUILT).matches(held).count());
+    if words != [1, 1] {
+        found.push(format!(
+            "clause 6: {BUILT} holds {BUILDER} {} times and its one item {} times, where the rule lists one of each",
+            words[0], words[1]
+        ));
+    }
     let guards = text(GATE).matches(GUARD).count();
     if guards != 1 {
         found.push(format!(
@@ -3085,6 +3133,7 @@ fn a_fixture_s_removal_takes_the_files_its_case_names_and_leaves_another_entry()
 /// declared inside a function of a declaring file stands outside the file's closed form.
 #[test]
 fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_site() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let nested = concat!(
         "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
         "        <() as Opens>::lab(_qualification)\n",
@@ -3131,6 +3180,7 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
 /// re-exports have a row each as well.
 #[test]
 fn each_planted_opening_fails_its_own_clause() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
     const END_TO_END: &str = "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs";
     const AWS: &str = "crates/kestrike-aws/Cargo.toml";
@@ -3167,7 +3217,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 170] = [
+    let plants: [(&str, &str, &str, &str); 171] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -3831,9 +3881,15 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             GATE,
+            "pub fn new(assignment: &AuthenticatedAssignment, _here: BuiltHere) -> Self {",
+            "pub fn new(assignment: &Assignment, _here: BuiltHere) -> Self {",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & Assignment , _here : BuiltHere), where the rule lists (assignment : & AuthenticatedAssignment , _here : BuiltHere)",
+        ),
+        (
+            GATE,
+            "pub fn new(assignment: &AuthenticatedAssignment, _here: BuiltHere) -> Self {",
             "pub fn new(assignment: &AuthenticatedAssignment) -> Self {",
-            "pub fn new(assignment: &Assignment) -> Self {",
-            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & Assignment), where the rule lists (assignment : & AuthenticatedAssignment)",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & AuthenticatedAssignment), where the rule lists (assignment : & AuthenticatedAssignment , _here : BuiltHere)",
         ),
         (
             GATE,
@@ -4197,7 +4253,19 @@ fn each_planted_opening_fails_its_own_clause() {
     let commented = format!("/*\n{GUARD}*/\n");
     let nested = format!("#[cfg(test)]\nmod guarded {{\n{GUARD}}}\n");
     let decoyed = format!("{commented}{}", GUARD.replace(MARKER, "CARGO_PKG_NAME"));
-    let marked: [(&str, &str, &str, &str); 11] = [
+    let marked: [(&str, &str, &str, &str); 13] = [
+        (
+            LANE,
+            "  step check deadline",
+            "  export KESTRIKE_LAB_INSTANCE=i-any\n  step check deadline",
+            "clause 6: scripts/rust-lane.sh holds KESTRIKE_LAB_INSTANCE, and BUILDER_SOURCES does not list the file",
+        ),
+        (
+            BUILT,
+            WORD,
+            "#[cfg(kestrike_lab)]\nstatic BUILT_ON: std::sync::LazyLock<Option<String>> =\n    std::sync::LazyLock::new(|| std::env::var(\"KESTRIKE_LAB_INSTANCE\").ok());\n",
+            "clause 6: crates/kestrike/src/host/built_here.rs holds KESTRIKE_LAB_INSTANCE 1 times and its one item 0 times, where the rule lists one of each",
+        ),
         (
             ".cargo/config.toml",
             "",
@@ -4660,6 +4728,7 @@ fn each_planted_opening_fails_its_own_clause() {
 /// its declarations, so the planted table, whose rows draw one finding each, holds no row for it.
 #[test]
 fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let second = |text: &str| format!("pub struct HostGate(());\n{text}");
     let files = edited(tree().clone(), HOST_MOD, second);
     assert_eq!(
@@ -4678,6 +4747,7 @@ fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
 #[test]
 fn a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_by_the_file_s_unsafe()
  {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const ENTERS: &str = "fn main() -> ExitCode {";
     let constructed = |text: &str| {
         let planted = format!("{ENTERS}\n    let _gate = kestrike::host::HostGate(());");
@@ -4698,6 +4768,7 @@ fn a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_b
 /// The edited input must leave subsequent `findings(tree())` results unchanged.
 #[test]
 fn a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const DECLARED: &str = "pub struct StandbyGate(());";
     const PLANTED: &str = "pub struct StandbyGate(u8);";
     assert_eq!(findings(tree()), [""; 0]);
@@ -4720,6 +4791,7 @@ fn a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it() {
 /// `findings` treats the caller's file map as its source tree.
 #[test]
 fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(findings(tree()), [""; 0]);
     let mut files = tree().clone();
     let taken = files.remove(RECONCILE);
@@ -4745,6 +4817,7 @@ fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind
 /// The edited map's entry for `GATE` is a copy of the tree's text at another address.
 #[test]
 fn an_unchanged_file_of_an_edited_map_takes_the_tree_s_reading() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = edited(tree().clone(), RECONCILE, |text| format!("{text}\n"));
     let kept = Kept::new();
     let standing = Reading::of(tree()).kept(&kept, "", GATE, &tree()[GATE], || "tree");
@@ -4755,6 +4828,7 @@ fn an_unchanged_file_of_an_edited_map_takes_the_tree_s_reading() {
 /// `findings` reads each file of the caller's map under that file's own path.
 #[test]
 fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_clean_behind_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const LAUNCHER: &str = "scripts/tool.sh";
     assert_eq!(findings(tree()), [""; 0]);
     let files = edited(tree().clone(), LAUNCHER, |_| tree()[LANE].clone());
@@ -4791,6 +4865,7 @@ fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_
 /// path stays on the list only while its file holds the text the list passes it for.
 #[test]
 fn a_listed_text_case_that_holds_no_name_fails_each_clause_that_passes_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let [listed] = TEXT_CASES;
     let bare = |text: &str| text.replace(LAB, "lab").replace(MARKER, "SETTER");
     let files = edited(tree().clone(), listed, bare);
@@ -4818,6 +4893,7 @@ fn a_listed_text_case_that_holds_no_name_fails_each_clause_that_passes_it() {
 /// reference and constructs no gate.
 #[test]
 fn each_admitted_form_leaves_the_rule_without_a_finding() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(";
     const FIXTURE_CLOCK: &str =
         "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(";
@@ -4903,6 +4979,7 @@ fn each_admitted_form_leaves_the_rule_without_a_finding() {
 /// environment under a name it does not spell, and the file of the raw name sets none.
 #[test]
 fn a_build_script_named_through_an_escape_fails_the_rule_beside_a_file_of_its_raw_name() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MANIFEST: &str = "crates/kestrike-aws/Cargo.toml";
     let named = |text: &str| {
         text.replacen(
@@ -5207,6 +5284,7 @@ fn value_findings(files: &Files) -> Vec<String> {
 /// `host::gate::tests::a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses`.
 #[test]
 fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_fixture_s() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = tree();
     assert_eq!(value_findings(files), [""; 0]);
     let plants = [
@@ -6092,4 +6170,15 @@ fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and
         ["attach_withheld", "install"],
         "control: with the attribute off the impl block, the same reading finds both functions"
     );
+}
+
+/// The supervisor's agent and simulated cases have exclusive use of `BuiltHere::no_device`.
+#[test]
+fn the_statement_of_no_device_stands_with_the_supervisor_s_agent_and_with_cases_alone() {
+    let calls: Vec<(&str, usize)> = (tree().iter())
+        .filter(|(path, _)| path.ends_with(".rs") && !path.ends_with("tests.rs"))
+        .map(|(path, text)| (path.as_str(), text.matches("::no_device").count()))
+        .filter(|(path, calls)| *calls > 0 && *path != BUILT)
+        .collect();
+    assert_eq!(calls, [(BIND_MOD, 1)]);
 }

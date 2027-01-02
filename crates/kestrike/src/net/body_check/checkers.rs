@@ -93,6 +93,11 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         self.set.iter().map(Checker::owed).sum()
     }
 
+    #[cfg(test)]
+    pub(crate) fn answered(&self) -> bool {
+        self.set.iter().all(Checker::answered)
+    }
+
     pub fn failed(&self) -> bool {
         self.set.iter().any(Checker::failed)
     }

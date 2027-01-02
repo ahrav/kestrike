@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::super::{Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, forms};
-use super::{acts, bounded, declaration, pair, rooted};
+use super::{FREE, acts, bounded, declaration, pair, rooted_under};
 use crate::fixtures::case::turned;
 use crate::json::Integer;
 
@@ -175,7 +175,12 @@ struct Root {
     /// `free` counts the free turns after the prefix. `None` searches the root's whole state graph.
     free: Option<usize>,
     stand: &'static str,
+    /// The action the root's `rooted` wrapper admits at every turn behind its prefix.
+    moves: &'static str,
 }
+
+/// The scheduler that adds a loop's read of a created disk that its disk list omits to [`FREE`].
+const OMITTING: &str = "omitting";
 
 impl Root {
     fn len(&self) -> usize {
@@ -205,6 +210,12 @@ const AT_SECOND: &str = concat!(
     idle!()
 );
 
+const CLAIMED: &str = concat!(
+    r#"records(w.receipts.get(1), 2) and w.vols.get(2).state == "provisioning" "#,
+    "and w.lost == Set(1) and w.down == Set() and ",
+    idle!()
+);
+
 fn roots() -> Vec<Root> {
     let root = |name, instance, prefix, free, stand| Root {
         name,
@@ -212,6 +223,7 @@ fn roots() -> Vec<Root> {
         prefix,
         free,
         stand,
+        moves: FREE,
     };
     vec![
         root(
@@ -285,16 +297,22 @@ fn roots() -> Vec<Root> {
                 idle!()
             ),
         ),
+        Root {
+            moves: OMITTING,
+            ..root(
+                "omitted",
+                one("3", NARROW, "2"),
+                claimed(),
+                Some(18),
+                CLAIMED,
+            )
+        },
         root(
             "claimed",
             one("3", NARROW, "2"),
             claimed(),
             Some(18),
-            concat!(
-                r#"records(w.receipts.get(1), 2) and w.vols.get(2).state == "provisioning" "#,
-                "and w.lost == Set(1) and w.down == Set() and ",
-                idle!()
-            ),
+            CLAIMED,
         ),
     ]
 }
@@ -327,6 +345,7 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessFenceRefused", "claimed"),
     ("witnessMoveRefused", "claimed"),
     ("witnessRetireRefused", "claimed"),
+    ("witnessOmittedRetired", "omitted"),
 ];
 
 type Mutant = (
@@ -554,7 +573,7 @@ fn violated(root: &Root, name: String, invariant: &str, noted: bool) -> CaseFiel
         expected: Expected::Violation,
         after: Some((root.len() + 1).into()),
         extra: root.instance.imported(bound, false, noted)
-            + &rooted(&root.prefix, Some(root.stand)),
+            + &rooted_under(&root.prefix, Some(root.stand), root.moves),
         ..declaration(name)
     }
 }
@@ -574,7 +593,7 @@ pub(super) fn cases() -> Result<Vec<Case>, Refusal> {
                 "{}{}  val rootSafety = safety and (turn == {} implies ({}))\n",
                 root.instance
                     .imported(root.bound(), root.free.is_none(), false),
-                rooted(&root.prefix, None),
+                rooted_under(&root.prefix, None, root.moves),
                 root.len(),
                 root.stand
             ),

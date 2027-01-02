@@ -28,6 +28,7 @@ use super::geometry::{
     object_units,
 };
 use super::record::{RecordLayout, ValidRecordConfig};
+use super::tail_page::{member_tail, shares_tail};
 
 /// Device transfer unit and the extent allocator's granule; every buffer
 /// length and every allocation charge is a multiple of 4096 bytes.
@@ -300,6 +301,36 @@ impl AllocationLayout {
     /// `ceil((header_bytes + metadata_len + body_len) / IO_UNIT)`.
     pub fn units(&self) -> usize {
         self.units as usize
+    }
+
+    pub(crate) fn sharing(self, record: &ValidRecordConfig) -> Self {
+        let lengths = (self.record.metadata_len(), self.record.body_len());
+        match shares_tail(record, lengths) {
+            Some((record, units)) => Self { record, units },
+            None => self,
+        }
+    }
+
+    pub(crate) fn is_member(&self) -> bool {
+        u64::from(self.units) < self.record.record_units()
+    }
+
+    pub(crate) fn held_len(&self) -> u64 {
+        (self.record.record_len()).min(u64::from(self.units) * IO_UNIT as u64)
+    }
+
+    pub(crate) fn held_payload(&self) -> usize {
+        match self.is_member() {
+            true => self.payload().min(self.units() * IO_UNIT),
+            false => self.payload(),
+        }
+    }
+
+    pub(crate) fn tail(&self) -> u16 {
+        match self.record.record_len() - self.held_len() {
+            0 => (self.record.record_len() % IO_UNIT as u64) as u16,
+            apart => member_tail(apart as u8),
+        }
     }
 }
 

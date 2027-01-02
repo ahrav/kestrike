@@ -913,8 +913,8 @@ impl<'c> Fleet<'c> {
         if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            use crate::failover::report::{ENTRY_15, form_tests::sealed_as};
-            return sealed_as::<ENTRY_15>(schema, writer, &report.host, &report.entries, slot);
+            use crate::failover::report::{ENTRY_16, form_tests::sealed_as};
+            return sealed_as::<ENTRY_16>(schema, writer, &report.host, &report.entries, slot);
         }
         bytes[4..6].copy_from_slice(&schema.to_be_bytes());
         bytes
@@ -1089,6 +1089,7 @@ impl<'c> Fleet<'c> {
             // and the outgoing host may wait for it as the standby a designation names.
             let dies = self.config.scenario.handoff_fault()
                 == Some(super::handoff_faults::HandoffFault::TargetDies)
+                && super::handoff_faults::STORELESS.get().is_none()
                 && self.waves.fault.borrow().armed.is_some();
             if let Some(member) = self.member_of(crate::failover::sim::host(transfer.to))
                 && dies

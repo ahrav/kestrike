@@ -155,8 +155,9 @@ pub enum InvalidateError {
     /// allowance was zero, or no shard is enabled; the owner's
     /// `invalidate_interval` also refuses `Contended` while its held pairs and
     /// the INVALIDATED answers it keeps for a full reply ring together fill
-    /// their bound, or while readiness reads `Detached` or `Loading` and a
-    /// bootstrap may still restore the key.
+    /// their bound, and it and the owner's `invalidate` refuse `Contended`
+    /// while readiness reads `Detached` or `Loading` and a bootstrap may still
+    /// restore the key.
     Contended,
     /// The shard's tables are malformed; the gate is poisoned.
     Corrupt,
@@ -852,8 +853,10 @@ fn clear_member(
     };
     let slot = id.slot_index();
     let mut capture = pool.capture_membership_guard().map_err(Refusal::from)?;
-    let saving = capture.needs_save(pool.capture_step(&capture, slot), slot);
-    let cause = step.cause().filter(|_| capture.suffix.required());
+    let member = pool.capture_step(&capture, slot);
+    let saving = capture.needs_save(member, slot);
+    let pending = member == 0 && pool.tail_places().pends(slot);
+    let cause = (step.cause()).filter(|_| capture.suffix.required() && !pending);
     // Every returning path below ends the pool hold through `release`, so the hold's drop is a panic under it, in the identity read, the commit or the entry copy, and that drop poisons the gate also when a thread that was already unwinding took it.
     let named = step.named();
     let mut access = ((saving || (cause.is_some() && named.is_none()))
@@ -872,7 +875,7 @@ fn clear_member(
     if !saving && let Some(access) = access.take() {
         access.release();
     }
-    let recorded = removal.is_some();
+    let recorded = removal.is_some() || pending;
     // From the commit on, a panic under the capture guard interrupts a membership change: after the suffix append the record names a removal whose mapping may still stand, and after the commit the member's step word may still be set. The walk guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex. Every path below returns through `returned`.
     let walk = PoisonOnUnwind(&mut capture);
     let cleared = clear(tables, found, step, joint, budget, || {
@@ -892,6 +895,9 @@ fn clear_member(
         Ok(cleared) => cleared.removed,
         Err(_) => None,
     };
+    if removed.is_some() && pending {
+        pool.tail_places().unpend(slot);
+    }
     // The drain keeps the entry in the recoverable set, so a later pass's cut would omit it.
     if removed.is_some() && step.cause().is_none() {
         walk.0.drained();

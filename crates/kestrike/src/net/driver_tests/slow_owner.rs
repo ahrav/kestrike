@@ -2,7 +2,7 @@
 //!
 //! The owner runs every round and answers handshake frames in their delivery round. Get replies arrive within the request's wait before and after the slow span. During the span, the simulated link delays get replies beyond both the wait and the silence floor. Each caller submits its next get as soon as the previous one ends.
 //!
-//! The link applies one [`Effect::Delay`] rule per frame kind in [`ANSWERS`]. CHALLENGE and READY pass through immediately. Before each slow-span round, the case sets the delay to [`BASE_ROUNDS`] plus [`PER_HELD_ROUNDS`] per answer the link still holds. Each held frame retains its device reference, so the owner's draining GET record counts against the peer's request-slot share even after the slow span ends. While that share is full, the owner refuses new GETs from the peer with `RequestPressure`.
+//! The link applies one [`Effect::Delay`] rule per frame kind in [`ANSWERS`]. CHALLENGE and READY pass through immediately. Before each slow-span round, the case sets the delay to [`BASE_ROUNDS`] plus [`PER_HELD_ROUNDS`] per answer the link still holds. A held DATA frame retains the device reference to its chunk, so the owner's draining record of its GET counts against the peer's request-slot share even after the slow span ends; a held ERROR or PARKED frame carries no chunk and keeps no reference. While that share is full, the owner refuses new GETs from the peer with `RequestPressure`.
 //!
 //! - Each opening must start at least `max(WAIT_US, silence_floor)` after the preceding READY. This gap limits the slow span to `ceil(SLOW_US / gap)` openings.
 //! - The last opening must start at most [`HEAL_US`] after the end of the first request completed after the slow span, and every request submitted from that bound on must complete.
@@ -134,7 +134,7 @@ fn session(scene: &Scene<'_, '_>) -> (SessionState, u64) {
     (row.session.state, row.session.activations)
 }
 
-/// Runs the three spans, healthy, slow and healthy again, with each caller asking again as its get ends, and returns what the rounds showed.
+/// Runs the three spans, healthy, slow and healthy again, with each caller asking again as its get ends, and returns what the rounds showed. The rounds end once every get has ended, and a get that stands with no terminal behind the turn at its deadline fails the case there, since no later round would end it.
 fn a_slow_healthy_owner() -> Seen {
     let keys: [[u8; 32]; CALLERS] = std::array::from_fn(|at| key(1 + at as u8));
     let stored: [Vec<u8>; CALLERS] = std::array::from_fn(|at| payload(STORED_LEN, 40 + at as u64));
@@ -201,6 +201,11 @@ fn a_slow_healthy_owner() -> Seen {
                         matches_stored: terminal.bytes() == stored[at].as_slice(),
                     });
                     *hold = None;
+                } else {
+                    assert!(
+                        now < submitted_us + WAIT_US,
+                        "caller {at}'s get of {submitted_us} has no terminal behind the turn at {now}, the first at or after its deadline"
+                    );
                 }
             }
         }

@@ -154,6 +154,12 @@ impl<T, R: Runtime> Consumer<T, R> {
         self.tail.wrapping_sub(self.head)
     }
 
+    #[cfg(test)]
+    pub(super) fn standing(&self) -> u32 {
+        let tail = self.shared.tail.0.load(Ordering::Acquire);
+        tail.wrapping_sub(self.head)
+    }
+
     /// If takes are pending, `release` returns their slots to the producer with one `Release` store to the shared `head`.
     #[inline]
     pub fn release(&mut self) {

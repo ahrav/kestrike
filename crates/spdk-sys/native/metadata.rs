@@ -8,8 +8,7 @@
 //! install if the NVMe archive contains an undefined reference to
 //! `nvme_ctrlr_cmd_doorbell_buffer_config`, and requires that archive to
 //! define `spdk_nvme_kept_ctrlr_count`. It reads the ENA driver
-//! archive's symbols for the three marks that patches of the driver define, and
-//! refuses no install for them.
+//! archive's symbols for the three marks that patches of the driver define.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -381,7 +380,7 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
         )),
         Some((member, true)) => Err(std::format!(
             "{}'s member {member} defines spdk_env_init and names ERR_print_errors_fp, so the init \
-             writes OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh",
+             writes OpenSSL's errors past SPDK's log; {ANOTHER_INSTALL}",
             archive.display()
         )),
         Some((_, false)) => Ok(()),
@@ -411,10 +410,10 @@ pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
 pub const ENA_PROBE_MARK: &str = "ena_probe_reset_before_free";
 
 /// A patch in `native/patches` defines this symbol in the ENA driver object.
-pub const ENA_START_MARK: &str = "ena_start_keeps_held_queues";
+pub const ENA_START_MARK: &str = "ena_start_and_stop_keep_held_queues";
 
-/// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
-/// a record that defines `mark`, one of the three marks above: the name alone in the first field,
+/// Whether `symbols`, an `nm --format=posix` listing, holds
+/// a record that defines `mark`: the name alone in the first field,
 /// with the type of a symbol a member defines. `U` is a member's reference to a symbol it does
 /// not define, and `w` and `v` are its weak references to one, which no member need define.
 pub fn ena_marked(symbols: &str, mark: &str) -> bool {
@@ -425,6 +424,78 @@ pub fn ena_marked(symbols: &str, mark: &str) -> bool {
                 .next()
                 .is_some_and(|kind| !["U", "w", "v"].contains(&kind))
     })
+}
+
+/// `EAL_ARCHIVE` identifies `librte_eal.a`.
+pub const EAL_ARCHIVE: &str = "rte_eal";
+
+/// `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` defines
+/// `eal_memalloc_set_page_hold` in `librte_eal.a`.
+pub const PAGE_HOLD: &str = "eal_memalloc_set_page_hold";
+
+/// Each row of `MARKED_PATCHES` is a patch file of `native/patches`, an archive, and the symbol
+/// that the patch defines in a member of that archive.
+pub const MARKED_PATCHES: [(&str, &str, &str); 4] = [
+    (
+        "0008-ena-return-failed-statistics-command.patch",
+        ENA_ARCHIVE,
+        ENA_STATISTICS_MARK,
+    ),
+    (
+        "0009-ena-reset-before-freeing-admin-queues.patch",
+        ENA_ARCHIVE,
+        ENA_PROBE_MARK,
+    ),
+    (
+        "0010-ena-keep-queues-of-a-failed-start.patch",
+        ENA_ARCHIVE,
+        ENA_START_MARK,
+    ),
+    (
+        "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
+        EAL_ARCHIVE,
+        PAGE_HOLD,
+    ),
+];
+
+/// `listings` pairs an archive's name with its `nm --format=posix` listing. A row of
+/// [`MARKED_PATCHES`] whose archive has no listing counts as absent.
+pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
+    let defined = |archive: &str, symbol: &str| {
+        let defines =
+            |(listed, symbols): &(&str, &str)| *listed == archive && ena_marked(symbols, symbol);
+        listings.iter().any(defines)
+    };
+    let absent = |(_, archive, symbol): &&(&str, &str, &str)| !defined(archive, symbol);
+    let patch = |(patch, _, _): &(&'static str, &str, &str)| *patch;
+    MARKED_PATCHES.iter().filter(absent).map(patch).collect()
+}
+
+/// What makes a whole install beside one that a check refuses: `install.sh build` takes an absent or
+/// an empty prefix alone, so the prefix of the refused install is no argument for it.
+pub const ANOTHER_INSTALL: &str = "build the install from this checkout with \
+                                   crates/spdk-sys/native/install.sh build PREFIX, where PREFIX is \
+                                   another absolute path, absent or an empty directory, and name it \
+                                   by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+
+/// Cargo's `PROFILE` value for the profile `dev` and for each profile that inherits `dev`.
+const DEBUG: &str = "debug";
+
+/// `absent` lists missing patch files. For a nonempty `absent`, only a build-script `PROFILE`
+/// of [`DEBUG`] yields `Ok`.
+pub fn lacking(absent: &[&str], profile: &str, prefix: &str) -> Result<Option<String>, String> {
+    if absent.is_empty() {
+        return Ok(None);
+    }
+    let line = std::format!(
+        "the install under {prefix} lacks {} of this checkout's native/patches; a release build \
+         stops on an absent patch and a debug build goes on; {ANOTHER_INSTALL}",
+        absent.join(", ")
+    );
+    match profile {
+        DEBUG => Ok(Some(line)),
+        _ => Err(line),
+    }
 }
 
 /// The patch file that defines `sigbus_range_add` in SPDK's environment layer.
@@ -452,6 +523,19 @@ pub fn check_kept_controllers(archive: &Path, prefix: &[u8], symbols: &str) -> R
     defined(archive, prefix, symbols, lacking)
 }
 
+/// The patch file that defines `spdk_nvme_qpair_reap_completions` in SPDK's NVMe library.
+pub const REAP_PATCH: &str = "0012-nvme-reap-completions-with-no-submission-doorbell.patch";
+
+/// `symbols` is the `nm --format=posix` listing for `libspdk_nvme.a` at `archive`.
+pub fn check_reap_completions(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let lacking = (
+        "spdk_nvme_qpair_reap_completions",
+        REAP_PATCH,
+        "the completion poll that leaves delayed submissions unrung",
+    );
+    defined(archive, prefix, symbols, lacking)
+}
+
 fn defined(
     archive: &Path,
     prefix: &[u8],
@@ -468,8 +552,7 @@ fn defined(
     let prefix = shown(prefix);
     Err(std::format!(
         "{} defines no {symbol}, so the install under {prefix} lacks \
-         crates/spdk-sys/native/patches/{patch} and {consequence}; rebuild it with \
-         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix",
+         crates/spdk-sys/native/patches/{patch} and {consequence}; {ANOTHER_INSTALL}",
         archive.display()
     ))
 }
@@ -515,8 +598,7 @@ pub fn check_doorbell_request(archive: &Path, prefix: &[u8], symbols: &str) -> R
         "{} {request}, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/{DOORBELL_PATCH} and its attach gives a controller that \
          offers Doorbell Buffer Config two pages that a disconnect or a detach frees while the \
-         controller is enabled; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, \
-         which takes an absent or empty prefix",
+         controller is enabled; {ANOTHER_INSTALL}",
         archive.display()
     ))
 }
@@ -553,8 +635,8 @@ pub fn check_ena_queue_release(archive: &Path, listing: &str) -> Result<(), Stri
                 return Err(std::format!(
                     "{}'s {function} holds no branch on a 64-bit zero test, the null test of a \
                      queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close \
-                     of a port that holds a null slot reads through a null pointer; rebuild \
-                     with crates/spdk-sys/native/install.sh",
+                     of a port that holds a null slot reads through a null pointer; \
+                     {ANOTHER_INSTALL}",
                     archive.display()
                 ));
             }
@@ -616,8 +698,7 @@ pub fn check_ena_metrics_result(
          {METRICS_COPY_PATCH} returns for a count of metrics that is not the capability's, so \
          the install under {prefix} lacks crates/spdk-sys/native/patches/{METRICS_COPY_PATCH} \
          and a read of a metric by its ID behind a failed copy counts bytes of the stack as \
-         the metric; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which \
-         takes an absent or empty prefix",
+         the metric; {ANOTHER_INSTALL}",
         archive.display()
     ))
 }

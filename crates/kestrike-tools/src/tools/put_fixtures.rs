@@ -24,10 +24,10 @@ pub(crate) const MODEL: Model = Model {
 pub const STEPS: usize = 10;
 const RECIPE_SEED: u64 = 0x2a00;
 #[rustfmt::skip]
-pub const SEEDS: [(&str, u64, usize); 3] = [("step_a", 0x2a08, 5), ("step_b", 0x2a0d, 7), ("step_c", 0x2a11, 4)];
+pub const SEEDS: [(&str, u64, usize); 3] = [("step_a", 0x2a08, 5), ("step_b", 0x2a0d, 7), ("step_c", 0x2a11, 5)];
 
 #[rustfmt::skip]
-pub const RECIPES: [(&str, &[&str]); 14] = [
+pub const RECIPES: [(&str, &[&str]); 16] = [
     ("published", ready!["data(1)", "terminal(1, true)", "terminal(0, true)"]),
     ("out_of_order", &["begin", "prepare", "data(1)", "data(0)", "terminal(0, true)", "terminal(1, true)"]),
     ("successor", put::SUCCESSOR),
@@ -48,6 +48,8 @@ pub const RECIPES: [(&str, &[&str]); 14] = [
     ("revoked_behind_base_failed", &[
         "begin", "prepare", "data(1)", "invalidate", "sbegin", "sterminal(false)", "data(0)",
     ]),
+    ("revoked_ahead", &["begin", "invalidate", "endRevoked"]),
+    ("revoked_ahead_successor", put::REVOKED_AHEAD),
 ];
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {

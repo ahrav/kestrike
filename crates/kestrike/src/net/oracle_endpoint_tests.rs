@@ -65,6 +65,9 @@ pub(super) fn turn_both<'m>(
         acts.push(Act::new(Actor::Owner(i as u16), poll));
     }
     round(&mut acts);
+    for (owner, _) in owners {
+        owner.assert_writes_counted();
+    }
 }
 
 fn two_owners(routed: bool) -> Vec<Row> {

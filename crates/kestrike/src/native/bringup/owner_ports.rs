@@ -12,7 +12,7 @@ use super::{
     Stages, StartError,
 };
 use crate::bind::Mappings;
-use crate::host::several::Ports;
+use crate::host::several::{Lends, Ports};
 use crate::native::dataplane::owner_pools;
 use crate::native::ena::EnaPort;
 use crate::native::env::{Lcore, Registrations};
@@ -218,12 +218,12 @@ impl<'e, 't, S> Raised<'e, 't, S> {
         }
     }
 
-    pub(crate) fn lend<P: Platform, R>(
+    pub(crate) fn lend<P: Platform, X, R>(
         &mut self,
-        arena: &BufferArena<P>,
-        registration: &ArenaRegistration<'t>,
+        (arena, registration): (&BufferArena<P>, &ArenaRegistration<'t>),
         budget: &mut EngineBudget,
-        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>) -> (Returned<'b, 'e>, R),
+        beside: &mut X,
+        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>, &'b mut X) -> (Option<Returned<'b, 'e>>, R),
     ) -> Result<R, PortRefused>
     where
         S: Stages<P>,
@@ -244,11 +244,14 @@ impl<'e, 't, S> Raised<'e, 't, S> {
             port,
             over,
             &mut Vec::new(),
-            &mut (),
-            |(), _| {},
-            |dataplane, ()| body(dataplane),
+            beside,
+            |_, _| {},
+            body,
+            |stages, ran, returned: Option<Returned<'_, 'e>>| {
+                returned.map(|returned| port::port_of(stages, ran, returned))
+            },
         );
-        self.port = Some(port);
+        self.port = port;
         lent.map_err(|error| PortRefused::step(self.owner, error))
     }
 
@@ -332,21 +335,6 @@ impl<'e> OwnerPorts<'e> {
 
 pub struct PortUp<'e, 't>(Raised<'e, 't, Native>);
 
-impl<'e, 't> PortUp<'e, 't> {
-    /// # Errors
-    ///
-    /// `lend` returns [`PortRefused`] when the wire or the burst refuses, or when an earlier body unwound.
-    pub fn lend<P: Platform, R>(
-        &mut self,
-        arena: &BufferArena<P>,
-        registration: &ArenaRegistration<'t>,
-        budget: &mut EngineBudget,
-        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>) -> (Returned<'b, 'e>, R),
-    ) -> Result<R, PortRefused> {
-        self.0.lend(arena, registration, budget, body)
-    }
-}
-
 impl<'e, P: Platform> Ports<P> for OwnerPorts<'e> {
     type Up<'t> = PortUp<'e, 't>;
     type Refusal = PortRefused;
@@ -388,5 +376,18 @@ impl<'e, P: Platform> Ports<P> for OwnerPorts<'e> {
             ));
         }
         proven
+    }
+}
+
+impl<'e, P: Platform> Lends<'e, P> for OwnerPorts<'e> {
+    fn lend<'t, X, R>(
+        &self,
+        up: &mut PortUp<'e, 't>,
+        places: (&BufferArena<P>, &ArenaRegistration<'t>),
+        budget: &mut EngineBudget,
+        beside: &mut X,
+        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>, &'b mut X) -> (Option<Returned<'b, 'e>>, R),
+    ) -> Result<R, PortRefused> {
+        up.0.lend(places, budget, beside, body)
     }
 }

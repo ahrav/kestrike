@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-buffer-held-until-its-terminal",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-buffer-held-until-its-terminal",
+      "--job",
+      "workspace",
+      "--record",
+      "exact-token-terminal-returns-buffer-once"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/table_tests.rs": "94404cbb6a0480b021be12c9f12f7a773c8833688230242e36a263959c6f9be3",
+      "crates/kestrike/src/storage/device/pool.rs": "7afb279650e5f3dcf729273cb9142c1fac450f2b71fc927f4c2f08d095782c66"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "exact-token-terminal-returns-buffer-once: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::device::table_tests::stale_completions_are_counted_and_free_nothing ... ok; storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok; storage::device::table_tests::reordered_completions_pair_each_token_with_its_own_buffer ... ok; control storage::device::table_tests::negative_control_a_cancelled_read_whose_terminal_arrived_is_not_quarantined ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:59:47Z",
+    "seconds": 26.709,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+  }
+}

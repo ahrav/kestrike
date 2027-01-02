@@ -1703,12 +1703,13 @@ fn walk(
     walked
 }
 
-/// The prefetches prepare cache lines for work after the selection hold: `victim`'s record for its retirement stamp, its retired-bitmap word, metadata hinted by [`Pool::prefetch_retirement`], and, when `victim` has a tail-side neighbour, that neighbour's record for the unlink's `prev` update. When `next != POLICY_NONE`, they also prepare `next`'s record for the next selection and its policy `next` link, which the unlink updates when `next` is `victim`'s head-side neighbour. Reading `tables.policy_next[victim]` under the selection hold identifies the tail-side neighbour; the remaining prefetches only form addresses.
+/// The prefetches prepare cache lines for work after the selection hold: `victim`'s record for its retirement stamp, its words of the retired and waiting sets, metadata hinted by [`Pool::prefetch_retirement`], and, when `victim` has a tail-side neighbour, that neighbour's record for the unlink's `prev` update. When `next != POLICY_NONE`, they also prepare `next`'s record for the next selection and its policy `next` link, which the unlink updates when `next` is `victim`'s head-side neighbour. Reading `tables.policy_next[victim]` under the selection hold identifies the tail-side neighbour; the remaining prefetches only form addresses.
 ///
 /// The hints sit between two gate exchanges. On a core whose locked instructions wait for older software prefetches, such as AMD Zen 4, the shard gate's exchange waits for them. Each line would otherwise miss after that exchange, behind a later locked instruction of the commit, the retirement, the slot's return or the next selection; requested here, the one wait covers them together with the bucket the commit's walk reads first.
 #[inline(always)]
 fn prefetch_after_selection(tables: &Tables<'_>, live: &Pool, victim: usize, next: u32) {
     prefetch_retirement_lines(tables, live, victim);
+    hint(std::ptr::from_ref(&tables.waiting[victim / 64]).cast());
     live.prefetch_retirement(victim);
     let older = tables.policy_next[victim];
     if older != POLICY_NONE {

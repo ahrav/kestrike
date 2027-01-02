@@ -130,7 +130,7 @@ impl Row {
 /// The rounds a tenure's duties turn behind its fills.
 const SETTLES: u64 = 600;
 
-const PASS: u64 = 33;
+const PASS: u64 = 32;
 
 /// The label of a refill of object `n` at `version`: no label another publication of the history carries.
 pub(super) fn relabelled(n: u8, version: u64) -> Label {
@@ -1371,6 +1371,7 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
     changes_no_unit_beside_the_registration(captured(&[Act::Stage]));
     let row = Row {
         fills: &[6, 7],
+        settles: SETTLES - PASS / 2,
         ..captured(&[Act::Stage])
     };
     let (name, shown) = seen(row);
@@ -1392,7 +1393,7 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
     );
     changes_no_unit_beside_the_registration(row);
     let earlier = Row {
-        settles: SETTLES - PASS,
+        settles: row.settles - PASS,
         ..row
     };
     let (name, shown) = seen(earlier);

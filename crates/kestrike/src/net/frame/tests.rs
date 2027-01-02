@@ -95,15 +95,76 @@ pub(in crate::net) fn corpus_names(prefix: &str) -> Vec<String> {
     names
 }
 
+/// The most bytes a seed of the corpus or the fuzz dictionary beside it holds: a seed is one datagram at the most, 8,400 bytes, and the dictionary a few kilobytes.
+pub(in crate::net) const SEED_FILE_MAX: u64 = 1 << 16;
+
+/// Reads `source` to its end where it holds [`SEED_FILE_MAX`] bytes at the most, and takes one byte more than that bound from it at the most.
+///
+/// # Errors
+///
+/// The read's error, and `InvalidData` for a source of more than [`SEED_FILE_MAX`] bytes.
+fn bounded(source: impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    source.take(SEED_FILE_MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > SEED_FILE_MAX {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
+/// Reads the file at `path` whole through one handle, opened without following a symbolic link at the path's last component and without waiting on a FIFO's writer. The type is read from the handle, so it is that of the file that is read, and the length is held by the bytes read, through [`bounded`].
+///
+/// # Errors
+///
+/// The open's error, `ELOOP` for a symbolic link among them; `InvalidData` for a handle that is no regular file, a directory or a FIFO among them, and for a file of more than [`SEED_FILE_MAX`] bytes.
+pub(in crate::net) fn seed_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    bounded(file)
+}
+
+/// Writes `bytes` as the whole content of the file at `path` through one handle, opened without following a symbolic link at the path's last component and creating the file where none stands. A file that stands under a second name as well, by a hard link at the time the handle's metadata is read, is refused ahead of the truncation and keeps its content under both names.
+///
+/// # Errors
+///
+/// The open's error, `ELOOP` for a symbolic link among them; `InvalidData` for a handle that is no regular file, for a file of more than one link or for `bytes` longer than [`SEED_FILE_MAX`], with nothing written; and the write's error.
+pub(in crate::net) fn write_seed_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if bytes.len() as u64 > SEED_FILE_MAX {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() > 1 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    file.set_len(0)?;
+    file.write_all(bytes)
+}
+
+/// The seed `name` of the corpus, read by [`seed_file`].
+pub(in crate::net) fn corpus_file(name: &str) -> Vec<u8> {
+    seed_file(&std::path::Path::new(CORPUS).join(name))
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
 pub(in crate::net) fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     assert_eq!(corpus_names("v5-"), V5_VECTORS);
     V5_VECTORS
         .iter()
-        .map(|&name| {
-            let bytes = std::fs::read(format!("{CORPUS}/{name}"))
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
-            (name, bytes)
-        })
+        .map(|&name| (name, corpus_file(name)))
         .collect()
 }
 
@@ -1037,4 +1098,110 @@ fn invalidate_and_versioned_begin_vectors_hold_their_fields() {
             "{name}"
         );
     }
+}
+
+/// The corpus tools open a seed through one handle and follow no symbolic link at the seed's own name: the reader holds the file it opened to a regular file of the bound's length at the most, and the writer holds it to a regular file under one name and the bytes it is given to the bound. The directories on the path to a seed are the checkout's own and resolve as usual, so a regeneration through a linked directory reads, removes and writes in that link's target. In a scratch directory the reader reads a regular file of the bound's length whole and refuses a file one byte longer, a directory and a symbolic link to the file it reads; its bound is on the bytes it reads and none that the handle reports, and of a source three times the bound it takes one byte more than the bound and refuses it. The writer refuses that link and leaves the file behind it as it stood, refuses a file that stands under a second name by a hard link and leaves its content under both names, replaces a regular file's whole content, a file past the bound among them, since its bound is on the bytes it is given and none on the file that stands, is refused a directory by its open, writes nothing where the bytes pass the bound, and makes a file where none stands. A reader that read by path would follow the link and read the file behind it, the one of the bound's length, a reader that read a source to its end would take three times the bound from it, and a writer that truncated whatever regular file it opened would replace the content under its second name as well.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[test]
+fn the_corpus_tools_follow_no_link_at_a_seeds_name_and_refuse_a_directory_and_a_file_past_the_bound()
+ {
+    use std::io::ErrorKind;
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "frame-seeds", 0o700);
+    let whole = vec![7; SEED_FILE_MAX as usize];
+    let longer = vec![7; SEED_FILE_MAX as usize + 1];
+    std::fs::write(dir.join("whole"), &whole).unwrap();
+    std::fs::write(dir.join("longer"), &longer).unwrap();
+    std::fs::create_dir(dir.join("directory")).unwrap();
+    std::os::unix::fs::symlink(dir.join("whole"), dir.join("link")).unwrap();
+    let read = |name: &str| {
+        seed_file(&dir.join(name))
+            .map(|bytes| (bytes.len(), bytes == whole))
+            .map_err(|error| (error.kind(), error.raw_os_error()))
+    };
+    let written = |name: &str, bytes: &[u8]| {
+        write_seed_file(&dir.join(name), bytes)
+            .map_err(|error| (error.kind(), error.raw_os_error()))
+    };
+    let invalid = Err((ErrorKind::InvalidData, None));
+    assert_eq!(
+        [read("whole"), read("longer"), read("directory")],
+        [Ok((whole.len(), true)), invalid, invalid],
+        "the reader on a regular file of the bound's length, on one a byte longer and on a directory: the length read and whether the bytes are the file's"
+    );
+    let mut long = std::io::Cursor::new(vec![7; 3 * SEED_FILE_MAX as usize]);
+    assert_eq!(
+        (
+            bounded(&whole[..])
+                .map(|bytes| bytes == whole)
+                .map_err(|error| error.kind()),
+            bounded(&mut long)
+                .map(|bytes| bytes.len())
+                .map_err(|error| error.kind()),
+            long.position()
+        ),
+        (Ok(true), Err(ErrorKind::InvalidData), SEED_FILE_MAX + 1),
+        "the bounded read on a source of the bound's length and on one of three times that length: the first is read whole, the second is refused, and the read took one byte more than the bound from it and no further"
+    );
+    assert_eq!(
+        (
+            read("link").map_err(|error| error.1),
+            written("link", b"new").map_err(|error| error.1)
+        ),
+        (Err(Some(libc::ELOOP)), Err(Some(libc::ELOOP))),
+        "the reader and the writer on a symbolic link"
+    );
+    assert_eq!(
+        read("whole"),
+        Ok((whole.len(), true)),
+        "the write that the link refused left the file behind the link as it stood"
+    );
+    std::fs::write(dir.join("first"), b"old").unwrap();
+    std::fs::hard_link(dir.join("first"), dir.join("second")).unwrap();
+    assert_eq!(
+        (
+            written("first", b"new"),
+            std::fs::read(dir.join("first")).unwrap(),
+            std::fs::read(dir.join("second")).unwrap(),
+            read("second")
+        ),
+        (
+            Err((ErrorKind::InvalidData, None)),
+            b"old".to_vec(),
+            b"old".to_vec(),
+            Ok((3, false))
+        ),
+        "the writer refuses a file that stands under two names and leaves its content under both, and the reader reads such a file"
+    );
+    assert_eq!(
+        (
+            written("whole", b"new"),
+            std::fs::read(dir.join("whole")).unwrap()
+        ),
+        (Ok(()), b"new".to_vec()),
+        "the writer replaces a regular file's whole content: the file's bytes, read apart from the corpus tools, are the bytes the writer was given"
+    );
+    assert_eq!(
+        (
+            written("longer", b"new"),
+            std::fs::read(dir.join("longer")).unwrap(),
+            written("directory", b"new").map_err(|error| error.1),
+            dir.join("directory").is_dir()
+        ),
+        (Ok(()), b"new".to_vec(), Err(Some(libc::EISDIR)), true),
+        "the writer replaces a regular file past the bound with the bytes it was given, and its open refuses a directory, which stands as it stood"
+    );
+    assert_eq!(
+        (written("fresh", &longer), dir.join("fresh").exists()),
+        (Err((ErrorKind::InvalidData, None)), false),
+        "the writer refuses bytes past the bound and makes no file"
+    );
+    assert_eq!(
+        (
+            written("fresh", b"new"),
+            std::fs::read(dir.join("fresh")).ok()
+        ),
+        (Ok(()), Some(b"new".to_vec())),
+        "the writer makes a file where none stands and writes the bytes it was given"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

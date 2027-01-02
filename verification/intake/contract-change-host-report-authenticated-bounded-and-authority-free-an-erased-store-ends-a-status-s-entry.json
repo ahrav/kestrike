@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-authenticated-bounded-and-authority-free-an-erased-store-ends-a-status-s-entry",
+  "kind": "contract-change",
+  "changed": "In the invariant of host-report-authenticated-bounded-and-authority-free, the AGENT clause on the source of a volume's entry gains a second exception. It read: \"with one entry per status it received within three status periods that carries its owner's report entry, except that a final held status seals only from HELD-RESTART-LATCH and, while latched, alone can supply its volume's entry, each with that status's phase and exit\". Behind \"alone can supply its volume's entry\" it now also reads: \"and except that a status the agent received ahead of its caller's word that the status's volume's store was erased (Agent::erased), which the lab build's supervisor alone says, where its record reads emptied, seals no entry behind that word\". A reset of a lab store between two children of a supervisor that runs erased the store under an agent that went on sealing the entry of a status it held fresh. Agent::erased of crates/kestrike/src/host/agent.rs drops the volume's row, its latch and the statuses kept of it for a later report; the supervisor's sealer says the word ahead of a turn where its record reads shorter than its own appends left it. The property and the rest of the invariant stand, and an agent that is given no such word seals as it did.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-authenticated-bounded-and-authority-free",
+    "reason": "One case joins the record. In bind::supervise::tests::a_reset_s_emptied_record_ends_each_entry_the_agent_held_of_the_volume a sealer holds a setup fault's final status as its volume's fresh row and seals its entry in two reports; behind the record's emptying, inside the three status periods in which the row would be fresh, the reports carry no entry. On the tree before the function the case fails at the first report behind the emptying. LIMITS: the status is the case's own and the emptying is the case's call of the reset's two functions; no shipped build runs a supervisor's host agent, and no case says the word to an agent with a sync."
+  }
+}

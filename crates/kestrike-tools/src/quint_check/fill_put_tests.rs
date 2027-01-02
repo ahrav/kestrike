@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::super::case_tests::{fields as recorded_fields, object, pairs, text, texts};
-use super::super::{Case, CaseFields, Command, DISPATCH, Depth, forms, recorded_tests};
+use super::super::{
+    Case, CaseFields, Command, DISPATCH, Depth, forms, names_tests, recorded_tests,
+};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -61,8 +63,13 @@ fn each_family_s_cases_follow_the_recorded_rows_in_order_with_their_texts_and_ar
         let cases = DISPATCH
             .family_cases(&forms::typecheck(family).unwrap(), None)
             .unwrap();
-        assert_eq!(cases.len(), count, "{family}");
-        generated.extend(cases);
+        // The cases a family declares beyond the recorded rows stand in the table of added cases.
+        let recorded: Vec<_> = cases
+            .into_iter()
+            .filter(|case| !names_tests::added(&case.fields().name))
+            .collect();
+        assert_eq!(recorded.len(), count, "{family}");
+        generated.extend(recorded);
     }
     assert_eq!(generated.len(), rows.len());
     let source = top().join("quint");

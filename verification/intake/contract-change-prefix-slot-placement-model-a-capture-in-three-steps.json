@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-prefix-slot-placement-model-a-capture-in-three-steps",
+  "kind": "contract-change",
+  "changed": "The transition of prefix-slot-placement-model took a capture as one step, from its placement to the submission of its Publish, and the model's header said that its invariants hold for an implementation that processes no success between the two. The code's pass takes the success of a suffix step between two unit writes. quint/prefix.qnt gains the three steps of a capture: place reserves the slot, writeUnits puts the units there, and publish submits the Publish, which takes the next own write's number and enters the slot into the set, as PossiblyNamed::reserve_stage and PossiblyNamed::submit do. The free scheduler offers every other step between them and keeps capture, the three with no step between, which the recipes and the replayed traces take. The record's transition names the steps, its invariant gains the run successUnderAStage, and its reference states that one stage stands at a time and that a stage always goes on to its Publish. The trace of that run is replayed against the set. The four properties of safety hold over the wider schedules: prefix-safety reaches 843,096 distinct states where it reached 503,550.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "prefix-slot-placement-model",
+    "reason": "The record gains the control prefix-mutant-stage-numbered-at-placement: a stage that enters the set and takes its write's number at its placement. A Confirm's success between the unit writes and the Publish then settles the set past the stage and quarantines its slot, and the Publish commits and names that slot, which breaks NamedIsPossible. The shrink mutants of the record change the rule of the shrink and leave the number of a stage's write as it is, so none of them refuses this fault."
+  }
+}

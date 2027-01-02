@@ -24,7 +24,10 @@ impl Rounds {
             loose: 0,
             waiting: 0,
             most: 100,
+            large_places: 23,
             now_us: 1_000_000,
+            filled: 0,
+            slots_most: 0,
         };
         let mut rounds = Self {
             ahead: Ahead::none(),
@@ -52,6 +55,27 @@ fn a_round_with_an_upload_waiting_and_no_free_run_doubles_the_wanted_runs_up_to_
     let mut rounds = Rounds::start();
     let wanted: Vec<u64> = (0..9).map(|_| rounds.round(1, 0, 1)).collect();
     assert_eq!(wanted, [1, 2, 4, 8, 16, 32, 64, 100, 100]);
+}
+
+#[test]
+fn uploads_that_wait_want_as_many_runs_behind_their_first_round_and_twice_as_many_behind_each_later_one()
+ {
+    let mut rounds = Rounds::start();
+    let wanted: Vec<u64> = (0..4).map(|_| rounds.round(22, 0, 22)).collect();
+    assert_eq!(wanted, [22, 44, 88, 100]);
+}
+
+#[test]
+fn the_wanted_runs_start_from_one_for_each_large_place_at_the_most_and_from_one_under_a_cap_of_one()
+{
+    let behind_a_round_of_90 = |most: u64| {
+        let mut rounds = Rounds::start();
+        rounds.at.most = most;
+        rounds.round(90, 0, 90);
+        rounds.at.waiting = 0;
+        rounds.ahead.read(&rounds.at).1
+    };
+    assert_eq!([100, 10, 1].map(behind_a_round_of_90), [23, 10, 1]);
 }
 
 #[test]
@@ -206,4 +230,49 @@ fn a_quiet_of_3_500_microseconds_behind_rounds_of_100_halves_the_wanted_runs_onc
     rounds.ahead.read(&rounds.at);
     rounds.at.now_us += 3_500;
     assert_eq!(rounds.ahead.read(&rounds.at), (0, 8));
+}
+
+fn slots_behind(readings: &[(u64, u64)], most: u64) -> Vec<u64> {
+    let mut rounds = Rounds::start();
+    rounds.at.slots_most = most;
+    let mut read = |&(now_us, filled): &(u64, u64)| {
+        (rounds.at.now_us, rounds.at.filled) = (1_000_000 + now_us, filled);
+        rounds.ahead.read(&rounds.at);
+        rounds.ahead.slots(&rounds.at)
+    };
+    readings.iter().map(&mut read).collect()
+}
+
+#[test]
+fn the_fills_of_20_ms_ask_the_slots_that_their_rate_takes_in_132_ms_and_a_quiet_second_asks_none() {
+    let readings = [
+        (10_000, 2_500),
+        (20_000, 5_000),
+        (39_999, 5_000),
+        (40_000, 7_000),
+        (1_040_000, 7_000),
+    ];
+    assert_eq!(
+        slots_behind(&readings, 60_000),
+        [0, 33_000, 33_000, 13_200, 0]
+    );
+}
+
+#[test]
+fn a_rate_asks_no_more_slots_than_the_most_and_none_where_the_most_is_zero() {
+    let readings = [(20_000, 5_000)];
+    assert_eq!(slots_behind(&readings, 30_000), [30_000]);
+    assert_eq!(slots_behind(&readings, 0), [0]);
+}
+
+#[test]
+fn the_steps_that_stand_at_the_first_reading_are_no_fills() {
+    let mut ahead = Ahead::none();
+    let mut at = Rounds::start().at;
+    (at.now_us, at.filled, at.slots_most) = (30_000, 1_000_000, 60_000);
+    ahead.read(&at);
+    assert_eq!(ahead.slots(&at), 0);
+    (at.now_us, at.filled) = (50_000, 1_000_200);
+    ahead.read(&at);
+    assert_eq!(ahead.slots(&at), 1_320);
 }

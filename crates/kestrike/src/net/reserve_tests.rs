@@ -491,6 +491,10 @@ fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
         let third = scene.get(1, request(2, 1), 1);
         scene.inject(1, &third);
         scene.polls(2);
+        assert_eq!(scene.owner.serve_report().waited, 1, "both GETs still read");
+        let third = scene.get(1, request(2, 1), 1);
+        scene.inject(1, &third);
+        scene.polls(2);
         let errors: Vec<_> = (scene.sent(1).iter())
             .filter(|reply| reply.kind == Kind::Error && reply.request == third.request)
             .filter_map(|reply| Status::from_wire(reply.status))

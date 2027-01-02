@@ -1,15 +1,14 @@
 //! Assignment values and the receipt digest describe the same open regular file.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::entry::{cases, object};
 use crate::fixtures::close;
 use crate::hardware_lane::{CHANNEL, is_environment_name};
 use crate::json::{Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::python::{hexdigest, iterated};
 use crate::text::{Text, is_space, newlines, text};
 
@@ -26,21 +25,14 @@ pub(super) fn assignments(path: &Path, role: &Object, label: &Text) -> Result<As
     }
     let irregular = || text!(&at, " is not a regular file");
     let unreadable = |e: io::Error| text!(&at, " is unreadable: ", e.to_string());
-    let mut file = OpenOptions::new()
-        .read(true)
-        // Open a writerless FIFO promptly for the type check and preserve the caller's controlling terminal.
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .map_err(|e| {
-            if path.is_file() {
-                unreadable(e)
-            } else {
-                irregular()
-            }
-        })?;
-    if !file.metadata().map_err(unreadable)?.is_file() {
-        return Err(irregular());
-    }
+    // The crate's opener opens a writerless FIFO promptly, preserves the caller's controlling
+    // terminal and gives the file only where its descriptor names a regular file.
+    let mut file = match open_regular(path) {
+        Ok(Opened::File(file)) => file,
+        Ok(Opened::Absent | Opened::Other) => return Err(irregular()),
+        Err(error) if path.is_file() => return Err(unreadable(error.into_error())),
+        Err(_) => return Err(irregular()),
+    };
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
     close(file).map_err(unreadable)?;

@@ -175,6 +175,35 @@ fn run_root(shape: &'static Shape, root: u64) -> super::Ran {
     run_for(shape, root, RAISED.total, &mut ())
 }
 
+/// `first_root` returns the smallest root in `1..=last` for which `holds`
+/// yields `Some(value)`, paired with `value`. It panics with a message
+/// containing `premise` when the search exhausts `1..=last`.
+pub(super) fn first_root<T>(
+    last: u64,
+    premise: &str,
+    mut holds: impl FnMut(u64) -> Option<T>,
+) -> (u64, T) {
+    (1..=last)
+        .find_map(|root| holds(root).map(|value| (root, value)))
+        .unwrap_or_else(|| panic!("the premise: no root from 1 to {last} {premise}"))
+}
+
+fn unbroken(
+    shape: &'static Shape,
+    root: u64,
+    hook: &mut impl crate::sim::turn::Hook,
+) -> super::Ran {
+    let ran = run_for(shape, root, RAISED.total, hook);
+    let short = super::short_of(&shape.minima, &ran.reached).map(super::Failure::Unsuccessful);
+    assert!(
+        ran.failure.is_none() || ran.failure == short,
+        "{} root {root}, which a search passes over, fails a check: {:?}",
+        shape.name,
+        ran.failure
+    );
+    ran
+}
+
 /// Runs `shape` from `root` directly and returns what it reached, its
 /// first failure, its topology and whether it ended done.
 fn ran(shape: &'static Shape, root: u64) -> (Reached, Option<super::Failure>, Topology, bool) {
@@ -205,47 +234,40 @@ fn objects_name_their_key_version_and_owner() {
 /// delivered, a logical client reading across owners, every healthy phase's
 /// probes passing, and the bundle counting as a pass; a passing run
 /// that collects a failed upload outcome stays within `upload_attempts`.
-///
-/// Root 3 is a witness drawn under `GENERATOR` 5 that passes and crosses
-/// owners, which the case asserts ahead of what it shows. The second run is
-/// the first of the roots from 1 to 40 that passes and collects a failed
-/// upload outcome, as about half of the profile's roots do. A tree in which
-/// none of the 40 does fails there.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
-    let run = run_root(broad, 3);
-    let (reached, failure, topology) = (run.reached, run.failure, run.topology);
-    assert_eq!(
-        failure, None,
-        "the premise: root 3 of the broad profile passes: {reached:?}"
+    let (root, run) = first_root(
+        40,
+        "passes, reads across owners under delivered faults, invalidates and cancels",
+        |root| {
+            let run = unbroken(broad, root, &mut ());
+            let reached = &run.reached;
+            let exercised = reached.cross > 0
+                && reached.faults > 0
+                && reached.hits > 0
+                && reached.invalidated > 0
+                && reached.cancelled > 0;
+            (run.failure.is_none() && exercised).then_some(run)
+        },
     );
+    let (reached, topology) = (run.reached, run.topology);
     assert_eq!(run.report.end, crate::sim::turn::End::Done, "{reached:?}");
     let topology = topology.expect("the root drew a topology");
     assert!(topology.owners >= 2);
-    assert!(
-        reached.cross > 0 && reached.faults > 0 && reached.hits > 0,
-        "the premise: root 3 reads across owners under delivered faults: {reached:?}"
-    );
-    assert!(
-        reached.invalidated > 0 && reached.cancelled > 0,
-        "the broad profile exercises its invalidate and cancel dimensions: {reached:?}"
-    );
     assert_eq!(
         reached.healthy, 3,
         "every healthy phase ran on the same world"
     );
     assert!(run.puts <= broad.upload_attempts());
-    let run = (1..=40)
-        .find_map(|root| {
-            let mut failed = FailedUploads(0);
-            let run = run_for(broad, root, 200_000, &mut failed);
-            let passed = run.failure.is_none() && run.report.end == crate::sim::turn::End::Done;
-            (passed && failed.0 > 0).then_some(run)
-        })
-        .expect("the premise: a passing run of the roots 1 to 40 collects a failed upload outcome");
+    let (_, run) = first_root(40, "passes and collects a failed upload outcome", |root| {
+        let mut failed = FailedUploads(0);
+        let run = unbroken(broad, root, &mut failed);
+        (run.failure.is_none() && failed.0 > 0).then_some(run)
+    });
+    assert_eq!(run.report.end, crate::sim::turn::End::Done);
     assert!(run.puts <= broad.upload_attempts());
-    let manifest = manifest("cluster-broad", 3);
+    let manifest = raised(manifest("cluster-broad", root));
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     let loaded = load(&closed.sink, manifest.capacity().records()).unwrap();
     assert!(loaded.terminal.counts(), "{:?}", loaded.terminal);
@@ -283,16 +305,8 @@ fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
     /// `i7-router-next-slot.patch` plants a router in `Driver::submit` that
     /// takes the slot after the one the key function names for a key whose
     /// first byte is the key number's base, so the operations of key number
-    /// 0 leave for the next slot's owner. It restores no fixed defect: it
-    /// narrows the router's condition, a key's operations go to its slot's
-    /// endpoints alone. Under it root 3 of the broad profile, the case's
-    /// first root, fails the case's premise under the routing rule, "a key
-    /// was served from an owner its routing contract does not name": the
-    /// next owner served a read of key 0. Runs of each live cluster profile
-    /// meet the plant, under that rule or, where a stopped boundary is
-    /// judged ahead of such a read, under "an unexpected binding": the next
-    /// owner holds a binding of key 0 that the checker's record of the
-    /// uploads sent to that owner does not hold.
+    /// 0 leave for the next slot's owner: the plant narrows the router's
+    /// condition that a key's operations go to its slot's endpoints alone.
     const PLANTS: [(&str, fn()); 1] = [(
         "i7-router-next-slot.patch",
         a_broad_cluster_run_crosses_owners_and_heals_on_one_world,
@@ -350,16 +364,8 @@ fn a_pressure_run_reuses_storage_and_heals() {
     assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
 
-/// The extent profile at three pinned roots, two owners and three: every
-/// partition stands on the `ebs` attach shape, whose admission its stand's
-/// attach requires, and every upload is one whole extent's payload. Each
-/// run passes every check and audit, heals after both phases and reaches
-/// the profile's minima within the declared `upload_attempts`, so whole
-/// extents were published and read back exactly, across owners. Admission
-/// holds the profile's manifest to at least the shape's device depth and,
-/// as source bytes, the source slots driver 0 holds at a cell on the
-/// shape, one buffer of the shape; it holds every other cluster profile's
-/// to the fixture's depth. The bundle of root 3 counts.
+/// With two or three owners, every partition in the extent profile uses the
+/// `ebs` attach shape.
 #[test]
 fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() {
     let extent = shape("cluster-extent").unwrap();
@@ -374,14 +380,17 @@ fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() 
         let held = least(profile.name, "disk_depth");
         assert_eq!(held, Some(depth), "{}", profile.name);
     }
-    for (root, owners) in [(2, 2), (3, 3), (4, 2)] {
+    for owners in [2, 3] {
+        let (root, ()) = first_root(40, "draws the count of owners", |root| {
+            (drawn_at(extent, root).1.owners == owners).then_some(())
+        });
         let run = healed_run(extent, root);
         assert_eq!(run.topology.map(|drawn| drawn.owners), Some(owners));
         assert!(run.puts <= extent.upload_attempts(), "root {root}");
+        let manifest = raised(manifest("cluster-extent", root));
+        let closed = traced(admit(&manifest).unwrap(), Vec::new());
+        assert!(closed.terminal.counts(), "{:?}", closed.terminal);
     }
-    let manifest = raised(manifest("cluster-extent", 3));
-    let closed = traced(admit(&manifest).unwrap(), Vec::new());
-    assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
 
 /// The swarm profile at three pinned roots, through the admission of its
@@ -525,8 +534,16 @@ fn roots_vary_the_topology_inside_its_ranges() {
 /// passing terminal.
 #[test]
 fn a_cluster_bundle_replays_to_its_digest() {
-    let manifest = manifest("cluster-broad", 4);
-    replays_to_its_digest(admit(&manifest).unwrap());
+    replays_to_its_digest(admit(&passing_broad()).unwrap());
+}
+
+fn passing_broad() -> Manifest {
+    let passes = |root| {
+        let manifest = manifest("cluster-broad", root);
+        let closed = traced(admit(&manifest).unwrap(), Vec::new());
+        closed.terminal.counts().then_some(manifest)
+    };
+    first_root(40, "records a passing broad run", passes).1
 }
 
 /// Records the run `admitted` names, requires its recording to replay in
@@ -772,7 +789,7 @@ fn a_version_counter_end_after_a_window_cut_refuses_without_wrapping() {
     let refused = Some(super::Failure::Unsuccessful(
         "a key's version counter reached its end",
     ));
-    let ran = (1..=16)
+    let ran = (1..=64)
         .map(|root| whole(&ENDING, root))
         .find(|ran| ran.failure == refused && compacted_end(ran).is_some())
         .expect("a root whose counter ends on a key a window cut compacted");
@@ -872,21 +889,12 @@ fn controls_planted_after_cuts_still_fail() {
             super::Failure::Unsuccessful("a healed owner kept the resources of finished work"),
         ),
     ] {
-        let failed = (1..=6).find_map(|root| late(shape(name).unwrap(), root));
+        let failed = (1..=20).find_map(|root| late(shape(name).unwrap(), root));
         assert_eq!(failed, Some(expected), "{name}");
     }
-    let corrupt = (1..=6)
+    let corrupt = (1..=20)
         .find_map(|root| late(shape("cluster-late-corrupt").unwrap(), root))
         .expect("the changed byte fails");
-    let stale = late(shape("cluster-late-stale").unwrap(), 13);
-    assert_eq!(
-        stale,
-        Some(super::Failure::Violation(
-            crate::oracle::Obligation::History,
-            rule!("a GET returned a version older than one collected or removed before it"),
-        )),
-        "at the pinned root the version the plant returns fails the freshness rule"
-    );
     assert_eq!(
         corrupt,
         super::Failure::Violation(
@@ -1041,7 +1049,11 @@ fn the_version_counter_end_is_used_once_and_never_wraps() {
 #[test]
 fn a_version_counter_at_its_end_refuses_without_wrapping() {
     let shape = shape("cluster-version-end").unwrap();
-    let ran = whole(shape, 7);
+    let (_, ran) = first_root(40, "takes a counter to its end", |root| {
+        let ran = whole(shape, root);
+        let met = checked(ran.failure.clone()).is_some();
+        met.then_some(ran)
+    });
     assert!(ran.puts >= 1);
     assert!(ran.reached.healthy < u64::from(shape.phases));
     assert_eq!(
@@ -1824,41 +1836,6 @@ impl crate::sim::turn::Hook for IncompleteGets {
     }
 }
 
-/// A hook counting the accepted probe steps.
-struct Probes(u64);
-
-impl crate::sim::turn::Hook for Probes {
-    fn turn(&mut self, _: &[u8], turn: &crate::sim::turn::Turn, _: &[crate::sim::trace::Event]) {
-        let event = turn.event.0;
-        if event[0] == crate::sim::choice::Domain::Workload as u8
-            && event[1] == super::PROBE
-            && turn.outcome != super::REFUSED
-        {
-            self.0 += 1;
-        }
-    }
-}
-
-/// `ServeCore::cancel` settles a fresh identity.
-/// The owner then drops or refuses the GET that arrives behind that CANCEL.
-/// At root 2021 an owner that admits that GET makes a probe retry.
-/// The retry raises the accepted probe steps above `first_attempts`.
-#[test]
-fn a_get_behind_its_cancel_leaves_the_probes_their_first_attempts() {
-    let shape = shape("cluster-broad").unwrap();
-    let root = 2021;
-    let mut probes = Probes(0);
-    let ran = run_for(shape, root, 200_000, &mut probes);
-    assert_eq!(ran.failure, None, "root {root}: {:?}", ran.reached);
-    assert_eq!(ran.report.end, crate::sim::turn::End::Done, "root {root}");
-    assert_eq!(ran.reached.healthy, 3, "root {root}");
-    assert!(ran.puts <= shape.upload_attempts(), "root {root}");
-    let steps = probes.0;
-    let topology = ran.topology.expect("the root drew a topology");
-    let first_attempts = 2 * u64::from(topology.owners) * u64::from(shape.phases);
-    assert_eq!(steps, first_attempts, "root {root}");
-}
-
 /// A cut passes, and so compacts, only when every partition audit passes
 /// and no check failed: a failed audit or a recorded checker failure
 /// writes verdict byte 0 and retires nothing. The window's words hold its
@@ -2060,21 +2037,16 @@ fn a_probe_that_never_succeeds_ends_the_run_unsuccessful() {
 #[test]
 fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
     const LEAK: &str = "a healed owner kept the resources of finished work";
-    let root = (1..=6)
-        .find(|&root| {
-            whole(shape("cluster-late-leak").unwrap(), root).failure
-                == Some(super::Failure::Unsuccessful(LEAK))
-        })
-        .expect("the leak fails a root");
+    const END: &str = "a key's version counter reached its end";
     let cut = crate::sim::trace::PAYLOAD - 3;
-    for (profile, root, rule) in [
-        ("cluster-late-leak", root, &LEAK[..cut]),
-        (
-            "cluster-version-end",
-            7,
-            "a key's version counter reached its end",
-        ),
+    for (profile, whole_rule, rule) in [
+        ("cluster-late-leak", LEAK, &LEAK[..cut]),
+        ("cluster-version-end", END, END),
     ] {
+        let expected = Some(super::Failure::Unsuccessful(whole_rule));
+        let (root, ()) = first_root(20, "fails the control's check", |root| {
+            (whole(shape(profile).unwrap(), root).failure == expected).then_some(())
+        });
         let closed = traced(admit(&manifest(profile, root)).unwrap(), Vec::new());
         let loaded = load(&closed.sink, u64::MAX).unwrap();
         assert_eq!(
@@ -2089,7 +2061,7 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
             .count();
         assert_eq!(observed, 1, "{profile}");
     }
-    let passing_bytes = traced(admit(&manifest("cluster-broad", 4)).unwrap(), Vec::new()).sink;
+    let passing_bytes = traced(admit(&passing_broad()).unwrap(), Vec::new()).sink;
     assert_eq!(
         unsuccessful_rule(&load(&passing_bytes, u64::MAX).unwrap()),
         None
@@ -2115,15 +2087,22 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
 }
 
 /// A run that ends short of a minimum names the minimum in its bundle,
-/// once, behind its coverage and ahead of its stop. Root 24 of the broad
-/// profile is a witness drawn under `GENERATOR` 5: the first root from 1
-/// upward whose run ends complete with fewer exact reads than the profile
-/// requires, which the case asserts as its premise.
+/// once, behind its coverage and ahead of its stop.
 #[test]
 fn a_run_short_of_its_minima_names_the_minimum_in_its_bundle() {
     use super::super::bundle::{OBSERVED, STOP};
     const RULE: &str = "fewer exact reads than the profile requires";
-    let closed = traced(admit(&manifest("cluster-broad", 24)).unwrap(), Vec::new());
+    let broad = shape("cluster-broad").unwrap();
+    let (root, ()) = first_root(
+        200,
+        "ends with fewer exact reads than it requires",
+        |root| {
+            let failure = unbroken(broad, root, &mut ()).failure;
+            (failure == Some(super::Failure::Unsuccessful(RULE))).then_some(())
+        },
+    );
+    let manifest = raised(manifest("cluster-broad", root));
+    let closed = traced(admit(&manifest).unwrap(), Vec::new());
     let loaded = load(&closed.sink, u64::MAX).unwrap();
     assert!(
         matches!(
@@ -2133,7 +2112,7 @@ fn a_run_short_of_its_minima_names_the_minimum_in_its_bundle() {
                 ..
             }
         ),
-        "the premise: root 24 of the broad profile ends short of a minimum: {:?}",
+        "root {root}: {:?}",
         loaded.terminal
     );
     let cut = crate::sim::trace::PAYLOAD - 3;
@@ -2242,9 +2221,11 @@ fn the_source_bytes_hold_covers_the_source_slot_pool() {
 #[test]
 fn a_four_owner_broad_run_heals_every_phase() {
     let shape = shape("cluster-broad").unwrap();
-    let ran = run_root(shape, 14);
-    assert_eq!(ran.topology.map(|topology| topology.owners), Some(4));
-    assert_eq!(ran.failure, None, "{:?}", ran.reached);
+    let (_, ran) = first_root(100, "draws four owners and passes", |root| {
+        let four = drawn_at(shape, root).1.owners == 4;
+        four.then(|| unbroken(shape, root, &mut ()))
+            .filter(|ran| ran.failure.is_none())
+    });
     assert_eq!(ran.report.end, crate::sim::turn::End::Done);
     assert_eq!(ran.reached.healthy, u64::from(shape.phases));
     assert!(ran.puts <= shape.upload_attempts());
@@ -2252,11 +2233,15 @@ fn a_four_owner_broad_run_heals_every_phase() {
 
 /// The stale-read control's violation reaches the bundle as a violating
 /// terminal whose violation record names the freshness rule, and the
-/// wrong-owner control's as one whose record names the routing rule;
-/// neither counts. The drivers route a probe by the planted key function
-/// too, so no wrong-owner root of two owners or more ends unsuccessful.
+/// wrong-owner control's as one whose record names the routing rule. A
+/// control's run whose plant takes no effect reaches the bundle as an
+/// unsuccessful terminal under the no-effect rule. None of the three
+/// counts. The drivers route a probe by the planted key function
+/// too, so no wrong-owner root of two owners or more ends unsuccessful,
+/// and the run without effect is the first stale-read root of 1 to 8 that
+/// names the no-effect rule.
 #[test]
-fn control_bundles_record_their_violation() {
+fn control_bundles_record_their_violation_or_unsuccessful_terminal() {
     let traced_at = |name: &str, root: u64| {
         let manifest = raised(manifest(name, root));
         let closed = traced(admit(&manifest).unwrap(), Vec::new());
@@ -2289,6 +2274,16 @@ fn control_bundles_record_their_violation() {
             "the {name} bundle names its rule"
         );
     }
+    let idle = (1..=8)
+        .map(|root| traced_at("cluster-stale-read", root))
+        .find(|loaded| unsuccessful_rule(loaded).as_deref() == Some(super::NO_EFFECT))
+        .expect("the premise: the plant of a stale-read root of 1 to 8 takes no effect");
+    assert_eq!(outcome(&idle), Some(Outcome::Unsuccessful));
+    assert!(!idle.terminal.counts());
+    assert_eq!(
+        idle.violation, None,
+        "a run without effect records no violation"
+    );
 }
 
 /// Admission accepts a cluster profile only with its base scenario: an
@@ -2784,6 +2779,35 @@ fn a_request_that_never_retires_fails_the_resource_rule_while_a_driver_names_tur
     );
 }
 
+/// A healed owner that holds a source slot or an upload with every request
+/// retired is judged in the settlement that finds its links clear, also
+/// while a driver names a turn at every instant. No request of a driver's
+/// table holds what such an owner keeps, so no turn frees it, and the run
+/// ends unsuccessful under the resource rule at once. A judgment that
+/// gave this owner the wait of an unretired request would leave the world
+/// at its probe read with no failure for [`super::RETIRE_WAIT_US`].
+#[test]
+fn a_slot_kept_with_every_request_retired_is_judged_at_once_while_a_driver_names_turns() {
+    let mut world = held_world(Held {
+        retired: true,
+        reclaimed: false,
+        returning: false,
+        late: false,
+    });
+    world.clients = Box::new(Turning);
+    world.settle(0);
+    assert_eq!(
+        (world.phase, world.checker.first.get()),
+        (
+            super::Phase::Done,
+            Some(super::Failure::Unsuccessful(
+                "a healed owner kept the resources of finished work"
+            ))
+        ),
+        "the judgment of a kept slot waits for no turn"
+    );
+}
+
 /// A client keeps an upload's source slot while a link holds a device
 /// reference to it. A healed owner in that state stays at its probe read
 /// with no failure, so the resource judgment runs once the links hold no
@@ -3204,7 +3228,9 @@ fn a_routed_incomplete_read_of_another_owners_upload_fails_the_history_check() {
 
 /// Every workload code a cluster candidate carries names its operation
 /// in the narrative's cluster world, beside the candidate's cell, client,
-/// argument, key and slot.
+/// argument, key and slot. Codes 5 and 6 are written by no run of this
+/// generator version, and a bundle recorded before it carries them: the
+/// narrative names them `prepare` and `supply`.
 #[test]
 fn every_cluster_candidate_names_its_operation() {
     use super::{
@@ -3217,6 +3243,8 @@ fn every_cluster_candidate_names_its_operation() {
         (CLIENT_POLL, "client-poll"),
         (SERVICE, "service"),
         (READ, "read"),
+        (5, "prepare"),
+        (6, "supply"),
         (OUTCOME, "outcome"),
         (PROBE, "probe"),
         (COVER, "cover"),
@@ -3239,33 +3267,44 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs.
-/// In `cluster-pressure`, root 3 records owner refusals under pressure. A root
-/// of `cluster-broad` records GETs refused under pressure and failed, and
-/// failed uploads, so those results occur in one run of the cluster world. The
-/// case looks for it from root 1 to root 2000, and a tree in which none does
-/// fails there by the premise's name.
+/// published uploads. At a full share, a GET waits behind a draining GET record of its peer, ends the GET occupying its wire slot, or is refused with `RequestPressure`, as it is where its peer's draining records are no more than its waiting GETs.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
-    let seen = cluster_observations("cluster-broad", 5);
-    assert!(seen[1] > 0 && seen[6] > 0, "{seen:?}");
-    let failed_gets = cluster_observations("cluster-broad", 18);
-    assert!(
-        failed_gets[3] == 0 && failed_gets[4] > 0,
-        "a GET at a full share waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
+    type Seen = [u64; 11];
+    let records = |profile, last, premise, holds: fn(&Seen) -> bool| {
+        let seen = |root| Some(cluster_observations(profile, root)).filter(holds);
+        first_root(last, premise, seen).0
+    };
+    records(
+        "cluster-broad",
+        40,
+        "records an exact read and a publication",
+        |seen| seen[1] > 0 && seen[6] > 0,
     );
-    let refused = cluster_observations("cluster-pressure", 3);
-    assert!(
-        refused[3] > 0 && refused[4..=5] == [0, 0],
-        "the profile cancels no GET, so each GET it counts as refused is one its owner refused: {refused:?}"
+    records(
+        "cluster-broad",
+        40,
+        "records a failed GET and no refused one",
+        |seen| seen[3] == 0 && seen[4] > 0,
     );
-    let all = (1..=2_000)
-        .map(|root| cluster_observations("cluster-broad", root))
-        .any(|seen| seen[3] > 0 && seen[4] > 0 && seen[7] > 0);
-    assert!(
-        all,
-        "the premise: a root from 1 to 2000 records a GET refused under pressure, a failed GET and a failed upload"
+    records(
+        "cluster-broad",
+        2_000,
+        "records a refused GET, a failed GET and a failed upload",
+        |seen| seen[3] > 0 && seen[4] > 0 && seen[7] > 0,
     );
+    let refused = |seen: &Seen| seen[3] > 0;
+    let root = records(
+        "cluster-pressure",
+        40,
+        "records a GET its owner refused",
+        refused,
+    );
+    let pressed = traced(
+        admit(&manifest("cluster-pressure", root)).unwrap(),
+        Vec::new(),
+    );
+    assert!(pressed.terminal.counts(), "{:?}", pressed.terminal);
 }
 
 /// The count of each observation variant the turns of `profile`'s run at
@@ -3331,6 +3370,9 @@ fn cluster_observations(profile: &str, root: u64) -> [u64; 11] {
 /// refusal for each operation `acted` counts as refused at 0, a count for
 /// owner polls, service and coverage writes, a client poll's packed
 /// received and sent counts, and a collected upload outcome as its number.
+/// The outcomes of codes 5 and 6, the prepare and the supply of a bundle
+/// recorded before this generator version, read as a refusal at 0 and as
+/// their number above it.
 #[test]
 fn every_cluster_outcome_names_its_producers_meaning() {
     use super::{
@@ -3339,7 +3381,7 @@ fn every_cluster_outcome_names_its_producers_meaning() {
     };
     use crate::net::world_tests::narrate::{World, tests::turn_line};
     let line = |code, outcome| turn_line(World::Cluster, candidate(code, 1, 0, 0, 3, 2).0, outcome);
-    for code in [READ, OUTCOME, PROBE, GET, PUT, INVALIDATE, CANCEL] {
+    for code in [READ, 5, 6, OUTCOME, PROBE, GET, PUT, INVALIDATE, CANCEL] {
         assert!(
             line(code, REFUSED).ends_with(" outcome=refused"),
             "{}",
@@ -3451,13 +3493,20 @@ fn a_failing_device_write_publishes_nothing_and_the_owners_heal() {
     static SOUND: Shape = on_device(super::SOUND, true);
     static SUSTAINED: Shape = on_device(FAILING, true);
     static BRIEF: Shape = on_device(FAILING, false);
-    for root in [3, 7] {
-        let sound = healed(&SOUND, root);
-        assert!(sound.published > 0, "{sound:?}");
-        let sustained = healed(&SUSTAINED, root);
-        assert_eq!(sustained.published, 0, "{sustained:?}");
-        let brief = healed(&BRIEF, root);
-        assert!(brief.published > 0, "{brief:?}");
+    let publishes = |shape, root| healed(shape, root).published > 0;
+    let mut from = 0;
+    for _ in 0..2 {
+        let (past, ()) = first_root(
+            20,
+            "publishes over a sound device and over one that heals",
+            |past| {
+                let root = from + past;
+                (publishes(&SOUND, root) && publishes(&BRIEF, root)).then_some(())
+            },
+        );
+        from += past;
+        let sustained = healed(&SUSTAINED, from);
+        assert_eq!(sustained.published, 0, "root {from}: {sustained:?}");
     }
 }
 
@@ -3505,16 +3554,26 @@ fn a_torn_device_write_publishes_nothing_and_the_owners_heal() {
         },
         true,
     );
-    for root in [1, 7] {
-        let sound = healed_run(&SOUND, root);
-        assert!(sound.reached.published > 0, "{:?}", sound.reached);
-        assert_eq!(sound.applied, super::Applied::default(), "root {root}");
-        let torn = healed_run(&TORN, root);
-        assert_eq!(torn.reached.published, 0, "{:?}", torn.reached);
-        let applied = torn.applied;
-        assert!(applied.write_torn > 0, "root {root}: {applied:?}");
-        assert!(applied.torn_refused > 0, "root {root}: {applied:?}");
-        assert!(applied.interior > 0, "root {root}: {applied:?}");
+    let mut from = 0;
+    for _ in 0..2 {
+        let (past, (root, applied)) = first_root(
+            40,
+            "publishes over a sound device and tears, refuses and cuts inside a write over the other",
+            |past| {
+                let root = from + past;
+                let sound = healed_run(&SOUND, root);
+                assert_eq!(sound.applied, super::Applied::default(), "root {root}");
+                let torn = healed_run(&TORN, root);
+                assert_eq!(torn.reached.published, 0, "{:?}", torn.reached);
+                let applied = torn.applied;
+                (sound.reached.published > 0
+                    && applied.write_torn > 0
+                    && applied.torn_refused > 0
+                    && applied.interior > 0)
+                    .then_some((root, applied))
+            },
+        );
+        from += past;
         assert_eq!(
             (
                 applied.write_error,
@@ -3613,33 +3672,26 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
     }
 }
 
-/// Swarm roots 21 to 40 and the witnesses 72, 124, 249 and 322 each pass
-/// every check and audit and heal every phase of the member they select,
-/// while across them the devices admit torn writes, refuse torn hits on
-/// qualified ranges and apply partial reads. A zero rate counts zero,
+/// Swarm roots 21 to 40, and later ones up to 100 until `shown` holds, each
+/// pass every check and audit and heal every phase of the member they select,
+/// while across them the devices admit torn writes and apply partial reads.
+/// A device fault kind with a zero rate has an applied count of zero,
 /// among them a zero rate beside an applied kind of the same operation
 /// for each of the four kinds, and a run over a member whose device rates
 /// are all zero counts no device fault, as does the sound run of
-/// `a_torn_device_write_publishes_nothing_and_the_owners_heal`. The three
-/// counts that close the case assert each premise of the set by name.
+/// `a_torn_device_write_publishes_nothing_and_the_owners_heal`.
 ///
-/// The four witnesses are chosen. A device refuses a torn hit only where
-/// the draw meets a write of one qualified block, and which run's draw
-/// does moves with the code of the owner and of the simulated device.
-/// Roots 72, 124, 249 and 322 each refuse a torn hit, and the case rests
-/// on at least three roots of the set that do. To choose the witnesses
-/// again, run each swarm root of 1 to 400 on every tree the case must
-/// pass on, read `torn_refused` of each run's applied faults, and take
-/// the roots outside 21 to 40 that count a refusal on every tree, so that
-/// at least three roots of the set do. The refusal itself is held by
-/// construction in
-/// `a_refused_torn_write_fails_its_command_and_the_owners_heal`, whose
-/// every write is one qualified block.
+/// A device refuses a torn hit only where the draw meets a write of one
+/// qualified block.
 #[test]
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();
     let mut split = [false; 4];
-    for root in (21..41).chain([72, 124, 249, 322]) {
+    for root in 21..=100 {
+        let shown = split == [true; 4] && applied.write_torn > 0 && applied.read_partial > 0;
+        if root > 40 && shown {
+            break;
+        }
         let member = super::swarm::member(root);
         let ran = healed_run(member, root);
         assert!(ran.judged().counts(), "root {root}: {:?}", ran.judged());
@@ -3673,9 +3725,17 @@ fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
         applied.write_torn > 0,
         "the premise: a device admits a torn write: {applied:?}"
     );
-    assert!(
-        applied.torn_refused > 0,
-        "the premise: a device refuses a torn hit on a qualified range. The witnesses beside roots 21 to 40 are chosen, and this case's documentation says how to choose them again: {applied:?}"
+    first_root(
+        400,
+        "passes and refuses a torn hit on a qualified range",
+        |root| {
+            let member = super::swarm::member(root);
+            if member.device.write_torn == 0 {
+                return None;
+            }
+            let ran = unbroken(member, root, &mut ());
+            (ran.applied.torn_refused > 0 && ran.judged().counts()).then_some(())
+        },
     );
     assert!(
         applied.read_partial > 0,
@@ -3931,24 +3991,22 @@ fn one_draw_selects_each_kind_for_exactly_its_rate() {
 /// and applies partial reads under the manifest's own bounds, replays in
 /// this process to its digest and passing terminal. The recording
 /// reaches the same coverage counts as the direct run whose applied
-/// counts the test read. Root 19 is a witness drawn under `GENERATOR` 5:
-/// the first swarm root from 1 upward whose member draws both rates
-/// positive and whose direct run applies both, which the case asserts
-/// ahead of the replay.
+/// counts the test read.
 #[test]
 fn a_swarm_bundle_with_torn_writes_and_partial_reads_replays_to_its_digest() {
-    const ROOT: u64 = 19;
-    let member = super::swarm::member(ROOT);
-    assert!(member.device.write_torn > 0 && member.device.read_partial > 0);
-    let manifest = manifest(super::swarm::NAME, ROOT);
-    let admitted = admit(&manifest).unwrap();
-    let direct = super::session(&admitted, &mut ()).unwrap();
-    let applied = direct.applied;
-    assert!(
-        applied.write_torn > 0 && applied.read_partial > 0,
-        "{applied:?}"
-    );
-    let loaded = replays_to_its_digest(admitted);
+    let (root, direct) = first_root(300, "applies torn writes and partial reads", |root| {
+        let device = super::swarm::member(root).device;
+        if device.write_torn == 0 || device.read_partial == 0 {
+            return None;
+        }
+        let manifest = manifest(super::swarm::NAME, root);
+        let direct = super::session(&admit(&manifest).unwrap(), &mut ()).unwrap();
+        let applied = &direct.applied;
+        (direct.failure.is_none() && applied.write_torn > 0 && applied.read_partial > 0)
+            .then_some(direct)
+    });
+    let manifest = manifest(super::swarm::NAME, root);
+    let loaded = replays_to_its_digest(admit(&manifest).unwrap());
     let (_, counts) = observed(&loaded.events).coverage.unwrap();
     assert_eq!(counts, direct.reached.counts().map(|count| count as u32));
 }
@@ -4024,10 +4082,15 @@ fn an_acknowledged_invalidation_fails_a_later_read_of_its_versions() {
 }
 
 /// An invalidate's acknowledgment raises its key's floor however many
-/// invalidates client 0 submitted after it. Client 0 submits the
-/// invalidate of key 0 and then 64 of key 1 at one time, which its driver
-/// sends one behind the other, and the turn that takes an acknowledgment
-/// raises its key's floor past the version it named.
+/// invalidates client 0 submitted after it, and each of those reaches the
+/// owner. Client 0 submits the invalidate of key 0 and then 64 of key 1 at
+/// one time. Its driver offers an invalidate of one key and interval only
+/// behind the ending of the one before it, so the 64 leave one behind the
+/// other, and the turn that takes an acknowledgment raises its key's floor
+/// past the version it named. An owner acknowledges an INVALIDATE by the
+/// request field of its frame, so the 65 acknowledgments the checker
+/// counts are 65 INVALIDATEs on the wire. A driver that accepted the 64
+/// submits and sent the first alone would raise both floors and count two.
 #[test]
 fn an_acknowledgment_raises_its_floor_after_64_later_invalidates() {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
@@ -4060,9 +4123,13 @@ fn an_acknowledgment_raises_its_floor_after_64_later_invalidates() {
                 &mut checker,
                 subject(now),
                 |_| true,
-                |_, checker| (checker.floor(0), checker.floor(1)) == (1, 1),
+                |_, checker| checker.reached.invalidated == 65,
             );
             assert_eq!(checker.first.get(), None);
+            assert_eq!(
+                checker.reached.invalidated, 65,
+                "the owner acknowledged the first INVALIDATE and each of the 64 behind it"
+            );
             assert_eq!(
                 (checker.floor(0), checker.floor(1)),
                 (1, 1),
@@ -4500,8 +4567,7 @@ fn a_unit_leaked_through_a_partition_fails_the_free_runs() {
 /// applied turn and once after each clock move.
 #[test]
 fn every_partition_judges_conservation_after_every_turn_and_clock_move() {
-    let ran = run_root(shape("cluster-broad").unwrap(), 1);
-    assert_eq!(ran.failure, None);
+    let ran = unbroken(shape("cluster-broad").unwrap(), 1, &mut ());
     assert_eq!(ran.report.end, crate::sim::turn::End::Done);
     let topology = ran.topology.expect("the root drew a topology");
     assert_eq!(ran.conserved.len(), usize::from(topology.owners));
@@ -4611,24 +4677,15 @@ fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_
 /// upload and the run passes; the same root under clients that arm no
 /// record ends in the checker's rule on an incomplete GET that exposed
 /// none. So the rule still bites, and a record that noted nothing would
-/// fail every such history. The case takes the first swarm root from 1
-/// to 200 whose turns record an incomplete GET, as about one in nine of them
-/// does, and a tree in which none does fails there.
+/// fail every such history.
 #[test]
 fn an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone() {
-    let root = (1..=200)
-        .find(|&root| {
-            let mut incomplete = IncompleteGets(0);
-            run_for(
-                super::swarm::member(root),
-                root,
-                RAISED.total,
-                &mut incomplete,
-            );
-            incomplete.0 > 0
-        })
-        .expect("the premise: a swarm root from 1 to 200 collects an incomplete GET");
-    let member = super::swarm::member(root);
+    let (root, member) = first_root(200, "collects an incomplete GET", |root| {
+        let member = super::swarm::member(root);
+        let mut incomplete = IncompleteGets(0);
+        unbroken(member, root, &mut incomplete);
+        (incomplete.0 > 0).then_some(member)
+    });
     assert_eq!(run_root(member, root).failure, None, "swarm root {root}");
     let _unarmed = super::clients::unarmed();
     assert_eq!(

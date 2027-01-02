@@ -20,6 +20,7 @@ struct Job {
 struct Tenure {
     jobs: Vec<Job>,
     silent: u64,
+    stated: Option<u64>,
     pace: Option<crate::host::duties::StorePace>,
     published: u32,
     refused: Vec<FillPublishError>,
@@ -108,6 +109,7 @@ fn tenure_viewed(
         Tenure {
             jobs,
             silent: duties.lane.monitors().map_or(0, |monitors| monitors.silent),
+            stated: duties.observed().store_silent,
             pace: duties.store_pace(),
             published: churn.published,
             refused: churn.refused,
@@ -162,7 +164,7 @@ fn the_first_write_of_a_step_lands_behind_the_second_ask_s_answer_and_moves_noth
         job.log.certified > before.log.certified && job.log == job.stored.1,
         "the log's ends are the ends the second ask committed: {tenure:?}"
     );
-    assert_eq!(tenure.silent, 1, "{tenure:?}");
+    assert_eq!((tenure.silent, tenure.stated), (1, Some(1)), "{tenure:?}");
     assert_eq!(
         tenure.pace.map(|pace| pace.to_string()).as_deref(),
         Some(
@@ -477,4 +479,40 @@ fn a_silent_ask_that_landed_and_a_throttled_second_ask_end_the_step_unknown_with
         later[0].log.certified >= job.stored.1.certified && later[0].log == later[0].stored.1,
         "{tenure:?}"
     );
+}
+
+#[test]
+fn a_silent_ask_of_the_client_ahead_of_the_tenure_s_open_counts_in_no_part_of_store_silent() {
+    use crate::storage::store_tests::shard;
+    let _reserve = plan_reserve_in_small();
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let asking = Asking::over(&stage.store).clocked();
+        let mut client = Client::open(asking.clone(), MemLog::default()).unwrap();
+        for arm in [None, Some(Arm::Hold)] {
+            asking.record.borrow_mut().extend(arm);
+            let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            let same = *read.value();
+            let written = client.asking(|client| client.replace(&read, same));
+            written.expect("each write commits");
+        }
+        stage.store.release();
+        assert_eq!(client.silent(), 1, "the client's silent ask");
+        let mut duties = step_duties_over(&stage, client, None, STEP_US);
+        assert_eq!(duties.observed().store_silent, None, "no tenure is open");
+        let mut opened = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                opened += u32::from(duties.open == Open::Opened);
+                exit.or((opened >= 10).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let monitors = duties.lane.monitors().expect("an adopted completion");
+        assert_eq!(
+            (monitors.silent, duties.observed().store_silent),
+            (1, Some(0))
+        );
+    });
 }

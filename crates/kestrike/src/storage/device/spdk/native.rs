@@ -296,11 +296,11 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
-    /// `writev` calls `spdk_nvme_ns_cmd_writev` with I/O flags `0`.
+    /// `writev` submits each accepted list as one NVMe Write command.
     ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+    /// The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
     unsafe fn writev(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
@@ -328,6 +328,22 @@ pub unsafe trait Native {
     ///
     /// The caller meets the named SPDK function's requirements.
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
+
+    /// `spdk_nvme_qpair_reap_completions`, which the crate's twelfth native patch adds: the completion poll of
+    /// [`process_completions`](Self::process_completions) that releases no submission on an I/O queue pair made
+    /// with delayed submission, live through the call and polled by one thread, whose callbacks neither free
+    /// the pair nor poll it again. It writes the completion queue's head doorbell as any poll does and no
+    /// submission doorbell: each entry written since the last ring stays unrung until the next
+    /// `process_completions`, one that the poll itself writes again for a completion the library retries among
+    /// them. Every connect of the shipped driver sets the transport's retry count to 0, so the library writes no
+    /// command again on a controller the product connects.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`. `qpair` stays live through
+    /// the call and is polled by this thread alone, and no completion callback the poll runs frees `qpair` or
+    /// polls it again.
+    unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
 
     /// `spdk_nvme_ctrlr_is_failed`.
     ///
@@ -679,9 +695,9 @@ unsafe impl Native for Spdk {
             sys::spdk_nvme_req_next_sge_cb,
         ),
     ) -> i32 {
-        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
         unsafe {
-            sys::spdk_nvme_ns_cmd_writev(ns, qpair, lba, count, callback, arg, 0, reset, next)
+            sys::spdk_sys_nvme_ns_writev_whole(ns, qpair, lba, count, callback, arg, reset, next)
         }
     }
 
@@ -702,6 +718,12 @@ unsafe impl Native for Spdk {
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         // SAFETY: the caller meets the SPDK function's requirements.
         unsafe { sys::spdk_nvme_qpair_process_completions(qpair, limit) }
+    }
+
+    #[inline(always)]
+    unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
+        // SAFETY: the caller meets the patched function's requirements.
+        unsafe { sys::spdk_nvme_qpair_reap_completions(qpair, limit) }
     }
 
     #[inline(always)]

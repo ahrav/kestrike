@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-the-owner-s-uploads-and-store-writes",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers read the nine numbers of the uploads and the store as members with no producer named. It now states where an owner's entry takes each: the seven causes of a refused PUT from the PUT core's counters, each refused PUT at one cause, fills_waiting from the PUTs that wait for a run and those that wait for room for their record, and store_silent from the store client's silent asks since the tenure's open.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "each_refused_put_counts_at_one_cause_and_a_cause_with_no_place_counts_in_other gives each counter a bit of its own, so a counter that is left out, counted twice or laid to another cause changes the sum. The case of a PREPARE that finds no slot holds one PUT that stands in the counts of both waits, and a sum of the three waits reads 2 there. The case of a silent ask ahead of the tenure's open reads 1 where the baseline is left out."
+  }
+}

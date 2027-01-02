@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-admission-trace-correspondence-handoff-to-the-targets-activation",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of tenure-admission-trace-correspondence. The clause on admission stated that ServingAuthority::admit answers Ok for exactly the processes the model has active and in fb, the guard of the model's command. It now states Ok for exactly the processes the model has in fb and active or draining, where active is that guard and a draining process takes no command: the seven handoff traces hold states between planDrain and transferStart, where the model disables command and the code admits until the withdrawal. The clause on the vocabulary stated 27 actions and 27 events; with planDrain, transferStart, transferReply and transferTimeout the recipes name each of 31 actions and the traces reach each of 31 events. Every other clause of that invariant stands as it was, and each reads the 23 traces committed before and the seven new ones alike. quint/tenure.qnt, the 23 recipes and the bytes of their traces are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-handoff-trace-correspondence",
+    "reason": "Its invariant states what the seven traces compare across the transfer: the stored record's owner, E and standby, the transfer's decision, the stand and the completion of Job::Transfer, and the refusal of all three admissions from transferStart on, which is the step where the model's draining process stops being admitted. failover::tenure_replay_tests::committed_tenure_traces_replay_and_reach_every_mapped_action replays the 30 traces of 375 steps, the seven of the new record among them: it compares the admission at each state, where a first acquisition that has not returned its boundary value has no authority to ask and counts as refused, whatever phase the model has it in, and requires that the recipes name every entry of ACTIONS and that the traces reach every entry of EVENTS, 31 each. failover::tenure_replay_tests::negative_control_a_transfer_started_with_no_withdrawal_fails_at_its_start starts the job over an authority that still serves and fails at transferStart on the admission."
+  }
+}

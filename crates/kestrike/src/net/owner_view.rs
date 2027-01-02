@@ -220,7 +220,7 @@ impl OwnerView {
     }
 
     /// Restarts the age of `named` at `now_us` where the last accepted shard read names that checkpoint: the
-    /// capture duty found it current and deferred a start. A view that names another checkpoint, or none, keeps
+    /// capture duty found it current on the turn at `now_us`. A view that names another checkpoint, or none, keeps
     /// its time.
     pub(super) fn current(&mut self, named: NamedCheckpoint, now_us: u64) {
         if let Some((since, at)) = &mut self.named_since

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-unsettled-put-stays-unknown-admitted-and-due-ahead-of-its-first-frame",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record b-unsettled-put-stays-unknown gains one clause, behind its clause on a put the engine never admitted: a put the engine admitted, of which no send call was offered a frame, that the turn of its deadline ends reads Expired there with its admission, by no endpoint and with no BEGIN on the link, whether or not a cancel stands on it in that turn. The transition gains the put the clause is said of: a put the engine admitted in the turn ahead of its deadline's, of which no send call was yet offered a frame. The clause states an outcome that a case of the record already held, net::driver_tests::an_admitted_put_due_ahead_of_its_first_frame_ends_expired_with_or_without_a_cancel, which the record's tests list and its reference describes. No outcome of the request driver changes, and no code, no case, no control, no rule text and no model changes; no clause that stood in the invariant or in the transition changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-unsettled-put-stays-unknown",
+    "reason": "The record's tests and its reference held the admitted put that is due ahead of its first frame, and its invariant named no such put, so a later change that ended that put NotStarted would have changed an outcome a caller reads while no clause of the invariant changed. The invariant now states it. The clause is held to the put that the turn of its deadline ends, and an admitted put with no frame offered that a hosted handle's take ends at or after its deadline is not its subject: the record states no outcome for that put, and this change adds none. The driver's deadline step decides ahead of a cancel and takes no ending from the engine, so it ends the clause's put Expired with its admission; a cancel that comes ahead of the deadline, or a route withdrawn ahead of the poll that would send the BEGIN, ends an admitted put with no frame offered in the engine's NotStarted with its admission, which the record's case of a settled put requires for the withdrawn route."
+  }
+}

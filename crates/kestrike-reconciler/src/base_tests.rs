@@ -301,7 +301,7 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
             &scratch,
             &document(&scratch, read, loop_holds, 1).to_string(),
         );
-        super::left(&target)
+        super::left(&target).unwrap()
     };
     let taken = super::Left {
         sha256: STANDS.to_owned(),
@@ -333,4 +333,44 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
     ] {
         assert_eq!(left(&read, &loop_holds), None, "{read} {loop_holds}");
     }
+}
+
+#[test]
+fn a_run_learns_why_a_standing_document_was_not_read_and_nothing_of_an_absent_one() {
+    let scratch = Scratch::new("base-unkept");
+    let target = target(&scratch);
+    assert!(matches!(super::left(&target), Ok(None)));
+    let path = scratch.path().join("state").join("status.json");
+    let path = path.display();
+    let unkept = |edit: &dyn Fn(&mut Value)| {
+        let mut document = document(&scratch, &refused(Some(STANDS)), &held(HELD), 1);
+        edit(&mut document);
+        published(&scratch, &document.to_string());
+        super::left(&target).unwrap_err().to_string()
+    };
+    let behind = "; this run keeps no refusal of the directory file from the run before it";
+    for format in [13, 15] {
+        let line = unkept(&|document| document["format"] = json!(format));
+        let wanted = format!(
+            "the status document {path} is of format {format}, and this build reads format 14 to 14: a document \
+             states what its loop holds from format 14 on{behind}"
+        );
+        assert_eq!(line, wanted);
+    }
+    let line = unkept(&|document| document["zone"] = json!(2));
+    let wanted =
+        format!("the status document {path} is of zone 2, the configuration's zone is 1{behind}");
+    assert_eq!(line, wanted);
+    let line = unkept(&|document| document["run"]["directory"] = json!("/etc/kestrike/other.json"));
+    let configured = scratch.path().join("directory.json");
+    let wanted = format!(
+        "the run of the status document {path} rereads another directory file than {}{behind}",
+        configured.display()
+    );
+    assert_eq!(line, wanted);
+    let planted = "A TEXT OF THE FILE";
+    let line = unkept(&|document| document["directory_held"] = json!(planted));
+    let opens = format!("{path} does not read as a status document: ");
+    assert!(line.starts_with(&opens) && line.ends_with(behind), "{line}");
+    assert!(!line.contains(planted), "{line}");
 }

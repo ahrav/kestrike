@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-fence-batch-ends-its-entries-ahead-of-its-requests",
+  "kind": "contract-change",
+  "changed": "The loss fence model's Detach takes the write that each detach batch of the code makes ahead of its requests: behind the barrier's acknowledged write-backs over bound instances the batch ends the entries it names by one exact-version write of the displaced volume's record at the witness's read, which turns the binder's read of that record stale, and where a binder's entry landed behind the witness the write is refused and the step ends with its barrier written and no request. The model held that write as a peer's act alone, which the four cases that check Safety left out. The record loss-fence-batch-ends-its-entries-ahead-of-its-requests states the action property BatchEndsEntries, which loss-fence-stalled checks beside Safety and which batch-without-its-end breaks. Safety holds as before in loss-fence, loss-fence-turning, loss-fence-stalled and loss-fence-late over the changed step.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-fence-batch-ends-its-entries-ahead-of-its-requests",
+    "reason": "The batch's end enters the model's Detach, one case checks the new action property and one control breaks it."
+  }
+}

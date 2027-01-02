@@ -126,13 +126,18 @@ summed bytes of the phase's hit gets and of its acknowledged fills in the sample
 and the line's fill_bytes) and elapsed_us.
 spells reads the cell's record file cell-record alone, and of it the member drive_seconds: for each phase a
 list of the phase's seconds, counted from the timed loop's reading ahead of its first poll of the drive, each
-second a list of four. writes_out_least is the least count of write commands that stood out at the driver as
-a poll of the second began. write_at_drive_us is the median time of the write commands that a poll of the
+second a list of nine members, or of the first four alone in the record of a build that counts no sizes.
+writes_out_least is the least count of write commands that stood out at the driver as a poll of the second
+began. write_at_drive_us is the median time of the write commands that a poll of the
 second saw end, each from the loop's last reading ahead of its submission to the reading ahead of that poll,
 stated as the lowest value of its step: a step holds one value below 32 and is at most a thirty-second of its
 lowest value wide from there on. poll_gaps_us is the sum of the gaps between two polls that end in the second,
 of those gaps alone whose step reaches past half the phase's median, the lower median of the phase's
 write_at_drive_us. written_bytes is the bytes of the write commands that the drive ended whole in the second.
+The other five are counts that spells checks for their form and reads no further: the payload write commands
+that the driver took in the second under 131072 bytes, from there to under 258048 and from there on, the write
+commands that begin below the payload, and the commands that begin elsewhere than where the command before
+them ended.
 A second states null for a member it lacks: the first and the third where it holds no poll, the second where
 no timed write ended in it, and the third as well where no second of the phase holds a median. A second is
 slow where its written_bytes are under 0.8 of the lower median of the phase's seconds. A second in which no

@@ -80,6 +80,7 @@ int main(void)
 	MEMBER(kestrike_config, key);
 	MEMBER(kestrike_config, clients);
 	MEMBER(kestrike_config, slots);
+	MEMBER(kestrike_config, controller_endpoint);
 	MEMBER(kestrike_config, batch);
 	MEMBER(kestrike_config, recovery_us);
 	MEMBER(kestrike_config, teardown_us);
@@ -104,6 +105,10 @@ int main(void)
 	MEMBER(kestrike_config, metadata_cap);
 	MEMBER(kestrike_config, body_cap);
 	MEMBER(kestrike_config, key_function);
+	MEMBER(kestrike_config, supervisor);
+	MEMBER(kestrike_config, controller_endpoint_len);
+	MEMBER(kestrike_config, controller_requests);
+	MEMBER(kestrike_config, controller_acknowledgements);
 	MEMBER(kestrike_config, port);
 	RECORD(kestrike_runtime_token);
 	MEMBER(kestrike_runtime_token, slot);
@@ -113,10 +118,16 @@ int main(void)
 	MEMBER(kestrike_handle_token, generation);
 	RECORD(kestrike_start_result);
 	MEMBER(kestrike_start_result, runtime);
+	MEMBER(kestrike_start_result, held_present);
+	MEMBER(kestrike_start_result, held_count);
+	MEMBER(kestrike_start_result, held);
 	RECORD(kestrike_stop_report);
 	MEMBER(kestrike_stop_report, outcome_present);
 	MEMBER(kestrike_stop_report, held_present);
 	MEMBER(kestrike_stop_report, held);
+	MEMBER(kestrike_stop_report, stages_present);
+	MEMBER(kestrike_stop_report, stages_count);
+	MEMBER(kestrike_stop_report, stages);
 	MEMBER(kestrike_stop_report, outcome);
 	RECORD(kestrike_counters_record);
 	MEMBER(kestrike_counters_record, entries_in_use);
@@ -145,8 +156,10 @@ int main(void)
 	MEMBER(kestrike_counters_record, refusals_request_pressure);
 	MEMBER(kestrike_counters_record, refusals_unrouted);
 	MEMBER(kestrike_counters_record, strangers);
+	MEMBER(kestrike_counters_record, rekeys_decided);
 	MEMBER(kestrike_counters_record, fetch_present);
 	MEMBER(kestrike_counters_record, refusals_present);
+	MEMBER(kestrike_counters_record, key_epoch);
 	RECORD(kestrike_peer_row);
 	MEMBER(kestrike_peer_row, activations);
 	MEMBER(kestrike_peer_row, tenure_generation);
@@ -204,5 +217,11 @@ int main(void)
 	RECORD(kestrike_taken);
 	MEMBER(kestrike_taken, completion);
 	MEMBER(kestrike_taken, state);
+	RECORD(kestrike_rekey_result);
+	MEMBER(kestrike_rekey_result, decision);
+	MEMBER(kestrike_rekey_result, result);
+	MEMBER(kestrike_rekey_result, cause_present);
+	MEMBER(kestrike_rekey_result, decision_present);
+	MEMBER(kestrike_rekey_result, cause);
 	return 0;
 }

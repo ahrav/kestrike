@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::handle::{
     Completion, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted, Taken,
-    Ticket,
+    Ticket, micros,
 };
 use super::lock::Report;
 use super::runtime::StartError;
@@ -571,6 +571,8 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(engine, None, 0);
     assert_eq!(shell.refused_reports(), 0);
@@ -623,6 +625,8 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(largest, None, 0);
     assert_eq!(
@@ -736,12 +740,15 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         failed_polls: 0,
         last_failure: None,
         strangers: pressure + 3,
+        received: pressure + 20,
+        stale: pressure + 40,
     };
     shell.report(finished(4), None, 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
     assert_eq!(first.strangers, 7);
+    assert_eq!((first.received, first.stale), (24, 44));
     assert_eq!(first.poll_turns, 1);
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
@@ -770,6 +777,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
+    assert_eq!((third.received, third.stale), (29, 49));
     assert_eq!(
         third.poll_turns, 2,
         "the second report's turn beside the first"
@@ -813,6 +821,8 @@ pub(super) fn quiet() -> driver::Counters {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     }
 }
 
@@ -939,6 +949,8 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         failed_polls: 3,
         last_failure: Some(Some(libc::ESTALE)),
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(finished, None, 0);
     let failed = (Some(3), Some(Some(libc::ESTALE)));
@@ -1255,4 +1267,69 @@ fn a_second_containment_leaves_the_first_notice_standing_with_its_stages() {
     let held = completed.to_vec();
     let told = Some(Err(StartError::Contained { held }));
     assert_eq!(shell.tell.told(), told);
+}
+
+/// One made turn of `us` microseconds on `shell`: its report, which counts it, and behind it its return, which folds its length from two readings `us` apart.
+fn timed_turn(shell: &Shell, us: u64) {
+    reported(shell);
+    shell.turned(1_000, 1_000 + us);
+}
+
+/// A report of a turn that changed no counter and no row.
+fn reported(shell: &Shell) {
+    shell.report(quiet(), None, 0);
+}
+
+/// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and return, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
+///
+/// The longest turn reads absent, and never zero, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not returned: its report counts it, and its length is no part of the maximum until its return. A turn that the opening snapshot counts and that returns behind it belongs to the range ahead of the span, whatever its length. A turn of no whole microsecond is a turn, and reads `Some(0)`.
+#[test]
+fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let read = || {
+        let counters = handle.counters();
+        (counters.poll_turns, counters.poll_longest_us)
+    };
+    timed_turn(&shell, 50);
+    assert_eq!(
+        read(),
+        (1, None),
+        "no span is open, and a life's turn is no reading"
+    );
+    // The opening snapshot counts a turn that has reported and not returned: that turn stands ahead of the span.
+    reported(&shell);
+    let opening = handle.counters_opening();
+    assert_eq!((opening.poll_turns, opening.poll_longest_us), (2, None));
+    shell.turned(1_000, 1_700);
+    assert_eq!(read(), (2, None), "no turn is counted in the span");
+    for us in [3, 9] {
+        timed_turn(&shell, us);
+    }
+    reported(&shell);
+    assert_eq!(read(), (5, None), "the last counted turn has not returned");
+    shell.turned(1_000, 1_004);
+    assert_eq!(read(), (5, Some(9)));
+    assert_eq!(read(), (5, Some(9)), "a snapshot empties nothing");
+    let opening = handle.clone().counters_opening();
+    assert_eq!((opening.poll_turns, opening.poll_longest_us), (5, Some(9)));
+    for us in [5, 2] {
+        timed_turn(&shell, us);
+    }
+    assert_eq!(read(), (7, Some(5)));
+    let _ = handle.counters_opening();
+    timed_turn(&shell, 0);
+    assert_eq!(read(), (8, Some(0)), "a turn of no whole microsecond");
+}
+
+/// A clock's reading is stated in whole microseconds: a million for each of its seconds and one for each whole thousand of its nanoseconds, with the rest dropped. A reading of 2 seconds and 345,678,999 nanoseconds is 2,345,678 microseconds, which a conversion to nanoseconds, to milliseconds or of the seconds alone does not give, and neither does one that rounds up. A reading with a negative member is no reading, and so is one whose microseconds pass a `u64`: neither reads as 0.
+#[test]
+fn a_clock_s_reading_is_stated_in_whole_microseconds() {
+    let read = |tv_sec, tv_nsec| micros(&libc::timespec { tv_sec, tv_nsec });
+    assert_eq!(read(2, 345_678_999), Some(2_345_678));
+    assert_eq!(read(0, 999), Some(0));
+    assert_eq!(read(0, 1_000), Some(1));
+    assert_eq!(read(-1, 0), None);
+    assert_eq!(read(0, -1), None);
+    assert_eq!(read(i64::MAX, 0), None);
 }

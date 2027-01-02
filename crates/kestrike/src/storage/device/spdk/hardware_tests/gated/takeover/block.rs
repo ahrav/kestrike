@@ -19,37 +19,55 @@ pub(super) fn ranges(bound: u64) -> Option<Ranges> {
     extents(bound).map(|starts| starts.map(|start| [start, start + UNIT as u64]))
 }
 
-/// What a block written to a named extent is for: a write of the stream, or the bytes an overwrite verifies.
+/// What a block written to a named extent is for: a write of the stream, the bytes an overwrite verifies, or the write of
+/// an owner that lost its registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Tag {
     Pending,
     Verified,
+    Late,
 }
 
 impl Tag {
-    const ALL: [Self; 2] = [Self::Pending, Self::Verified];
+    const ALL: [Self; 3] = [Self::Pending, Self::Verified, Self::Late];
 
     fn bytes(self) -> [u8; 8] {
         match self {
             Self::Pending => *b"pending\0",
             Self::Verified => *b"verified",
+            Self::Late => *b"late\0\0\0\0",
         }
     }
 }
 
 /// A block repeats one word of this many bytes: its tag, its session, its extent's index and its sequence
-/// number, eight bytes each and each number little-endian.
-const WORD: usize = 32;
+/// number, eight bytes each and each number little-endian, and then the name of its start.
+const WORD: usize = 64;
+
+/// The first digits of the digest of a start's record: that record holds the start's readings of its clocks, so two runs
+/// on one volume differ in it where their sessions and their sequence numbers repeat.
+pub(super) type Start = [u8; 32];
+
+/// `start_of` names in a block the start whose record has the SHA-256 `started`.
+pub(super) fn start_of(started: &str) -> Start {
+    started
+        .as_bytes()
+        .first_chunk()
+        .copied()
+        .unwrap_or_default()
+}
 
 /// The content of one named extent. `sequence` numbers the disk's writes of a tenure from 1, so two blocks of
-/// one tenure are never equal.
+/// one tenure are never equal, and `start` names the tenure's start, so a block that an earlier run left on the volume is
+/// none of this one's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Block {
     pub(super) tag: Tag,
     pub(super) session: u64,
     pub(super) extent: u64,
     pub(super) sequence: u64,
+    pub(super) start: Start,
 }
 
 impl Block {
@@ -58,7 +76,8 @@ impl Block {
         word[..8].copy_from_slice(&self.tag.bytes());
         word[8..16].copy_from_slice(&self.session.to_le_bytes());
         word[16..24].copy_from_slice(&self.extent.to_le_bytes());
-        word[24..].copy_from_slice(&self.sequence.to_le_bytes());
+        word[24..32].copy_from_slice(&self.sequence.to_le_bytes());
+        word[32..].copy_from_slice(&self.start);
         word
     }
 
@@ -85,6 +104,7 @@ impl Block {
             session: number(8),
             extent: number(16),
             sequence: number(24),
+            start: std::array::from_fn(|byte| word[32 + byte]),
         })
     }
 
@@ -105,7 +125,9 @@ impl Block {
 
 /// Where a named extent differs from its verified block: the first differing byte, and the tag, the session and the
 /// sequence number that the word that holds it reads as. A whole word of a block names one write of the cycle, and the
-/// fields do not show that the word is whole. All three are null where it starts with no tag of [`Tag`].
+/// fields do not show that the word is whole. Where all three are the expected block's own, they leave open which start
+/// wrote the word: that of an earlier run on the volume has another start in it, and a damaged byte elsewhere leaves the
+/// three as they are. All three are null where it starts with no tag of [`Tag`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Differs {
     pub(super) offset: u64,

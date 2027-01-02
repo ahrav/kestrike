@@ -686,6 +686,39 @@ fn each_listed_target_reports_its_summary_and_no_other_target_reports_one() {
     all("run", "summaries", mismatch(""));
 }
 
+/// Libtest prints the failed case's captured stdout, which includes the child's outcome and summary, before the
+/// parent's summary.
+#[test]
+fn a_failed_case_that_ran_in_a_child_is_named_in_the_refusal() {
+    let row = row("run", "a run of every crate");
+    let ended = "test result: ok. 4 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let failed = "\nfailures:\n\n---- core::control stdout ----\n\
+         core::control in a fresh child: failed with exit status: 101\nstdout:\n\nrunning 1 test\n\
+         test core::control ... FAILED\n\nfailures:\n    core::control\n\n\
+         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.01s\n\n\
+         stderr:\n\n\nfailures:\n    core::control\n\n\
+         test result: FAILED. 3 passed; 1 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let text = run_text(row)
+        .replace(
+            &Text::from("test core::control ... ok\n"),
+            &Text::from("test core::control ... FAILED\n"),
+        )
+        .replace(&Text::from(ended), &Text::from(failed));
+    let (report, identities) = judged_of(row);
+    let summaries = parse_summaries(&text).expect("the red run parses");
+    let exit = Integer::from(101u64);
+    let judged = written(
+        judge_run(report, &identities, &summaries, &exit, true),
+        Value::Object,
+    );
+    let refused = at(&judged, "refused");
+    assert_eq!(*at(refused, "code"), Value::Integer(Integer::from(4u64)));
+    assert_eq!(
+        str_of(at(refused, "reason")),
+        "alpha reports failed outcomes ['core::control']"
+    );
+}
+
 #[test]
 fn a_run_s_counts_equal_the_listing_s() {
     all("run", "counts", mismatch(""));

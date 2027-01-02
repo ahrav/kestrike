@@ -681,7 +681,9 @@ pub(crate) fn initialize<P: Platform>(
         );
     }
     let pool = Pool {
-        capture: std::sync::Mutex::new(super::recovery::Capture::default()),
+        capture: std::sync::Mutex::new(super::recovery::Capture::under(
+            config.volume().short_removals,
+        )),
         eligible: std::sync::atomic::AtomicUsize::new(0),
         member_rows: std::sync::atomic::AtomicU64::new(0),
         insert_step: std::sync::atomic::AtomicU64::new(0),
@@ -741,6 +743,7 @@ pub(crate) fn initialize<P: Platform>(
         metadata_commands: config.volume().metadata_commands,
         write_join: config.volume().write_join,
         pages_out: config.volume().pages_out,
+        tails_short: config.volume().tails_short,
         hold_full: config.volume().hold_full,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,
@@ -756,6 +759,7 @@ pub(crate) fn initialize<P: Platform>(
         rest: Default::default(),
         unlent: Default::default(),
         returns: super::recovery::ReturnWords::default(),
+        returned: super::reserve::ReturnedSlots::new(),
         left: std::sync::Mutex::default(),
         finalize: super::finalize::FinalizeCursor::start(),
     })

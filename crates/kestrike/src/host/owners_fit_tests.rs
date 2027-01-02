@@ -123,3 +123,21 @@ fn a_file_of_another_state_or_of_fewer_owners_is_refused_ahead_of_the_host_s_tab
     assert!(third.contains("owner 2 is none of the 2 owners"), "{third}");
     assert!(!scene.root.join("locks").exists());
 }
+
+/// The directories stand, so the root resolves, and each byte of their names takes four in an entry's line.
+#[test]
+fn a_root_whose_owners_names_exceed_an_entry_s_line_is_refused_at_the_bind() {
+    let scene = Scene::new();
+    scene.free(1_000);
+    let deep = (0..6).fold(scene.state(), |deep, _| deep.join("\u{e9}".repeat(100)));
+    fs::create_dir_all(&deep).unwrap();
+    let place = OwnerPlace {
+        root: &deep,
+        index: 0,
+        drive: drive(),
+    };
+    let cpus = CpuSet::from_cpus(&(1..10).collect::<Vec<usize>>()).unwrap();
+    let locks = scene.root.join("locks");
+    let long = fits(&scene.host, &locks, &shared(&deep, 2), &place, (cpus, 0)).unwrap_err();
+    assert!(long.ends_with("its line exceeds 4096 bytes"), "{long}");
+}

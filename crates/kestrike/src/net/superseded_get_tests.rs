@@ -131,6 +131,20 @@ fn a_get_on_a_put_s_slot_is_refused_busy_and_a_late_get_of_an_older_generation_i
             "the PUT keeps its slot and the slot records the refused generation"
         );
 
+        let again = scene.get(0, request(0, 4), 1);
+        scene.inject(0, &again);
+        scene.polls(2);
+        assert_eq!(
+            errors(&scene.sent(0), busy.request),
+            [Status::RequestPressure]
+        );
+        let serve = scene.owner.serve_report();
+        assert_eq!(
+            serve.refused_pressure.busy - before.refused_pressure.busy,
+            2,
+            "a repeat of the refused GET counts once more while the PUT holds the slot"
+        );
+
         let late = scene.get(0, request(0, 2), 1);
         scene.inject(0, &late);
         scene.polls(2);

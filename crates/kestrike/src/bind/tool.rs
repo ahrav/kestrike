@@ -466,7 +466,9 @@ impl Running {
     /// This tool with its run reaching its total deadline at `deadline`,
     /// where that instant lies ahead of the one its spawn gave it; every
     /// other bound stays. For a run that repeats a listing run and shares
-    /// the first run's deadline for its input, output and exit waits
+    /// the first run's deadline for its input, output and exit waits, and
+    /// for each process of a settled listing run of a program that takes
+    /// one command a process, which share the settled run's
     /// ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)).
     pub(crate) fn ending_by(mut self, deadline: Instant) -> Self {
         self.deadline = self.deadline.min(deadline);
@@ -1301,13 +1303,6 @@ fn wait(
     descriptor: Option<&OwnedFd>,
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
-    #[cfg(test)]
-    let waited = if !block && held() {
-        Ok(None)
-    } else {
-        exited(child, descriptor, block)
-    };
-    #[cfg(not(test))]
     let waited = exited(child, descriptor, block);
     #[cfg(test)]
     record(Act::Wait {
@@ -1333,6 +1328,10 @@ fn exited(
     descriptor: Option<&OwnedFd>,
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
+    #[cfg(test)]
+    if !block && held() {
+        return Ok(None);
+    }
     match descriptor {
         Some(descriptor) => descriptor::wait(descriptor, block),
         None => descriptor::wait_by_pid(child, block),
@@ -1340,12 +1339,19 @@ fn exited(
 }
 
 /// Whether the kernel keeps each exited child of this process until a wait
-/// reaps it: `SIGCHLD` is neither ignored nor set with `SA_NOCLDWAIT`.
+/// reaps it: `SIGCHLD` is neither ignored nor set with `SA_NOCLDWAIT`. The
+/// answer is of the disposition at the call, which is the process's and
+/// which any thread can change behind it.
+///
+/// A caller that reads a child's end by a wait, or signals a child by its
+/// PID, asks ahead of the child's start. Where the answer is `false`, the
+/// kernel reaps the child by itself: a wait then answers that no child
+/// stands, with no status, and the child's PID can name another process.
 ///
 /// # Errors
 ///
 /// The `sigaction` error.
-fn children_stay_waitable() -> io::Result<bool> {
+pub fn children_stay_waitable() -> io::Result<bool> {
     // SAFETY: an all-zero `sigaction` is a valid value for the call to
     // fill.
     let mut found: libc::sigaction = unsafe { std::mem::zeroed() };

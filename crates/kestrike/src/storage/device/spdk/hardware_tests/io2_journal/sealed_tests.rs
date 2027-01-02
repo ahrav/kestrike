@@ -23,7 +23,7 @@ const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f50
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 17] = [
+const LATER: [(&str, &str); 18] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
         "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
@@ -42,11 +42,11 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/compiled.rs",
-        "8106431686ebeb2393bcddeff7b8c3eca22655063397152b00a02c6803f3df38",
+        "5647cf2548164cbe4b7e9c15ded3afe4f1d977c72006232bdfc8237a97843904",
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
-        "23b409cc9c9baa078e02fa4d0e02028e93571780ea7ba8443b6c336628f4c967",
+        "c075b2b93003bc44d1174049f674bd008ca32eb0904870c6fb603c2f9ee8c135",
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/executor.rs",
@@ -54,11 +54,15 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/mod.rs",
-        "f43fea246ba7a0145d5ae5d12c8084007b78c6efe7f350d4581dbd9e0b89d26f",
+        "91db8d07dae5cf4066de27b5dcbf8b2658e372d6f1e6fd5eec14464fa74a7287",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/overlay.rs",
+        "ba38a3a0bd4f55fec4ff07d9f501485ba79927f0c16c58a77b99e6f7ea4f5390",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
-        "760becefa3f7ed2a0348204afcbb31f2a2f7d8ef6ea8e4fca51d3d99a8591fd8",
+        "089f24d0e19ae2c9e12e8381dc84c321cb4c47736462f41c9dbe02e2ff707344",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_tape.rs",
@@ -66,7 +70,7 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "d8fac90e672e3a84ab3a09e313d5fba3ba1328322a002dbb2250964cf48bdcd7",
+        "dada7e627c09fa9b36bb082e3bb54b4b34f17c176d3d9b1ec8d95f70ff7aceec",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",

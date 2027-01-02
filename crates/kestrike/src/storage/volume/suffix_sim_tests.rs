@@ -34,7 +34,7 @@ use super::super::super::checkpoint::tests::{
     suffix_step, suffix_step_under_refused_bounds,
 };
 use super::super::super::checkpoint::{
-    LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
+    LostTries, PossiblyNamed, SUBMITTED, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
 };
 use super::super::super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::super::super::device::sim::{Fault, SimControl};
@@ -43,6 +43,7 @@ use super::super::super::gate::GateError;
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
+use super::super::super::owner_fixture::captured_writes_from;
 use super::super::super::publication::FillPublishError;
 use super::super::super::publication_tests::drain as serve;
 use super::super::super::publish_tests::key;
@@ -55,7 +56,7 @@ use super::super::super::recovery::suffix_tests::take;
 use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::{IN_SAMPLE, TestPlatform};
-use super::super::super::volume_fixture::{Device, arena_with, read_back};
+use super::super::super::volume_fixture::{Device, ample_io, arena_with, read_back};
 use super::super::super::{
     AllocationId, BeginError, CacheVersion, HeaderMismatch, IO_UNIT, MetadataOutcome, ReadStatus,
     ReserveError, SlotState, Storage,
@@ -210,31 +211,124 @@ pub(super) fn expiring<'s, 'a>(
 }
 
 /// Ticks at most eight times and reads the journal cell behind each tick. At the first reading that holds the
-/// command of the block of LSN `lsn`, staged or submitted, returns the token of the last write in the device's
-/// capture, of any region. Returns `None` when none of the eight readings holds that command; a tick can stage the
-/// command and clear it ahead of its reading, where its submit is refused for another reason than a full command
-/// table or device queue. In a capture that has not overflowed, that write is the last the device accepted. Where
-/// the device accepted no write of the block before the call, the unit that write names shows whether it is the
-/// block's first write, still pending; the callers outside this module check it.
+/// command of the block of LSN `lsn` submitted, returns the token of the last write the device accepted at that
+/// command's own place. A command that a full command table or device queue refused stays staged with its buffer and
+/// is no such reading. Returns `None` when none of the eight readings holds the command submitted; a tick can stage
+/// the command and clear it ahead of its reading, where its submit is refused for another reason.
 ///
 /// # Panics
 ///
-/// When the journal cell holds the block's command and the capture holds no write.
+/// When the journal cell holds the block's command submitted and the capture overflowed or holds no write at the
+/// command's place. An overflowed capture can lack that write and hold an older one at the same place.
 pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,
 ) -> Option<super::super::super::device::CommandToken> {
     for _ in 0..8 {
         tick(&mut dev.volume, &dev.control);
-        let staged = dev.volume.metadata.commands[JOURNAL]
-            .as_ref()
-            .map(|c| c.target);
-        if staged == Some(Target::Delta(lsn)) {
-            let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
-            return Some(token);
+        let place = (dev.volume.metadata.commands[JOURNAL].as_ref())
+            .filter(|command| command.target == Target::Delta(lsn) && command.outstanding())
+            .map(|command| command.recorded.range.start());
+        if let Some(place) = place {
+            let own = captured_writes_from(&dev.control.capture(), place)
+                .filter(|(_, device)| device.start() == place)
+                .last();
+            return Some(
+                own.expect("the capture holds the submitted command's write")
+                    .0,
+            );
         }
     }
     None
+}
+
+/// [`one_resident`] with its object's removal recorded in the log's head block, which no command writes yet. Returns
+/// that block's LSN.
+fn removal_recorded<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, u64) {
+    let (dev, head, _) = one_resident(storage, buffers);
+    let removed = storage.invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20));
+    assert!(
+        removed.unwrap().removed.is_some(),
+        "premise: the log's head block records the removal"
+    );
+    (dev, head)
+}
+
+/// A full device queue refuses the first submit of a removal's block, which leaves the command staged while the
+/// capture's last write is still the earlier block's. The token is that of the block's own write, which the device
+/// accepted behind the refusal.
+#[test]
+fn first_write_returns_the_block_s_own_write_behind_a_busy_refusal() {
+    use super::super::super::device::sim::Origin;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    let earlier = submitted(&dev.control, Operation::Write).len();
+    (dev.control).refuse_next(super::super::volume_tests::queue_full());
+    let token = first_write(&mut dev, head).expect("the block's write is submitted");
+    assert_eq!(
+        dev.control.refused(Origin::Script),
+        1,
+        "premise: the device refused a submit ahead of the write"
+    );
+    assert_eq!(
+        submitted(&dev.control, Operation::Write)[earlier..],
+        [(token, (DELTA + head) * IO_UNIT as u64)],
+        "the token names the one write accepted behind the call, at the block's own unit"
+    );
+}
+
+/// While a block's write is at the device, the device accepts a fill's write at another place, which is then the
+/// capture's last. The token stays that of the block's own write.
+#[test]
+fn first_write_returns_the_block_s_own_write_ahead_of_a_later_one_at_another_place() {
+    use super::super::super::publication_tests::reserved;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    let own = first_write(&mut dev, head).expect("the block's write is submitted");
+    dev.control.hold(own);
+    let payload = bytes(&key(2), &[2; 40]);
+    let mut fill = reserved(&storage, &key(2), &[2; 40]).expect("a fill");
+    let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+    assert_eq!(taken, Ok(payload.len()));
+    let writes = submitted(&dev.control, Operation::Write);
+    let unit = (DELTA + head) * IO_UNIT as u64;
+    assert!(
+        matches!(writes[..], [.., (token, start), (_, later)] if token == own && start == unit && later != unit),
+        "premise: the device accepted the fill's write behind the block's, at another place"
+    );
+    assert_eq!(first_write(&mut dev, head), Some(own));
+}
+
+/// A block's first write fails, and the device accepts its second at the same unit behind the capture's bound. The
+/// capture's last write at that unit is then the failed one, and `first_write` refuses the capture.
+#[test]
+fn first_write_refuses_a_capture_that_dropped_the_block_s_own_write() {
+    use super::super::super::attempt_tests::refusal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    fail_first_write(&mut dev, head);
+    let accepted = dev.control.accepted(Operation::Write);
+    (dev.control).set_capture_bound(dev.control.capture().events.len());
+    assert_eq!(
+        refusal(|| first_write(&mut dev, head)),
+        "the device's capture overflowed"
+    );
+    let last = submitted(&dev.control, Operation::Write).pop();
+    assert_eq!(
+        (
+            dev.control.accepted(Operation::Write),
+            last.map(|(_, start)| start)
+        ),
+        (accepted + 1, Some((DELTA + head) * IO_UNIT as u64)),
+        "premise: the device accepted the block's second write, and the last one the capture holds is the failed \
+         one at the same unit"
+    );
 }
 
 /// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
@@ -4351,6 +4445,110 @@ fn a_retired_slot_waiting_for_its_block_is_visited_once_until_the_prefix_moves()
     assert!(!service().pending, "nothing is left to return");
 }
 
+/// A step that certifies raises the reserved end in the same write, `step` blocks past the head of its sample, where
+/// four steps and four margins, 20 blocks, lie between that head and the capacity of 22. A step with nothing to certify,
+/// and one nearer to the capacity, leave the reserved end until the head lies within `margin` blocks of it.
+///
+/// The steps run twice: once as each is sampled, and once `late`, where the log takes the next row's blocks between a
+/// step's sample and its run, as beside a slow store. The ends are those of the sample.
+///
+/// Five wrong forms fail. One raises the end in a step that certifies nothing: the record behind the first then holds 5.
+/// One raises it within the margin alone: behind the second step it stands at the 4 blocks of the open, for 6. One counts
+/// the blocks from the durable end, for 5. One leaves less room, four steps alone: the record behind the third then
+/// holds 7. One reads the room at the head of the run: behind the second step that ran late it stands at 4.
+#[test]
+fn a_step_that_certifies_raises_the_reserved_end_in_the_same_write_and_one_with_nothing_to_certify_does_not()
+ {
+    for late in [false, true] {
+        steps_by_row(late);
+    }
+}
+
+fn steps_by_row(late: bool) {
+    let storage = atomic(storage(1));
+    let (records, mut possible) = named_store();
+    let mut host = client(&records);
+    let record = super::super::super::store::Key::Shard(shard());
+    let read = host.read::<ShardRecord>(record).unwrap();
+    let own = Own::of(read.value());
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 4,
+        margin: 1,
+    };
+    let (mut read, opened) = open_suffix_under_refused_bounds(
+        &mut host,
+        &mut possible,
+        (read, own),
+        (&storage, &[]),
+        bounds,
+    )
+    .0
+    .unwrap();
+    assert!(opened);
+    let remove = Record::Remove {
+        identity: super::super::super::recovery::delta::Identity {
+            key: key(1),
+            allocation: 1,
+            session: predecessor_session().get(),
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    let commits = || records.0.borrow().commit_count(&record);
+    // Appends blocks, lands the writes of the oldest and reads the head and the durable end.
+    let moved = |(appends, lands): (u64, u64)| {
+        storage
+            .with_suffix(|log| {
+                for _ in 0..appends {
+                    log.append(1, &remove).expect("a block below both ends");
+                    log.seal_cut();
+                }
+                for _ in 0..lands {
+                    let (lsn, _) = take(log).expect("a sealed block");
+                    log.written(lsn);
+                }
+                (log.head(), log.durable())
+            })
+            .unwrap()
+    };
+    // Each row names the blocks that the log appends and lands ahead of the step, the head and the durable end that the
+    // step samples, the certified and the reserved end that it leaves, and its commits.
+    let rows = [
+        ((1, 0), (1, 0), (0, 4), 0),
+        ((1, 1), (2, 1), (1, 6), 1),
+        ((1, 1), (3, 2), (2, 6), 1),
+        ((2, 3), (5, 5), (5, 9), 1),
+    ];
+    let mut sampled = moved(rows[0].0);
+    for (row, (_, sample, ends, commit)) in rows.into_iter().enumerate() {
+        assert_eq!(sampled, sample, "premise: late {late}, row {row}");
+        let next = rows.get(row + 1).map(|next| next.0);
+        if late {
+            SUBMITTED.set(Some(sampled));
+            sampled = next.map_or(sampled, moved);
+        }
+        let before = commits();
+        let stepped = suffix_step_under_refused_bounds(
+            &mut host,
+            &mut possible,
+            (read, own),
+            &storage,
+            bounds,
+        );
+        read = stepped.0.expect("the store takes the step");
+        let kept = read.value().ancestry.as_slice()[0];
+        let row = format!("late {late}, row {row}");
+        assert_eq!((kept.certified, kept.end), ends, "{row}");
+        assert_eq!(commits() - before, commit, "{row}: the step's writes");
+        let log = storage.with_suffix(|log| log.recorded()).unwrap();
+        assert_eq!((log.certified, log.end), ends, "{row}: the log's ends");
+        if !late {
+            sampled = next.map_or(sampled, moved);
+        }
+    }
+}
+
 /// The store step clamps every extension to the log's capacity, so the store never refuses one; the
 /// durable prefix is certified whatever the extension does, and the handoff signal rises once the head nears
 /// `start + J`.
@@ -5840,6 +6038,43 @@ fn a_delta_write_the_device_refuses_keeps_its_block_and_the_next_stage_resends_i
         units(&storage).0 > free,
         "the slot returned once its block persisted"
     );
+}
+
+#[test]
+fn a_journal_block_refused_at_each_try_ends_the_metadata_and_counts_each_try_as_a_failed_write() {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut budget = WorkBudget::new(1 << 20);
+    let removed = storage.invalidate(&key(1), 4, &mut budget).unwrap();
+    assert!(removed.removed.is_some());
+    let tries = u64::from(dev.volume.metadata.retries) + 1;
+    for _ in 0..tries {
+        dev.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        });
+    }
+    let counts = |dev: &Device<'_, '_>| {
+        let report = dev.volume.report;
+        (
+            report.metadata_refused,
+            report.write_errors,
+            report.metadata_submitted,
+        )
+    };
+    let (refused, failed, sent) = counts(&dev);
+    for _ in 0..64 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert_eq!(counts(&dev), (refused + tries, failed + tries, sent));
 }
 
 #[test]
@@ -7687,9 +7922,9 @@ struct EvictionSeen {
 
 /// Two one-unit objects published and their blocks persisted, with `low_units` at `low`, then one eviction whose
 /// REMOVE block stays unwritten. With `parked`, another thread holds the pool gate from the commit on, so the
-/// retirement parks and the mark stays pending. Certification and service run until the slot awaits its block with
-/// no anchor and no right, a selection hold that chooses nothing applies any pending mark, and eight maintenance
-/// calls follow with no tick.
+/// retirement parks and the mark stays pending. Certification and service run, behind which the slot awaits its
+/// block: with its anchor where the gate recorded the eviction, and with nothing counted where it parked. A
+/// selection hold that chooses nothing applies any pending mark, and eight maintenance calls follow with no tick.
 fn eviction_awaiting_its_block(parked: bool, low: u64) -> EvictionSeen {
     use super::super::super::allocation::RetireOutcome;
     use super::super::super::evict::Commit;
@@ -7739,9 +7974,9 @@ fn eviction_awaiting_its_block(parked: bool, low: u64) -> EvictionSeen {
     }
     let current = storage.live_pool().unwrap().word(slot);
     assert_eq!(
-        (awaiting, word::refs(current), current & word::ANCHORED),
-        (1, 0, 0),
-        "the slot awaits its block with no anchor and no right"
+        (awaiting, word::refs(current), current & word::ANCHORED != 0),
+        (1, usize::from(!parked), !parked),
+        "the slot awaits its block with no right"
     );
     let applied = storage.evict_step(&mut generous(), |_, _| false).unwrap();
     assert_eq!((applied.stale_marks, applied.mark_pending), (0, false));
@@ -7757,6 +7992,222 @@ fn eviction_awaiting_its_block(parked: bool, low: u64) -> EvictionSeen {
     EvictionSeen {
         in_flight,
         members_after: storage.domain_report().unwrap().members,
+    }
+}
+
+/// Two one-unit objects published over an open suffix, with their blocks persisted, on a storage that lives for the
+/// process.
+fn two_members(
+    marks: Option<super::super::config::VolumeWatermarks>,
+) -> (&'static Storage<TestPlatform>, Device<'static, 'static>) {
+    let storage: &'static Storage<TestPlatform> =
+        Box::leak(Box::new(super::sim_tests::storage_with(1, marks)));
+    let buffers = Box::leak(Box::new(arena_with(4, 9)));
+    let mut dev = tenure(storage, buffers, 16);
+    for n in 1..=2 {
+        drop(publish(storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    serve(storage);
+    (storage, dev)
+}
+
+/// Evicts one member under the pool gate, which leaves the block of its REMOVE unwritten.
+fn evicted(storage: &Storage<TestPlatform>) -> super::super::super::AllocationId {
+    use super::super::super::allocation::RetireOutcome;
+    use super::super::super::evict::Commit;
+    use super::super::super::evict_tests::generous;
+    let report = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    let Some(Commit::Evicted {
+        victim,
+        retirement: RetireOutcome::Recorded,
+        ..
+    }) = report.commit
+    else {
+        panic!("the step evicts under the gate: {report:?}");
+    };
+    victim
+}
+
+/// `slot`'s state, its count and whether the anchor is counted in it.
+fn standing(
+    storage: &Storage<TestPlatform>,
+    slot: usize,
+) -> (super::super::super::tables::SlotState, usize, bool) {
+    use super::super::super::word;
+    let current = storage.live_pool().unwrap().word(slot);
+    let anchored = current & word::ANCHORED != 0;
+    (word::state(current), word::refs(current), anchored)
+}
+
+/// A slot whose eviction found the anchor alone has no visit while its block is unwritten. Behind the block one
+/// visit drops the anchor and returns the slot.
+#[test]
+fn an_evicted_slot_has_one_visit_which_drops_its_anchor_and_returns_it() {
+    use super::super::super::evict_tests::generous;
+    use super::super::super::tables::SlotState;
+    let (storage, mut dev) = two_members(None);
+    let slot = evicted(storage).slot_index();
+    for call in 0..2 {
+        let _ = storage.certify(&mut generous()).unwrap();
+        let waits = storage.service(&mut generous()).unwrap();
+        assert_eq!(
+            (waits.visited, waits.released, waits.awaiting_journal),
+            (0, 0, 1),
+            "call {call} ahead of the block: {waits:?}"
+        );
+        assert_eq!(standing(storage, slot), (SlotState::Retired, 1, true));
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    let returns = storage.service(&mut generous()).unwrap();
+    assert_eq!(
+        (
+            returns.visited,
+            returns.released,
+            returns.serviced,
+            returns.awaiting_journal
+        ),
+        (1, 1, 1, 0),
+        "{returns:?}"
+    );
+    assert_eq!(standing(storage, slot), (SlotState::Free, 0, false));
+}
+
+/// An expired slot keeps its visit ahead of its block: that visit drops the anchor, and the slot then waits with
+/// nothing counted and returns behind the block.
+#[test]
+fn an_expired_slot_drops_its_anchor_ahead_of_its_block_and_returns_behind_it() {
+    use super::super::super::evict::Commit;
+    use super::super::super::evict_tests::generous;
+    use super::super::super::tables::SlotState;
+    const SECOND: u64 = 1_000_000_000;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(expiring(&storage, &mut dev, 1, 5 * SECOND));
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    storage.pool().ask_sweep();
+    let expired = storage.expire_step(&mut generous()).unwrap().commit;
+    let Some(Commit::Evicted { victim, .. }) = expired else {
+        panic!("the sweep takes the expired member: {expired:?}");
+    };
+    let slot = victim.slot_index();
+    assert_eq!(standing(&storage, slot), (SlotState::Retired, 1, true));
+    let mut released = 0;
+    for _ in 0..2 {
+        let _ = storage.certify(&mut generous()).unwrap();
+        released += storage.service(&mut generous()).unwrap().released;
+    }
+    assert_eq!(released, 1, "ahead of the block");
+    assert_eq!(standing(&storage, slot), (SlotState::Retired, 0, false));
+    settle(&storage, &mut dev.volume, &dev.control);
+    let returns = storage.service(&mut generous()).unwrap();
+    assert_eq!((returns.released, returns.serviced), (0, 1), "{returns:?}");
+    assert_eq!(standing(&storage, slot), (SlotState::Free, 0, false));
+}
+
+/// Under a rest of two slots, one slot that waits for its block asks for the certified end. The eviction itself asks
+/// for nothing: the ask stands behind the service call that follows it, and goes with the slot's return.
+#[test]
+fn an_eviction_asks_for_the_certified_end_behind_the_next_service_call_and_no_sooner() {
+    use super::super::super::evict_tests::generous;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 8,
+        min_free_slots: 3,
+        retired_units: 64,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let (storage, mut dev) = two_members(Some(marks));
+    let rest = crate::storage::Rest { units: 0, slots: 2 };
+    storage.rest_until_certified(rest).unwrap();
+    let asks = || (storage.asks_certified(), storage.awaits_certified());
+    let _ = storage.service(&mut generous()).unwrap();
+    assert_eq!(asks(), (false, false), "nothing is retired");
+    evicted(storage);
+    assert_eq!(asks(), (false, false), "ahead of the next service call");
+    let _ = storage.certify(&mut generous()).unwrap();
+    let waits = storage.service(&mut generous()).unwrap();
+    assert_eq!((asks(), waits.awaiting_journal), ((true, true), 1));
+    settle(storage, &mut dev.volume, &dev.control);
+    let returns = storage.service(&mut generous()).unwrap();
+    assert_eq!((asks(), returns.serviced), ((false, false), 1));
+}
+
+/// A lookup copies a member's identity under its pin. Ahead of its retain the member is evicted, the block of the
+/// REMOVE persists, and certification and service run twice: the pin holds the certificate, so the slot stays
+/// retired under its anchor. The lookup then retains the slot, finds the mapping gone and gives the right back, and
+/// the slot returns behind the pin.
+#[test]
+fn a_lookup_pinned_ahead_of_an_eviction_holds_the_slot_past_its_durable_block() {
+    use super::super::super::evict_tests::generous;
+    use super::super::super::lookup::{INTERPOSE, Pause};
+    use super::super::super::tables::SlotState;
+    let (storage, mut dev) = two_members(None);
+    let mut reader = storage.register().unwrap();
+    let scene = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let leaves = scene.clone();
+    let evict = move || {
+        let slot = evicted(storage).slot_index();
+        settle(storage, &mut dev.volume, &dev.control);
+        for call in 0..2 {
+            let _ = storage.certify(&mut generous()).unwrap();
+            let held = storage.service(&mut generous()).unwrap();
+            assert_eq!((held.released, held.serviced), (0, 0), "{call}: {held:?}");
+            assert_eq!(standing(storage, slot), (SlotState::Retired, 1, true));
+        }
+        *leaves.borrow_mut() = Some((slot, dev));
+    };
+    INTERPOSE.with(|hook| hook.set(Some((Pause::Retain, Box::new(evict)))));
+    // The hand takes the older member first.
+    assert!(lookup(&mut reader, &key(1), 4).is_err());
+    let (slot, _dev) = scene.take().expect("the lookup reached its retain");
+    assert_eq!(standing(storage, slot), (SlotState::Retired, 1, true));
+    let _ = storage.certify(&mut generous()).unwrap();
+    let returns = storage.service(&mut generous()).unwrap();
+    assert_eq!((returns.released, returns.serviced), (1, 1), "{returns:?}");
+    assert_eq!(standing(storage, slot), (SlotState::Free, 0, false));
+}
+
+/// A right taken on an evicted slot behind its retirement outlives the anchor. The visit behind the durable block
+/// drops the anchor, finds the right in the count and leaves the slot retired, with admission open and closed. The
+/// slot returns once the right is given back.
+#[test]
+fn a_right_taken_behind_an_eviction_holds_the_slot_where_its_anchor_drops() {
+    use super::super::super::evict_tests::generous;
+    use super::super::super::lease::Credit;
+    use super::super::super::tables::SlotState;
+    for closed in [false, true] {
+        let (storage, mut dev) = two_members(None);
+        let victim = evicted(storage);
+        let slot = victim.slot_index();
+        // SAFETY: `victim`'s slot index was issued for this pool, and the anchor keeps its count positive.
+        unsafe {
+            super::super::super::acquire::reserve_lease(storage, victim, &mut WorkBudget::new(64))
+        }
+        .unwrap();
+        let lease = super::super::super::ExtentLease::new(storage, victim, key(1), Credit::Shared);
+        settle(storage, &mut dev.volume, &dev.control);
+        if closed {
+            storage.close();
+        }
+        let _ = storage.certify(&mut generous()).unwrap();
+        for (call, released) in [(0, 1), (1, 0)] {
+            let held = storage.service(&mut generous()).unwrap();
+            assert_eq!(
+                (held.released, held.serviced),
+                (released, 0),
+                "closed {closed}, call {call}: {held:?}"
+            );
+            assert_eq!(standing(storage, slot), (SlotState::Retired, 1, false));
+        }
+        drop(lease);
+        let returns = storage.service(&mut generous()).unwrap();
+        assert_eq!(returns.serviced, 1, "closed {closed}: {returns:?}");
+        assert_eq!(standing(storage, slot), (SlotState::Free, 0, false));
     }
 }
 
@@ -8302,17 +8753,21 @@ fn journal_write_charge(price: Option<(u64, u64)>, paired: bool) -> u64 {
 }
 
 #[test]
-fn a_journal_block_beside_a_pressed_pass_that_pairs_its_commands_is_charged_the_part_that_a_unit_is_charged()
- {
+fn a_journal_block_beside_a_pressed_pass_is_charged_the_part_that_a_unit_is_charged() {
     assert_eq!(
         journal_write_charge(None, false),
         4_096,
         "control: beside no pressed pass a block is charged its 4,096 bytes"
     );
     assert_eq!(
-        journal_write_charge(Some((1, 4)), false),
+        journal_write_charge(Some((3, 8)), false),
+        1_536,
+        "beside a pressed pass of one unit command, as on nvme, a block is charged the part of a unit"
+    );
+    assert_eq!(
+        journal_write_charge(Some((122_071, 122_071)), false),
         4_096,
-        "beside a pass whose policy has one pressed rate, as on nvme, a block is charged its bytes"
+        "a pass whose one interval is the paced one, as on hdd, lowers no charge"
     );
     assert_eq!(journal_write_charge(Some((1, 4)), true), 1_024);
     assert_eq!(journal_write_charge(Some((1, 3)), true), 1_366);
@@ -8365,6 +8820,56 @@ fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_
         matches!(read, Some(UnitDone::Read { count: 1, .. })) && stage.unit_verified(0),
         "{read:?}"
     );
+}
+
+#[test]
+fn the_write_past_the_bound_on_open_writes_waits_and_the_journal_s_blocks_persist_beside_those_that_hold_it()
+ {
+    use super::super::super::device::{PoolKind, Refusal};
+    use super::super::super::volume_fixture::{BUFFER, TABLE, maintenance_len, pools_maintained};
+    use super::super::volume_tests::{last_submitted, write, write_set};
+    for (most, table) in [(2, 8), (16, 48)] {
+        let storage = storage(1);
+        let platform = TestPlatform::heap(4096);
+        let receive = (most + 7, BUFFER);
+        let maintained = (2, maintenance_len());
+        let buffers = pools_maintained(platform, (4, BUFFER), receive, maintained, 0);
+        TABLE.set(Some(table));
+        let (mut dev, _possible, _stage, first) = three_sealed_blocks(&storage, &buffers);
+        TABLE.set(None);
+        dev.volume.bound_open_writes(most);
+        let mut reservations = Vec::new();
+        for nth in 0..=most {
+            let (reservation, set) = write_set(&storage, &mut dev.volume, 1);
+            reservations.push(reservation);
+            let buffer = buffers.acquire(PoolKind::ReceiveWrite).unwrap();
+            let taken = write(&mut dev.volume, set, buffer, 0).map_err(|(_, refusal)| refusal);
+            if nth < most {
+                assert_eq!(taken, Ok(IO_UNIT as u32), "write {nth}");
+                dev.control.hold(last_submitted(&dev.control));
+            } else {
+                assert_eq!(taken, Err(Refusal::TableFull { abandoned: 0 }));
+            }
+        }
+        assert_eq!(log_ends(&storage), (first + 3, first), "premise: {most}");
+        let (named, _) = dev.control.named_writes();
+        for _ in 0..8 {
+            tick(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(
+            (log_ends(&storage), dev.volume.write_room()),
+            ((first + 3, first + 3), 0),
+            "{most}: (the log's head and durable end, the fills' room) while the device holds the writes"
+        );
+        let lanes = dev.control.named_writes();
+        assert_eq!(
+            lanes,
+            (named, None),
+            "{most}: the journal's writes carry no name"
+        );
+        drop(dev);
+        drop(reservations);
+    }
 }
 
 /// UNIT-BESIDE-JOURNAL under a pass that pairs its commands: the device holds a read-back and the write of the next
@@ -9315,11 +9820,11 @@ fn in_flight_row(
     let ahead = if invalidated { 2 } else { 0 };
     let _run = invalidated.then(|| HeldRun::of(2));
     if ahead > 0 && first_write(&mut dev, first).is_none() {
-        return Err("the first two blocks were not staged".to_owned());
+        return Err("the first two blocks were not submitted".to_owned());
     }
     let out = first + ahead as u64;
     let Some(token) = first_write(&mut dev, out) else {
-        return Err("no command from the durable end was staged".to_owned());
+        return Err("no command from the durable end was submitted".to_owned());
     };
     dev.control.fault(token, Fault::DropCompletion);
     for _ in 0..8 {
@@ -9786,6 +10291,34 @@ fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_nev
         1,
         "the taken part landed"
     );
+    assert_eq!(dev.volume.report.write_errors, 1);
+}
+
+#[test]
+fn the_bytes_of_a_journal_command_on_hdd_count_in_the_rate_that_sets_the_hold() {
+    use super::super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    const BYTES: u64 = (LONG_BLOCKS * IO_UNIT) as u64;
+    let _kind = of_hdd();
+    let _region = super::sim_tests::regioned(64);
+    for (counted, hold) in [(BYTES, HOLD_NEAR_FULL), (BYTES + 1, HOLD_WRITES)] {
+        let storage = storage(1);
+        let buffers = long_arena();
+        let mut dev = long_tenure(&storage, &buffers);
+        storage.platform.ticks(&[Some(1)]);
+        for slot in 0..LONG_BLOCKS {
+            sealed_removal(&storage, slot);
+        }
+        dev.volume.pace = Pace::at(Some(4 * counted));
+        dev.volume.begin_write_turn(8, 0);
+        settle(&storage, &mut dev.volume, &dev.control);
+        assert_eq!(
+            delta_commands(&dev.control),
+            quarters(DELTA),
+            "premise: one command of sixteen blocks"
+        );
+        dev.volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(dev.volume.pace.hold(), hold, "{counted} bytes a window");
+    }
 }
 
 #[test]

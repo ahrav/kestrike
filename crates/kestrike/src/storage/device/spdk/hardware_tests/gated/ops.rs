@@ -9,6 +9,14 @@
 //! - HIT-ON-COMPLETE: a get reads `Hit` only where the client's get ended `Complete` with its fragments taken in
 //!   order. `Getting::step` builds a `Verified` from the taken bytes only for a `Hit`.
 //! - CLASS-FIRST: a request whose class names no class of the shape ends `Error` before any frame is sent.
+//! - JUDGED-BEHIND-LATE: in a tenure that was given `late`, and in no other, a get that the owner ended with
+//!   the status `IntegrityError` ends in the judged-error form, `Error` beside a version-0 `Verified` with no
+//!   bytes. The owner ends a get so at its first read of a damaged object. Once the volume's own second read
+//!   has confirmed the damage the object is evicted, and a later get of its key is a miss in every tenure.
+//!   A first extent whose header names another key is no such end: the owner answers it as a miss in
+//!   every tenure.
+//!   In every tenure a complete get past the shape's caps or of another split than its class takes that form
+//!   too, and each other end of a get that is no hit and no miss is an `Error` with no `Verified`.
 //! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
 //! - ENDING-KEPT: where a fill or an invalidation ends, the wire keeps what the end held ahead of its fold into
 //!   the outcome (its word, a failed put's status, the fill's stage) for the turn whose `settle` hands the
@@ -164,11 +172,14 @@ pub(super) fn limits(classes: &[Class]) -> Limits {
 }
 
 impl Stage {
+    /// The stage of `request` over `classes`. `late` states whether the tenure was given `late`: a get's stage
+    /// judges its end by it ([`ended`]).
     pub(super) fn of(
         request: Request,
         (classes, (caps, largest)): (&[Class], Limits),
         seed: u64,
         now_us: u64,
+        late: bool,
     ) -> Option<Self> {
         let class = classes.get(request.class).copied();
         let shaped = class.and_then(|class| Some((class, lengths(class)?)));
@@ -192,6 +203,7 @@ impl Stage {
                 manifests: (None, false),
                 get: None,
                 taken: Taken::new(largest),
+                late,
             })),
             (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => None,
         }
@@ -455,6 +467,8 @@ pub(super) struct Getting {
     manifests: (Option<(u32, u32)>, bool),
     get: Option<RequestId>,
     taken: Taken,
+    /// Whether the tenure was given `late`, as the wire read it.
+    late: bool,
 }
 
 /// `Taken` accumulates the fragments of one get. `add` discards a fragment whose offset differs from `consumed`
@@ -550,7 +564,11 @@ impl Getting {
             Outcome::Hit => std::mem::take(&mut taken.bytes),
             _ => Vec::new(),
         };
-        let (outcome, verified) = judged(outcome, taken.over || !split, bytes);
+        let (outcome, verified) = ended(
+            (fetched_as, self.late),
+            (taken.ordered, taken.over || !split),
+            bytes,
+        );
         Step {
             verified,
             ..Step::ended(outcome, seen, retire)
@@ -600,20 +618,52 @@ pub(super) fn fetched(outcome: Fetched, ordered: bool) -> Outcome {
     }
 }
 
-/// For a hit exceeding the largest class, `judged` returns `Outcome::Error` and supplies a version-0 `Verified`
-/// with empty bytes.
+/// The judged-error form of a get: `Outcome::Error` beside a version-0 `Verified` with empty bytes. The cell's
+/// commands read it as a hit whose bytes are those of no version.
+fn judged_error() -> (Outcome, Option<Verified>) {
+    let empty = Verified {
+        version: 0,
+        bytes: Vec::new(),
+    };
+    (Outcome::Error, Some(empty))
+}
+
+/// For a hit exceeding the largest class, `judged` returns the judged-error form: `Outcome::Error` and a
+/// version-0 `Verified` with empty bytes.
 pub(super) fn judged(outcome: Outcome, over: bool, bytes: Vec<u8>) -> (Outcome, Option<Verified>) {
     match (outcome, over) {
         (Outcome::Hit, false) => (Outcome::Hit, Some(Verified { version: 0, bytes })),
-        (Outcome::Hit, true) => {
-            let empty = Verified {
-                version: 0,
-                bytes: Vec::new(),
-            };
-            (Outcome::Error, Some(empty))
-        }
+        (Outcome::Hit, true) => judged_error(),
         (outcome, _) => (outcome, None),
     }
+}
+
+/// `refuted` reads whether a get ended because the owner refused the object at its integrity check: the
+/// owner's status `IntegrityError` for a header or a chunk that its verification refused and for a layout or a
+/// manifest that is not the object's, with bytes handed out ahead of the refusal or with none. A first extent
+/// whose header names another key is no such end: the owner answers it as a miss.
+pub(super) fn refuted(outcome: Fetched) -> bool {
+    let refused = Status::IntegrityError;
+    outcome == Fetched::Failed(refused) || outcome == Fetched::Incomplete(refused)
+}
+
+/// `ended` judges the end `fetched_as` of a get whose fragments came `ordered` and `over` the caps or not, in a
+/// tenure that was given `late` or not.
+///
+/// Behind `late` a read the owner [`refuted`] takes the judged-error form and hands out none of `bytes`: a late
+/// write that changed bytes behind a recovery ends a read so at its first read, and the form has the cycle's
+/// commands read a hit with other bytes where a bare error would read as a tolerated timeout. A later get of
+/// that key is a miss, which the cycle's commands judge as every miss. In every other tenure, and for every
+/// other end, the get ends as [`fetched`] and [`judged`] read it.
+pub(super) fn ended(
+    (fetched_as, late): (Fetched, bool),
+    (ordered, over): (bool, bool),
+    bytes: Vec<u8>,
+) -> (Outcome, Option<Verified>) {
+    if late && refuted(fetched_as) {
+        return judged_error();
+    }
+    judged(fetched(fetched_as, ordered), over, bytes)
 }
 
 pub(super) fn acknowledges(
@@ -636,6 +686,9 @@ pub(super) struct Wire<'m, 'c> {
     classes: &'c [Class],
     limits: Limits,
     plant: Plant,
+    /// Whether the tenure that runs on the wire's thread was given `late`, read from the thread's watch when the
+    /// wire is built. The watch is installed ahead of the tenure and stays for its length.
+    late: bool,
     wait_us: u64,
     turn: u64,
     now_us: u64,
@@ -699,6 +752,7 @@ impl<'m, 'c> Wire<'m, 'c> {
             limits: limits(classes),
             wait_us: plant.wait_us.unwrap_or(WAIT_US),
             plant,
+            late: super::instants::given_late(),
             turn: 0,
             now_us: 0,
             opened: false,
@@ -856,7 +910,7 @@ impl Ops for Wire<'_, '_> {
         self.refused_as = None;
         let end_us = self.now_us.saturating_add(self.wait_us);
         let shape = (self.classes, self.limits);
-        let Some(doing) = Stage::of(request, shape, self.seed, self.now_us) else {
+        let Some(doing) = Stage::of(request, shape, self.seed, self.now_us, self.late) else {
             self.last = Some(request);
             self.ended = Some((id, Outcome::Error));
             self.ending = (request.op != Op::Get).then_some(Ended {

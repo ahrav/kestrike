@@ -79,7 +79,7 @@ impl Row {
 }
 
 /// `Registry` holds the rows in the file's order, each key once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Registry {
     rows: Vec<Row>,
     index: HashMap<Key, usize>,

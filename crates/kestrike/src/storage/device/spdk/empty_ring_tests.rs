@@ -1,4 +1,4 @@
-use super::super::disk::{Disk, QuiesceStatus};
+use super::super::disk::{Completion, CompletionSink, Disk, QuiesceStatus};
 use super::disk::{PICKS_PER_REMOVAL_READ, SCRIPTED_QPAIR, SpdkDisk};
 use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, live_rings, post, ready_masks};
 use super::pairs_tests::{driver, limits_of, named_from, pick, submit_at};
@@ -33,6 +33,27 @@ fn seen(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (Vec<u64>, Vec<usize>
     let mark = calls().len();
     let picked = pick(disk, room);
     (picked, named_from(Call::Poll, mark), disk.drained())
+}
+
+/// One reaping pick into an output of `room`: the count it answered, the tokens it delivered, the pairs its
+/// reaping polls named and whether it left the driver drained. The script's record of the pick's calls names no
+/// ordinary poll.
+fn reaped(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (usize, Vec<u64>, Vec<usize>, bool) {
+    let mark = calls().len();
+    let mut out: Vec<Completion> = Vec::with_capacity(room);
+    let took = disk.pick_arrived(&mut CompletionSink::new(&mut out, room));
+    assert_eq!(
+        named_from(Call::Poll, mark),
+        [0usize; 0],
+        "a reaping pick makes no ordinary poll"
+    );
+    let tokens = out.iter().map(|completion| completion.token.raw());
+    (
+        took,
+        tokens.collect(),
+        named_from(Call::Reap, mark),
+        disk.drained(),
+    )
 }
 
 #[test]
@@ -86,12 +107,16 @@ fn a_pick_whose_room_the_first_pair_spends_leaves_the_second_pair_s_completion_t
     assert_eq!((both, polled.len(), drained), (vec![0, 1], 2, true));
 }
 
+/// The controller fails with one entry posted on either pair or on none. Either pick sees it in that pick: through
+/// its poll of the pair that holds the entry, or, where it passed over both pairs, through the failure flag and
+/// one late poll of a passed pair. The reaping pick's late poll is the reaping poll: the script's record of its
+/// calls names one reaping poll and no ordinary poll, which would ring a submission doorbell.
 #[test]
 fn a_lost_controller_is_seen_in_the_pick_whichever_pair_is_empty() {
-    for turned in [0, 1] {
+    for (reaping, turned) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
         for posted in [Some(0), Some(1), None] {
             let mut pages = vec![0u8; 2 * PAGE];
-            let case = format!("lost-{turned}-{posted:?}");
+            let case = format!("lost-{reaping}-{turned}-{posted:?}");
             let mut disk = one_out_on_each(&case, &mut pages);
             for _ in 0..turned {
                 assert!(seen(&mut disk, 8).0.is_empty(), "{case}");
@@ -103,7 +128,14 @@ fn a_lost_controller_is_seen_in_the_pick_whichever_pair_is_empty() {
                 script.failed.extend(posted.is_none().then_some(true));
                 script.poll.push_back((-libc::ENXIO, false));
             });
-            let (picked, polled, drained) = seen(&mut disk, 8);
+            let (picked, polled, drained) = match reaping {
+                false => seen(&mut disk, 8),
+                true => {
+                    let (took, picked, named, drained) = reaped(&mut disk, 8);
+                    assert_eq!(took, 0, "{case}: a poll that returned an error adds 0");
+                    (picked, named, drained)
+                }
+            };
             assert_eq!(
                 (picked, polled.len(), drained),
                 (vec![], 1, false),
@@ -114,6 +146,27 @@ fn a_lost_controller_is_seen_in_the_pick_whichever_pair_is_empty() {
             assert_eq!(seen(&mut disk, 8), (vec![], vec![], false), "{case}");
         }
     }
+}
+
+/// A reaping pick that passed over both pairs finds the failure flag set, and its late poll of a passed pair takes
+/// one entry with the flag still set. The pick answers 1, the count that poll returned, delivers nothing, since a
+/// poll behind a set flag certifies nothing, and leaves the driver lost.
+///
+/// The script forces that poll's 1: the poll runs no callback and, under `posts`, takes no entry of the scripted
+/// completion ring, so the 1 moves the driver's place in the ring one entry past the scripted ring's. The case
+/// ends at the loss, so no later poll reads the ring from that place.
+#[test]
+fn a_reaping_pick_counts_the_entry_its_late_poll_of_a_passed_pair_took() {
+    let mut pages = vec![0u8; 2 * PAGE];
+    let mut disk = one_out_on_each("late-count", &mut pages);
+    SCRIPT.with_borrow_mut(|script| {
+        script.failed.extend([true, true]);
+        script.poll.push_back((1, false));
+    });
+    let (took, picked, named, drained) = reaped(&mut disk, 8);
+    assert_eq!((took, picked, named.len(), drained), (1, vec![], 1, false));
+    assert!(disk.lost());
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
 }
 
 #[test]
@@ -145,16 +198,31 @@ fn the_pick_that_reads_the_removal_flag_polls_each_pair_with_a_command_out() {
     }
 }
 
+/// One command stays out on the second pair and one entry at a time is posted on it, three times around its ring,
+/// under the ordinary pick and under the reaping pick. Each pick delivers the terminal of the entry posted ahead
+/// of it, and the pick behind the next command's doorbell passes over both pairs, since no entry is posted. A
+/// reaping poll moves the pair's place in its ring by the entry it took, as an ordinary poll does: a place left
+/// at a taken entry would read that entry as posted, so the idle pick would poll the pair, and once the ring
+/// came around it would read the next entry posted as absent.
 #[test]
 fn a_pair_s_completions_are_each_taken_as_they_are_posted_three_times_around_its_ring() {
-    let mut pages = vec![0u8; 2 * PAGE];
-    let mut disk = one_out_on_each("around", &mut pages);
-    for turn in 0..3 * ENTRIES {
-        post(SCRIPTED_QPAIR + 1, 1);
-        assert_eq!(seen(&mut disk, 8), (vec![1], vec![1], true), "turn {turn}");
-        assert_eq!(submit_at(&mut disk, Kind::Read, (1, 8), &mut pages), Ok(()));
-        assert_eq!(disk.ring(), 1, "turn {turn}");
-        assert_eq!(seen(&mut disk, 8), (vec![], vec![], true), "turn {turn}");
+    for reaping in [false, true] {
+        let mut pages = vec![0u8; 2 * PAGE];
+        let mut disk = one_out_on_each(&format!("around-{reaping}"), &mut pages);
+        for turn in 0..3 * ENTRIES {
+            let case = format!("reaping {reaping}, turn {turn}");
+            post(SCRIPTED_QPAIR + 1, 1);
+            match reaping {
+                false => assert_eq!(seen(&mut disk, 8), (vec![1], vec![1], true), "{case}"),
+                true => assert_eq!(reaped(&mut disk, 8), (1, vec![1], vec![1], true), "{case}"),
+            }
+            assert_eq!(submit_at(&mut disk, Kind::Read, (1, 8), &mut pages), Ok(()));
+            assert_eq!(disk.ring(), 1, "{case}");
+            match reaping {
+                false => assert_eq!(seen(&mut disk, 8), (vec![], vec![], true), "{case}"),
+                true => assert_eq!(reaped(&mut disk, 8), (0, vec![], vec![], true), "{case}"),
+            }
+        }
     }
 }
 

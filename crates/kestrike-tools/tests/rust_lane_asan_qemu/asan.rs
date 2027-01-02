@@ -396,6 +396,7 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
     for (name, expected) in [
         ("RUSTFLAGS", FLAGS),
         ("ASAN_OPTIONS", OPTIONS),
+        ("RUST_MIN_STACK", "16777216"),
         ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
         ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
     ] {
@@ -420,7 +421,7 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
     let replay = fx.lane.read("evidence/replay.txt");
     contains(
         &replay,
-        "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=",
+        "RUST_MIN_STACK=16777216 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=",
     );
     contains(
         &replay,

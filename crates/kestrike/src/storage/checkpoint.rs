@@ -53,7 +53,9 @@
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
 //! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. While a suffix reread waits for a free window, the reader keeps it queued and issues the slot rereads queued behind it. The reader issues a single-unit read of a split window ahead of every queued reread, reusing the window of its slot read.
 
-use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
+use std::collections::VecDeque;
+
+use crate::failover::records::{Ancestry, Layout, MAX_CHAIN, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
@@ -71,7 +73,7 @@ pub use super::recovery::checkpoint::{
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::delta::blocks as delta_blocks;
-pub use super::recovery::delta::removes_a_block;
+pub use super::recovery::delta::removals_written_a_block;
 use super::recovery::delta_replay::{region_end, replayed};
 use super::recovery::held::Bound;
 pub use super::recovery::suffix::SuffixLimits;
@@ -1478,10 +1480,11 @@ struct Sampled {
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
 /// checkpoint or a suffix of another tenure (`SuffixLog::inherits`), raises the log's capacity to the floor `read`
 /// settles, records a continuation of the tenure's suffix from the cut when a Publish whose cut reached the reserved
-/// end dropped it and the cut lies below the tenure's bound (`SuffixLog::bound`), certifies the durable prefix once it passed the certified end, then records a reserved end
-/// `bounds.step` blocks past the head, at most the capacity, once the head lies within `bounds.margin` of the
-/// reserved end; each write reaches the log only after the store committed it, so the log never admits past what
-/// the store records. When certification and reservation are both due, one record write raises both ends.
+/// end dropped it and the cut lies below the tenure's bound (`SuffixLog::bound`), certifies the durable prefix once it passed the certified end and, in the same record write, raises the reserved end to
+/// `bounds.step` blocks past the head where `MAX_CHAIN` steps and as many margins lie between the head and the capacity. Any
+/// step raises it so, at most to the capacity, once the head lies within `bounds.margin` of it, once a certification is
+/// due within that margin (`SuffixLog::certification_due`), or for a PUT that asks for room past it. Each write reaches the
+/// log only after the store committed it, so the log never admits past what the store records.
 /// When a dropped suffix's cut reaches the tenure's bound, the step returns `read` unchanged.
 /// The step returns the last committed read or the first [`WriteRefused`]. On refusal, earlier writes remain committed, and the log refuses appends at its reserved and certified ends.
 /// The step returns the signals the log raised before the writes alongside either result.
@@ -1497,13 +1500,17 @@ struct Sampled {
 /// ([`Storage::await_suffix`](super::Storage::await_suffix)), which outlasts the owner thread's copy of one unit command's
 /// bytes under it. A wait that ends with the mutex held is a lost try and is counted in `lost` under its kind: a lost sample returns `read`
 /// with `None` for the signals, and behind a lost apply the step goes on and returns as it does behind a landed
-/// one. A committed end whose apply lost its try misses the log until a later step's apply lands. The log's ends
-/// then stand at or below the store's, so no path admits past what the store records: a stale end costs a fill or
-/// a logical removal refused that the store's record would take, a publication's signal at least one step late,
-/// and a later step's write to the store again. A later step works from its own sample: it writes to the store the
-/// ends that sample makes due, which repeat or pass the stale ones, and its apply raises the log's certified end no
-/// further than the log's durable prefix, so behind a lost continuation that end stays below the cut the store
-/// holds until the cut's blocks are written. No time bounds that stretch, since each later wait can end so too.
+/// one. A committed end whose apply lost its try misses the log until a later apply lands: a later step's, or one
+/// that the step's caller makes from the read this step returns. A step that returns a refusal behind a lost apply
+/// returns no read: its caller makes that apply from the next read of the shard record that it fetches and takes
+/// for its own. The log's ends then stand at or below the store's, so no path admits past what the store records:
+/// a stale end costs a fill or a logical removal refused that the store's record would take, a publication's
+/// signal at least one step late, and a later step's write to the store again. A later step works from its own
+/// sample: it writes to the store the ends that sample makes due, which repeat or pass the stale ones, and its
+/// apply raises the log's certified end no further than the log's durable prefix, so behind a lost continuation
+/// that end stays below the cut the store holds until the cut's blocks are written. The step makes no second wait
+/// for its sample or for an apply, and its caller's apply is one try of the mutex a turn of the owner thread, with
+/// no wait, so no time bounds a run of lost tries.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
@@ -1602,9 +1609,20 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         let (head, durable) = SUBMITTED
             .with(std::cell::Cell::take)
             .unwrap_or((head, durable));
+        let suffix = log.recorded();
+        // BOTH-ENDS: a step that certifies writes the shard record in any case, so it raises the reserved end wherever
+        // `bounds.step` blocks past the head lie above it. The log then has that many blocks, and not `bounds.margin`,
+        // to last through the store calls that the lane runs ahead of the next step. The next tenure's log starts at that
+        // end, and a record holds MAX_CHAIN suffixes ahead of a new checkpoint. So the certification alone raises the end only
+        // where MAX_CHAIN steps and as many margins lie between the head of the sample and the capacity. Three tenures that
+        // each move the head by at most a margin ahead of a checkpoint, by sealed blocks still out as well, then leave the
+        // fourth a step and a margin.
+        let chain = (bounds.step.saturating_add(bounds.margin)).saturating_mul(MAX_CHAIN as u64);
+        let early = durable > suffix.certified && head.saturating_add(chain) <= log.capacity();
+        let margin = if early { bounds.step } else { bounds.margin };
         Some(Ok(Sampled {
-            suffix: log.recorded(),
-            extension: log.extension_at((head, durable), bounds.step, bounds.margin),
+            suffix,
+            extension: log.extension_at((head, durable), bounds.step, margin),
             durable,
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),
@@ -1825,8 +1843,7 @@ fn planted_unknown() -> bool {
     false
 }
 
-/// The upper bound of [`SlotReader`]'s `windows`. A slot read holds a window from its issue until every destination
-/// applied its facts, and a suffix read from its issue until it lands, or, behind `LANDED_READS` landed ones, until a replay job took one.
+/// The upper bound of [`SlotReader`]'s `windows`.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_UNITS: usize = 4;
@@ -1864,7 +1881,8 @@ pub struct SlotReader {
     /// The next read's first byte.
     next: u64,
     flight: Vec<DeviceRange>,
-    /// Reads issued; at most `windows` more than the decode released.
+    ahead: VecDeque<DeviceRange>,
+    depth: usize,
     issued: usize,
     /// `windows` limits how many windows the reader can hold and ranges from 1 to [`WINDOWS`].
     windows: usize,
@@ -2101,6 +2119,8 @@ impl SlotReader {
             end,
             next: start,
             flight: Vec::with_capacity(READ_DEPTH),
+            ahead: VecDeque::with_capacity(READ_DEPTH),
+            depth: 0,
             issued: 0,
             windows,
             delta: (units_end - region * unit, region),
@@ -2124,6 +2144,33 @@ impl SlotReader {
         self.budget = (data_units > 1).then(|| retries.saturating_add(1));
         self.until = until;
         self
+    }
+
+    pub(in crate::storage) fn reading_ahead(mut self, buffers: usize) -> Self {
+        self.depth = buffers.min(READ_DEPTH);
+        self
+    }
+
+    pub(in crate::storage) fn ahead(&self, range: DeviceRange) -> bool {
+        self.ahead.contains(&range)
+    }
+
+    pub(in crate::storage) fn turn_of(&self, range: DeviceRange) -> bool {
+        let (held, first) = (self.held(), self.ahead.front() == Some(&range));
+        self.decode.done()
+            || held < self.windows && (first || held + self.ahead.len() <= self.windows)
+    }
+
+    pub(in crate::storage) fn reads_again(&self) -> bool {
+        let due = |unit: &UnitRead| matches!(unit, UnitRead::Due(..));
+        let units = || self.splits.iter().flat_map(|split| &split.units);
+        self.decode.pending_reread().is_some() || units().any(due)
+    }
+
+    fn held(&self) -> usize {
+        let (issued, released) = (self.issued, self.decode.released());
+        (issued.checked_sub(released))
+            .unwrap_or_else(|| panic!("{released} windows released of {issued} reads taken"))
     }
 
     pub(in crate::storage) fn reading_places(&mut self, places: std::sync::Arc<ReadPlaces>) {
@@ -2154,21 +2201,20 @@ impl SlotReader {
         self.bytes
     }
 
-    /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and fewer than `windows` windows are
-    /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
-    /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
-    /// end. A terminal names its read by its range, so a suffix read whose range a pending suffix read holds waits
-    /// for that read's terminal. The reader returns a due single-unit read of a split window first, while fewer than
-    /// [`READ_DEPTH`] reads are outstanding. Otherwise, while the decode holds a queued reread ([`Reread`]), the
-    /// method returns an eligible queued reread or `None` (`RereadFirst`): a slot reread when fewer than
-    /// [`READ_DEPTH`] reads are outstanding, and a suffix reread when fewer than `windows` windows are held as well.
-    /// A suffix reread whose range a pending suffix read holds stays queued until that read's terminal.
+    /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding: the suffix blocks first, each read
+    /// ending at the next window boundary, the region's wrap or its run's end, then the slot's bytes from the previous
+    /// read's end to the next window boundary or the slot's end. A terminal names its read by its range, so a suffix
+    /// read whose range a pending suffix read holds waits for that read's terminal. The reader returns a due
+    /// single-unit read of a split window first, while fewer than [`READ_DEPTH`] reads are outstanding. Otherwise,
+    /// while the decode holds a queued reread ([`Reread`]), the method returns an eligible queued reread or `None`
+    /// (`RereadFirst`): a slot reread when fewer than [`READ_DEPTH`] reads are outstanding, and a suffix reread when
+    /// fewer than `windows` windows are held as well. A suffix reread whose range a pending suffix read holds stays
+    /// queued until that read's terminal.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
-        let (issued, released) = (self.issued, self.decode.released());
-        let held = (issued.checked_sub(released))
-            .unwrap_or_else(|| panic!("{released} windows released of {issued} issued reads"));
-        let full = self.flight.len() + self.blocks.len() >= READ_DEPTH || held >= self.windows;
+        let held = self.held();
+        let full = self.flight.len() + self.blocks.len() >= READ_DEPTH
+            || held + self.ahead.len() >= self.windows.max(self.depth);
         let exhausted = self.next >= self.end && self.runs.is_empty();
         if self.decode.done() {
             return None;
@@ -2192,7 +2238,7 @@ impl SlotReader {
             if self.blocks.iter().any(|(pending, _)| *pending == range) {
                 return None;
             }
-            self.issued += 1;
+            self.ahead.push_back(range);
             self.blocks.push((range, *lsn));
             *lsn += count;
             if lsn == end {
@@ -2200,8 +2246,8 @@ impl SlotReader {
             }
             return Some(range);
         }
-        self.issued += 1;
         let range = self.read_at(self.next);
+        self.ahead.push_back(range);
         self.next = range.end();
         self.flight.push(range);
         Some(range)
@@ -2408,6 +2454,10 @@ impl SlotReader {
 
     fn ended(&mut self, range: DeviceRange, ended: Ended) -> Taken {
         let count = range.byte_len() / IO_UNIT as u32;
+        if let Some(at) = self.ahead.iter().position(|&read| read == range) {
+            self.ahead.remove(at);
+            self.issued += 1;
+        }
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
             let bytes = match ended {

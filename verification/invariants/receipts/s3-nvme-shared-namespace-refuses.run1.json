@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "s3-nvme-shared-namespace-refuses",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "s3-nvme-shared-namespace-refuses",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::device::acceptance_tests::a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/acceptance_tests.rs": "dd82cc4ea8bcda1db822cfc7dab6c611f76c097dd898312d709545f3e35094f5"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::device::acceptance_tests::a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:19:16Z",
+    "seconds": 29.541,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

@@ -885,6 +885,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         (unlost.suffix_tails, unlost.installed) = (tails, installed as u64);
         unlost.slot_superseded = superseded.len() as u64;
         unlost.cold_root = report.cold_root;
+        unlost.suffix_ends = report.suffix_ends;
         let slot_from = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
         let loaded: Vec<&(u64, u64)> = (ranges.iter())
             .filter(|range| range.0 >= slot_from)

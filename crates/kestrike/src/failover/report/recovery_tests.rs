@@ -738,6 +738,10 @@ fn restart_checks(
             None,
         ),
         (
+            restart::Check::Coverage(FenceRefused::Fence(Withdraw::Placement { page: 0 })),
+            None,
+        ),
+        (
             restart::Check::Coverage(FenceRefused::Fencing(FencingRefusal::Shard)),
             None,
         ),
@@ -861,6 +865,7 @@ fn fresh_checks(
         (fresh::Check::Fence(Withdraw::Store(fence)), Some(fenced)),
         (fresh::Check::Fence(Withdraw::NoPage { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Malformed { page: 0 }), None),
+        (fresh::Check::Fence(Withdraw::Placement { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Unpaired), None),
         (fresh::Check::UnresolvedPage { page: 0 }, None),
         (

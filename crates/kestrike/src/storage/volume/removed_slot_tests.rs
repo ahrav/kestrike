@@ -30,12 +30,14 @@ use super::super::Storage;
 use super::super::budget::WorkBudget;
 use super::super::device::sim::{Captured, Media, SimControl, sim_attached};
 use super::super::device::{Buffer, BufferArena, Operation, PoolKind};
+use super::super::evict::Commit;
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::publication_tests::{DEADLINE, drain as serve, payload, publish as fill};
 use super::super::publish_tests::{TRIES, budget, key};
 use super::super::record::Crc32c;
 use super::super::recovery::LSN_SHIFT;
+use super::super::recovery::delta::Record;
 use super::super::seeded::SplitMix64;
 use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
@@ -43,13 +45,14 @@ use super::super::volume_fixture::{
     BUFFER, Device, ample_io, arena_with, config_for, device_byte, facts, matching, read_back,
     receive_all, settle as settle_all, writes,
 };
-use super::super::writable_tests::{admit, bytes, reserve, try_reserve_at};
+use super::super::writable_tests::{admit, bytes, reserve, try_reserve_at, try_reserve_version};
 use super::super::{IO_UNIT, MaintainDue, MetadataOutcome, ReadStatus, ReceiveError, WritableFill};
 use super::bootstrap_tests::tick;
 use super::reused_place_tests::store_naming_no_checkpoint;
 use super::warm_sim::{
     Opening, SECOND, SUFFIX_LIMITS, Successor, block_unit, cold, layout, named, opened_on,
-    predecessor_session, regioned, shard_store_with, storage, storage_bodied, storage_sized, wall,
+    predecessor_session, range_records, regioned, shard_store_with, storage, storage_bodied,
+    storage_sized, wall,
 };
 
 /// Each fixture record chunk holds `CHUNK` payload bytes.
@@ -1307,6 +1310,7 @@ struct Version {
     place: (u64, u32),
     inserted: u64,
     removed: Option<(u64, usize)>,
+    evicted: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1380,6 +1384,18 @@ fn history_storage() -> (Storage<TestPlatform>, crate::storage::Rest) {
     (storage, rest)
 }
 
+fn serve_fills(storage: &Storage<TestPlatform>) {
+    for shard in 0..2 {
+        let _ = storage.service_fills(ShardIndex(shard), 8, &mut WorkBudget::new(1 << 20));
+    }
+}
+
+fn placed(storage: &Storage<TestPlatform>, slot: usize) -> ((u64, u32), u64) {
+    let locator = storage.live_pool().unwrap().records()[slot].locator();
+    let start = device_byte(storage, locator) as u64;
+    ((locator.start_unit(), locator.len_units()), start)
+}
+
 struct Live<'s, 'a> {
     storage: &'s Storage<TestPlatform>,
     buffers: &'a BufferArena<TestPlatform>,
@@ -1400,6 +1416,14 @@ struct Live<'s, 'a> {
     out: Option<(u8, std::ops::Range<u64>, (u64, u32))>,
     pages: Vec<Page>,
     owing: (bool, bool),
+    matched: Option<Matched>,
+}
+
+struct Matched {
+    place: (u64, u32),
+    header: Vec<u8>,
+    at: usize,
+    piece: Vec<u8>,
 }
 
 struct Lent<'h> {
@@ -1498,11 +1522,12 @@ impl<'s, 'a> Live<'s, 'a> {
     }
 
     fn service_fills(&self) {
-        for shard in 0..2 {
-            let _ = self
-                .storage
-                .service_fills(ShardIndex(shard), 8, &mut WorkBudget::new(1 << 20));
-        }
+        serve_fills(self.storage);
+    }
+
+    fn on_medium(&self, (unit, units): (u64, u32)) -> Vec<u8> {
+        let at = (super::warm_sim::prefix() + unit) as usize * IO_UNIT;
+        self.dev.control.device(at, units as usize * IO_UNIT)
     }
 
     fn evictions(&mut self, lsn: u64, before: u64) {
@@ -1520,7 +1545,9 @@ impl<'s, 'a> Live<'s, 'a> {
                 lookup(&mut reader, &key(name), 4),
                 Err(LookupError::Missing)
             ) {
+                let stands = self.on_medium(self.versions[at].place);
                 self.versions[at].removed = Some((lsn, self.clock));
+                self.versions[at].evicted = Some(stands);
                 self.live[name as usize] = None;
                 gone += 1;
             }
@@ -1575,14 +1602,12 @@ impl<'s, 'a> Live<'s, 'a> {
             place,
             inserted: lsn,
             removed: None,
+            evicted: None,
         });
     }
 
     fn place_of(&self, fill: &WritableFill<'s, 'a, TestPlatform>) -> ((u64, u32), u64) {
-        let records = self.storage.live_pool().unwrap().records();
-        let locator = records[fill.id().slot_index()].locator();
-        let start = device_byte(self.storage, locator) as u64;
-        ((locator.start_unit(), locator.len_units()), start)
+        placed(self.storage, fill.id().slot_index())
     }
 
     fn note(&mut self, lent: &Lent<'_>, counted: usize, seen: &mut usize) {
@@ -1738,6 +1763,8 @@ impl<'s, 'a> Live<'s, 'a> {
         let under = (self.versions.iter().rev())
             .find(|old| old.removed.is_some() && old.place == place && old.bytes.len() == body)
             .map(|old| old.bytes.clone());
+        let header = self.on_medium(place)[..lent.header].to_vec();
+        self.matched = None;
         self.dev.control.clear_capture();
         let mut bodies: Vec<Vec<u8>> = Vec::new();
         let (mut counted, mut refuted, mut seen) = (0, false, 0);
@@ -1750,7 +1777,15 @@ impl<'s, 'a> Live<'s, 'a> {
             let mut bytes = truth.to_vec();
             if wrong == Some(piece) {
                 match &under {
-                    Some(old) if truth.len() >= 8 => bytes = matching(&old[range.clone()], 0),
+                    Some(old) if truth.len() >= 8 => {
+                        bytes = matching(&old[range.clone()], 0);
+                        self.matched = Some(Matched {
+                            place,
+                            header: header.clone(),
+                            at: lent.header + range.start,
+                            piece: bytes.clone(),
+                        });
+                    }
                     _ => bytes[0] ^= 0x40,
                 }
             }
@@ -1895,6 +1930,8 @@ struct Ran {
     pages: Vec<Page>,
     out: Option<(u8, (u64, u32))>,
     owing: (bool, bool),
+    matched_ahead: bool,
+    unwritten: Vec<u64>,
 }
 
 fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
@@ -1938,6 +1975,7 @@ fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
         out: None,
         pages: Vec::new(),
         owing: (false, false),
+        matched: None,
     };
     live.dev.volume.lend_ahead(true);
     if cut_at == 0 {
@@ -1975,6 +2013,18 @@ fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
         };
     }
     let (prefix, head) = (live.at_cut).unwrap_or_else(|| (prefix(&live.dev), head(&storage)));
+    let matched_ahead = live.at_cut.is_some()
+        && live.matched.as_ref().is_some_and(|matched| {
+            let laid = live.on_medium(matched.place);
+            laid[matched.at..].starts_with(&matched.piece) && laid.starts_with(&matched.header)
+        });
+    let unwritten = (live.versions.iter())
+        .filter_map(|version| {
+            let (lsn, _) = version.removed?;
+            let stands = version.evicted.as_ref()?;
+            (lsn < prefix && live.on_medium(version.place) == *stands).then_some(lsn)
+        })
+        .collect();
     let stood = live.dev.control.shared_media().borrow().clone();
     let media: Media = std::rc::Rc::new(std::cell::RefCell::new(stood));
     live.dev.control.drop_pending();
@@ -2006,6 +2056,8 @@ fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
         pages,
         out: out.map(|(name, _, place)| (name, place)),
         owing,
+        matched_ahead,
+        unwritten,
     }
 }
 
@@ -2096,9 +2148,7 @@ fn put_behind<'s>(
 ) -> Option<(u64, u32)> {
     let _ = storage.maintain(&mut WorkBudget::new(1 << 20));
     serve(storage);
-    for shard in 0..2 {
-        let _ = storage.service_fills(ShardIndex(shard), 8, &mut WorkBudget::new(1 << 20));
-    }
+    serve_fills(storage);
     let version = crate::storage::CacheVersion(version);
     let attempt = storage.begin_fill(&key(name), version, TRIES, &mut budget());
     let admitted = admit(storage, 0, payload.len());
@@ -2117,14 +2167,7 @@ fn put_behind<'s>(
         .then_some((locator.start_unit(), locator.len_units()))
 }
 
-fn opened<'s>(
-    (seed, start, own, rounds): (u64, u64, Option<u8>, u64),
-    storage: &'s Storage<TestPlatform>,
-    volume: &mut Successor<'s, '_>,
-    control: &SimControl,
-) -> Opened {
-    let strays = payload_reads(control);
-    let found = looked(storage, volume, control);
+fn log_opened(storage: &Storage<TestPlatform>, volume: &mut Successor<'_, '_>, start: u64) {
     let log = Suffix {
         session: volume.session(),
         start,
@@ -2141,6 +2184,17 @@ fn opened<'s>(
     );
     storage.readiness.opened();
     volume.replaced();
+}
+
+fn opened<'s>(
+    (seed, start, own, rounds): (u64, u64, Option<u8>, u64),
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut Successor<'s, '_>,
+    control: &SimControl,
+) -> Opened {
+    let strays = payload_reads(control);
+    let found = looked(storage, volume, control);
+    log_opened(storage, volume, start);
     let mut rng = SplitMix64::new(seed ^ 0x0BE4_1D00_7EA2_0695);
     let mut puts = Vec::new();
     for round in 0..rounds {
@@ -2260,6 +2314,8 @@ struct Told {
     puts: usize,
     over: usize,
     own: usize,
+    matched_ahead: usize,
+    unwritten: usize,
     every_road: bool,
 }
 
@@ -2408,6 +2464,12 @@ fn judged(
         ),
         _ => {
             told.returned += judge(plan, cut_at, cut, lost, &opened.found);
+            told.matched_ahead += usize::from(cut.matched_ahead);
+            let kept = match lost {
+                Lost::TailFrom(end) => end,
+                _ => u64::MAX,
+            };
+            told.unwritten += cut.unwritten.iter().filter(|&&lsn| lsn < kept).count();
         }
     }
     for name in 1..=NAMES {
@@ -2533,6 +2595,16 @@ fn drawn_histories_over_an_open_suffix_bring_back_no_object_over_units_written_a
         ("opens that name no checkpoint", told.opens[2], 900),
         ("later PUTs over the cut fill's units", told.over, 1200),
         ("keys that answer their last PUT", told.own, 5000),
+        (
+            "warm opens over a piece with the removed object's checksum landed ahead of its header",
+            told.matched_ahead,
+            1,
+        ),
+        (
+            "evicted objects whose units stood unwritten behind their durable removal at a warm open",
+            told.unwritten,
+            20,
+        ),
     ];
     for (kind, ran, floor) in kinds {
         assert!(ran >= floor, "{kind}: {ran} below {floor}: {told:?}");
@@ -2550,4 +2622,268 @@ fn many_drawn_histories_over_an_open_suffix_bring_back_no_object_over_units_writ
  {
     let told = drawn(40..2_048, true);
     println!("{told:?}");
+}
+
+const WHOLE: usize = BODIES[1];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PowerLost {
+    AheadOfTheRecord,
+    BehindTheRecord,
+    AheadOfThePayload,
+    BehindThePayload,
+}
+
+struct EvictedCut {
+    media: Media,
+    certified: u64,
+    recorded: bool,
+    stood: (u64, u32),
+    taken: Option<(u64, u32)>,
+    sent: Vec<(u64, u32)>,
+}
+
+fn two_objects() -> Storage<TestPlatform> {
+    let clean_reserve = 1;
+    storage_bodied(20 + clean_reserve, WHOLE)
+}
+
+fn evicted_then(power: PowerLost) -> EvictedCut {
+    let storage = two_objects();
+    let buffers = arena_with(8, 9);
+    let mut dev = cold(&storage, &buffers);
+    assert!(open(&storage), "premise: the suffix log opens");
+    dev.volume.lend_ahead(true);
+    let ids = [1, 2].map(|n| {
+        let mut fill = reserve(&storage, &key(n), 0, WHOLE).expect("premise: the pool holds two");
+        dev.fill(&mut fill, &bytes(WHOLE, n.into()));
+        let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
+        published.expect("premise: the object publishes").id()
+    });
+    assert!(
+        settle(&storage, &mut dev),
+        "premise: both INSERT blocks persist"
+    );
+    serve(&storage);
+    let (stood, start) = placed(&storage, ids[0].slot_index());
+    let evicted = (0..8).find_map(|_| {
+        let step = storage.evict_step(&mut WorkBudget::new(1 << 16), |_, _| true);
+        step.expect("premise: the eviction step runs").commit
+    });
+    assert!(
+        matches!(evicted, Some(Commit::Evicted { victim, .. }) if victim == ids[0]),
+        "premise: the owner evicts key 1: {evicted:?}"
+    );
+    let extent = start..start + u64::from(stood.1) * IO_UNIT as u64;
+    let on_medium = |dev: &Device<'_, '_>| {
+        (dev.control).device(start as usize, (extent.end - extent.start) as usize)
+    };
+    let sent = |dev: &Device<'_, '_>| -> Vec<_> {
+        let capture = dev.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every submit");
+        (capture.events.iter())
+            .filter_map(|event| match *event {
+                Captured::Submitted {
+                    token,
+                    operation: Operation::Write,
+                    device,
+                    ..
+                } if extent.contains(&device.start()) => Some((token, device)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut expected = on_medium(&dev);
+    dev.control.clear_capture();
+    let (mut packets, mut lent, mut upload) = (Vec::new(), Vec::new(), None);
+    if power == PowerLost::BehindTheRecord {
+        assert!(
+            settle(&storage, &mut dev),
+            "premise: the REMOVE's block persists"
+        );
+    }
+    if matches!(
+        power,
+        PowerLost::AheadOfThePayload | PowerLost::BehindThePayload
+    ) {
+        let reserved = (0..64).find_map(|_| {
+            serve(&storage);
+            serve_fills(&storage);
+            let later = crate::storage::CacheVersion(1);
+            let fill = try_reserve_version(&storage, &key(1), later, 0, WHOLE);
+            if fill.is_none() {
+                tick(&mut dev.volume, &dev.control);
+                let end = prefix(&dev);
+                dev.volume.certify_to(end);
+            }
+            fill
+        });
+        let mut fill = reserved.expect("premise: the upload finds room behind the eviction");
+        let first = fill.lends(&dev.volume).expect("premise: the fill lends");
+        for range in pieces_of(WHOLE, first) {
+            let sends = CHUNK - first + range.end == 2 * BUFFER as usize;
+            if sends && power == PowerLost::AheadOfThePayload {
+                break;
+            }
+            let body = matching(&bytes(WHOLE, 1)[range], 0);
+            let mut packet = buffers.acquire(PoolKind::ReadResponse).unwrap();
+            packet.bytes_mut()[IO_UNIT..IO_UNIT + body.len()].copy_from_slice(&body);
+            let piece = packet.source(IO_UNIT..IO_UNIT + body.len()).unwrap();
+            let (piece, sum) = (piece.hold().unwrap(), Crc32c::detect().checksum(&body));
+            let offered = fill.lend(&mut dev.volume, piece, sum, &mut ample_io());
+            assert!(offered.is_ok(), "premise: the fill takes each piece");
+            packets.push(packet);
+            lent.extend_from_slice(&body);
+            if sends {
+                break;
+            }
+        }
+        upload = Some(fill);
+    }
+    let taken = upload
+        .as_ref()
+        .map(|fill| placed(&storage, fill.id().slot_index()).0);
+    let commands = sent(&dev);
+    for (token, device) in &commands {
+        dev.control.execute(*token);
+        let (at, len) = (
+            (device.start() - start) as usize,
+            device.byte_len() as usize,
+        );
+        expected[at..at + len].copy_from_slice(&lent[lent.len() - len..]);
+    }
+    assert!(
+        on_medium(&dev) == expected,
+        "premise: the medium takes the bytes of the upload's commands and no other"
+    );
+    let _ = dev.control.cut(0xC7);
+    let media = dev.control.shared_media().borrow().clone();
+    let session = predecessor_session().get();
+    let recorded = range_records(&media, session, 0..prefix(&dev))
+        .iter()
+        .any(|record| matches!(record, Record::Remove { identity, .. } if identity.key == key(1)));
+    let certified = dev.volume.certified_to();
+    drop(upload);
+    drop(dev);
+    drop(packets);
+    EvictedCut {
+        media: std::rc::Rc::new(std::cell::RefCell::new(media)),
+        certified,
+        recorded,
+        stood,
+        taken,
+        sent: (commands.iter())
+            .map(|(_, device)| (device.start() - start, device.byte_len()))
+            .collect(),
+    }
+}
+
+struct Reopened {
+    found: Vec<Found>,
+    puts: [Option<(u64, u32)>; 2],
+    again: Vec<Found>,
+}
+
+fn reopened(cut: &EvictedCut) -> Reopened {
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: cut.certified,
+        end: 16,
+    };
+    let media = std::rc::Rc::clone(&cut.media);
+    opened_on(
+        Opening::Restart,
+        two_objects(),
+        &shard_store_with(named(), true, 4, (0, &[own])),
+        sim_attached(config_for(7), media, facts(BUFFER)),
+        (wall(3000 * SECOND, (0, 0)), 300 * SECOND),
+        |storage, volume, control| {
+            let found = looked(storage, volume, control);
+            log_opened(storage, volume, own.end);
+            let puts = [3, 4].map(|n| {
+                let body = bytes(WHOLE, n.into());
+                put_behind(storage, volume, control, (n, 1000), &body)
+            });
+            Reopened {
+                found,
+                puts,
+                again: looked(storage, volume, control),
+            }
+        },
+    )
+    .expect("premise: the restart opens")
+}
+
+fn answers(found: &[Found]) -> Vec<String> {
+    (1..=4)
+        .map(|n: u8| match &found[n as usize - 1] {
+            Found::Missing => "missing".to_owned(),
+            Found::Read {
+                status: ReadStatus::Complete,
+                bytes: read,
+                ..
+            } if *read == bytes(WHOLE, n.into()) => "whole".to_owned(),
+            Found::Read { status, bytes, .. } => {
+                format!("{status:?} with {} bytes of another object", bytes.len())
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_cut_behind_an_upload_s_first_payload_command_over_an_evicted_object_s_units_serves_none_of_the_upload_s_bytes()
+ {
+    let ahead = reopened(&evicted_then(PowerLost::AheadOfTheRecord));
+    assert_eq!(
+        answers(&ahead.found),
+        ["whole", "whole", "missing", "missing"],
+        "a cut ahead of the removal's record: the restart serves the evicted object whole"
+    );
+    let cut = evicted_then(PowerLost::BehindThePayload);
+    assert_eq!(
+        (cut.taken, &cut.sent[..]),
+        (Some(cut.stood), &[(BUFFER.into(), BUFFER)][..]),
+        "premise: the upload holds the evicted object's units, and its first payload command alone landed with \
+         every piece owed"
+    );
+    assert_eq!(
+        answers(&reopened(&cut).found),
+        ["missing", "whole", "missing", "missing"],
+        "a cut behind the upload's first payload command, whose chunks have the evicted object's checksums"
+    );
+    assert!(
+        cut.recorded,
+        "the removal's block is durable ahead of the upload's first payload command"
+    );
+}
+
+#[test]
+fn a_cut_between_an_eviction_s_durable_record_and_the_first_payload_command_misses_the_key_and_gives_its_units_out_once()
+ {
+    for power in [PowerLost::BehindTheRecord, PowerLost::AheadOfThePayload] {
+        let cut = evicted_then(power);
+        let taken = (power == PowerLost::AheadOfThePayload).then_some(cut.stood);
+        assert_eq!(
+            (cut.recorded, cut.taken, &cut.sent[..]),
+            (true, taken, &[][..]),
+            "{power:?}: premise: the removal's block is durable and no command went to the object's units"
+        );
+        let seen = reopened(&cut);
+        assert_eq!(
+            answers(&seen.found),
+            ["missing", "whole", "missing", "missing"],
+            "{power:?}: the restart misses the evicted key"
+        );
+        assert_eq!(
+            seen.puts,
+            [Some(cut.stood), None],
+            "{power:?}: one PUT takes the evicted object's units and the next finds no room"
+        );
+        assert_eq!(
+            answers(&seen.again),
+            ["missing", "whole", "whole", "missing"],
+            "{power:?}: the object that stood and the one PUT each read their own bytes"
+        );
+    }
 }

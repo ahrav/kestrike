@@ -361,14 +361,14 @@ fn a_turn_whose_grants_are_spent_visits_no_put_of_the_line_and_the_next_turn_goe
             "premise: three wait"
         );
         take_progress_visits();
-        GRANTS_AT.set(1);
+        GRANTS_AT.set(Some(1));
         log(&scene, |log| log.extend(16));
         let turns = [(); 4].map(|()| {
             scene.polls(1);
             let granted = [1, 0].map(|peer| answers(&mut scene, peer).len());
             (take_progress_visits(), granted)
         });
-        GRANTS_AT.set(32);
+        GRANTS_AT.set(None);
         assert_eq!(
             turns,
             [(1, [1, 0]), (1, [0, 1]), (1, [1, 0]), (0, [0, 0])],

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-shared-page-answered-ahead-of-its-write-model",
+  "kind": "contract-change",
+  "changed": "One new model, quint/tails.qnt, with the family tails of the Quint runner (crates/kestrike-tools/src/quint_check/tails.rs), seventeen rows of verification/quint/expected.json and a section of quint/README.md, and one new obligation record. The record shared-page-answered-ahead-of-its-write-model, of the quint job, states five properties of a finite model of a page of last bytes that several objects share, where a fill is answered ahead of that page's write: three fills, two keys, two slots and two pages, in one tenure that writes and one that reads behind a start. HitServesItsOwnBytes: a read takes the row of its own object. SoundObjectIsServed: a read fails its check only over a page that ended badly. JournalNamesTheIndex: for each key the journal of the writing tenure names the object of the index or none. LostIsAMiss: each object of the index can be read, behind a start as well. StopCountsItsLosses: the count of a stop that ends inside its bound is the number of objects in the index that no INSERT names. No code of the cache changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "shared-page-answered-ahead-of-its-write-model",
+    "reason": "Before this change no model held what a read takes for the row of an object that was answered ahead of its page, the end of the wait for its INSERT, or the count of a stop that ends inside its bound: quint/tail.qnt ends a read with no source, gives a pending fill its INSERT or another road out, and closes a planned stop only once each object is journalled. The record adds a finite check that can fail: quint verify --backend tlc completes the whole state graph of the instance under safety, ten directed runs reach their states, and five controls, each one text replacement of the model, break one property each."
+  }
+}

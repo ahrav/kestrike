@@ -206,7 +206,7 @@ fn the_linux_platform_locks_this_program_or_names_the_limit_it_read() {
     match LinuxPlatform.lock_program() {
         Ok(bytes) => {
             assert!(bytes > 0);
-            if cfg!(kestrike_tsan) {
+            if cfg!(any(kestrike_asan, kestrike_tsan)) {
                 assert!(
                     !locked_at(here),
                     "premise: the sanitizer's runtime answers `mlock` with 0 and locks nothing"

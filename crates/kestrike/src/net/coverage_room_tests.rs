@@ -6,7 +6,7 @@ use crate::failover::records::ShardRecord;
 use crate::failover::report::alarm_tests::controls::{self, NEAR_CAP_BYTES, NEAR_CAP_ENTRIES};
 use crate::failover::report::alarm_tests::fired_on_entries;
 use crate::failover::report::{Gauge, Observed, VolumeEntry};
-use crate::storage::page_coverage::{Fencing, Interval, Progress, page_of};
+use crate::storage::page_coverage::{Fencing, Interval, Progress, key_on};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{WorkBudget, store_tests};
@@ -69,10 +69,7 @@ fn invalidated(
     (page, n): (u16, u64),
     now: u64,
 ) -> VolumeEntry {
-    let mut key = [0; 32];
-    let head = u64::from(page) + u64::from(pages.get()) * n;
-    key[..8].copy_from_slice(&head.to_le_bytes());
-    assert_eq!(page_of(&key, pages), page, "key {n} lies on page {page}");
+    let key = key_on(page, pages, n as usize);
     acknowledged(scene, client, key, versions(1, 1));
     entry(scene, now, &Observed::UNAVAILABLE)
 }

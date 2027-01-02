@@ -84,15 +84,27 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::extent::ExtentLocator;
+use super::held::Held;
 use super::keyops_replay_tests::{altered, n, plain, text};
+use super::lenses::SlotFact;
+use super::owner_fixture::Commit;
+use super::portable::scripted::TEST_EARLIEST;
 use super::publish_tests::{TRIES, budget, index_config, key, storage};
+use super::recovery::CutIntact;
 use super::recovery::capture_tests::try_observed_completed;
+use super::recovery::checkpoint::SideList;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
+use super::volume_fixture::Device;
+use super::writable_tests::reserve;
 use super::{
     AllocationId, CaptureEntry, CaptureError, Completed, EngineBudget, GuardedLoad, IO_UNIT,
-    LoadLimits, Storage, finish_test_capture, guarded_load,
+    LoadLimits, Storage, WritableFill, finish_test_capture, guarded_load,
 };
+use crate::index::ShardIndex;
+use crate::net::ownership::Shard;
+
+use crate::replay_trace;
 
 const FIXTURES: [(&str, &str); 4] = [
     (
@@ -119,21 +131,15 @@ const STEPS: [(&str, usize); 4] = [
     ("overflow", 10),
     ("visited", 11),
 ];
-/// The alternatives of the model's `step`, as its declaration writes them; a choice is an alternative's name.
-const CHOICES: [&str; 9] = [
-    "bind(slot,unit)",
-    "publish(slot)",
-    "start",
-    "remove(slot)",
-    "release(slot)",
-    "scan",
-    "complete",
-    "crash",
-    "load",
-];
 const MODEL: &[u8] = include_bytes!("../../../../quint/capture.qnt");
+/// The model's `step`, whose nine choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet slot = SLOTS.oneOf()
+    nondet unit = UNITS.oneOf()
+    any {bind(slot,unit),publish(slot),start,remove(slot),release(slot),scan,complete,crash,load}
+  }";
 /// The model's `SLOTS`, `UNITS` and `CAP`.
-const SLOTS: usize = 3;
+pub(super) const SLOTS: usize = 3;
 const UNITS: usize = 4;
 const CAP: usize = 2;
 /// Calls of `service` a release may take to return its slot.
@@ -142,7 +148,7 @@ const SERVICES: usize = 4;
 /// How the replay drives the storage: as the table of the module doc says, or with the one step a control
 /// drops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Driver {
+pub(super) enum Driver {
     Faithful,
     /// A `scan` step makes no call.
     ScanDropped,
@@ -152,7 +158,7 @@ enum Driver {
 
 /// One step of a recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Bind { slot: usize, unit: i64 },
     Publish(usize),
     Start,
@@ -166,14 +172,15 @@ enum Step {
 
 impl Step {
     /// The step a recipe entry names, as `bind(0,0)`, `publish(0)` or `scan`, over the model's slots and units.
-    fn parse(entry: &str) -> Option<Self> {
+    pub(super) fn parse(entry: &str) -> Option<Self> {
         let (name, arguments) = match entry.split_once('(') {
             Some((name, rest)) => (name, rest.strip_suffix(')')?),
             None => (entry, ""),
         };
+        // An empty list holds no argument. An empty field of a longer one does not read.
         let arguments: Vec<usize> = arguments
             .split(',')
-            .filter(|argument| !argument.is_empty())
+            .filter(|_| !arguments.is_empty())
             .map(|argument| argument.trim().parse())
             .collect::<Result<_, _>>()
             .ok()?;
@@ -243,12 +250,8 @@ fn var<'v>(state: &'v Value, name: &str) -> &'v Value {
 /// step for each state behind the first.
 pub(super) fn parsed(json: &str, key: &str, model: &[u8]) -> Result<Value, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|_| "fixture json")?;
-    let digest: String = Sha256::digest(model)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
     let record = &trace["#meta"][key];
-    if record["model_sha256"] != digest {
+    if record["model_sha256"] != replay_trace::digest(model) {
         return Err("fixture model digest".into());
     }
     let states = trace["states"].as_array().ok_or("fixture states")?.len();
@@ -301,6 +304,12 @@ impl Names {
         named.then_some(entry)
     }
 
+    /// The model unit whose reservation took the extents `words`.
+    fn unit(&self, words: &[u64]) -> Option<i64> {
+        let mut units = self.units.iter();
+        units.find_map(|(unit, taken)| (*taken == words).then_some(*unit))
+    }
+
     /// Whether `held` is the set of checkpoint entries the model's set `name` stands for: both in slot order,
     /// and a model entry that names no reservation stands for nothing.
     fn stands(&self, st: &Value, name: &str, held: &[CaptureEntry]) -> bool {
@@ -311,31 +320,62 @@ impl Names {
     }
 }
 
+/// The limits a load of a checkpoint of `storage` is held to.
+pub(super) fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
+    let pool = storage.pool();
+    let descriptor = pool.descriptor();
+    LoadLimits {
+        payload_start: 0,
+        payload_end: descriptor.geometry.payload_units(),
+        reserve_units: pool.image.reserve_units,
+        slot_count: descriptor.slot_count,
+        n_max: SLOTS,
+        record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
+    }
+}
+
+/// What holds a bound slot, from its `bind` to its `publish`.
+enum Owner<'s, 'a> {
+    Completed(Completed<'s, TestPlatform>),
+    /// A fill whose record an attached volume has written. Its publication completes it.
+    Fill(Box<WritableFill<'s, 'a, TestPlatform>>),
+}
+
 /// One storage under replay and what the driver holds of it.
-struct Replay<'s> {
+pub(super) struct Replay<'s, 'a> {
     storage: &'s Storage<TestPlatform>,
     driver: Driver,
     names: Names,
+    /// The model's turn: the steps that the storage took. A `bind` names its entry by the turn behind it.
+    turn: i64,
     /// The model incarnation, the key and the owner of each bound slot, from its `bind` to its `publish`.
-    bound: BTreeMap<usize, (i64, crate::index::Key, Completed<'s, TestPlatform>)>,
-    /// The key and the incarnation of each published slot, from its `publish` to its `remove`.
-    live: BTreeMap<usize, (crate::index::Key, AllocationId)>,
+    bound: BTreeMap<usize, (i64, crate::index::Key, Owner<'s, 'a>)>,
+    /// The model incarnation, the key and the allocation of each published slot, from its `publish` to its `remove`.
+    live: BTreeMap<usize, (i64, crate::index::Key, AllocationId)>,
     /// The pass's counter, from the `start`.
-    counter: Option<u32>,
+    pub(super) counter: Option<u32>,
     /// The insert clock as the `start` read it.
     t0: u64,
     emitted: Vec<CaptureEntry>,
     /// The side list `complete` took.
     saved: Vec<CaptureEntry>,
     checkpoint: Vec<CaptureEntry>,
+    /// The publication proof that `complete` took of a pass whose changes the suffix log recorded.
+    proof: Option<CutIntact>,
+    /// The caller expects the pass that gave its side list to stand, for its units and its Publish. The caller alone sets
+    /// it, so a pass that ends early or late disagrees.
+    pub(super) stands: bool,
 }
 
-impl<'s> Replay<'s> {
-    fn new(storage: &'s Storage<TestPlatform>, driver: Driver) -> Self {
+impl<'s, 'a> Replay<'s, 'a> {
+    pub(super) fn new(storage: &'s Storage<TestPlatform>, driver: Driver) -> Self {
         Self {
             storage,
             driver,
             names: Names::default(),
+            turn: 0,
             bound: BTreeMap::new(),
             live: BTreeMap::new(),
             counter: None,
@@ -343,6 +383,8 @@ impl<'s> Replay<'s> {
             emitted: Vec::new(),
             saved: Vec::new(),
             checkpoint: Vec::new(),
+            proof: None,
+            stands: false,
         }
     }
 
@@ -354,60 +396,123 @@ impl<'s> Replay<'s> {
         self.storage.pool().insert_step.load(Ordering::Relaxed)
     }
 
-    /// The limits a load of this storage's checkpoint is held to.
-    fn limits(&self) -> LoadLimits {
-        let pool = self.storage.pool();
-        let descriptor = pool.descriptor();
-        LoadLimits {
-            payload_start: 0,
-            payload_end: descriptor.geometry.payload_units(),
-            reserve_units: pool.image.reserve_units,
-            slot_count: descriptor.slot_count,
-            n_max: SLOTS,
-            record_chunk_len: self.storage.record.chunk_len(),
-            extents: crate::storage::geometry::EXTENT_LIMIT as usize,
-            tails: false,
+    /// Points the claim cursor at `slot` and gives model unit `unit` what `reserve` takes there under the slot's key.
+    fn bind(
+        &mut self,
+        (slot, unit): (usize, i64),
+        reserve: impl FnOnce(crate::index::Key) -> Result<(Owner<'s, 'a>, CaptureEntry), String>,
+    ) -> Result<(), String> {
+        if self.state(slot) != SlotState::Free {
+            return Err("bind of a held slot".into());
         }
+        self.storage.pool().claim_next(slot);
+        // The model's `bind` keys the entry by its slot and names it by the turn behind the step.
+        let key = object(slot as i64).ok_or("bind of a slot with no key")?;
+        let named = self.turn + 1;
+        let (owner, entry) = reserve(key).map_err(|error| format!("bind {error}"))?;
+        if entry.slot() != slot {
+            return Err("bind took another slot".into());
+        }
+        // The unit's earlier reservation took this extent, and no other unit's did.
+        let units = &self.names.units;
+        let other =
+            (units.iter()).any(|(known, words)| (*known == unit) != (*words == entry.extents));
+        if other {
+            return Err("bind took another extent".into());
+        }
+        self.names.units.insert(unit, entry.extents.clone());
+        self.names.entries.insert(named, entry);
+        self.bound.insert(slot, (named, key, owner));
+        Ok(())
     }
 
-    /// Runs `step`, which produces the model state of index `i`.
-    fn act(&mut self, step: Step, i: usize) -> Result<(), String> {
+    /// Publishes the owner of `slot`: a completed one by itself, and a fill through the volume of `dev`.
+    fn publish(&mut self, slot: usize, dev: Option<&mut Device<'s, 'a>>) -> Result<(), String> {
+        let (named, key, owner) = self.bound.remove(&slot).ok_or("publish without an owner")?;
+        let id = match (owner, dev) {
+            (Owner::Completed(owner), None) => owner
+                .publish(TRIES, &mut budget())
+                .map_err(|(_, error)| format!("publish {error:?}"))?,
+            (Owner::Fill(fill), Some(dev)) => {
+                let lease = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
+                let id = lease.map_err(|error| format!("publish {error:?}"))?.id();
+                let serviced = self.storage.service_fills(ShardIndex(0), 1, &mut budget());
+                serviced.map_err(|error| format!("publish service {error:?}"))?;
+                id
+            }
+            _ => return Err("publish of an owner of another tenure".into()),
+        };
+        let word = self.storage.pool().steps()[slot].load(Ordering::Relaxed);
+        self.names.steps.insert(named, word);
+        self.live.insert(slot, (named, key, id));
+        Ok(())
+    }
+
+    /// Finishes the pass, whose checkpoint is what the scans emitted joined with the side list. `tenure` names the
+    /// tenure whose suffix log recorded each change behind the start, under which the pass gives its publication proof.
+    /// With none, a change released the pass, which then refuses a unit of its cut ahead of the unit's submission.
+    fn complete(&mut self, tenure: Option<(Shard, u64)>) -> Result<(), String> {
+        self.walked(tenure.is_some())?;
+        if let Some(tenure) = tenure {
+            self.proof = Some(self.proved(tenure)?);
+        }
+        self.finish()
+    }
+
+    /// Takes the side list of the pass that walked each slot, whose checkpoint is what the scans emitted joined with that
+    /// list. The pass stays in flight, and it submits a unit of its cut exactly where the suffix log `recorded` each change
+    /// behind the start.
+    fn walked(&mut self, recorded: bool) -> Result<u32, String> {
+        let storage = self.storage;
+        let counter = self.counter.ok_or("complete without a pass")?;
+        let mut submitted = false;
+        let unit = storage.submit_capture_unit(counter, || submitted = true);
+        match (unit, recorded) {
+            (Ok(()), false) => return Err("complete of a pass the storage would publish".into()),
+            (Err(CaptureError::Released), false) if submitted => {
+                return Err("complete submitted a unit of a released pass".into());
+            }
+            (Ok(()), true) | (Err(CaptureError::Released), false) => {}
+            (Err(error), _) => return Err(format!("complete {error:?}")),
+        }
+        let saved = storage.capture_saved(counter);
+        let saved = saved.map_err(|error| format!("complete {error:?}"))?;
+        self.saved = saved.into_iter().collect();
+        self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
+        Ok(counter)
+    }
+
+    /// The publication proof of the pass in flight under `tenure`.
+    pub(super) fn proved(&self, tenure: (Shard, u64)) -> Result<CutIntact, String> {
+        let counter = self.counter.ok_or("proof without a pass")?;
+        let proof = self.storage.cut_intact(tenure, counter);
+        proof.map_err(|error| format!("proof {error:?}"))
+    }
+
+    /// Ends the pass in flight.
+    pub(super) fn finish(&mut self) -> Result<(), String> {
+        let counter = self.counter.ok_or("finish without a pass")?;
+        finish_test_capture(self.storage, counter).map_err(|error| format!("finish {error:?}"))
+    }
+
+    /// Takes the model's `complete` as the owner's walk ends: the side list is taken, and the pass stays in flight for its
+    /// units and its Publish until [`finish`](Self::finish). It returns the pass's counter, and the entries that the scans
+    /// emitted and those of the side list, which together are the checkpoint's.
+    pub(super) fn complete_walk(&mut self) -> Result<(u32, [&[CaptureEntry]; 2]), String> {
+        let counter = self.walked(true)?;
+        self.turn += 1;
+        Ok((counter, [&self.emitted, &self.saved]))
+    }
+
+    /// Runs `step`, which takes the model to its next turn.
+    fn act(&mut self, step: Step) -> Result<(), String> {
         let storage = self.storage;
         match step {
-            Step::Bind { slot, unit } => {
-                if self.state(slot) != SlotState::Free {
-                    return Err("bind of a held slot".into());
-                }
-                storage.pool().claim_next(slot);
-                // The model's `bind` keys the entry by its slot and names it by the turn behind the step, which
-                // is the index of the state the step produces.
-                let key = object(slot as i64).ok_or("bind of a slot with no key")?;
-                let (owner, entry) = try_observed_completed(storage, key)
-                    .map_err(|error| format!("bind {error}"))?;
-                if entry.slot() != slot {
-                    return Err("bind took another slot".into());
-                }
-                // The unit's earlier reservation took this extent, and no other unit's did.
-                let units = &self.names.units;
-                let other = (units.iter())
-                    .any(|(known, words)| (*known == unit) != (*words == entry.extents));
-                if other {
-                    return Err("bind took another extent".into());
-                }
-                self.names.units.insert(unit, entry.extents.clone());
-                self.names.entries.insert(i as i64, entry);
-                self.bound.insert(slot, (i as i64, key, owner));
-            }
-            Step::Publish(slot) => {
-                let (named, key, owner) =
-                    self.bound.remove(&slot).ok_or("publish without an owner")?;
-                let id = owner
-                    .publish(TRIES, &mut budget())
-                    .map_err(|(_, error)| format!("publish {error:?}"))?;
-                let word = storage.pool().steps()[slot].load(Ordering::Relaxed);
-                self.names.steps.insert(named, word);
-                self.live.insert(slot, (key, id));
-            }
+            Step::Bind { slot, unit } => self.bind((slot, unit), |key| {
+                let (owner, entry) = try_observed_completed(storage, key)?;
+                Ok((Owner::Completed(owner), entry))
+            })?,
+            Step::Publish(slot) => self.publish(slot, None)?,
             Step::Start => {
                 self.t0 = self.clock();
                 let started = storage.start_capture(SLOTS, true, CAP);
@@ -415,9 +520,10 @@ impl<'s> Replay<'s> {
                 self.emitted.clear();
                 self.saved.clear();
                 self.checkpoint.clear();
+                self.proof = None;
             }
             Step::Remove(slot) => {
-                let (key, id) = self.live.remove(&slot).ok_or("remove without a member")?;
+                let (_, key, id) = self.live.remove(&slot).ok_or("remove without a member")?;
                 storage
                     .remove(&key, id, TRIES, &mut budget())
                     .map_err(|error| format!("remove {error:?}"))?;
@@ -431,28 +537,99 @@ impl<'s> Replay<'s> {
                 self.emitted
                     .extend(entry.map_err(|error| format!("scan {error:?}"))?);
             }
-            Step::Complete => {
-                let counter = self.counter.ok_or("complete without a pass")?;
-                // A change of the membership behind the start that the suffix did not record released the pass,
-                // and a released pass refuses a unit of its cut ahead of the unit's submission.
-                let mut submitted = false;
-                let unit = storage.submit_capture_unit(counter, || submitted = true);
-                if unit != Err(CaptureError::Released) {
-                    return Err("complete of a pass the storage would publish".into());
-                }
-                if submitted {
-                    return Err("complete submitted a unit of a released pass".into());
-                }
-                let saved = storage.capture_saved(counter);
-                let saved = saved.map_err(|error| format!("complete {error:?}"))?;
-                self.saved = saved.into_iter().collect();
-                finish_test_capture(storage, counter)
-                    .map_err(|error| format!("finish {error:?}"))?;
-                self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
-            }
+            Step::Complete => self.complete(None)?,
             Step::Crash | Step::Load => return Err("a standing storage takes neither".into()),
         }
+        self.turn += 1;
         Ok(())
+    }
+
+    /// Runs `step` as [`act`](Self::act) does, over a storage whose volume `dev` holds and whose suffix log records each
+    /// change: a `bind` reserves and streams a fill, a `publish` publishes it, a `remove` evicts the slot's entry, and
+    /// `complete` takes the pass's proof. It returns whether the storage took the step: a `remove` whose record the log
+    /// refuses changes nothing, and the model's turn stands.
+    pub(super) fn act_attached(
+        &mut self,
+        dev: &mut Device<'s, 'a>,
+        step: Step,
+    ) -> Result<bool, String> {
+        let storage = self.storage;
+        match step {
+            Step::Bind { slot, unit } => {
+                let turn = self.turn + 1;
+                self.bind((slot, unit), |key| streamed(storage, dev, (key, turn)))?;
+            }
+            Step::Publish(slot) => self.publish(slot, Some(dev))?,
+            Step::Remove(slot) => {
+                let (.., id) = *self.live.get(&slot).ok_or("remove without a member")?;
+                let step = storage.evict_step(&mut budget(), |_, _| true);
+                match step.map_err(|error| format!("remove {error:?}"))?.commit {
+                    Some(Commit::Evicted { victim, .. }) if victim == id => {
+                        self.live.remove(&slot);
+                    }
+                    // The hand chooses the entry, which must be the step's.
+                    Some(Commit::Evicted { victim, .. }) => {
+                        return Err(format!("the hand took slot {}", victim.slot_index()));
+                    }
+                    Some(Commit::History) => return Ok(false),
+                    commit => return Err(format!("remove {commit:?}")),
+                }
+            }
+            Step::Complete => self.complete(Some(dev.pair()))?,
+            _ => return self.act(step).map(|()| true),
+        }
+        self.turn += 1;
+        Ok(true)
+    }
+
+    /// The checkpoint entry that stands for model id `id`, and its model unit.
+    pub(super) fn entry(&self, id: i64) -> Option<(&CaptureEntry, i64)> {
+        let entry = self.names.entries.get(&id)?;
+        Some((entry, self.names.unit(&entry.extents)?))
+    }
+
+    /// The model unit of each retired slot, with the position that the slot's own word waits for.
+    pub(super) fn retired(&self) -> Result<Vec<(i64, u64)>, String> {
+        let pool = self.storage.pool();
+        let mut access = pool.lock().ok_or("the pool gate")?;
+        let mut tables = access.tables();
+        let slots = (0..SLOTS).filter(|slot| pool.gate_state(*slot).0 == SlotState::Retired);
+        let retired: Option<Vec<_>> = slots
+            .map(|slot| match tables.held(slot) {
+                Held::Direct(extent) => {
+                    let unit = self.names.unit(&[extent.bits()])?;
+                    Some((unit, tables.journal().position(slot)))
+                }
+                _ => None,
+            })
+            .collect();
+        access.release();
+        retired.ok_or_else(|| "a retired slot of no unit".into())
+    }
+
+    /// Whether the side list that the pass in flight holds is, entry by entry, the set `side` of the model state `st`,
+    /// which holds one entry at most: the list keeps an order that the set has not.
+    pub(super) fn side_stands(&self, st: &Value) -> bool {
+        let side = entries(st, "side");
+        let side: Option<Vec<_>> = side.iter().map(|e| self.names.entry(e).cloned()).collect();
+        let capture = self.storage.pool().capture_lock();
+        let capture = capture.expect("no other holder");
+        side.is_some_and(|side| side.len() < 2 && *capture.side_kept() == SideList::from(side))
+    }
+
+    /// The model id that `slot` is bound under, from its `bind` to its `publish`.
+    pub(super) fn bound(&self, slot: usize) -> Option<i64> {
+        self.bound.get(&slot).map(|(id, ..)| *id)
+    }
+
+    /// The model id that `slot` is published under, from its `publish` to its `remove`.
+    pub(super) fn published(&self, slot: usize) -> Option<i64> {
+        self.live.get(&slot).map(|(id, ..)| *id)
+    }
+
+    /// The proof and the checkpoint of the pass that `complete` finished, once.
+    pub(super) fn finished(&mut self) -> Option<(CutIntact, &[CaptureEntry])> {
+        Some((self.proof.take()?, &self.checkpoint))
     }
 
     /// One certification, then service until a retired slot returns, which must be `slot` alone.
@@ -484,7 +661,7 @@ impl<'s> Replay<'s> {
 
     /// Compares the storage with the model state `st`, which `step` produced, and names the first component
     /// that differs.
-    fn agree(&self, st: &Value, step: Option<Step>) -> Result<(), String> {
+    pub(super) fn agree(&self, st: &Value, step: Option<Step>) -> Result<(), String> {
         let pool = self.storage.pool();
         let mut access = pool.lock().ok_or("the pool gate")?;
         let mut tables = access.tables();
@@ -502,7 +679,9 @@ impl<'s> Replay<'s> {
             .collect();
         access.release();
         // A completed owner's slot is resident ahead of its publication with a zero step word, and its
-        // publication gives the slot a nonzero one: the slot's step word tells a bound entry from a live one.
+        // publication gives the slot a nonzero one: the slot's step word tells a bound entry from a live one. A
+        // fill's slot is filling until its publication.
+        let filled = |e: &Entry| matches!(self.bound.get(&e.slot), Some((.., Owner::Fill(_))));
         const SETS: [(&str, SlotState, bool); 3] = [
             ("live", SlotState::Resident, true),
             ("bound", SlotState::Resident, false),
@@ -511,7 +690,10 @@ impl<'s> Replay<'s> {
         let held: Vec<(Entry, SlotState, bool)> = (SETS.iter())
             .flat_map(|(set, held_as, stepped)| {
                 let named = entries(st, set).into_iter();
-                named.map(|e| (e, *held_as, *stepped))
+                named.map(|e| match *set == "bound" && filled(&e) {
+                    true => (e, SlotState::Filling, *stepped),
+                    false => (e, *held_as, *stepped),
+                })
             })
             .collect();
         // A model entry names one of the slots, and no two entries of the three sets name the same one.
@@ -561,10 +743,15 @@ impl<'s> Replay<'s> {
         {
             return Err("free units".into());
         }
-        let owned = raw.reserved + raw.resident + raw.retired + raw.waste;
-        let ledger =
-            [n(st, "ledgerFree"), n(st, "ledgerOwned")].map(|units| units as usize * IO_UNIT);
-        if [raw.free, owned] != ledger {
+        let owned = [raw.reserved, raw.resident, raw.retired, raw.waste];
+        let owned = owned.into_iter().try_fold(0, usize::checked_add);
+        let owned = owned.ok_or("ledger")?;
+        // A count whose bytes no `usize` holds is no count of the ledger.
+        let ledger = ["ledgerFree", "ledgerOwned"].map(|field| {
+            let units = usize::try_from(st[field].as_u64()?).ok()?;
+            units.checked_mul(IO_UNIT)
+        });
+        if [Some(raw.free), Some(owned)] != ledger {
             return Err("ledger".into());
         }
         if self.clock() != n(st, "clock") as u64 {
@@ -578,16 +765,24 @@ impl<'s> Replay<'s> {
         if (cursor == Err(CaptureError::Abandoned)) != abandoned {
             return Err("abandonment".into());
         }
-        let passing = text(st, "phase") == "capture" && !abandoned;
-        // A pass that is abandoned, finished or not started has no cursor to read.
-        if passing && cursor != Ok(n(st, "cursor") as usize)
-            || text(st, "phase") != "capture" && cursor != Err(CaptureError::Idle)
-        {
+        let phase = text(st, "phase");
+        if self.stands && phase != "done" {
+            return Err("phase".into());
+        }
+        let passing = phase == "capture" && !abandoned;
+        let live = passing || self.stands;
+        // An abandoned pass has no cursor to read.
+        let expected = match (live, phase) {
+            (true, _) => Some(Ok(n(st, "cursor") as usize)),
+            (false, "capture") => None,
+            (false, _) => Some(Err(CaptureError::Idle)),
+        };
+        if expected.is_some_and(|expected| cursor != expected) {
             return Err("cursor".into());
         }
         // The pass gives its own `t0` while it is in flight; where none is, the start's reading of the insert
         // clock stands for it.
-        let held = if passing {
+        let held = if live {
             batch.map(|(own, _)| own).ok()
         } else {
             Some(self.t0)
@@ -599,8 +794,11 @@ impl<'s> Replay<'s> {
             return Err("emitted entries".into());
         }
         let length = (self.counter).map(|counter| self.storage.capture_side_len(counter));
+        // The model keeps the entries of the side list that the `complete` took out of the pass.
+        let taken = self.stands || step == Some(Step::Complete);
         if passing && length != Some(Ok(entries(st, "side").len()))
-            || step == Some(Step::Complete) && !self.names.stands(st, "side", &self.saved)
+            || self.stands && length != Some(Ok(0))
+            || taken && !self.names.stands(st, "side", &self.saved)
         {
             return Err("side list".into());
         }
@@ -616,11 +814,88 @@ impl<'s> Replay<'s> {
         let encoded = serde_json::to_vec(&self.checkpoint).map_err(|_| "checkpoint encoding")?;
         let checkpoint = serde_json::from_slice(&encoded).map_err(|_| "checkpoint decoding")?;
         Ok(Kept {
-            limits: self.limits(),
+            limits: limits(self.storage),
             names: self.names,
             checkpoint,
         })
     }
+}
+
+/// The bytes of metadata and of body that a fill of the replay streams.
+const METADATA: usize = 4;
+const BODY: usize = 20;
+
+/// The metadata and behind it the body of the fill of `key` that the model binds at `turn`: the first bytes of a digest
+/// of both, so a later fill of the same key differs from an earlier one in either part.
+fn content(key: &crate::index::Key, turn: i64) -> [u8; METADATA + BODY] {
+    let bytes = Sha256::digest([&key[..], &turn.to_le_bytes()].concat());
+    std::array::from_fn(|at| bytes[at])
+}
+
+/// A fill of `key` that the volume of `dev` has written whole with the [`content`] of `turn`, and the checkpoint entry it
+/// stands for once it is published. Its pair is the one that the fixture's inputs give a deadline of `u64::MAX`: the
+/// lifetime at its cap, and the deadline that cap past the earliest bound of the volume's one clock reading.
+fn streamed<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    (key, turn): (crate::index::Key, i64),
+) -> Result<(Owner<'s, 'a>, CaptureEntry), String> {
+    let reserved = reserve(storage, &key, METADATA, BODY);
+    let mut fill = reserved.map_err(|error| format!("reserve {error:?}"))?;
+    dev.fill(&mut fill, &content(&key, turn));
+    let mut access = storage.pool().lock().ok_or("the pool gate")?;
+    let held = access.tables().held(fill.id().slot_index());
+    access.release();
+    let Held::Direct(locator) = held else {
+        return Err("a fill of several extents".into());
+    };
+    let entry = CaptureEntry {
+        key,
+        allocation: fill.id().record_tag(),
+        session: dev.pair().1,
+        version: 0,
+        deadline_ns: TEST_EARLIEST + u64::from(u32::MAX) * 1_000_000,
+        lifetime_ms: u32::MAX,
+        tail: (fill.layout().record().record_len() % IO_UNIT as u64) as u16,
+        extents: vec![locator.bits()],
+    };
+    Ok((Owner::Fill(Box::new(fill)), entry))
+}
+
+/// Whether `media`, from the first byte of the extent that `entry` names on, holds the record that [`streamed`] wrote for
+/// it at `turn`: its header, read by the record's own reader as a reader of session `reader`, names the entry's key,
+/// allocation, session and version, and its metadata and its body are the [`content`] of that turn.
+pub(super) fn recorded(
+    storage: &Storage<TestPlatform>,
+    (entry, turn): (&CaptureEntry, i64),
+    reader: u64,
+    media: &[u8],
+) -> bool {
+    let extent = ExtentLocator::from_bits(entry.extents[0]);
+    let fact = SlotFact {
+        incarnation: AllocationId::of_record_tag(entry.allocation).incarnation(),
+        resident: true,
+        fingerprint: 0,
+        session: entry.session,
+        version: entry.version,
+        device_unit: extent.start_unit(),
+        len_units: extent.len_units(),
+    };
+    let len_units = extent.len_units();
+    let extent = media.get(..len_units as usize * IO_UNIT);
+    let read = extent.and_then(|extent| {
+        // The volume's read of a whole direct extent refuses a compact header, which the lens admits.
+        let lengths = Some((METADATA as u32, BODY as u32));
+        let whole = storage
+            .record
+            .claimed_whole(extent, (0, len_units), lengths);
+        whole.ok()?;
+        storage.record_payload(extent, entry.allocation, &fact, reader)
+    });
+    let content = content(&entry.key, turn);
+    read.is_some_and(|(key, len, payload)| {
+        (key, len as usize, payload) == (entry.key, METADATA, &content[..])
+    })
 }
 
 /// What stands behind a crash, with no storage.
@@ -668,7 +943,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
     let at = |i: usize| move |error: String| format!("state {i}: {error}");
     let storage = storage(SLOTS, &index_config(&[SLOTS], (1, 1), 2));
     let mut run = Replay::new(&storage, driver);
-    let limits = run.limits();
+    let limits = limits(&storage);
     if (limits.payload_end, limits.reserve_units, limits.slot_count) != (UNITS as u64, 1, SLOTS) {
         return Err("the storage has another shape than the model".into());
     }
@@ -682,7 +957,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
             break;
         }
         let st = var(state, "st");
-        run.act(step, i).map_err(at(i))?;
+        run.act(step).map_err(at(i))?;
         run.agree(st, Some(step)).map_err(at(i))?;
         taken.push(step.choice());
     }
@@ -724,27 +999,13 @@ fn committed_capture_traces_replay() {
         .flat_map(|(_, taken)| taken)
         .copied()
         .collect();
-    // The model declares `step` as this text, whose alternatives are `CHOICES`, and the traces take each of
-    // them by its name.
-    let model = std::str::from_utf8(MODEL).unwrap();
-    let declared = format!(
-        concat!(
-            "  action step = {{\n",
-            "    nondet slot = SLOTS.oneOf()\n",
-            "    nondet unit = UNITS.oneOf()\n",
-            "    any {{{}}}\n",
-            "  }}\n",
-        ),
-        CHOICES.join(",")
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
-    assert!(
-        model.contains(&declared),
-        "the model's step chooses among other actions than the replay drives"
-    );
-    let choices = CHOICES.map(|alternative| alternative.split('(').next().unwrap());
     assert_eq!(
         taken,
-        BTreeSet::from(choices),
+        replay_trace::choices(STEP),
         "the traces take each choice of the model's step"
     );
     let steps: usize = steps.iter().map(|(_, steps)| steps).sum();
@@ -773,6 +1034,13 @@ pub(super) fn int(value: i64) -> Value {
 
 pub(super) fn empty() -> Value {
     serde_json::json!({ "#set": [] })
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// A driver that makes no call for a `scan` or for a `release` disagrees at the first state that step
@@ -945,6 +1213,7 @@ fn a_capture_trace_of_another_model_text_state_count_or_recipe_is_refused() {
         (8, "scan(1)"),
         (0, "bind(3,0)"),
         (0, "bind(0,4)"),
+        (0, "bind(0,,0)"),
     ] {
         let undeclared = altered(fixture("reuse"), |trace| {
             trace["#meta"]["capture"]["recipe"][index] = entry.into();

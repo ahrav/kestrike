@@ -144,7 +144,7 @@ fn replayed(runs: &[String]) -> Replayed {
             }
             // Release reads the tool's version ahead of its first driver write, and the device's
             // index first of a replay, and names the device by it.
-            ["ip", "-V"] | ["ip", "-json", "-details", "link", "show"] => {}
+            ["ip", "-V"] | ["ip", "-json", "link", "show"] => {}
             // Release reads the host's routes between the addresses and the routes.
             _ if ROUTE_READ.contains(&run.as_str()) => {}
             _ => panic!("a release command outside the ENI's network state: {run}"),
@@ -976,7 +976,10 @@ fn release_replays_each_route_after_the_routes_that_reach_its_gateway() {
     );
 }
 
-/// `ip -batch` lists the host's device-less routes under every device. The
+/// A listing by device can hold the host's device-less routes: `ip` from
+/// 6.10 on prints them under every device where the kernel's dump is not
+/// filtered by the device, as under `-batch` (`DEVICE_LESS` in `eni.rs`
+/// states the forms). The
 /// capture passes them over: the bind records the ENI's own routes alone,
 /// and release replays no command for a host route, in main or in another
 /// table.

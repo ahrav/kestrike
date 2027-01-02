@@ -50,14 +50,15 @@ pub(super) fn head_read(standin: &str) -> String {
     format!("#!/bin/sh\n{HEAD_READ}\n{body}")
 }
 
-/// `scratch` makes a directory that holds `quint` with the text `quint`, and `bin/java`, which prints
-/// `stub`, each at mode 0755.
+/// `scratch` makes a directory that holds `quint` with the text `quint` and `bin/java`, which prints
+/// `stub`, each at mode 0755, and an empty `tla2tools.jar`.
 pub(super) fn scratch(quint: &str) -> Scratch {
     let dir = Scratch::within(scratch_root(), "quint-check");
     fs::create_dir(dir.0.join("bin")).expect("bin is made");
     for (name, text) in [("quint", quint), ("bin/java", "#!/bin/sh\necho stub\n")] {
         executable(&dir.0.join(name), text);
     }
+    fs::write(dir.0.join("tla2tools.jar"), "").expect("the jar is made");
     dir
 }
 
@@ -87,6 +88,7 @@ fn started(mut command: Command, dir: &Path, workers: &str, case: &str, path: &O
         .current_dir(dir)
         .env("PATH", path)
         .env("QUINT_HOME", dir)
+        .env("TLA_TOOLS_JAR", dir.join("tla2tools.jar"))
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -433,6 +435,26 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
     let record = &tool.files["out/results.json"];
     let named = r#""failure": {"case": "typecheck", "reason": "typecheck: the runner stopped on a signal (exit 143)"}"#;
     assert!(record.contains(named), "{record}");
+}
+
+/// Makes a checkout in `dir` that holds the tree's models and declares the jar that [`scratch`] makes.
+pub(super) fn checkout(dir: &Path) -> PathBuf {
+    let top = dir.join("checkout");
+    pinned(&top);
+    std::os::unix::fs::symlink(tree().join("quint"), top.join("quint")).expect("the link is made");
+    fs::create_dir(top.join("verification/tlc")).expect("the TLC registry's directory is made");
+    declares_jar(&top, b"");
+    top
+}
+
+/// The TLC registry of the checkout `top` declares a jar of `bytes`.
+pub(super) fn declares_jar(top: &Path, bytes: &[u8]) {
+    let declared = format!(
+        "{{\"jar\": {{\"sha256\": \"{}\", \"banner\": \"TLC2 Version\"}}}}\n",
+        hexdigest(bytes)
+    );
+    let registry = top.join("verification/tlc/expected.json");
+    fs::write(registry, declared).expect("the TLC registry is made");
 }
 
 const PINS: &str = "{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {\"version\": \"21.0.12.1\"}, \"apalache\": {\"version\": \"0.62.1\"}}\n";

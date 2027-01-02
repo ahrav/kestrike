@@ -46,7 +46,8 @@ pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{first_publish, live, replayed, units};
 pub(crate) use super::{
-    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, REFUSE_ABSENT, RETAIN_ABSENT, SPAWN_REFUSED,
+    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, ONE_THREAD, REFUSE_ABSENT, RETAIN_ABSENT,
+    SPAWN_REFUSED,
 };
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
@@ -240,6 +241,25 @@ pub(crate) fn storage_changed(
     storage_sized(65, change)
 }
 
+pub(crate) fn rows_held(storage: &Storage<TestPlatform>) -> usize {
+    let pool = storage.pool();
+    let slots = 0..pool.records().len();
+    slots
+        .filter(|&slot| pool.tail_places().get(slot).is_some())
+        .count()
+}
+
+pub(crate) fn permit_tails(storage: &Storage<TestPlatform>) {
+    storage.pool().tail_units().permit();
+}
+
+/// `storage` as over a volume whose named checkpoint is of the form that states places.
+pub(crate) fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    permit_tails(&storage);
+    storage.pool().tail_units().formed();
+    storage
+}
+
 pub(crate) fn storage_sized(
     payload_units: usize,
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
@@ -334,6 +354,8 @@ fn storage_shaped(
 
 thread_local! {
     static CALLER_NEVER_MAINTAINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set on a thread of [`on_case_threads`], which has the setting of its case's own thread in [`CALLER_NEVER_MAINTAINS`].
+    static RUNS_FOR_A_CASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The guard of [`caller_never_maintains`]; its drop restores the thread's earlier setting.
@@ -360,7 +382,7 @@ pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains 
 fn on_a_case_thread() -> bool {
     let thread = std::thread::current();
     let named = |name: &str| name == "main" || name.contains("::") || name.starts_with("owner-");
-    thread.name().is_some_and(named)
+    RUNS_FOR_A_CASE.get() || thread.name().is_some_and(named)
 }
 
 /// The composed fixture must read `CALLER_NEVER_MAINTAINS` on the case thread that holds its guard.
@@ -372,8 +394,20 @@ pub(crate) fn never_maintained() -> bool {
     CALLER_NEVER_MAINTAINS.get()
 }
 
+/// `each` of every index below `count`, in the order of the indexes, on the threads of
+/// [`on_threads`](crate::failover::sim::on_threads). Each thread takes the setting of [`caller_never_maintains`] that the case's
+/// own thread holds, so a composed fixture that `each` builds reads the guard of its case.
+pub(crate) fn on_case_threads<R: Send>(count: usize, each: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let setting = never_maintained();
+    crate::failover::sim::on_threads(count, |at| {
+        CALLER_NEVER_MAINTAINS.set(setting);
+        RUNS_FOR_A_CASE.set(true);
+        each(at)
+    })
+}
+
 /// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
-const HOLDERS: [(&str, &str); 16] = [
+const HOLDERS: [(&str, &str); 18] = [
     (
         "host/duties_capture_tests.rs",
         "a_fill_takes_no_unit_until_the_open_is_acknowledged_and_the_entry_a_later_load_finds_stands_whole",
@@ -419,6 +453,14 @@ const HOLDERS: [(&str, &str); 16] = [
         "control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep",
     ),
     (
+        "host/duties_walk_removal_tests.rs",
+        "control_a_replay_that_excludes_nothing_fails_the_takeover_sweep",
+    ),
+    (
+        "host/duties_walk_removal_tests.rs",
+        "control_a_replay_that_excludes_nothing_serves_no_prefix_behind_a_cut_at_each_of_three_places_inside_a_turn",
+    ),
+    (
         "net/takeover_history_tests/closed_end.rs",
         "a_later_start_serves_nothing_at_or_above_the_end_another_session_closed",
     ),
@@ -458,7 +500,7 @@ fn holders_in(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other() {
+fn the_guard_of_an_unmaintained_owner_has_its_eighteen_holders_and_no_other() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     crate::oracle::guard_tests::sources(&root, &root, &mut sources);
@@ -1191,7 +1233,10 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -1222,7 +1267,7 @@ pub(crate) fn append_suffix(
 ) -> Appended {
     append_suffix_as(
         store,
-        (start, crate::storage::device::BlockWrite::Atomic),
+        (start, crate::storage::volume_fixture::block_write()),
         records,
         certify,
     )
@@ -1577,7 +1622,7 @@ pub(crate) fn row_unit(named: NamedCheckpoint, index: usize) -> u32 {
 /// The entries the units of checkpoint `named` of `shard` hold on `store`, in capture order: the named slot's units
 /// decoded by [`SlotDecode`](super::super::super::recovery::checkpoint::SlotDecode) as one destination, for a reader
 /// of the capturing session under `storage`'s geometry, with no suffix replayed. Panics when a unit fails its identity
-/// or crc check, the load guard refuses the entries, or the decode withholds one.
+/// or crc check, the load guard refuses the entries, or the decode withholds one, and unless `storage` is live.
 pub(crate) fn checkpoint_entries(
     storage: &Storage<TestPlatform>,
     store: &Media,
@@ -1585,7 +1630,10 @@ pub(crate) fn checkpoint_entries(
 ) -> Vec<CaptureEntry> {
     use super::super::super::recovery::checkpoint::SlotDecode;
     use super::super::super::recovery::checkpoint_tests::{no_suffix, routing, settle};
-    let descriptor = storage.pool().descriptor();
+    let pool = (storage.live_pool()).expect(
+        "a live storage whose control mapping holds the geometry of its checkpoint entries",
+    );
+    let descriptor = pool.descriptor();
     let limits = super::super::super::recovery::LoadLimits {
         payload_start: 0,
         payload_end: descriptor.geometry.payload_units(),
@@ -1602,7 +1650,10 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         checkpoint,
         named.units,
         named.session,
@@ -1680,10 +1731,10 @@ pub(crate) fn stating(mut record: VolumeRecord) -> VolumeRecord {
 
 /// A restarting standby reports `storage`'s limits at enrollment.
 pub(crate) fn stated(storage: &Storage<TestPlatform>) -> crate::failover::records::StatedLimits {
-    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let form = crate::storage::volume_fixture::block_write();
     crate::failover::records::StatedLimits {
         admitted: true,
-        ..storage.stated_limits(atomic).expect("a live storage")
+        ..storage.stated_limits(form).expect("a live storage")
     }
 }
 

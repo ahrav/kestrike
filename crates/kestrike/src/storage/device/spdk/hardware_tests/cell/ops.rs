@@ -1484,7 +1484,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn spent(&self) -> bool {
-        self.volume.write_room() == 0 && self.volume.waiting_runs() == 0
+        self.volume.write_room() == 0 && super::binding::waiting_runs(self.volume) == 0
     }
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {

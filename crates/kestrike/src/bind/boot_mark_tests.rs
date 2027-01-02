@@ -12,15 +12,22 @@
 //!   the directory's mount, is the file it laid.
 //! - REMOVES-ITS-FILE: a lift and an admission's removal take the mark's name only while it links their file,
 //!   put back an entry of another writer that reached the name behind their look, and leave that entry at the
-//!   process's name where the mark's name is taken again ahead of the return.
+//!   process's name where the mark's name is taken again ahead of the return. Each of their two looks holds
+//!   the entry it reads to the directory's mount: an entry that a look finds under a file mounted at the
+//!   mark's name or at the process's name is never unlinked, and is renamed only back to the mark's name
+//!   from the process's, for a thread in
+//!   the mount namespace of the directory's descriptor and for one in another. Where the look at the
+//!   process's name finds their file with no link left, they unlink nothing there.
 //!
 //! The ids are written out here and the expected standings are worked by hand from the kernel's form of a boot
 //! id: five groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits, joined by hyphens.
 
 use std::cell::RefCell;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -32,7 +39,7 @@ use super::configfs_pin_tests::{
 };
 use super::fixture::{ReplayScratch, not_run, run_body};
 use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
-use super::{BootMarkRefusal, MarkedBoot, OwnerLock};
+use super::{BootMarkRefusal, HeldDirectory, MarkedBoot, OwnerLock};
 
 const MARK: &str = "cell-unstopped";
 const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -790,8 +797,10 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
     assert_eq!(state.entries(), [], "the stale mark is removed");
 }
 
-/// REFUSED-BY-BOOT on the directory's mount, for the two causes that take no mount: a mount that does not
-/// read, and a mount ID the kernel does not give. An entry is judged only as the held directory's own entry
+/// REFUSED-BY-BOOT on the directory's mount, for the causes that take no mount: a mount that does not read,
+/// by the whole comparison, by the entry's read alone and by the directory's read alone, and a mount ID the
+/// kernel does not give, by every answer and by an unsupported read of the entry alone and of the directory
+/// alone. An entry is judged only as the held directory's own entry
 /// on that directory's mount, so each cause refuses the start at the read, in the entry's name and by the
 /// cause's own words, at the mark's name, at this process's aside name and at another process's, over another
 /// boot's id and over the running boot's alike: the bytes are not what refuses. No step of a removal is
@@ -800,11 +809,25 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// reopen of the entry, and that failure is left unspent: the admission refuses ahead of a reopen that
 /// succeeds, so it reads no byte of the entry. That seam shows no attempt at a reopen that failed. With no
 /// entry at any name each cause admits: a name that links nothing is no mark,
-/// and the scripted failure is left unspent, since no entry's mount was compared. The causes are scripted
-/// at the two seams that stand in the held directory: the thread's next comparison of an entry's mount with
-/// its directory's fails with an input/output error, and every `statx` answer on the thread lacks its mount
-/// ID. Neither seam fails the entry's own read alone: the first stands in for the whole comparison, and the
-/// second fails the directory's read first. An admission that opens an entry with no comparison of its mount
+/// and the scripted failure is left unspent, since no entry's mount was compared. The first two causes are
+/// scripted at two seams that stand in the held directory: the thread's next comparison of an entry's mount
+/// with its directory's fails with an input/output error, and every `statx` answer on the thread lacks its
+/// mount ID. Neither fails one descriptor's read alone: the first stands in the place of the whole
+/// comparison, which then reads neither mount, and
+/// the second fails the directory's read, which the comparison makes first and leaves at, so the entry's
+/// mount is not read. The other four causes are scripted at the read itself: the
+/// thread's next read of a place fails for a descriptor that is no directory,
+/// the entry's, or for one that is, the directory's. The comparison reads the directory's mount first: where
+/// the entry's read is the one scripted, the directory's read runs ahead of it and gives its mount ID, and
+/// where the directory's is, the comparison leaves there and the entry's mount is not read. Two of them fail
+/// it with an input/output error, and the admission refuses by the words of a mount that does not read. Two
+/// fail it with the error of a call the kernel does not have, whose kind is the one of a missing mount ID,
+/// and the admission refuses by the words of a mount ID the kernel does not give: they script the read's
+/// error and no `statx` answer that lacks its mount ID. An admission
+/// whose look takes the other descriptor's mount ID where one read fails passes each row of the first two
+/// causes and fails each row with an entry of the other four: its look passes, and it reopens the entry and
+/// spends the failure scripted behind the reopen. So does one that takes the other descriptor's mount ID
+/// only where a read is unsupported, in the rows of the last two. An admission that opens an entry with no comparison of its mount
 /// with the directory's fails every row
 /// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
 /// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
@@ -813,45 +836,75 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// over either id, the read ahead of the lock fails with an error of invalid data that holds the cause's
 /// words in the entry's name, and the read under the lock finds no mark of the boot. Neither reopens the
 /// entry: the failure scripted behind a reopen is left unspent, within the limit stated above for that seam.
-/// Under the mount that does not read, each reader spends the scripted failure of that read. The missing
+/// Under the mount that does not read, by each of its three causes, and under one descriptor's unsupported
+/// read, each reader spends the scripted
+/// failure of that read. The missing
 /// mount ID is a mask that stands until the row ends it, and the rows record no use of it, so there they
 /// tell a reader by its answers and by the reopen alone. A reader that opens the name with no comparison of
 /// its mount with the directory's fails every row: it reopens the entry and spends the failure scripted
-/// behind the reopen, and under the first cause it leaves the scripted failure of the mount's read unspent.
+/// behind the reopen, and under the other five causes it leaves the scripted failure of the mount's read
+/// unspent.
 /// So does one that reads the entry and then gives the placement's refusal, and one that hands the refusal
 /// on under another kind of error.
 #[test]
 fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entry_s_name() {
-    use super::held_directory::{UNCOMPARED, UNREAD, UNREPORTED};
+    use super::held_directory::{UNCOMPARED, UNPLACED, UNREAD, UNREPORTED};
     /// A cause, the seam that scripts it, whether the seam is one failure that an entry's comparison
     /// spends, and the cause's words for an entry's name.
     type Cause = (&'static str, fn(), bool, fn(&str) -> String);
-    let causes: [Cause; 2] = [
+    /// The words of a mount that does not read, for an entry's name.
+    fn unread(name: &str) -> String {
+        let error = std::io::Error::from_raw_os_error(libc::EIO);
+        format!("the mount of the file {name} or of its directory could not be read: {error}")
+    }
+    /// The words of a mount ID the kernel does not give, for an entry's name.
+    fn unnamed(name: &str) -> String {
+        format!("the kernel reports no mount ID for the file {name} or for its directory")
+    }
+    let causes: [Cause; 6] = [
         (
             "a mount that does not read",
             || UNREAD.set(Some(libc::EIO)),
             true,
-            |name| {
-                let error = std::io::Error::from_raw_os_error(libc::EIO);
-                format!(
-                    "the mount of the file {name} or of its directory could not be read: {error}"
-                )
-            },
+            unread,
         ),
         (
             "a mount ID the kernel does not give",
             || UNREPORTED.set(libc::STATX_MNT_ID),
             false,
-            |name| {
-                format!("the kernel reports no mount ID for the file {name} or for its directory")
-            },
+            unnamed,
+        ),
+        (
+            "the entry's mount alone does not read",
+            || UNPLACED.set(Some((false, libc::EIO))),
+            true,
+            unread,
+        ),
+        (
+            "the directory's mount alone does not read",
+            || UNPLACED.set(Some((true, libc::EIO))),
+            true,
+            unread,
+        ),
+        (
+            "the entry's read alone is unsupported",
+            || UNPLACED.set(Some((false, libc::ENOSYS))),
+            true,
+            unnamed,
+        ),
+        (
+            "the directory's read alone is unsupported",
+            || UNPLACED.set(Some((true, libc::ENOSYS))),
+            true,
+            unnamed,
         ),
     ];
     /// Ends the seams, and answers whether a scripted failure of a mount's read was left unspent, and
     /// whether a scripted failure of a reopened entry's comparison was.
     fn ended() -> (bool, bool) {
         UNREPORTED.set(0);
-        (UNREAD.take().is_some(), UNCOMPARED.take().is_some())
+        let left = [UNREAD.take().is_some(), UNPLACED.take().is_some()];
+        (left.contains(&true), UNCOMPARED.take().is_some())
     }
     let [own, other] = asides();
     let (mut seen, mut expected) = (Vec::new(), Vec::new());
@@ -1027,8 +1080,9 @@ fn reported(root: &Path, rows: fn(&Path) -> Result<Vec<String>, i32>) -> i32 {
 /// namespace of a copy's own: where its host refuses the user namespace, the wait for the copy fails with
 /// that refusal, and where it refuses the mount, the case is not run. An admission that opens an entry with no
 /// comparison of its mount with the directory's fails it: it admits the start beside the covered aside entry,
-/// and at the mark's name it goes on to the removal of a stale mark, whose rename the kernel refuses for a
-/// mount point. So does one that compares device numbers. The two readers of tests and the lab build are
+/// and at the mark's name it goes on to the removal of a stale mark, whose first look refuses the entry
+/// under the step's name `look`, where the admission's own read says `read`. So does one that compares
+/// device numbers. The two readers of tests and the lab build are
 /// asked at the covered mark's name in two boots: the one whose id the covering file holds, in which the
 /// covering file reads as a mark of the running boot, and the one whose id the entry under it holds. In
 /// both the read ahead of the lock fails as the admission's read does, with an error of invalid data that
@@ -1352,28 +1406,48 @@ fn said_with_kind<T>(answer: Result<T, BootMarkRefusal>) -> String {
 /// refused by it. A lay that answers behind its directory sync with no look at the name fails both. The look
 /// holds the entry to the directory's mount: where the mount of the entry does not read at the look, and
 /// where the kernel gives no mount ID for it, the lay refuses at its look by an error of invalid data that
-/// holds the cause's words in the entry's name, spends the scripted failure of the mount's read, and removes
-/// the mark it linked by a removal's own steps. The causes are scripted at the two seams that stand in the
+/// holds the cause's words in the entry's name and spends the scripted failure of the mount's read. Behind
+/// one read that failed the lay removes the mark it linked by a removal's own steps. Where every
+/// `statx` answer lacks its mount ID, the cleanup's look, which holds the entry to the directory's mount
+/// as the lay's does, fails as the lay's did: the cleanup ends at that look, and the laid mark stands at its
+/// name. That mask is set at the lay's directory sync, behind the lock's acquisition: it scripts reads
+/// that fail behind a held lock, and it stands for no kernel that gives no mount ID, on which the lock's
+/// acquisition fails ahead of every lay. Two causes are scripted at two seams that stand in the
 /// held directory: the thread's next comparison of an entry's mount with its directory's fails with an
-/// input/output error, and every `statx` answer on the thread lacks its mount ID. Neither seam fails the
-/// entry's own read alone: the first stands in for the whole comparison, and the second fails the
-/// directory's read first. A look by device and inode alone fails both rows: it reads no mount, answers that
+/// input/output error, and every `statx` answer on the thread lacks its mount ID. Neither fails one
+/// descriptor's read alone: the first stands in for the whole comparison, and the second fails the
+/// directory's read first. Two further causes are scripted at the read itself: the thread's next read of a
+/// place fails with an input/output error for the entry's descriptor alone, or for the directory's alone,
+/// and the lay refuses and cleans up as under the first cause. A look that takes the other descriptor's
+/// mount ID where one read fails passes the first two rows and fails these two: it answers that the mark
+/// stands. Two more fail one descriptor's read alone with the error of a call the kernel does not have,
+/// whose kind is the one of a missing mount ID: the lay refuses by the words of a mount ID the kernel does
+/// not give, the scripted failure is spent at its look, and its cleanup, whose looks then read both mounts,
+/// removes the mark. A look that takes the other descriptor's mount ID only where a read is unsupported
+/// fails these two. A look by device and inode alone fails every row: it reads no mount, answers that
 /// the mark stands and leaves the scripted failure unspent. A look that takes two missing mount IDs for one
-/// mount fails the second. A lay that hands the refusal on under another kind of error fails both, and so
-/// does a lay that refuses and leaves its mark. Where the comparison is scripted to answer two different
+/// mount fails the second. A lay that hands the refusal on under another kind of error fails each, and so
+/// does a lay that refuses and leaves its mark behind one read that failed. A cleanup that looks by
+/// device and inode fails the second row: it removes the mark under a mount ID that it cannot read. Where
+/// the comparison is scripted to answer two different
 /// mount IDs, the lay refuses at its look as an entry on another mount, with those IDs, reaches no step of a
 /// removal, and the laid entry stands at the name. That row rests on a scripted answer of the comparison and
-/// binds no file. A lay that runs its cleanup there fails it: the cleanup looks by device and inode, finds
-/// the laid file and removes it. Two rows act behind the look's pin of the name. Where the look pins another
+/// binds no file. A lay that runs its cleanup there fails it: the cleanup's looks read the two mount IDs
+/// anew and find the laid file on the directory's mount, and the cleanup removes it. Two rows act behind
+/// the look's pin of the name. Where the look pins another
 /// writer's file and the laid file is back at the name behind that pin, the lay refuses as `Displaced`,
 /// removes the mark it laid by a removal's own steps, and the boot's next start is admitted: a lay that makes
 /// no cleanup behind `Displaced` leaves its mark and fails the row. Where the mark is unlinked behind the
-/// pin, the laid file has no link left at the comparison, the lay refuses as `Displaced`, and its cleanup
-/// finds a name that links nothing: a look that holds no link count answers that the mark stands and fails
-/// the row.
+/// pin, the entry the look pinned is the laid file and that file has no link left at the comparison: the lay
+/// refuses as `Unlinked`, in words that say the laid file has no link left and name no other file, and its
+/// cleanup finds a name that links nothing. A look that holds no link count answers that the mark stands
+/// and fails the row, and so does a lay that tells the two refusals as one, by the variant and by the words. The row above of
+/// a file renamed onto the name holds the order of the look's two questions: the laid file has lost its
+/// last link there as well, and the lay answers `Displaced`, since another file stands at the name; a look
+/// that reads the link count first answers `Unlinked` and fails it.
 #[test]
 fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync() {
-    use super::held_directory::{MOUNTED, PINNED, UNREAD, UNREPORTED};
+    use super::held_directory::{MOUNTED, PINNED, UNPLACED, UNREAD, UNREPORTED};
     let state = State::new();
     let mark = state.mark();
     let taken = at_step(RecordStep::DirectorySync, 1, move || {
@@ -1406,29 +1480,56 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
     assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
 
     let unread = std::io::Error::from_raw_os_error(libc::EIO);
-    let unheld: [(fn(), String); 2] = [
-        (
-            || UNREAD.set(Some(libc::EIO)),
-            format!("the mount of the file {MARK} or of its directory could not be read: {unread}"),
-        ),
+    // Each cause with whether the lay's cleanup, a removal whose looks read the entry's mount as the lay's
+    // look does, removes the laid mark: a scripted failure of one read is spent by the lay's look, and the
+    // mask stands through the cleanup.
+    let unread =
+        format!("the mount of the file {MARK} or of its directory could not be read: {unread}");
+    let unnamed =
+        format!("the kernel reports no mount ID for the file {MARK} or for its directory");
+    let unheld: [(fn(), String, bool); 6] = [
+        (|| UNREAD.set(Some(libc::EIO)), unread.clone(), true),
         (
             || UNREPORTED.set(libc::STATX_MNT_ID),
-            format!("the kernel reports no mount ID for the file {MARK} or for its directory"),
+            unnamed.clone(),
+            false,
         ),
+        (
+            || UNPLACED.set(Some((false, libc::EIO))),
+            unread.clone(),
+            true,
+        ),
+        (|| UNPLACED.set(Some((true, libc::EIO))), unread, true),
+        (
+            || UNPLACED.set(Some((false, libc::ENOSYS))),
+            unnamed.clone(),
+            true,
+        ),
+        (|| UNPLACED.set(Some((true, libc::ENOSYS))), unnamed, true),
     ];
-    for (arm, why) in unheld {
+    for (arm, why, cleaned) in unheld {
         let state = State::new();
         let armed = at_step(RecordStep::DirectorySync, 1, arm);
         let (laid, reached) = scripted_run(&[], armed, || state.lock.lay_boot_mark(BOOT));
         UNREPORTED.set(0);
-        let left = UNREAD.take().is_some();
+        let left = [UNREAD.take().is_some(), UNPLACED.take().is_some()].contains(&true);
         assert_eq!(
             (said_with_kind(laid), left),
             (format!("InvalidData: {MARK}: look: {why}"), false),
             "the answer, and whether a scripted failure of the mount's read was left"
         );
-        assert_eq!(steps(&reached), [&LAY[..], &REMOVAL[..]].concat(), "{why}");
-        assert_eq!(state.entries(), [], "{why}");
+        let (removal, stands) = match cleaned {
+            true => (&REMOVAL[..], vec![]),
+            false => (
+                &REMOVAL[..1],
+                vec![(MARK.to_owned(), Some(BOOT.as_bytes().to_vec()))],
+            ),
+        };
+        assert_eq!(steps(&reached), [&LAY[..], removal].concat(), "{why}");
+        let entries: Vec<_> = (state.entries().into_iter())
+            .map(|(name, _, bytes)| (name, bytes))
+            .collect();
+        assert_eq!(entries, stands, "{why}");
     }
 
     let state = State::new();
@@ -1479,13 +1580,29 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
     });
     let (laid, reached) = scripted_run(&[], unlinked, || state.lock.lay_boot_mark(BOOT));
     let left = PINNED.take().is_some();
+    assert!(
+        matches!(laid, Err(BootMarkRefusal::Unlinked)),
+        "the refusal's variant: {laid:?}"
+    );
     assert_eq!(
-        (told(laid).as_str(), left),
-        ("Displaced", false),
+        (said(laid), left),
+        (
+            format!("{MARK}: the file this process laid has no link left at its name"),
+            false
+        ),
         "the answer, and whether the action behind the pin was left"
     );
     assert_eq!(steps(&reached), [&LAY[..], &unlaid[..]].concat());
     assert_eq!(state.entries(), [], "no entry is left");
+}
+
+/// Binds the file `probe` of `root`, which it makes, over itself: a copy's first act behind its namespaces,
+/// ahead of every lock, lay, admission and removal of its case, which asks the kernel for a mount and calls
+/// nothing the case tests. Its refusal alone is the case's not-run path.
+fn probed(root: &Path) -> Result<(), i32> {
+    let probe = root.join("probe");
+    fs::write(&probe, "").map_err(|_| NO_PLACE)?;
+    mount_code(&probe, &probe, c"", libc::MS_BIND)
 }
 
 /// The name the case of a covered lay moves the laid entry to: no name of the form a removal sets the mark
@@ -1498,7 +1615,8 @@ const LAID: &str = "laid";
 /// file `cover` of the case's root, which holds another boot's id, over the laid entry, which stays.
 const LAYS: [(&str, bool); 2] = [("bound", true), ("covered", false)];
 
-/// Runs in a copy, in a user namespace and a mount namespace of its own. For each state directory of
+/// Runs in a copy, in a user namespace and a mount namespace of its own, behind the copy's probe
+/// ([`probed`]). For each state directory of
 /// [`LAYS`] it takes the directory's owner lock, so that the lock's descriptor is opened in the namespace
 /// that holds the mount, and lays a mark there; at the lay's directory sync, behind its link and ahead of its
 /// look, a hook makes the directory's bind. Returns five rows for each directory: the premise of what the
@@ -1507,6 +1625,7 @@ const LAYS: [(&str, bool); 2] = [("bound", true), ("covered", false)];
 /// directory's entries as the hook left them ahead of the bind.
 fn laid_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
+    probed(root)?;
     let cover = root.join("cover");
     let place = |path: &Path| {
         let meta = fs::metadata(path).map_err(|_| NO_PLACE)?;
@@ -1529,7 +1648,10 @@ fn laid_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
             *stands.borrow_mut() = match replaced {
                 Ok(()) => {
                     let entries = entries_of(&at);
-                    mount_code(&from, &over, c"", libc::MS_BIND).map(|()| entries)
+                    // The copy's probe made a bind ahead of this one, inside no lay: a refusal here is
+                    // no host that mounts nothing.
+                    let bound = mount_code(&from, &over, c"", libc::MS_BIND);
+                    bound.map(|()| entries).map_err(|_| NOT_COVERED)
                 }
                 Err(_) => Err(NO_PLACE),
             };
@@ -1579,8 +1701,10 @@ fn laid_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
 /// of a removal behind that look. Read outside that namespace, where no mount covers them, each directory's
 /// entries stand as the writer left them, by their inodes and their bytes, and so does the covering file of
 /// the second. The case mounts in a user namespace and a mount namespace of a copy's own: where its host
-/// refuses the user namespace, the wait for the copy fails with that refusal, and where it refuses the
-/// mount, the case is not run. A lay that looks by device and inode fails it: in the first directory it
+/// refuses the user namespace, the wait for the copy fails with that refusal. Where the host refuses the
+/// copy's first bind, of a scratch file over itself and ahead of every lock and lay, the case is not run,
+/// and a later bind that is refused fails it. A lay that looks by device and inode fails it: in the first
+/// directory it
 /// answers that the mark stands, and in the second it refuses as `Displaced`. So does a look that compares
 /// device and inode ahead of the mount, by the second directory's answer, and a lay that runs a removal
 /// under the cover, by the rows of the steps.
@@ -1671,14 +1795,21 @@ fn a_lay_whose_file_is_bound_over_its_replaced_name_is_refused_at_its_look() {
 /// REMOVES-ITS-FILE: a lift removes the mark its lay wrote, behind a look, a rename aside, a look there and a
 /// synced unlink, and leaves no entry. Where another writer's file holds the name at the lift, with the same
 /// bytes, the lift refuses as `Displaced` and that file stands; where the name links nothing the lift ends
-/// behind a directory sync; and where an entry stands at the process's name the lift refuses at its rename
+/// behind a directory sync; where the mark is unlinked behind the pin of the lift's first look, the lift
+/// takes the pinned entry for its file, finds nothing to rename and ends behind a directory sync as well,
+/// since a removal's look at the mark's name acts on the identity alone, whatever link count it reads; and
+/// where an entry stands at the process's name the lift
+/// refuses at its rename
 /// and both entries stand. Both then refuse the boot's next admission, the mark by the running boot's id and
 /// the entry at the process's name by the bytes of no id it holds, and the admission tells the entry's
 /// refusal, in the entry's name. The case shows which of the two refusals is told, and nothing of the order
 /// of the admission's reads. A lift that tells its mark by the bytes at the name fails it, and so does an
-/// admission that answers for the mark's name where an entry at an aside name refuses too.
+/// admission that answers for the mark's name where an entry at an aside name refuses too. A lift that takes
+/// its own file with no link left for another file fails the row of the pin: it refuses as `Displaced`
+/// over a name that links nothing.
 #[test]
 fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
+    use super::held_directory::PINNED;
     let state = State::new();
     let laid = state.lock.lay_boot_mark(BOOT).unwrap();
     let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
@@ -1714,6 +1845,28 @@ fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
         RecordStep::DirectorySync,
     ];
     assert_eq!(steps(&reached), synced);
+
+    // The mark is unlinked behind the pin of the lift's first look: the entry the look pinned is the lift's
+    // file, which has no link left, the rename finds a name that links nothing, and the lift ends behind a
+    // directory sync.
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    let mark = state.mark();
+    PINNED.set(Some(Box::new(move || fs::remove_file(&mark).unwrap())));
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
+    let left = PINNED.take().is_some();
+    assert_eq!(
+        (told(answer).as_str(), left),
+        ("ok", false),
+        "a mark unlinked behind the look's pin, and whether the action behind the pin was left"
+    );
+    let gone = [
+        RecordStep::Probe,
+        RecordStep::Rename,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    assert_eq!(steps(&reached), gone);
+    assert_eq!(state.entries(), []);
 
     let laid = state.lock.lay_boot_mark(BOOT).unwrap();
     fs::write(aside(&state), "an entry at the process's name").unwrap();
@@ -1876,15 +2029,82 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///   the mark stands at its name as it stood.
 /// - The directory sync behind a return fails, over another writer's mark that was put back. That sync's
 ///   error is the refusal, in the place of `Displaced`, and the mark stands at the mark's name.
+/// - The removal's file loses its link behind the pin of the look at the process's name. The look finds the
+///   removal's file with no link left, and the removal makes no unlink and no return and looks at that name
+///   once more. The count the look reads is the file's over all its names, and each row gives the removal's
+///   file one name: no row gives it a second link, which would hide the loss of its name from the look.
+///   Where the name links nothing, it ends behind a directory sync with `ok`. Where another
+///   writer's mark of the running boot stands there, it refuses as `Displaced` in the process's name, by
+///   its printed words, that mark stands at the process's name by its inode and its bytes, and the boot's
+///   next admission is refused by it in that name. Where the look that follows fails, by a raw errno with
+///   no entry at the name or by finding that mark on another
+///   mount, by the comparison's scripted answer at that look alone, the removal refuses with the look's
+///   words, told in the process's name, behind no rename, no unlink and no directory sync, and the mark
+///   stands at
+///   the process's name by its inode and its bytes; the row holds that the answer was spent. Where the name
+///   links nothing and the directory's sync fails, the sync's error is the refusal. Each row holds that the
+///   action behind the pin ran. Where the first look there reads a link count of 0 by the look's scripted
+///   count while the name still resolves, the look that follows finds the removal's own file once more with
+///   no link left, which shows no end, and the removal looks again. Where the entry is unlinked behind
+///   that second look's pin, the third finds a name that links nothing and the removal ends `ok` behind the
+///   directory's sync. Where another writer's mark is renamed over the name behind that pin, the third
+///   finds it and the removal refuses as `Displaced` in the process's name; the mark stays and refuses the
+///   boot's next admission. Where every look reads a scripted count of 0, the removal makes thirty-two looks
+///   behind the first and refuses in the process's name, by the words of a file with no link left whose
+///   name still resolves, behind no return, no unlink and no directory sync, with its file where it stood.
+/// - The entry at the process's name is gone ahead of the removal's look there. The look finds a name that
+///   links nothing, the removal renames back, and the return fails: `return: NotFound`, behind no directory
+///   sync, with no entry left.
+/// - A look finds the entry on another mount, by the comparison's scripted answer of two mount IDs. The
+///   rows bind no file: the case of a removal under a mount holds the kernel's part. At the mark's name the
+///   removal ends at that look, with the look's words in the mark's name, and the mark stands at its name.
+///   At the process's name, over the removal's own file and over another writer's mark that reached the
+///   mark's name behind the first look, the entry is renamed back, the directory is synced, and the look's
+///   words in the process's name are the refusal. There the answer is scripted at the second look alone,
+///   and each row holds that it was spent, so that look reads the entry's mount anew.
 ///
 /// A return by a rename that replaces, an unlink behind a failed look, an `ok` over a failed unlink or a
 /// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
-/// return each fail it. So do an admission that answers for the mark's name where an entry at a process's
+/// return each fail it. So does a removal that unlinks the process's name behind a look that found its
+/// file with no link left: it reaches an `Unlink` step in the first of those two rows, and in the second it
+/// answers `ok` with the other writer's mark gone. A removal that answers `Displaced` bare in the second of
+/// them fails it too: its line names the mark's name, and the entry that stays stands at the process's. A
+/// removal that reads a failed look there as a name that links nothing answers `ok` over the other
+/// writer's mark, and one that drops the error of the sync behind a name that links nothing answers `ok`
+/// with the sync failed: each fails its row. A removal that tells a failed look behind a lost link under the
+/// mark's name fails both rows of such a look by its words. A removal that ends `ok` where a look behind a lost link
+/// finds its own file once more fails each of those three rows: it makes one look too few where the name
+/// then links nothing, and it answers `ok` over another writer's mark and over its own file. One that takes a
+/// name that links nothing at its first look there for removed answers `ok` where the return's refusal is
+/// required. A
+/// removal whose look at either name reads no mount fails
+/// the rows of the scripted answer, in a run that mounts nothing: it leaves that answer unspent, and it
+/// unlinks its file or answers `Displaced`. So does one that unlinks an entry behind a look that found it
+/// on another mount, one that leaves it at the process's name, and one whose second look answers by a
+/// mount it read ahead of the rename. So do an admission that answers for the mark's name where
+/// an entry at a process's
 /// name refuses too, which tells the third writer's bytes of no id, and one that reads the mark's name alone,
 /// which admits beside the lift's file.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
+    use super::held_directory::{LINKS, MOUNTED, PINNED};
+    /// A row of a removal whose file lost its link: whether another writer's mark takes the process's name
+    /// behind the pin, whether the comparison answers two mount IDs at the look that follows, the run's
+    /// script, the answer and the steps behind that look.
+    type Lost<'a> = (
+        bool,
+        bool,
+        &'a [(RecordStep, Scripted)],
+        &'a str,
+        &'a [RecordStep],
+    );
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    let elsewhere = |name: &str| {
+        format!(
+            "InvalidData: {MARK}: look: the file {name} stands on another mount (mount ID 7) than its \
+             directory (mount ID 3)"
+        )
+    };
     let aside_current = format!("Aside({set_aside:?}, Current)");
     let pass = (RecordStep::Probe, Scripted::Pass);
     for lift in [true, false] {
@@ -1975,6 +2195,232 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         assert_eq!(told(answer), "directory sync: StorageFull", "lift: {lift}");
         assert_eq!(steps(&reached), RETURN, "lift: {lift}");
         assert_eq!(state.entries(), other.alone(), "lift: {lift}");
+
+        // Behind the pin of the look at the process's name the removal's file is unlinked there, and the
+        // removal looks at that name once more. The rows: the name links nothing; the other writer's mark
+        // stands there; the look fails by an errno, with no entry at the name; that mark is found on
+        // another mount; and the name links nothing and the directory's sync fails. A name that links
+        // nothing is synced behind the look, and no step follows a refusal there.
+        let displaced = format!(
+            "{set_aside}: its name links another file than the one this process laid or read, which stays \
+             as it stands"
+        );
+        let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+        let unlooked = format!("{set_aside}: look: {denied}");
+        let refusing = [
+            pass,
+            pass,
+            (RecordStep::Probe, Scripted::Errno(libc::EACCES)),
+        ];
+        let apart = format!(
+            "{set_aside}: look: the file {set_aside} stands on another mount (mount ID 7) than its \
+             directory (mount ID 3)"
+        );
+        let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        let unsynced = format!("StorageFull: {MARK}: directory sync: {full}");
+        let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
+        let lost: [Lost; 5] = [
+            (false, false, &[], "ok", &REMOVAL[4..]),
+            (true, false, &[], &displaced, &[]),
+            (false, false, &refusing, &unlooked, &[]),
+            (true, true, &[], &apart, &[]),
+            (false, false, &failing, &unsynced, &REMOVAL[4..]),
+        ];
+        for (replaced, mounted, script, said_as, behind) in lost {
+            let state = State::new();
+            let (_, _, run) = removal(&state, lift);
+            let other = replaced.then(|| Another::new(&state));
+            let side = other.as_ref().map(|other| other.side.clone());
+            let at = aside(&state);
+            let mut unlinking = at_step(RecordStep::Rename, 1, move || {
+                let (at, side) = (at.clone(), side.clone());
+                PINNED.set(Some(Box::new(move || {
+                    fs::remove_file(&at).unwrap();
+                    if let Some(side) = side {
+                        fs::rename(side, &at).unwrap();
+                    }
+                })));
+            });
+            let mut third = at_step(RecordStep::Probe, 3, move || {
+                if mounted {
+                    MOUNTED.set(Some((7, 3)));
+                }
+            });
+            let hook = move |step| {
+                unlinking(step);
+                third(step);
+            };
+            let (answer, reached) = scripted_run(script, hook, run);
+            let left = (PINNED.take().is_some(), MOUNTED.take().is_some());
+            let row = format!(
+                "lift: {lift}; replaced: {replaced}; on another mount: {mounted}; {script:?}"
+            );
+            assert_eq!(
+                (said_with_kind(answer).as_str(), left),
+                (said_as, (false, false)),
+                "{row}"
+            );
+            let looked = [RecordStep::Probe, RecordStep::Rename, RecordStep::Probe];
+            assert_eq!(
+                steps(&reached),
+                [&looked[..], &looked[2..], behind].concat(),
+                "{row}"
+            );
+            let stands: Vec<_> = (other.iter())
+                .map(|other| {
+                    (
+                        set_aside.clone(),
+                        other.inode,
+                        Some(BOOT.as_bytes().to_vec()),
+                    )
+                })
+                .collect();
+            assert_eq!(state.entries(), stands, "{row}");
+            if replaced {
+                let next = told(state.lock.admit_boot(Some(BOOT)));
+                assert_eq!(next, aside_current, "{row}");
+                assert_eq!(state.entries(), stands, "{row}");
+            }
+        }
+
+        // The first look at the process's name reads a link count of 0 by the look's scripted count while
+        // the name still resolves, and the look that follows finds the removal's own file once more with no
+        // link left. The rows, by what gives that second answer and what the look behind it finds: the
+        // entry is unlinked behind the second look's pin, and the name then links nothing; another writer's
+        // mark is renamed over the name behind that pin, and stands there; and every look reads a scripted
+        // count of 0, to the thirty-two looks a removal makes behind the first. Each row gives its answer,
+        // its steps, what stands, whether a seam was left unspent, and for the mark that stands the boot's
+        // next admission.
+        let unsettled = format!(
+            "{set_aside}: look: the file this process laid or read has no link left, and its name still \
+             resolves to it"
+        );
+        let looks = |count: usize| {
+            let mut steps = vec![RecordStep::Probe, RecordStep::Rename];
+            steps.extend(vec![RecordStep::Probe; count]);
+            steps
+        };
+        let (mut found, mut required) = (Vec::new(), Vec::new());
+        for ends in ["gone", "replaced", "held"] {
+            let state = State::new();
+            let (own, bytes, run) = removal(&state, lift);
+            let other = (ends == "replaced").then(|| Another::new(&state));
+            let side = other.as_ref().map(|other| other.side.clone());
+            let at = aside(&state);
+            let mut probes = 0;
+            let hook = move |step| {
+                if step != RecordStep::Probe {
+                    return;
+                }
+                probes += 1;
+                if probes == 2 || (probes > 2 && ends == "held") {
+                    LINKS.set(Some(0));
+                }
+                if probes == 3 && ends != "held" {
+                    let (at, side) = (at.clone(), side.clone());
+                    PINNED.set(Some(Box::new(move || match side {
+                        Some(side) => fs::rename(side, &at).unwrap(),
+                        None => fs::remove_file(&at).unwrap(),
+                    })));
+                }
+            };
+            let (answer, reached) = scripted_run(&[], hook, run);
+            let left = (LINKS.take().is_some(), PINNED.take().is_some());
+            let stands = state.entries();
+            let next = (other.as_ref()).map(|_| told(state.lock.admit_boot(Some(BOOT))));
+            found.push((
+                ends,
+                said_with_kind(answer),
+                steps(&reached),
+                stands,
+                left,
+                next,
+            ));
+            let mark = |inode, bytes: &str| {
+                vec![(set_aside.clone(), inode, Some(bytes.as_bytes().to_vec()))]
+            };
+            let spent = (false, false);
+            required.push(match &other {
+                None if ends == "gone" => {
+                    let synced = [looks(3), REMOVAL[4..].to_vec()].concat();
+                    (ends, "ok".to_owned(), synced, vec![], spent, None)
+                }
+                None => (
+                    ends,
+                    unsettled.clone(),
+                    looks(33),
+                    mark(own, bytes),
+                    spent,
+                    None,
+                ),
+                Some(other) => (
+                    ends,
+                    displaced.clone(),
+                    looks(3),
+                    mark(other.inode, BOOT),
+                    spent,
+                    Some(aside_current.clone()),
+                ),
+            });
+        }
+        assert_eq!(found, required, "lift: {lift}");
+
+        // The entry at the process's name is gone ahead of the removal's look there: the look finds a name
+        // that links nothing, and the return fails over it.
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let at = aside(&state);
+        let losing = at_step(RecordStep::Probe, 2, move || fs::remove_file(&at).unwrap());
+        let (answer, reached) = scripted_run(&[], losing, run);
+        assert_eq!(told(answer), "return: NotFound", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN[..4], "lift: {lift}");
+        assert_eq!(state.entries(), [], "lift: {lift}");
+
+        // The comparison answers two mount IDs at the look at the mark's name.
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let first = at_step(RecordStep::Probe, 1, || MOUNTED.set(Some((7, 3))));
+        let (answer, reached) = scripted_run(&[], first, run);
+        let left = MOUNTED.take().is_some();
+        assert_eq!(
+            (said_with_kind(answer), left),
+            (elsewhere(MARK), false),
+            "lift: {lift}"
+        );
+        assert_eq!(steps(&reached), REMOVAL[..1], "lift: {lift}");
+        let stands = [(MARK.to_owned(), own, Some(bytes.as_bytes().to_vec()))];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        // It answers them at the look at the process's name alone, over the removal's own file and over
+        // another writer's mark that reached the mark's name behind the first look.
+        for arrives in [false, true] {
+            let state = State::new();
+            let (own, bytes, run) = removal(&state, lift);
+            let other = arrives.then(|| Another::new(&state));
+            let mut arriving =
+                (other.as_ref()).map(|other| other.arriving(RecordStep::Rename, 1, state.mark()));
+            let mut second = at_step(RecordStep::Probe, 2, || MOUNTED.set(Some((7, 3))));
+            let hook = move |step| {
+                if let Some(arriving) = arriving.as_mut() {
+                    arriving(step);
+                }
+                second(step);
+            };
+            let (answer, reached) = scripted_run(&[], hook, run);
+            let left = MOUNTED.take().is_some();
+            let row = format!("lift: {lift}; another writer's mark: {arrives}");
+            assert_eq!(
+                (said_with_kind(answer), left),
+                (elsewhere(&set_aside), false),
+                "{row}"
+            );
+            assert_eq!(steps(&reached), RETURN, "{row}");
+            let stands = match &other {
+                Some(other) => other.alone().to_vec(),
+                None => vec![(MARK.to_owned(), own, Some(bytes.as_bytes().to_vec()))],
+            };
+            assert_eq!(state.entries(), stands, "{row}");
+        }
     }
 }
 
@@ -2029,6 +2475,282 @@ fn a_link_to_a_removal_s_own_file_is_another_entry_than_the_file() {
             "lift: {lift}"
         );
     }
+}
+
+/// The name the other writer of the case of a removal under a mount moves the removal's file to: no name of
+/// the form a removal sets the mark aside to, so no admission lists it.
+const MOVED: &str = "moved";
+
+/// The code a copy exits with where it cannot leave its mount namespace for a copy of it and unmount there
+/// the copy of its bind.
+const NO_NAMESPACE: i32 = 54;
+
+/// The four state directories of the case of a removal under a mount, each with whether its removal is a
+/// lift of a laid mark, where the other is an admission's removal of a stale mark; the step of the removal
+/// at whose first occurrence the other writer acts; and whether the removing thread then leaves the mount
+/// namespace that holds the writer's bind.
+const REMOVALS: [(&str, bool, RecordStep, bool); 4] = [
+    ("lift", true, RecordStep::Probe, true),
+    ("admission", false, RecordStep::Probe, true),
+    ("behind", true, RecordStep::Rename, true),
+    ("within", true, RecordStep::Probe, false),
+];
+
+/// Moves the calling thread out of its mount namespace into a copy of it and unmounts there the copy of the
+/// mount at `over`, so that no mount of the thread's namespace covers `over` while the mount of the
+/// namespace it left stands. Returns a descriptor of the namespace it left: a mount namespace that no task
+/// and no descriptor holds is torn down, and its mounts with it. The copy is of the same user namespace, so
+/// its mounts are not locked, and the bind is private, so its unmount reaches no other namespace. The move
+/// belongs in the forked copy of a one-case child, as the copy's first namespaces do.
+fn apart_from(over: &Path) -> Result<fs::File, i32> {
+    crate::exact_child::child_only();
+    let left = fs::File::open("/proc/self/ns/mnt").map_err(|_| NO_NAMESPACE)?;
+    let over = CString::new(over.as_os_str().as_bytes()).map_err(|_| NO_NAMESPACE)?;
+    // SAFETY: `unshare` takes its flags by value, and `over` is NUL-terminated and outlives the call of
+    // `umount2`.
+    let moved = unsafe {
+        libc::unshare(libc::CLONE_NEWNS) == 0 && libc::umount2(over.as_ptr(), libc::MNT_DETACH) == 0
+    };
+    moved.then_some(left).ok_or(NO_NAMESPACE)
+}
+
+/// Plays the other writer of the case of a removal under a mount in the state directory `dir`, at one step
+/// of a removal: it moves the removal's file to [`MOVED`], writes a mark of the running boot of its own at
+/// the mark's name and binds the removal's file over that name, in the calling thread's mount namespace,
+/// which is the one `held`, a duplicate of the owner lock's descriptor, was opened in. Under `apart` the
+/// thread then leaves that namespace ([`apart_from`]). Returns six rows and the descriptor that keeps the
+/// left namespace: three premises, read in the namespace the removal then runs in; the words of an entry on
+/// another mount for the name the removal's refusing look reads, the process's name `aside` under `carried`
+/// and the mark's name otherwise, with the two mount IDs the kernel states in the namespace of the bind; the
+/// directory's entries as the writer left them ahead of the bind; and `aside`. The third premise renames the
+/// entry to the process's name through `held` as a removal does, looks there by device and inode and
+/// renames it back, or states the kernel's refusal of that rename.
+fn covered(
+    dir: &Path,
+    held: &HeldDirectory,
+    aside: &str,
+    carried: bool,
+    apart: bool,
+) -> Result<(Vec<String>, Option<fs::File>), i32> {
+    let (mark, moved) = (dir.join(MARK), dir.join(MOVED));
+    fs::rename(&mark, &moved)
+        .and_then(|()| fs::write(&mark, BOOT))
+        .map_err(|_| NO_PLACE)?;
+    let entries = entries_of(dir);
+    // The copy's probe made a bind ahead of this one, so a refusal here is no host that mounts nothing.
+    mount_code(&moved, &mark, c"", libc::MS_BIND).map_err(|_| NOT_COVERED)?;
+    let (file, directory) = (mount_id(&mark)?, mount_id(dir)?);
+    if file == directory {
+        return Err(NOT_COVERED);
+    }
+    let left = match apart {
+        true => Some(apart_from(&mark)?),
+        false => None,
+    };
+    let covers = mount_id(&mark)? != mount_id(dir)?;
+    let own = fs::File::open(&moved).map_err(|_| NO_PLACE)?;
+    let (name, to) = (OsStr::new(MARK), OsStr::new(aside));
+    let first = held.links(name, &own).map_err(|_| NO_PLACE)?;
+    let renamed = match held.rename_noreplace(name, to) {
+        Ok(()) => {
+            let second = held.links(to, &own).map_err(|_| NO_PLACE)?;
+            held.rename_noreplace(to, name).map_err(|_| NO_PLACE)?;
+            format!(
+                "is made, a look by device and inode passes there: {second}, and the entry goes back"
+            )
+        }
+        Err(error) => format!("is refused: {:?}", error.kind()),
+    };
+    let at = if carried { aside } else { MARK };
+    let rows = vec![
+        format!("premise: a mount of the removal's namespace covers {MARK}: {covers}"),
+        format!(
+            "premise: through the lock's descriptor a look by device and inode at {MARK} passes: {first}"
+        ),
+        format!("premise: the rename of {MARK} to the process's name {renamed}"),
+        format!(
+            "the file {at} stands on another mount (mount ID {file}) than its directory (mount ID \
+             {directory})"
+        ),
+        format!("{entries:?}"),
+        aside.to_owned(),
+    ];
+    Ok((rows, left))
+}
+
+/// Runs in a copy, in a user namespace and a mount namespace of its own, behind the copy's probe
+/// ([`probed`]). For each state directory of
+/// [`REMOVALS`] it takes the directory's owner lock, so that the lock's descriptor is opened in the namespace
+/// that then holds the bind, and runs the directory's removal with the other writer ([`covered`]) at the
+/// directory's step. Returns eight rows for each directory: the six of [`covered`], the removal's answer
+/// with the kind of its error, and the steps the removal reached.
+fn removed_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    probed(root)?;
+    let aside = format!("{MARK}.{}.aside", std::process::id());
+    let mut rows = Vec::new();
+    for (state, lift, at, apart) in REMOVALS {
+        let dir = root.join(state);
+        let lock = OwnerLock::acquire(&dir).map_err(|_| NO_LOCK)?;
+        let held = lock.directory().try_clone().map_err(|_| NO_LOCK)?;
+        let owner = &lock;
+        let run: Run<'_> = if lift {
+            let laid = owner.lay_boot_mark(BOOT).map_err(|_| NO_PLACE)?;
+            Box::new(move || owner.lift_boot_mark(laid))
+        } else {
+            fs::write(dir.join(MARK), EARLIER).map_err(|_| NO_PLACE)?;
+            Box::new(move || owner.admit_boot(Some(BOOT)))
+        };
+        let shown = Rc::new(RefCell::new(Err(NOT_COVERED)));
+        let (shows, to) = (Rc::clone(&shown), aside.clone());
+        let writing = at_step(at, 1, move || {
+            *shows.borrow_mut() = covered(&dir, &held, &to, at == RecordStep::Rename, apart);
+        });
+        let (answer, reached) = scripted_run(&[], writing, run);
+        let (premises, _left) = shown.replace(Err(NOT_COVERED))?;
+        rows.extend(premises);
+        rows.extend([said_with_kind(answer), format!("{:?}", steps(&reached))]);
+    }
+    Ok(rows)
+}
+
+/// REMOVES-ITS-FILE under a mount, over real mounts, for a removing thread in another mount namespace than
+/// the state directory's descriptor and for one in the same. In each of four state directories the owner
+/// lock is taken in the mount namespace that then holds a bind, and at one step of a removal another writer
+/// moves the removal's file to another name, puts its own mark of the running boot at the mark's name and
+/// binds the removal's file over that name. In three directories the removing thread then stands in a copy
+/// of that namespace in which no mount covers the name: a lift and an admission's removal of a stale mark
+/// with the writer at the first look, and a lift with the writer at the rename, behind the first look. In
+/// the fourth, a lift with the writer at the first look, the thread stays. The premises show the fault's
+/// ground in each: read by its path in the removing thread's namespace, the mark's name is covered by no
+/// mount in the three and by one in the fourth; through the lock's descriptor a look by device and inode at
+/// the mark's name passes, since a lookup through a descriptor crosses a mount of the descriptor's
+/// namespace; and from the other namespace the kernel makes the rename of that name to the process's name,
+/// a look by device and inode passes there too, and the entry is renamed back, where in the fourth
+/// directory the kernel refuses that rename of a mount point of the thread's own namespace.
+///
+/// Each removal refuses at a look, by an error of invalid data that names the entry as one on another mount
+/// than its directory, with the two mount IDs the kernel states in the namespace of the bind: at the first
+/// look, with no rename, where the writer acted ahead of it, and at the look at the process's name where
+/// the writer acted behind the first look and the removal's rename carried the entry under the mount there.
+/// That removal makes no unlink and renames the entry back to the mark's name, by the steps of a return.
+/// Read outside every namespace of the copy, where no mount covers them, the other writer's mark stands at
+/// the mark's name by its inode and its bytes in each directory, and the removal's file stands at the name
+/// the writer moved it
+/// to. The case mounts in a user namespace and a mount namespace of a copy's own: where its host refuses
+/// the user namespace, the wait for the copy fails with that refusal. Where the host refuses the copy's
+/// first bind, of a scratch file over itself and ahead of every lock, lay and removal, the case is not run,
+/// and a later bind that is refused fails it.
+///
+/// A removal that looks by device and inode fails the first three directories: both looks pass through
+/// the mount, the kernel refuses neither the rename nor the unlink to a thread of another mount namespace,
+/// and the other writer's mark is unlinked and reported removed; in the fourth it answers with the kernel's
+/// refusal of its rename. A removal that holds its first look alone to the directory's mount fails the
+/// third directory, where it unlinks the mark at the process's name, and so does one that leaves the
+/// entry at the process's name behind a look that found it on another mount, by the steps and by the name
+/// the mark stands at.
+#[test]
+fn a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace() {
+    run_body(
+        "bind::boot_mark_tests::a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace",
+        DEADLINE,
+        || {
+            let owner = fs::metadata("/proc/self").unwrap().uid();
+            // The guard removes the tree where the case returns or unwinds, as where the wait for the copy
+            // panics. It stays in this process: the copy ends through `_exit` and drops nothing.
+            let scratch = ReplayScratch::create(&states(owner), "boot-mark-removal-mount");
+            let root = scratch.path();
+            for (state, ..) in REMOVALS {
+                let dir = root.join(state);
+                fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+                drop(OwnerLock::acquire(&dir).unwrap());
+            }
+            let until = Instant::now() + (DEADLINE - STOP);
+            let code = in_a_copy_by(until, || reported(root, removed_under_mounts));
+            let report = fs::read_to_string(root.join("report"));
+            let after = REMOVALS.map(|(state, ..)| entries_of(&root.join(state)));
+            fs::remove_dir_all(root).unwrap();
+            match code {
+                0 => {}
+                NO_MOUNT => {
+                    return not_run("this host refuses a mount in a user and mount namespace");
+                }
+                MOUNT_FAILED => panic!("premise: a mount fails with an error other than a refusal"),
+                NO_LOCK => panic!("premise: the copy takes the owner lock of each state directory"),
+                NO_PLACE => panic!("premise: the copy lays, moves and reads each entry"),
+                NOT_COVERED => panic!("premise: a file is bound over the mark's name"),
+                NO_NAMESPACE => panic!(
+                    "premise: the copy leaves its mount namespace for a copy of it and unmounts the bind's \
+                     copy there"
+                ),
+                NO_REPORT => panic!("premise: the copy writes its report"),
+                code => panic!("the copy exited {code}"),
+            }
+            let report = report.expect("the copy's report");
+            let rows: Vec<&str> = report.lines().collect();
+            let row = |at: usize, of: usize| rows.get(8 * at + of).copied().unwrap_or_default();
+            let (mut seen, mut expected) = (rows.clone(), Vec::new());
+            let (mut outside, mut standing) = (Vec::new(), Vec::new());
+            for (at, (state, lift, step, apart)) in REMOVALS.into_iter().enumerate() {
+                let (mounts, left, aside) = (row(at, 3), row(at, 4), row(at, 5));
+                let carried = step == RecordStep::Rename;
+                let renamed = match apart {
+                    true => {
+                        "is made, a look by device and inode passes there: true, and the entry goes back"
+                    }
+                    false => "is refused: ResourceBusy",
+                };
+                let reached = match carried {
+                    true => &RETURN[..],
+                    false => &REMOVAL[..1],
+                };
+                expected.extend([
+                    format!("premise: a mount of the removal's namespace covers {MARK}: {}", !apart),
+                    format!(
+                        "premise: through the lock's descriptor a look by device and inode at {MARK} \
+                         passes: true"
+                    ),
+                    format!("premise: the rename of {MARK} to the process's name {renamed}"),
+                    mounts.to_owned(),
+                    left.to_owned(),
+                    aside.to_owned(),
+                    format!("InvalidData: {MARK}: look: {mounts}"),
+                    format!("{reached:?}"),
+                ]);
+                // Read outside every namespace of the copy: the names and the bytes, whether each entry is
+                // the file the other writer left, by its inode, and the entry the refusing look names.
+                let looked = if carried { aside } else { MARK };
+                let named = mounts
+                    .strip_prefix("the file ")
+                    .and_then(|rest| rest.split(' ').next());
+                let held: Vec<_> = (after[at].iter())
+                    .map(|(name, _, bytes)| {
+                        (name.as_str(), bytes.as_deref().map(String::from_utf8_lossy))
+                    })
+                    .collect();
+                outside.push(format!(
+                    "{state}: the look names {named:?}; the entries are {held:?}; each is the file the \
+                     other writer left: {}",
+                    format!("{:?}", after[at]) == left
+                ));
+                let own = if lift { BOOT } else { EARLIER };
+                standing.push(format!(
+                    "{state}: the look names {:?}; the entries are {:?}; each is the file the other \
+                     writer left: true",
+                    Some(looked),
+                    [(MARK, Some(BOOT)), (MOVED, Some(own))]
+                ));
+            }
+            let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
+            seen.extend(outside);
+            expected.extend(standing);
+            assert_eq!(
+                seen, expected,
+                "each removal is refused at a look, the other writer's mark is not unlinked, and it stands \
+                 at the mark's name behind each refusal"
+            );
+        },
+    );
 }
 
 /// Each of the three acts goes through the lock's held descriptor of the state directory, and none by the

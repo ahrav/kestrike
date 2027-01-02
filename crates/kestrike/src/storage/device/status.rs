@@ -3,7 +3,7 @@
 //! A driver reports status exactly as the device produced it; classification happens once, here, so no driver can call a short transfer a success.
 //! A successful write status records the device's acknowledgement of the transfer. The only route from a completion to a durability fact is a [`PersistenceProfile`](super::PersistenceProfile) derived for the attached device: under it, persistence evidence for a write must be an explicit event recorded after the write's completion is delivered and before the write's object is published, and after the event of each write it depends on.
 
-use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use super::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 
 /// A completion's status exactly as the device wrote it.
 ///

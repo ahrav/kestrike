@@ -40,7 +40,6 @@ pub fn listings(service: &Service) -> Option<(ZoneInstances, ZoneVolumes)> {
     Some((instances, volumes))
 }
 
-/// The store table `service` names, opened by one `DescribeTable` call.
 pub fn table(service: &Service) -> Result<(StoreTable, Faults), String> {
     let table = Table::open(client(&service.dynamodb), &service.table)
         .map_err(|error| error.to_string())?;

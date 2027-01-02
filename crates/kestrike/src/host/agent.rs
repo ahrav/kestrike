@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   than `Serving`. A withdrawal label `suspend` in the entry that [`Agent::own_entry`] returns for the status
+//!   overrides both conditions, and the next
 //!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
@@ -76,7 +77,9 @@
 //!   See `docs/DECISIONS.md` for entry selection and ordering.
 //! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
-//!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
+//!   report seals its diagnostic entry while the latch stands, with two exceptions: a last or final status that the
+//!   agent kept of the volume for one more report takes the volume's one entry in that report, and the report's
+//!   entry cap, `MAX_ENTRIES`, can leave the latch out. The entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
 //!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the
@@ -90,45 +93,62 @@
 //!   ends it.
 //!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. A `Starting` status with no entry is its incarnation's first, so one
+//!   the agent, which keeps it in memory only. It clears as well where the agent's caller states that the volume's
+//!   store was erased ([`Agent::erased`]), which drops the volume's row and each status kept of it for a later
+//!   report with the latch: the lab build's supervisor alone says so, where its record reads emptied. A `Starting` status with no entry is its incarnation's first, so one
 //!   that arrives behind a final held status of the same incarnation is that first status delivered again: the
 //!   agent drops it, whether a latch of the final status stands or a sync cleared it. The agent judges a final status against its last sync alone, and a
 //!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
 //!   a turn with an accepted sync is that turn's: a final status handed over with the first sync that lists its
-//!   record latches in that turn. A final status that arrives while the last sync is such a sync sets no latch, so
-//!   that sync and the final status leave no latch in either order. A final status that arrives after a lagging sync of a record older than its target latches, also where
+//!   record latches in that turn. A final status that arrives while no record of the last sync supports it
+//!   ([`Agent::stands`]) sets no latch, and that sync clears the latch of one that came ahead of it, so the two
+//!   leave no latch in either order.
+//!   A final status that arrives after a lagging sync of a record older than its target latches, also where
 //!   an earlier sync listed the record past the target, and that latch clears on the events above. A sync keeps
 //!   the row that holds a latched status for as long as the latch stands, and every other row of a latched volume
 //!   stays while a record lists its role or its receipt is at most the restart grace old.
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
 //!   lost before a take. The status carries no tenure, so it gives no heartbeat entry and no progress credit, and
 //!   HOST-HEALTH reads its process held where the final status takes the volume's row; behind the final status of
-//!   a refusal that the second slot holds, HOST-HEALTH reads the `Starting` row.
-//!   One final status takes no status row: that of a bring-up held on a warm load that ended `collided` or
-//!   `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It counts in INCARNATION-ORDER and latches by the
-//!   rule above, which replaces or clears its volume's latch. It replaces no status row and ends no unreported
+//!   a refusal that the second slot holds, HOST-HEALTH reads the row that the agent keeps or writes for it, by the
+//!   rule below.
+//!   One final status is stored in no status row and writes none: that of a bring-up held on a warm load that ended
+//!   `collided` or `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It counts in INCARNATION-ORDER and
+//!   latches by the rule above, which replaces or clears its volume's latch. The status of the volume's row stays as
+//!   it stood, and the Report metadata that the row kept for the heartbeat goes. The final status ends no unreported
 //!   run of its role, and a sync keeps no row for its latch, so HOST-HEALTH reads the volume's process by the
-//!   statuses the agent kept ahead of it: unhealthy where the row it kept reads held, or once the agent's receipt of
-//!   that row is more than one restart grace old and the row reads neither `Parked` nor `Closing`, or, where it
-//!   kept none, once the role's unreported run is that old. A successor's first status that carries the exit
-//!   label `held` and does not read `Serving` turns the bit when the agent takes it. The cell holds this final
+//!   statuses the agent kept ahead of it: unhealthy where the row it kept reads held or is silent past the restart
+//!   grace, or, where it kept none, once the role's unreported run is more than that grace old. A successor's first
+//!   status turns the bit at its take where it becomes the row of a role that HOST-HEALTH reads and that row reads
+//!   held, as a `Starting` status labelled `held` does. The latch alone turns nothing. The cell holds this final
 //!   status in a slot of its own ([`StatusCell`](super::link::StatusCell)), so its publication replaces no
 //!   untaken status of its incarnation: the agent receives that status first, as the volume's row at the take's
-//!   time, and the final status behind it in the same turn, so the bit turns when it turns for a hold that hands
-//!   over no final status. A take that the final status's publication refuses returns nothing, as a take refused
-//!   by any publication, and the caller's next take gives what waits. While that latch stands, a fresh row of its
-//!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
-//!   entry cap leaves it out: the report's codec refuses a second
+//!   time, and the final status behind it, in the same turn on the terms of
+//!   [`StatusCell::take`](super::link::StatusCell::take), so the bit turns when it turns for a hold that hands over
+//!   no final status. A take that the final status's publication keeps out of that slot gives the status that waits
+//!   in the first slot, and it returns nothing where none waits there or where another call holds the first slot,
+//!   and a later take can give what waits. While that latch stands, a fresh row of its
+//!   volume seals no entry, so the latched entry is the volume's one entry in each report, with the two
+//!   exceptions above: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
+//!   A report leaves the latched entry out as well where the entry does not encode:
+//!   [`VolumeEntry::held_unrefused_load`] asks that the entry carries an account, and the codec refuses an account
+//!   whose first damage and unit counts disagree.
 //!   The second slot holds the final status of a restart refused at a named check or in its lineage arm
-//!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it as the
-//!   volume's row, preserving the `Starting` status's `ended` value.
+//!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it, with
+//!   its `ended` value, as the volume's row until a later status of the incarnation replaces it. That final status
+//!   is stored in no row either.
+//!   A row of its own incarnation keeps its status, whichever that is, and loses the Report metadata. Where the
+//!   volume's row is of another incarnation, or there is none, the agent writes a `Starting` row of its run with no
+//!   entry, labelled `held` where a latch of the volume stood ahead of it, and ends the role's unreported run.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
-//!   arrives after its successor's then leaves the successor's row and latch, whatever the two processes' ids. The
-//!   replay checks compare a status with its volume's baseline of the same incarnation alone. An agent that
-//!   restarts holds no incarnation, so the first status it takes of a volume sets the order.
+//!   arrives after its successor's then leaves the successor's row and latch, whatever the two processes' ids. Two
+//!   of the replay checks compare a status that names a tenure with its volume's baseline of the same incarnation
+//!   alone. The third reads no baseline: once the agent took a final held status of the volume's newest
+//!   incarnation, it drops a `Starting` status of that incarnation with no entry, whether a latch stands or not. An
+//!   agent that restarts holds no incarnation, so the first status it takes of a volume sets the order.
 //! - REPORTS-CONFER-NO-AUTHORITY: the agent holds no store client and no device handle. A report, a probe reading
 //!   and a heartbeat change the detector's evidence and the values the agent returns.
 
@@ -245,6 +265,7 @@ pub struct Inputs<'a> {
     /// from the previous turn's time. A status withheld for more turns reports a read age below its true age.
     pub statuses: &'a [Status],
     pub other_version_statuses: u64,
+    pub unstarted_owners: Option<u64>,
     pub heartbeats: &'a [&'a [u8]],
     pub probes: &'a [&'a [u8]],
     pub sync: Option<Synced<'a>>,
@@ -261,27 +282,29 @@ pub struct Inputs<'a> {
     /// with no time running: the caller gives a volume's statuses ahead of its successor's notice, as the
     /// supervisor's shell does, which takes the cell ahead of each start. An agent with a sync reads the
     /// notice by the same rule, and no caller gives one to such an agent.
-    pub unread: Option<(VolumeId, Incarnation)>,
+    pub unread: &'a [(VolumeId, Incarnation)],
     /// The recovery attempts of a shard's volume since the report writer's boot, for a caller that counts
     /// them over the volume's incarnations and gives the count in every turn. A seal lays it into each entry
     /// of that shard and volume whose status says a count, a latched and a retained status's entry among
     /// them, so no report says a lower count than one sealed before it where the caller's count never falls.
-    /// An entry whose status says none keeps none, and with `None` here each entry carries its status's own.
-    pub attempts: Option<(Shard, VolumeId, u32)>,
+    /// Each entry retains its status's attempt count unless the status supplies a count and `attempts` supplies a
+    /// replacement for the same shard and volume.
+    pub attempts: &'a [(Shard, VolumeId, u32)],
 }
 
 impl Inputs<'_> {
     pub const NONE: Inputs<'static> = Inputs {
         statuses: &[],
         other_version_statuses: 0,
+        unstarted_owners: None,
         heartbeats: &[],
         probes: &[],
         sync: None,
         clock: Clock::Untrusted,
         wall_us: 0,
         host: HostSample::UNAVAILABLE,
-        unread: None,
-        attempts: None,
+        unread: &[],
+        attempts: &[],
     };
 }
 
@@ -332,7 +355,7 @@ struct Received {
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
     held: bool,
-    sealed: [u64; 3],
+    sealed: [u64; 4],
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -501,6 +524,16 @@ struct Baseline {
     io: u64,
     completions: u64,
     other_version_frames: u64,
+}
+
+/// What [`Agent::ordered`] hands the receipt of a status that its rules take.
+struct Ordered {
+    /// The place in the agent's `newest` of the status's volume, where the agent took a status of it.
+    newest: Option<usize>,
+    /// The place in the agent's `baselines` of the volume's baseline, for a status that names a tenure.
+    baseline: Option<usize>,
+    /// That baseline, where it is of the status's incarnation and tenure.
+    same: Option<Baseline>,
 }
 
 /// A serving process's volume, incarnation and tenure.
@@ -813,7 +846,7 @@ impl Agent {
         self.watch.hold(armed);
         self.expire(now);
         self.receive(inputs.statuses, now);
-        if let Some((volume, incarnation)) = inputs.unread {
+        for &(volume, incarnation) in inputs.unread {
             self.succeeded(volume, incarnation, now);
         }
         self.other_version_statuses =
@@ -1114,11 +1147,16 @@ impl Agent {
     }
 
     fn seal(&mut self, now: u64, inputs: &Inputs<'_>, healthy: bool, out: &mut Outputs) {
-        // The passes take candidates for roles the last sync lists, then for roles it no longer lists. The latch of a
+        // The passes take candidates for the roles the last sync lists, then for every other role, one that no sync
+        // ever listed among them: before the first accepted sync each role is in the second pass. A stale start
+        // that began short stands between the two, behind the listed pass's latches but for a collided or a
+        // metadata-failed load's latch that no row seals, which follows the second pass. The latch of a
         // hold on a collided or metadata-failed load stands at its volume's fresh row if that row is no final held
         // status and would itself seal, and follows both passes where no such row stands, even for a listed role.
         // Every other latch stands behind its pass's rows, whether its volume's row is fresh or stale. Below the cap
-        // all sealing candidates fit; at the cap the added listing takes no place from either pass.
+        // all sealing candidates fit. At the cap the listing that a latch behind both passes adds takes no place
+        // from either pass, and a listed latch behind its own pass's rows can take the last place ahead of an
+        // unlisted row.
         let listed = |status: &&Status| self.roles.contains(&(status.shard, status.volume));
         // A held restart's final status seals its entry only from its latch, which stands outside the freshness rule.
         #[cfg(test)]
@@ -1129,20 +1167,23 @@ impl Agent {
         let standing = move |held: &&Status| {
             !planted || (agent.fresh(now)).any(|status| status.volume == held.volume)
         };
-        // A volume gives a report one candidate, since the report's codec refuses a second entry of one volume, and
-        // a latched volume's candidate is its latch. The first `MAX_ENTRIES` candidates that seal are the report's.
+        // A volume gives a report at most one candidate, since the report's codec refuses a second entry of one
+        // volume: the status kept of it for a later report, else its latch, else its row. A stale row gives one only
+        // for a start that began short, and a row that is a final held status gives none. The first `MAX_ENTRIES`
+        // candidates that seal are the report's.
         let (entries, refused): (Vec<VolumeEntry>, u64) = {
-            // What a candidate seals: its status's own entry with the status's phase and exit label, where that
-            // entry encodes.
+            // What a candidate seals: its status's own entry, or the one the agent makes for a start that began
+            // short, with the status's phase and exit label, where that entry encodes.
             let seals = |status: &Status| {
                 let short = || VolumeEntry::unobserved(status.volume, status.shard);
                 let mut own =
                     Self::own_entry(status).or_else(|| self.began_short(status).then(short))?;
-                if let (Some((shard, volume, total)), Some(count)) =
-                    (inputs.attempts, own.recovery.attempts.as_mut())
-                    && (own.shard, own.volume) == (shard, volume)
+                let counted = (inputs.attempts.iter())
+                    .find(|(shard, volume, _)| (own.shard, own.volume) == (*shard, *volume));
+                if let (Some((_, _, total)), Some(count)) =
+                    (counted, own.recovery.attempts.as_mut())
                 {
-                    *count = total;
+                    *count = *total;
                 }
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
@@ -1179,11 +1220,12 @@ impl Agent {
             };
             // Every other latch stands behind the rows of its own pass, while its volume's row is fresh and once it
             // is stale. Where its final status took the volume's row, the row that the status replaced may have
-            // sealed no entry. Where its final status left a row of its own incarnation as it stood, the latch is
-            // still its volume's one candidate and the row gives none. Behind the pass's rows the latch costs none
+            // sealed no entry. Where its final status left a row of its own incarnation as it stood, the row gives
+            // none beside the latch. Behind the pass's rows the latch costs none
             // of them a place. The latch of a hold on a collided or metadata-failed load with no row to stand at
             // leaves its pass: its status took no row, so it adds a listing and stands behind the candidates of both
-            // passes, where it costs no other volume a place.
+            // passes, where it costs no row of either a place. Of two such latches the listed one stands first and can
+            // take the last place.
             let keeps_pass = |held: &&Status| !Self::unrefused_hold(held);
             let placeless = |first: bool, keeps: bool| {
                 (self.latched.iter()).filter(move |held| {
@@ -1295,7 +1337,7 @@ impl Agent {
             entries_refused: Some(refused),
             other_version_frames: Some(self.other_version_frames),
             other_version_statuses: Some(self.other_version_statuses),
-            unstarted_owners: None,
+            unstarted_owners: inputs.unstarted_owners,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => {
@@ -1318,7 +1360,7 @@ impl Agent {
                         };
                         entries.iter().find(same).map(Self::kept_counts)
                     });
-                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 3])) {
+                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 4])) {
                         *sealed = (*sealed).max(carried);
                     }
                 }
@@ -1359,10 +1401,12 @@ impl Agent {
     /// The entry of `status` where it is the status's own: it names the status's volume and shard, and its
     /// tenure and role fit the status's tenure and phase. `None` for a status with no entry and for an entry
     /// that is not the status's own, which a seal leaves out. It holds the entry against its status alone:
-    /// it does not say whether the receipt takes the status, and it does not say whether the entry encodes
-    /// under the status's phase and exit label, without which a seal leaves out an entry this function
-    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three.
-    fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    /// it does not say whether the receipt takes the status, which [`Agent::ordered`] answers, and it does
+    /// not say whether the entry encodes under the status's phase and exit label, without which a seal
+    /// leaves out an entry this function returns. `Agent::takes`, which the supervisor's sealer calls, asks
+    /// all three. The supervisor's shell asks this function alone, for the cause of a withdrawal that its
+    /// record states: a cause is the status's where its entry is.
+    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?
@@ -1394,14 +1438,12 @@ impl Agent {
     }
 
     /// Whether the receipt of the next turn takes `status` and a seal can carry its entry, for an agent that is
-    /// given no sync, read against the agent as it stands, with nothing changed: the entry is the status's own
-    /// ([`Agent::own_entry`]) and encodes under the status's phase and exit label ([`Agent::stamped`]), and
-    /// the status is of no incarnation below its volume's newest, of no earlier tenure than its
-    /// incarnation's baseline, and no sample of that tenure whose `io` or `completions` fell. `receive` owns
-    /// the order and replay rules and the seal owns the encoding: this function reads both a second time, and
-    /// the case `takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do` holds its answer to what
-    /// the agent does with each status. The receipt's fourth rule drops a `Starting` status with no entry
-    /// behind its incarnation's end, and a status with no entry has none for a seal either. Under a sync that
+    /// given no sync, read against the agent as it stands, with nothing changed: the receipt's order and
+    /// replay rules take the status ([`Agent::ordered`], with which `receive` opens each status), the entry
+    /// is the status's own ([`Agent::own_entry`]) and it encodes under the status's phase and exit label
+    /// ([`Agent::stamped`]). This function writes no rule of its own, and the case
+    /// `takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do` holds its answer to what the agent
+    /// does with each status. Under a sync that
     /// does not support a final held status the receipt sets no latch of it and no seal carries it
     /// ([`Agent::stands`]), and this function answers true: its one caller is the supervisor's sealer, whose
     /// agent is given none and which no default build holds. That caller asks for
@@ -1419,15 +1461,7 @@ impl Agent {
     )]
     pub(crate) fn takes(&self, status: &Status) -> bool {
         let seals = |own| Self::stamped(status, own).encode().is_ok();
-        let newest = (self.newest.iter()).find(|kept| kept.volume == status.volume);
-        let older = newest.is_some_and(|kept| status.incarnation < kept.incarnation);
-        let last = (self.baselines.iter())
-            .find(|last| (last.volume, last.incarnation) == (status.volume, status.incarnation));
-        let replayed = last.zip(status.tenure).is_some_and(|(last, new)| {
-            let fell = status.io < last.io || status.completions < last.completions;
-            new < last.tenure || (new == last.tenure && fell)
-        });
-        !older && !replayed && Self::own_entry(status).is_some_and(seals)
+        self.ordered(status).is_some() && Self::own_entry(status).is_some_and(seals)
     }
 
     /// Whether `status` is the final status of an incarnation that ended held, as
@@ -1524,12 +1558,32 @@ impl Agent {
         }
     }
 
-    /// Clears the latch of `volume`, as [`Agent::latch`] does for a status that is no final held status.
+    /// Clears the latch of `volume` where one stands, and the time its restart grace counts from.
     fn unlatch(&mut self, volume: VolumeId) {
         if let Some(at) = (self.latched.iter()).position(|held| held.volume == volume) {
             self.latched.swap_remove(at);
         }
         self.carried.retain(|&(of, _)| of != volume);
+    }
+
+    /// Drops what the agent holds of `volume` from the statuses it took: the volume's row, its latch with the
+    /// grace that runs on it (HELD-RESTART-LATCH), and each exit, final status and last status that the agent
+    /// kept of the volume for a later report. The caller says so where the store those statuses spoke of was
+    /// erased under an agent that runs on, as the lab build's supervisor does where its record reads emptied by
+    /// a `reset`: no later seal carries an entry of a status the agent took ahead of the call. The order of
+    /// incarnations (INCARNATION-ORDER), the baselines, the progress totals and the counts of refused frames
+    /// stay: they are the agent's boot's and its processes' and not the store's, so a late status of an
+    /// incarnation below the volume's newest is dropped behind the call as ahead of it. The one caller's agent is
+    /// given no sync. Under a sync the call leaves the roles and their unreported runs as they stand, and what
+    /// HOST-HEALTH then reads of a role whose row the call dropped is held by no case.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the supervisor's sealer alone calls it")
+    )]
+    pub(crate) fn erased(&mut self, volume: VolumeId) {
+        self.unlatch(volume);
+        (self.statuses).retain(|kept| kept.status.volume != volume);
+        (self.left).retain(|left| left.volume != volume);
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
@@ -1554,41 +1608,72 @@ impl Agent {
         shard == left.shard && owned.is_some() && (generation, attempts) > (exited, next)
     }
 
+    /// The receipt's order and replay rules for `status`, read against the agent as it stands, with nothing
+    /// changed: `None` for a status the receipt drops, and for a status it takes the places it goes on from.
+    /// Each rule stands here alone: [`Agent::receive`] opens each status with this function and
+    /// [`Agent::takes`] answers from it. The receipt drops
+    ///
+    /// - a status of an incarnation below its volume's newest (INCARNATION-ORDER);
+    /// - a `Starting` status with no entry, of an incarnation whose final held status the agent took;
+    /// - a status of an earlier tenure than its incarnation's baseline;
+    /// - a sample of that baseline's tenure whose `io` or `completions` fell.
+    ///
+    /// It reads the status's volume, incarnation, phase, tenure and counts, and whether it carries an entry.
+    /// It does not hold an entry against its status ([`Agent::own_entry`]), it does not say whether a seal
+    /// carries the entry, and it does not say whether the status takes its volume's row or a latch: a final
+    /// held status latches before the first sync and where a record of the last sync supports it, and
+    /// otherwise sets no latch and clears the volume's ([`Agent::latch`], [`Agent::stands`]), and the one of
+    /// a hold on a collided or metadata-failed load takes no row.
+    fn ordered(&self, status: &Status) -> Option<Ordered> {
+        // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
+        let newest = (self.newest.iter()).position(|kept| kept.volume == status.volume);
+        let older = newest.is_some_and(|at| status.incarnation < self.newest[at].incarnation);
+        #[cfg(test)]
+        let older = older && !tests::unordered(older);
+        let replayed = status.phase == Phase::Starting
+            && status.entry.is_none()
+            && newest.is_some_and(|at| {
+                let kept = &self.newest[at];
+                kept.ended && kept.incarnation == status.incarnation
+            });
+        if older || replayed {
+            return None;
+        }
+        // Every baseline holds a tenure, so the two checks below read the volume's baseline for a status that names
+        // a tenure and pass a status that names none. The replay check above needs no tenure.
+        let baseline = (status.tenure)
+            .and_then(|_| (self.baselines.iter()).position(|kept| kept.volume == status.volume));
+        let previous = baseline
+            .map(|at| self.baselines[at])
+            .filter(|last| last.incarnation == status.incarnation);
+        // A status of an earlier tenure than its incarnation's baseline, or a same-tenure sample whose counts
+        // fell, is a replay or a reordering: it changes neither the row, the baseline nor the progress totals.
+        let earlier =
+            previous.is_some_and(|last| status.tenure.is_some_and(|new| new < last.tenure));
+        let same = previous.filter(|last| status.tenure == Some(last.tenure));
+        let fell =
+            same.is_some_and(|last| status.io < last.io || status.completions < last.completions);
+        if earlier || fell {
+            return None;
+        }
+        Some(Ordered {
+            newest,
+            baseline,
+            same,
+        })
+    }
+
     fn receive(&mut self, statuses: &[Status], now: u64) {
         for status in statuses {
-            // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
-            let newest = (self.newest.iter()).position(|kept| kept.volume == status.volume);
-            let older = newest.is_some_and(|at| status.incarnation < self.newest[at].incarnation);
-            #[cfg(test)]
-            let older = older && !tests::unordered(older);
+            let Some(Ordered {
+                newest,
+                baseline,
+                same,
+            }) = self.ordered(status)
+            else {
+                continue;
+            };
             let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
-            let replayed = status.phase == Phase::Starting
-                && status.entry.is_none()
-                && newest.is_some_and(|at| {
-                    let kept = &self.newest[at];
-                    kept.ended && kept.incarnation == status.incarnation
-                });
-            if older || replayed {
-                continue;
-            }
-            // Every baseline holds a tenure, so the replay checks read the volume's baseline for a status that names
-            // a tenure and pass a status that names none.
-            let baseline = (status.tenure).and_then(|_| {
-                (self.baselines.iter()).position(|kept| kept.volume == status.volume)
-            });
-            let previous = baseline
-                .map(|at| self.baselines[at])
-                .filter(|last| last.incarnation == status.incarnation);
-            // A status of an earlier tenure than its incarnation's baseline, or a same-tenure sample whose counts
-            // fell, is a replay or a reordering: it changes neither the row, the baseline nor the progress totals.
-            let earlier =
-                previous.is_some_and(|last| status.tenure.is_some_and(|new| new < last.tenure));
-            let same = previous.filter(|last| status.tenure == Some(last.tenure));
-            let fell = same
-                .is_some_and(|last| status.io < last.io || status.completions < last.completions);
-            if earlier || fell {
-                continue;
-            }
             let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
             let ended = Self::final_held(status);
             let run = match newest {
@@ -1724,7 +1809,7 @@ impl Agent {
                 published_after: self.turned_at,
                 reported: own.or(last),
                 held,
-                sealed: continued.map_or([0; 3], |kept| kept.sealed),
+                sealed: continued.map_or([0; 4], |kept| kept.sealed),
             };
             let ended = standing.filter(|kept| continued.is_none() && Self::counts_unsealed(kept));
             if let Some(last) = ended.map(|kept| kept.status) {
@@ -1747,7 +1832,7 @@ impl Agent {
     }
 
     fn suspended(status: &Status) -> bool {
-        (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend))
+        Self::own_entry(status).is_some_and(|own| own.withdrawal == Some(Withdrawal::Suspend))
     }
 
     fn held_short(status: &Status) -> bool {
@@ -1762,8 +1847,8 @@ impl Agent {
     }
 
     /// Returns the counts of `entry` that keep a tenure's last status for a sealed report: refused capture starts,
-    /// failed reads and failed writes, in that order.
-    fn kept_counts(entry: &VolumeEntry) -> [u64; 3] {
+    /// failed reads, failed writes and unanswered commands, in that order.
+    fn kept_counts(entry: &VolumeEntry) -> [u64; 4] {
         let refused = entry.captures.refused.unwrap_or(0);
         let errors = [
             (entry.read_failed, entry.read_errors),
@@ -1771,12 +1856,13 @@ impl Agent {
         ];
         let [reads, writes] =
             errors.map(|(wide, byte)| wide.map(u64::from).or(byte.map(u64::from)).unwrap_or(0));
-        [refused, reads, writes]
+        let unanswered = entry.unanswered.map_or(0, u64::from);
+        [refused, reads, writes, unanswered]
     }
 
     fn counts_unsealed(kept: &Received) -> bool {
         let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
-        let counts = own.as_ref().map_or([0; 3], Self::kept_counts);
+        let counts = own.as_ref().map_or([0; 4], Self::kept_counts);
         #[cfg(test)]
         let counts = tests::refused_alone(counts);
         (counts.iter().zip(kept.sealed)).any(|(count, sealed)| *count > sealed)
@@ -2199,8 +2285,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
-    /// overrides both. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in the entry
+    /// that [`Agent::own_entry`] returns for the status overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
@@ -2242,11 +2328,9 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        let suspended =
-            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
         let held = status.phase == Phase::Held
             || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-        held && !suspended
+        held && !Self::suspended(status)
     }
 
     /// Sets the restart grace. `sync` keeps a status

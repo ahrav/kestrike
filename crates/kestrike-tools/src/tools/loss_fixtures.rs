@@ -23,12 +23,14 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         model: &MODEL,
         output: OutputPolicy::EmptyResolved,
         style: LOSS_REPLAY_STYLE,
+        sources: &[],
+        invariant: None,
     };
     fixtures::write_pooled(
         &pool,
         top,
         args,
-        || loss_replay_jobs().map_err(|error| error.to_string()),
+        |_| loss_replay_jobs().map_err(|error| error.to_string()),
         replayable,
     )
 }

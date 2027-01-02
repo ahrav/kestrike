@@ -45,7 +45,6 @@ struct Filled {
 /// Two clients drive a fresh `ebs` owner for [`SECONDS`] seconds. Each client keeps [`PUTS`] uploads of
 /// [`BODY`] bytes in flight on fresh keys, and each upload asks a lifetime of `ttl_ms` milliseconds.
 fn filled(ttl_ms: u32) -> Filled {
-    let _memory = super::holding_mib(630);
     let sized = |volume_bytes| Config {
         keys_max: KEYS,
         volume_bytes,
@@ -78,6 +77,7 @@ fn filled(ttl_ms: u32) -> Filled {
             return;
         }
         round.pace.set(PACE);
+        volume.blank_behind(&plan.layout(), round.now);
         let second = (round.now - *began.get_or_insert(round.now)) / 1_000_000;
         if second >= SECONDS {
             let totals = round.storage.maintain_totals();

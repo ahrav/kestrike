@@ -551,6 +551,7 @@ fn the_startup_report_records_every_setting() {
             rx_offloads: 6,
             tx_offloads: 0x8006,
             rx_ring: 1024,
+            rx_wanted: 1024,
             tx_ring: 256,
             segments: 3,
             data_room: 9344,
@@ -589,6 +590,21 @@ fn the_startup_report_records_every_setting() {
     let last = text.lines().last();
     let pins = format!("native {}", spdk_sys::PINS);
     assert_eq!(last, Some(&*pins), "a start reads no count of the card");
+    assert_eq!(report.short_ring(), None, "the ring is the one it wanted");
+    let bounded = StartupReport {
+        port: PortReport {
+            rx_ring: 512,
+            ..report.port
+        },
+        ..report.clone()
+    };
+    assert_eq!(
+        bounded.short_ring().as_deref(),
+        Some(
+            "the network function 0000:00:06.0 grants a receive ring of 512 frames where the plan asks for 1024: \
+             frames that arrive behind a full ring are lost, and their senders send them again"
+        )
+    );
     let budget = HostBudget {
         enis: 2,
         cores: 4,

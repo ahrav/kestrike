@@ -8,7 +8,7 @@ use super::{
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::registrant;
-use crate::failover::records::Suffix;
+use crate::failover::records::{ShardRecord, Suffix};
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
 use crate::host::cause::Cause;
@@ -20,7 +20,7 @@ use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, composed_owner, entries, packet_arena};
-use crate::net::{Keys, Owner, OwnerConfig, PacketPool};
+use crate::net::{Datagrams, Keys, Owner, OwnerConfig, PacketPool};
 use crate::storage::device::sim::{Captured, Media, SimControl, sim_attached};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, Reserving, arena_with, foreign};
@@ -33,9 +33,17 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, CaptureEntry, EngineBudget, HostGrant, IO_UNIT, MetadataOutcome, Operation,
-    PoolKind, Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, Disk, EngineBudget, HostGrant, IO_UNIT, MetadataOutcome, Operation,
+    Platform, PoolKind, Readiness, Storage, WorkBudget,
 };
+
+/// The shard record of the read that the restart or takeover of `owner` completed on, whose cut and suffixes its warm
+/// load took. The owner keeps its read.
+pub(crate) fn loaded_record<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+) -> Option<ShardRecord> {
+    super::named_read(owner).map(|read| *read.value())
+}
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
 pub(crate) fn content(n: u8, fill: u8) -> Vec<u8> {

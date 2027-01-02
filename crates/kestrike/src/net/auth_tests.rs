@@ -1671,7 +1671,10 @@ fn the_replay_window_accepts_reordering_and_drops_stale_and_duplicates() {
         )
     };
     let bits = Sessions::words(CAPS.window) as u64 * 64;
-    assert_eq!(bits, 128, "a 32-fragment window rounds up to two words");
+    assert_eq!(
+        bits, 1_088,
+        "32 fragments and 1,024 frames round up to 17 words"
+    );
     for sequence in [3, 1, 2, 10, 5] {
         assert!(admit(&mut owner, sequence).is_ok(), "{sequence}");
     }
@@ -2052,6 +2055,42 @@ fn tagging_authentication_and_admission_allocate_nothing() {
         owner.admit(&frame).unwrap();
     }
     assert_eq!(crate::instrument::allocations(), allocations);
+}
+
+/// AN OWNER WHOSE KEY FILE LOADS AT ONE EPOCH: a ring that starts again with new bytes at the epoch the old ring held, as an owner started from a new key file does. A client's frame under the old key fails its tag check there. The client's ring refuses the new key at that epoch and keeps the old one: no replacement keeps its ring's epoch. Moved to the next epoch by one replacement, its frames are refused for their epoch by the owner's ring, and a fresh ring at the owner's epoch with the new key is verified. The case makes no second replacement, so it says nothing of a ring brought back to that epoch by two.
+#[test]
+fn a_new_key_at_the_ring_s_own_epoch_is_met_by_a_fresh_ring_and_by_no_replacement_at_that_epoch() {
+    let ring = |key: &[u8; 32]| {
+        let entries = [KeyEntry {
+            principal: CLIENT,
+            key,
+        }];
+        KeyRing::load(&[CLIENT], &entries, 1, &mut EngineBudget::new(1 << 20)).unwrap()
+    };
+    let (owner, mut client) = (ring(&FRESH_KEY), ring(&KEY));
+    let verdict = |client: &KeyRing, key_epoch| {
+        let header = Header {
+            key_epoch,
+            ..bootstrap_header(&client_ring_hello(), CLIENT)
+        };
+        let sent = Direction::ClientToOwner;
+        let frame = sealed(client, PeerId(0), &header, &CAPS.body(), sent);
+        authenticate(&owner, &parsed(&frame), PeerId(0), sent).map(|_| ())
+    };
+    assert_eq!(verdict(&client, 1), Err(AuthError::Tag), "the old key");
+    let fresh = [KeyEntry {
+        principal: CLIENT,
+        key: &FRESH_KEY,
+    }];
+    let own = Err(KeyError::SameEpoch { epoch: 1 });
+    assert_eq!(client.replace(&fresh, 1), own);
+    assert_eq!(client.epoch(), 1);
+    let kept = verdict(&client, 1);
+    assert_eq!(kept, Err(AuthError::Tag), "the refusal kept the old key");
+    assert_eq!(client.replace(&fresh, 2), Ok(()));
+    let ahead = Err(AuthError::KeyEpoch { found: 2 });
+    assert_eq!(verdict(&client, 2), ahead, "the new key at the next epoch");
+    assert_eq!(verdict(&ring(&FRESH_KEY), 1), Ok(()), "a fresh ring");
 }
 
 /// A pair of tags equals the two tags computed alone, across kinds, peers and memo states, and is `None` for a peer outside the ring; a pair of authentications gives each frame the result it gets alone: both verified, or one failing its principal, key epoch or tag, or from a peer outside the ring; pairing allocates nothing.
@@ -3367,7 +3406,7 @@ fn the_replay_window_matches_a_set_model() {
     }
 }
 
-/// [`Sessions::admit`] agrees with the set model for two sessions of one owner table, admitted in interleaved order. Each history is mostly the next sequence, which `admit` records in the newest entry's word, and crosses 64-entry blocks and laps of the 128-entry bitmap; the rest are gaps, older and repeated sequences, jumps past the window and sequence 0. A sequence recorded in the other peer's words would break that peer's model, and the report counts exactly the model's refusals.
+/// [`Sessions::admit`] agrees with the set model for two sessions of one owner table, admitted in interleaved order. Each history is mostly the next sequence, which `admit` records in the newest entry's word, and crosses 64-entry blocks and laps of the bitmap; the rest are gaps, older and repeated sequences, jumps past the window and sequence 0. A sequence recorded in the other peer's words would break that peer's model, and the report counts exactly the model's refusals.
 #[test]
 fn admission_matches_the_set_model_for_two_sessions_of_one_table() {
     let (owner_ring, client_ring) = rings();
@@ -3435,6 +3474,7 @@ fn admission_matches_the_set_model_for_two_sessions_of_one_table() {
             1 => 0,
             2..6 => *newest + 2 + rng.below(3 * 64),
             6..12 => newest.saturating_sub(rng.below(size + 8)),
+            12..16 => newest.saturating_sub(rng.below(64)),
             _ => *newest + 1,
         };
         let expected = set_verdict(seen, *newest, size, sequence);
@@ -4756,7 +4796,7 @@ fn offered(words: usize, history: &[u64], fresh_at_jumps: bool) -> Offered {
     counts
 }
 
-/// For windows of 2, 3 and 65 words, one history climbs from small
+/// For windows of 17, 18 and 80 words, one history climbs from small
 /// sequences to `u64::MAX` through `u64::MAX - size`, `u64::MAX - 64` and
 /// `u64::MAX - 1`, with jumps past the window, reordered fresh sequences,
 /// duplicates and sequence 0. Every verdict matches the set model, and a
@@ -4771,13 +4811,13 @@ fn offered(words: usize, history: &[u64], fresh_at_jumps: bool) -> Offered {
 /// such jump.
 #[test]
 fn ib_replay_window_maximum_terminal_history_matches_the_set_model() {
-    // `Sessions::words` gives every validated window 2 to 65 words.
+    // `Sessions::words` gives every validated window 17 to 80 words.
     assert_eq!(
         [1, 128, 4096].map(Sessions::words),
-        [2, 3, 65],
+        [17, 18, 80],
         "the ends and an interior point of the bitmap sizes"
     );
-    for words in [2usize, 3, 65] {
+    for words in [17usize, 18, 80] {
         let size = words as u64 * 64;
         let top = u64::MAX;
         let history = [

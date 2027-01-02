@@ -829,22 +829,25 @@ fn a_restart_or_a_resume_that_wakes_ahead_of_a_later_resume_s_bump_keeps_the_sha
 
 #[test]
 fn a_restart_or_a_resume_closes_where_the_first_start_fences_ahead_of_it_and_behind_its_bump() {
-    for road in [Road::Restart, Road::Resume] {
-        for at in road.pages()..=road.close() {
-            let paused = Paused {
-                road,
-                at,
-                ..CLEARED
-            };
-            let acts = undisturbed(paused).acts.get();
-            for (first, wakes) in (0..=acts).flat_map(|one| (0..=acts).map(move |two| (one, two))) {
-                for at in PAGES..=FENCE {
-                    let ahead = Some(Ahead { at, wakes: first });
-                    wakes_whole(Paused { ahead, ..paused }, wakes);
-                }
+    let roads = [Road::Restart, Road::Resume];
+    let pauses: Vec<_> = (roads.into_iter())
+        .flat_map(|road| (road.pages()..=road.close()).map(move |at| (road, at)))
+        .collect();
+    on_threads(pauses.len(), |pause| {
+        let (road, at) = pauses[pause];
+        let paused = Paused {
+            road,
+            at,
+            ..CLEARED
+        };
+        let acts = undisturbed(paused).acts.get();
+        for (first, wakes) in (0..=acts).flat_map(|one| (0..=acts).map(move |two| (one, two))) {
+            for at in PAGES..=FENCE {
+                let ahead = Some(Ahead { at, wakes: first });
+                wakes_whole(Paused { ahead, ..paused }, wakes);
             }
         }
-    }
+    });
 }
 
 #[test]

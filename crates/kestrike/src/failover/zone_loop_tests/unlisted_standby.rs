@@ -784,11 +784,19 @@ fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserv
 /// the first omission, and the nomination keeps the standby's place through each survey at most the takeover's
 /// bound, `fence_us + silent_us`, behind that failure: 960 s at the default and 1,860 s at 600 s, where twice
 /// `attach_stuck_us` is 1,800 s. The first survey past the bound reserves another host. A failure that ends at
-/// twice `attach_stuck_us` ends first at 600 s, the slot's clock starts again, and no survey reserves.
+/// twice `attach_stuck_us` ends first at 600 s, the slot's clock starts again, and no survey reserves. One survey that
+/// holds no listing, behind the failure, moves no bound: it shows the standby neither attached nor omitted. A rule that
+/// reads it as the standby shown starts the slot's clock again.
 #[test]
 fn a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeover_s_bound() {
     use super::takeover_fence::{FRESH_US, nominated_tick};
-    for (settle_s, takeover_s) in [(300, 960), (600, 1_860)] {
+    let rows = [
+        (300, 960, 0, None),
+        (300, 960, 0, Some(5)),
+        (600, 1_860, 0, None),
+        (600, 1_860, 2, None),
+    ];
+    for (settle_s, takeover_s, late_ticks, unread) in rows {
         let mut config = super::config::config_of(8);
         config.detach_settle_us = settle_s * S;
         config.standby_target_us = 601 * S;
@@ -801,6 +809,11 @@ fn a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeo
         let past = failed + takeover_s / 10 + 1;
         let mut reserved = None;
         for tick in 0..=past + 12 {
+            if tick == past {
+                cell.now_us += late_ticks * 10 * S;
+            }
+            let behind = tick.checked_sub(failed);
+            cell.fixture.world.faults.volumes = unread.is_some() && behind == unread;
             let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
             let verdict = super::takeover_fence::verdict_of(&survey, owner);
             assert_eq!(verdict, HostEvidence::Live, "{settle_s} s: tick {tick}");

@@ -21,7 +21,7 @@ pub const NAME: &str = "end-to-end-inputs";
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
-mod fresh;
+pub(crate) mod fresh;
 #[cfg(target_os = "linux")]
 mod inputs;
 #[cfg(target_os = "linux")]

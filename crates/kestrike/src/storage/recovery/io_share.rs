@@ -45,9 +45,7 @@
 //! that holds less than its largest bulk charge plus the reserve, so every charge fits an empty bucket.
 //!
 //! JOURNAL-PRICE: a pressed pass's unit commands are charged the part `fast / paced` of their bytes, so the drain carries
-//! them at the pressed share. While a graded policy's pass stands pressed the journal's blocks are charged the same
-//! part. The bytes of the two together then stay within the pressed share and one capacity at that price, and a
-//! journal byte takes one byte of the pass's. Charged whole, it took `paced / fast` of them.
+//! them at the pressed share. While the pass stands pressed a journal block is charged the same part.
 //!
 //! SHARE-REPORT: beside the bucket the share counts its charges in windows, for the recovery report and the pressure
 //! gauge. The first window opens at the first charge offered, and each later one at the first charge offered at least

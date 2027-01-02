@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::loads::{Answer, Ask, Begins, End, Flags, Pace, Peer, Planned};
+use super::loads::{Answer, Ask, Begins, Bound, End, Flags, Pace, Peer, Planned};
 use super::ops::{Class, Op, Outcome, Request, key_bytes};
 use super::samples::Samples;
 use super::tape::{Header, Tape};
@@ -21,20 +21,20 @@ pub(super) struct Plays {
     pub(super) flood: bool,
 }
 
-/// The road that the word `PLAYS` names: the tape's sections in one life, or two lives with a planned stop between them and
-/// `fills` of new keys ahead of it and behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Road {
     Tape(Plays),
     Restart { fills: u64 },
+    Sealed { gets: u64 },
 }
 
 impl Road {
-    pub(super) const RULE: &'static str = "tape:<gets> or flood:<gets>, with the raw program's hits a second as gets, or restart:<fills>, with the fills of new keys ahead of and behind a planned stop, each from 1 in digits alone";
+    pub(super) const RULE: &'static str = "tape:<gets> or flood:<gets>, with the raw program's hits a second as gets, restart:<fills>, with the fills of new keys ahead of and behind a planned stop, or sealed:<gets>, with more gets a second than eight at once can end, each from 1 in digits alone";
 
     pub(super) fn worded(word: &str) -> Option<Self> {
         match word.split_once(':')? {
             ("restart", digits) => counted(digits).map(|fills| Self::Restart { fills }),
+            ("sealed", digits) => counted(digits).map(|gets| Self::Sealed { gets }),
             _ => Plays::worded(word).map(Self::Tape),
         }
     }
@@ -42,7 +42,7 @@ impl Road {
     pub(super) fn plays(self) -> Option<Plays> {
         match self {
             Self::Tape(plays) => Some(plays),
-            Self::Restart { .. } => None,
+            Self::Restart { .. } | Self::Sealed { .. } => None,
         }
     }
 }
@@ -177,6 +177,10 @@ impl<'f, F: Flags> Marked<'f, F> {
 }
 
 impl<F: Flags> Flags for Marked<'_, F> {
+    fn command(&self) -> Option<u64> {
+        self.flags.command()
+    }
+
     fn live(&self) -> bool {
         self.flags.live()
     }
@@ -218,6 +222,10 @@ impl<'p, 'f, F: Flags, P: Peer> Played<'p, 'f, F, P> {
 }
 
 impl<F: Flags, P: Peer> Peer for Played<'_, '_, F, P> {
+    fn bound(&mut self, bound: Bound) {
+        self.peer.bound(bound);
+    }
+
     fn ready(&mut self) -> Result<bool, String> {
         self.peer.ready()
     }
@@ -289,9 +297,9 @@ fn numbered(key: &[u8; 32]) -> Result<u64, String> {
     }
 }
 
-type Writes = HashMap<[u8; 32], Vec<Write>>;
+pub(super) type Writes = HashMap<[u8; 32], Vec<Write>>;
 
-fn written(rounds: &[Round]) -> Result<Writes, String> {
+pub(super) fn written<'r>(rounds: impl IntoIterator<Item = &'r Round>) -> Result<Writes, String> {
     let mut writes = Writes::new();
     for round in rounds {
         for (send, answer) in round.sends.iter().zip(&round.answers) {
@@ -360,12 +368,40 @@ pub(super) fn samples(
     classes: &[Class],
     rounds: &[Round],
 ) -> Result<Samples, String> {
-    let said = |cut: super::owner::Cut| cut.what;
     let writes = written(rounds)?;
     let mut samples = Samples::bounded(limit);
-    samples.header(header, run).map_err(said)?;
-    for (index, (name, ask)) in (1_u32..).zip(asks) {
+    samples.header(header, run).map_err(|cut| cut.what)?;
+    let phases = asks.iter().map(|&(name, ask)| {
         let due = matches!(ask, Ask::Given { .. });
+        Section {
+            name,
+            due,
+            command: None,
+            until: None,
+        }
+    });
+    let phases: Vec<Section> = phases.collect();
+    taken(&mut samples, &phases, (classes, &writes), rounds)?;
+    Ok(samples)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Section {
+    pub(super) name: &'static str,
+    pub(super) due: bool,
+    pub(super) command: Option<(u64, u64)>,
+    pub(super) until: Option<u64>,
+}
+
+pub(super) fn taken(
+    samples: &mut Samples,
+    phases: &[Section],
+    (classes, writes): (&[Class], &Writes),
+    rounds: &[Round],
+) -> Result<(), String> {
+    let said = |cut: super::owner::Cut| cut.what;
+    for (index, phase) in (1_u32..).zip(phases) {
+        let Section { name, due, .. } = *phase;
         let ran: Vec<&Round> = rounds.iter().filter(|round| round.phase == index).collect();
         let Some(first) = ran.first() else {
             break;
@@ -376,13 +412,19 @@ pub(super) fn samples(
             rows.try_reserve(round.answers.len()).map_err(short)?;
             let sent = |at: &usize| round.answers[*at].end_kind != End::Unsent;
             for at in (0..round.answers.len().min(round.sends.len())).filter(sent) {
-                rows.push(round.sampled(at, due, classes, &writes)?);
+                rows.push(round.sampled(at, due, classes, writes)?);
             }
         }
         rows.sort_by_key(|row| row.end_us);
-        let begin = first.begin / 1_000;
-        let end = rows.last().map_or(begin, |row| row.end_us);
-        samples.begin(name, begin, None).map_err(said)?;
+        let (begin, command) = match phase.command {
+            Some((ahead, command)) => (ahead / 1_000, Some(command / 1_000)),
+            None => (first.begin / 1_000, None),
+        };
+        let least = phase
+            .until
+            .map_or(begin, |span| first.begin.saturating_add(span) / 1_000);
+        let end = rows.last().map_or(begin, |row| row.end_us).max(least);
+        samples.begin(name, begin, command).map_err(said)?;
         for row in rows {
             samples.take(row).map_err(said)?;
         }
@@ -392,5 +434,5 @@ pub(super) fn samples(
         }
         samples.end(end).map_err(said)?;
     }
-    Ok(samples)
+    Ok(())
 }

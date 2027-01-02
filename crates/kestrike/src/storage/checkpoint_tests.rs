@@ -7128,7 +7128,6 @@ fn windowed_load(windows: usize) -> Windowed {
         let mut moved = false;
         while let Some(range) = reader.next_read() {
             moved = true;
-            held = held.max(reader.issued - reader.decode.released());
             if !seen.insert(range.start()) {
                 match range.start() < delta {
                     true => slot_again += 1,
@@ -7136,7 +7135,9 @@ fn windowed_load(windows: usize) -> Windowed {
                 }
             }
             let read = &bytes[range.start() as usize..range.end() as usize];
-            if let Some(job) = reader.completed_copy(range, read).job() {
+            let job = reader.completed_copy(range, read).job();
+            held = held.max(reader.held());
+            if let Some(job) = job {
                 reader.decode().landed(run(job));
             }
         }
@@ -7350,6 +7351,9 @@ fn slot_found_counts_the_slots_entries_beside_a_live_suffix_insert() {
 
 #[path = "saturation_tests.rs"]
 mod saturation;
+
+#[path = "saturation_replay_tests.rs"]
+mod saturation_replay;
 
 #[path = "replay_bound_tests.rs"]
 mod replay_bound;

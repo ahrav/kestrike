@@ -355,9 +355,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn settle_slots(&mut self, observation: &Observation, now_us: u64) {
         let config = self.bounds.config();
         let fresh_us = self.bounds.fresh_us();
-        // LISTED-STANDBY: `unlisted_standby` measures the takeover's bound from a slot's failure, so the failure
-        // stands two ticks past that bound and a survey past the bound reads it.
-        let past_us = (self.bounds.takeover_us()).saturating_add(config.tick_us.saturating_mul(2));
+        let past_us = (self.bounds.takeover_us()).saturating_add(config.detach_settle_us);
         let out_us = config.attach_stuck_us.saturating_mul(2).max(past_us);
         self.survey.slots.expire(now_us, out_us);
         let Slots { passed, walks, .. } = &mut self.survey.slots;
@@ -419,9 +417,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let host_view = seen(view, host);
                     let report = host_view.and_then(|seen| seen.report.as_ref());
                     let waits = waits_on(report, shard, *volume) && !unjudged(view, host);
+                    // LISTED-STANDBY: the failure of an enrolled named standby stands through a survey that holds no
+                    // listing, as its clock does.
+                    let omitted = match view.listing(*volume) {
+                        Some(_) => shown(view, &held.active, host) == Some(false),
+                        None => {
+                            let named = held.record.standby == Some(host);
+                            named && held.active.enrolled(host).is_some()
+                        }
+                    };
                     *volume == held.record.active
                         && *of == host_view.map(|seen| seen.entry.instance)
-                        && (!waits || shown(view, &held.active, host) == Some(false))
+                        && (!waits || omitted)
                 }
                 Some(Ok(None) | Err(_)) => true,
                 None => false,

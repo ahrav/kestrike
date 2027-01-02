@@ -12,7 +12,7 @@ use super::*;
 use crate::bind::authority_tests::{Placement, hold_files, owner_records};
 use crate::bind::identity_reach;
 use crate::failover::fresh::tests as fresh_tests;
-use crate::failover::records::{LabelState, Reach, VolumeRecord};
+use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeRecord};
 use crate::failover::report::{Phase, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
 use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests::shard_now;
@@ -23,12 +23,15 @@ use crate::host::incarnation::{Opening, Single};
 use crate::host::serve::tests::content;
 use crate::host::{Exit, Rerun};
 use crate::net::Outcome;
+use crate::storage::SpdkConfig;
 use crate::storage::store::sim::Shared;
 use crate::storage::volume_fixture::{BUFFER, pools_maintained};
 use crate::storage::warm_sim::layout;
 
 #[path = "reach_history_tests.rs"]
 mod history;
+#[path = "start_commands_tests.rs"]
+mod start_commands;
 
 type Cut = Cell<Option<Vec<(u64, u32)>>>;
 
@@ -94,10 +97,22 @@ struct Device {
     setup: Setup,
     kind: DeviceKind,
     reach: Reach,
+    config: SpdkConfig,
     bdf: String,
     store: Shared,
     lands: Cell<fn(u64) -> bool>,
     cut: Cut,
+}
+
+/// The store of `record`'s first generation and of its volume, under the layout of the cases' storage.
+fn stored(record: ShardRecord) -> Shared {
+    created(first_generation(record), |shared| {
+        let volume = VolumeRecord {
+            layout: layout(),
+            ..fresh_tests::volume_record()
+        };
+        fresh_tests::store(shared, volume)
+    })
 }
 
 impl Device {
@@ -109,20 +124,14 @@ impl Device {
         let entry = setup.lock.mappings().unwrap().nvme.unwrap();
         assert_eq!(entry.kind, kind, "premise: row {row}");
         let reach = identity_reach(entry.kind, entry.pci);
-        let record = first_generation(single(fresh_tests::shard_record(0), reach));
-        let store = created(record, |shared| {
-            let volume = VolumeRecord {
-                layout: layout(),
-                ..fresh_tests::volume_record()
-            };
-            fresh_tests::store(shared, volume)
-        });
+        let store = stored(single(fresh_tests::shard_record(0), reach));
         Self {
             attaches,
             starts: Cell::new(0),
             setup,
             kind,
             reach,
+            config: CONFIG,
             bdf: bdf.to_owned(),
             store,
             lands: Cell::new(|_| false),
@@ -192,7 +201,7 @@ impl Device {
                         setup.host(),
                         &setup.lock,
                         registration,
-                        CONFIG,
+                        self.config,
                         (local, reach, &built),
                         limits(),
                     )
@@ -205,7 +214,7 @@ impl Device {
                 counted(|connects| connects.admitted += 1);
                 match withheld.borrow().as_ref() {
                     Some(pending) => pending.admit(&Placement, reach),
-                    None => admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach),
+                    None => admit_fresh(setup.host(), &setup.lock, &Placement, self.config, reach),
                 }
             }),
         };
@@ -228,7 +237,8 @@ impl Device {
         let claim = BoundClaim::acquire(host, entry, inventory.marks.nvme)?;
         ready_reads(64);
         let claimed = (limits(), claim);
-        let mut pending = Pending::attach(host, lock, registration, CONFIG, &inventory, claimed)?;
+        let mut pending =
+            Pending::attach(host, lock, registration, self.config, &inventory, claimed)?;
         registration.map().unwrap();
         registration.verify().unwrap();
         pending.check(registration).unwrap();

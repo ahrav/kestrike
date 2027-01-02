@@ -55,7 +55,8 @@ fn projection(
     toolchain: Option<&OsStr>,
     limit: Duration,
 ) -> Result<Object, Stop> {
-    let config = merged(environ, directory, toolchain, limit).map_err(Stop::refused)?;
+    let config = merged(environ, directory, toolchain, limit)
+        .map_err(|unread| Stop::refused(String::from(unread)))?;
     projected(&config).map_err(|NotTable(key)| {
         Stop::refused(format!(
             "the cargo configuration's {key} is a value other than a table"

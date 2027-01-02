@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-journal-command-model-one-terminal-ends-a-command-of-two-blocks",
+  "kind": "contract-change",
+  "changed": "The model quint/suffix.qnt completed one block a terminal: complete took the block at the durable end and named it by that end, so no state held a durable block that names an earlier LSN than its own. The writer ends a command of up to 16 or 256 blocks under one terminal, and each of its blocks names the command's first LSN (take_within and written of crates/kestrike/src/storage/recovery/suffix.rs). The model now holds completeRun: the first n pending blocks from the durable end, n from 2 to RUN = 2, land and become durable together under the command's first LSN, the command ends ahead of the region's first unit as take_within ends it, each hidden attempt of the command ends, and the room follows the durable end. The step is offered in ringStep alone, so the free scheduler, the planned exit's scheduler and every recorded recipe keep their states. The invariant of suffix-journal-command-model gains the search behind a root on a turning tenure's second lap and the run completedRunLosesItsFirstBlock: a hole inside a completed command is the tail, the load reports no damage and leaves the durable blocks behind the hole out, and a block that a load leaves out with no report lies at or above the certified end. No property of the model is replaced.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-journal-command-model",
+    "reason": "That record states the journal command and what a load reads of it. The search suffix-completed-safety, its witness, the run completedRunLosesItsFirstBlock with its reach twin and the control suffix-mutant-terminal-counts-an-uncarried-block stand in its tests: a terminal that counts a block which its command did not carry moves the certified end over a block that is not on the medium, and the load after the host's loss reports damage where no fault was (DamageFromFault)."
+  }
+}

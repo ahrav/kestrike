@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-idempotent-provisioning-model-a-withdrawn-attempt-retires-a-healthy-volume",
+  "kind": "contract-change",
+  "changed": "The property, the transition and the invariant of loss-idempotent-provisioning-model in verification/obligations.json, with quint/loss.qnt. The model gains the scheduler withdrawing, which adds three things to step: a loop's withdrawal of an attempt, which abandons the created, unheld volume by the loop's own choice whatever its health and takes it out of the shard record's spare slot by an exact-version write ahead of its retirement; the operator's abandon and retirement by hand of such a volume; and a lost volume that reads healthy again. The clause of AttemptAdvancesOnlyOnTerminal that only a volume the control plane reported lost is retired (retiredIsLost) read as a statement of every history. It reads as a statement of a history of step, whose abandon starts over a created volume it observed lost. Of a history of withdrawing the record states withdrawnSafety, each statement of safety but that one. The three statements of HostLossCreatesNothing read the control plane's report of a loss, whatever it reports now. The graph of step, its fifteen roots, their counts and the replay's traces stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-idempotent-provisioning-model",
+    "reason": "withdrawnSafety is the added statement. The zone loop withdraws a loss attempt while its created volume is healthy, also one the shard record names spare, where the active volume reads healthy again or an unsealed exit ended, and an operator abandons or retires a volume by hand whatever its health. The model's abandon followed a lost created volume alone and ended at a named spare, and retiredIsLost refused the retirement of a healthy volume, which the code makes by design. In a history of withdrawing namedActiveNotRetired carries the safety: no shard record names a retired volume active. Three searches hold withdrawnSafety under withdrawing, three witnesses are reached, two directed runs reach their ends, and a withdrawal whose write of the spare slot commits at any shard version retires a volume the flip activated."
+  }
+}

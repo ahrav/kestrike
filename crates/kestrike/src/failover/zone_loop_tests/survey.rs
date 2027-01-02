@@ -339,6 +339,7 @@ impl Scene {
             dropped: 0,
             refused: Vec::new(),
             absent: Vec::new(),
+            undecoded: Vec::new(),
         }
     }
 
@@ -4833,7 +4834,7 @@ fn a_fresh_need_takes_a_host_of_the_lost_owners_partition_and_color() {
     assert_eq!(state_of(&plan, 1), (enrolling, None));
 }
 
-/// ORDER: among steps in flight a fresh-host need comes first, then shard number.
+/// Among steps in flight a fresh-host need comes first, then shard number.
 #[test]
 fn in_flight_steps_order_by_need_then_shard() {
     let mut scene = Scene::new(vec![
@@ -9459,7 +9460,7 @@ fn the_reclaim_steps_follow_the_in_flight_steps_and_precede_the_reservations() {
     );
 }
 
-/// ORDER: every `ReleaseAttach` follows every `Attach` and `Detach` of the plan, whatever their shards, so a
+/// Every `ReleaseAttach` follows every `Attach` and `Detach` of the plan, whatever their shards, so a
 /// release runs after each listing those steps read in the call.
 #[test]
 fn the_gone_marks_follow_every_attach_and_detach_of_the_plan() {
@@ -10684,6 +10685,53 @@ fn a_refused_fresh_need_withholds_only_a_releasable_re_reservation_by_shard() {
         "{:?}",
         plan.steps
     );
+}
+
+/// FRESH-FIRST at a full census counts the start that ordinary admission would make in the freed place. Shards 1 and 2
+/// each hold a live attach of their own, and shard 2's host failed for the slot once, so the time of that failure alone
+/// ranks it behind a host with no attach. The zone host hold, or a start window that another shard's start fills, stops
+/// that other host's new attach. With a place in the census shard 2 takes its live attach. At the full census the plan
+/// leaves shard 1's re-reservation out for it. A pass that reads the first host in the order alone counts no start, and
+/// shard 1 takes the one entry that the tick can release. Each of the two bars stands alone in its row; with neither,
+/// shard 2 takes the host with no attach.
+#[test]
+fn a_refused_fresh_need_counts_a_live_attach_that_only_its_failure_s_time_ranks_behind() {
+    for hold in [true, false] {
+        let mut scene = fresh_scene();
+        end_owner_attach(&mut scene, 1);
+        for (at, number) in [(0, 12), (1, 14)] {
+            let active = &mut scene.shards[at].active;
+            active.push(EventKind::Attach, host(number), ERA).unwrap();
+            bind(active, number);
+        }
+        let open = scene.observation();
+        scene.listing.zone_hold = hold;
+        let observed = scene.observation();
+        let failed = Slots::default().failed_at((shard(2), host(14)), volume(2), 0, false);
+        let filled = ((shard(3), host(18), volume(3)), START);
+        let starts: BTreeMap<_, _> = (!hold).then_some(filled).into_iter().collect();
+        let planned = |observed: &_, starts: &_, cap: usize, slots: &Slots| {
+            let bounds = bounds_with(|config| {
+                config.population_cap = cap;
+                config.attach_starts_per_window = 1;
+            });
+            plan_marked(observed, &bounds, starts, slots)
+        };
+        let plan = |cap, slots: &Slots| planned(&observed, &starts, cap, slots);
+        let free = reserves(&planned(&open, &BTreeMap::new(), 2, &failed));
+        let second = free.iter().find(|row| row.0 == 2);
+        assert!(
+            second.is_some_and(|row| row.1 != 14),
+            "hold {hold}: {free:?}"
+        );
+        let room = plan(2, &failed);
+        let taken = BTreeSet::from_iter(reserves(&room));
+        assert_eq!(taken, BTreeSet::from([(1, 12), (2, 14)]), "hold {hold}");
+        let unmarked = plan(1, &Slots::default());
+        assert!(withholds(&unmarked, 1), "hold {hold}: {:?}", unmarked.steps);
+        let full = plan(1, &failed);
+        assert!(withholds(&full, 1), "hold {hold}: {:?}", full.steps);
+    }
 }
 
 /// ATTACH-EVIDENCE under FRESH-FIRST: a live incumbent whose earlier attach of the active volume is gone keeps its

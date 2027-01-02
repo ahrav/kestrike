@@ -45,8 +45,9 @@
 //! the scripted driver, with its failed-stop, early-drain and partial-drain
 //! controls and a
 //! control for each further way a witness pick can lack a healthy native
-//! poll: a loss ahead of the pick, an output without room, a loss behind the
-//! pick and a driver that a stop call has reached; one more control holds a
+//! poll: a loss ahead of the pick, an output without room, a table that
+//! holds no command, a loss behind the pick and a driver that a stop call
+//! has reached; one more control holds a
 //! loss that the table alone records, behind a healthy poll.
 //!
 //! The module `pair` holds the two sides of the observation on a pair of
@@ -96,15 +97,99 @@ mod warm_cycle;
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
 
+/// What the arguments of `kestrike-measure` enter.
+#[derive(Debug, PartialEq, Eq)]
+enum Entered {
+    /// The reader of saved sample pairs, whose one word they are.
+    Siblings,
+    /// The reader of the record of one exercise of several owners, whose one word they are.
+    Acts,
+    /// The subcommand of the cell whose one word they are, which the cell's `main` reads from them again.
+    Cell,
+    /// Nothing: the line for standard error and the exit status.
+    Listed(String, i32),
+}
+
+/// The line `measure` prints where the program's arguments are no one word it enters: `cell`, the cell's line
+/// of its own subcommands, and behind them the word of each reader that [`entered`] asks ahead of the cell,
+/// so the line names every word the program enters. A reader's word here is the constant its entry function
+/// compares the argument with.
+fn line(cell: &str) -> String {
+    format!("{cell}, {}, {}", siblings::WORD, siblings::ACTS_WORD)
+}
+
+/// What the program's arguments enter, with `arguments` giving them anew at each call: a reader where its
+/// own entry function takes them, else the cell's subcommand where the cell's entry does, else nothing, with
+/// [`line`] of the cell's list and the cell's status of a list.
+fn entered<A: Iterator<Item = std::ffi::OsString>>(arguments: impl Fn() -> A) -> Entered {
+    if siblings::entered(arguments()) {
+        return Entered::Siblings;
+    }
+    if siblings::acts_entered(arguments()) {
+        return Entered::Acts;
+    }
+    match cell::subcommands::entered(arguments()) {
+        Ok(_) => Entered::Cell,
+        Err((list, status)) => Entered::Listed(line(&list), status),
+    }
+}
+
+/// The program `kestrike-measure`. Run with no subcommand it names each word it enters in one line on standard
+/// error and exits 2, and of those words the two readers', `siblings` and `siblings-acts`, need no device: each
+/// reads the one saved file that its variable names.
 #[cfg(all(feature = "measure", not(test)))]
 pub fn measure() -> ! {
-    if siblings::entered(std::env::args_os()) {
-        siblings::main()
+    match entered(std::env::args_os) {
+        Entered::Siblings => siblings::main(),
+        Entered::Acts => siblings::acts_main(),
+        Entered::Cell => cell::subcommands::main(),
+        Entered::Listed(list, status) => cell::subcommands::listed(&list, status),
     }
-    if siblings::acts_entered(std::env::args_os()) {
-        siblings::acts_main()
+}
+
+/// `kestrike-measure` with no subcommand, and with `--help`, enters nothing: [`entered`], which `measure`
+/// asks, gives the line this case states and the status 2. That line names every word the program enters, the
+/// two readers' among them: typed as the one word behind the program's name, each word of the line enters a
+/// reader or the cell, one word of the line enters each reader, and the line holds the word of each
+/// subcommand of the cell.
+///
+/// The case rejects a line that leaves out a word of the cell's table, a line of which no word, or more than
+/// one, enters one of the two readers, as no word of the cell's own list enters either, and a line one of
+/// whose words enters nothing. A further variant of [`Entered`] requires another match arm.
+#[test]
+fn the_program_s_line_names_each_word_its_dispatch_enters_and_no_other() {
+    const LINE: &str = "kestrike-measure: give one subcommand of measure, merge, owner, start, stop, fill, \
+                        check, kinds-measure, kinds-owner, kinds-start, kinds-stop, kinds-prepare, siblings, \
+                        siblings-acts";
+    let given = |words: &[&str]| {
+        let words: Vec<_> = words.iter().map(std::ffi::OsString::from).collect();
+        words.into_iter()
+    };
+    let listed = Entered::Listed(LINE.to_owned(), 2);
+    assert_eq!(entered(|| given(&["/x/kestrike-measure"])), listed);
+    let helped = entered(|| given(&["/x/kestrike-measure", "--help"]));
+    assert_eq!(helped, listed, "--help");
+    let words = LINE.strip_prefix("kestrike-measure: give one subcommand of ");
+    let words: Vec<&str> = words.expect("the line's opening").split(", ").collect();
+    let (mut pairs, mut acts) = (Vec::new(), Vec::new());
+    for word in &words {
+        match entered(|| given(&["/x/kestrike-measure", word])) {
+            Entered::Siblings => pairs.push(*word),
+            Entered::Acts => acts.push(*word),
+            Entered::Cell => {}
+            Entered::Listed(..) => panic!("{word}, a word of the line, enters nothing"),
+        }
     }
-    cell::subcommands::main()
+    let readers = (pairs.len(), acts.len());
+    assert_eq!(
+        readers,
+        (1, 1),
+        "{pairs:?} enter the reader of pairs and {acts:?} the reader of acts"
+    );
+    for sub in cell::subcommands::Subcommand::ALL {
+        let word = sub.word();
+        assert!(words.contains(&word), "the line leaves out {word}");
+    }
 }
 
 #[cfg(test)]
@@ -223,7 +308,8 @@ fn owe(line: std::fmt::Arguments<'_>) {
 /// further diagnostic through this writer, of this stop or of a later one, so a standard error that takes
 /// nothing costs the thread one bound for the lines of this writer. The stop routine's lines behind its
 /// dispatch, the outstanding-stop witness and the stop print through it, and
-/// so does a case of the fence premise that says, behind its stop, the line its record refused. With
+/// so does a case of the fence premise that says, behind its stop, the line its record refused, and so do the
+/// persistence case's lines on its writes, which stand between its stop and its readback. With
 /// a standard error that takes every line, each line ends whole on that stream ahead of the next, in the
 /// order of the calls. In a libtest harness that runs a selection of cases the lines go to libtest's capture
 /// of the calling case, as the cell's lines do, and not to the harness's descriptor 2, which carries libtest's
@@ -1172,12 +1258,22 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
 /// observed within the window. The contract writes six units of the derived
 /// profile's size, 16 KiB on EBS: one pair near the volume's start, one near
 /// half its capacity and one near its end. The case fails as inconclusive
-/// when the one completion pick before the disable observed every
-/// outstanding write's completion; a completion that pick missed leaves
-/// its write outstanding in the contract's bookkeeping, so a pass shows the
-/// landing checks ran, with the in-flight status of each write at the
-/// disable known only to the device.
-/// Each `observe:` line prints after the assertion it follows passed.
+/// when the one completion pick before the disable returned the completion
+/// of every rewrite, with success or with a failure; a completion that pick
+/// missed leaves its write outstanding in the contract's bookkeeping, so a
+/// pass shows the landing checks ran, with the in-flight status of each
+/// write at the disable known only to the device. The successor's stop and
+/// teardown come right behind the second half, ahead of its verdict and of
+/// the three lines behind that, so neither a violation nor one of those
+/// lines, which standard error can refuse or hold, leaves the successor
+/// attached; a violation is written through [`diagnose`] ahead of that stop
+/// and ends the case behind it. The inconclusive check comes last, so an
+/// inconclusive run prints every line.
+/// Each `observe:` line prints after the assertion it follows passed. The
+/// lines on the initial pairs and the rewrites go out behind the first half
+/// through [`diagnose`], so a run that fails later has them too, and a
+/// standard error that takes nothing neither ends the run at these lines
+/// nor holds it at them past the bound of one line.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
@@ -1204,6 +1300,9 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     let expectation =
         unsafe { super::super::persistence_contract::before_stop(&mut disk, &arena, nonce, pause) }
             .unwrap();
+    for line in expectation.lines() {
+        diagnose(format_args!("{line}"));
+    }
     let report = disk.witness().stop.expect("the disable read the registers");
     assert!(
         report.proven && report.cc & 1 == 0 && report.csts & 1 == 0,
@@ -1222,11 +1321,12 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         )
     };
     drop(guard);
+    if let Err(violation) = &landed {
+        diagnose(format_args!("{}: {violation:?}", violation.label()));
+    }
+    stop(&mut disk);
+    teardown(registration, disk);
     let landed = landed.unwrap_or_else(|violation| panic!("{}: {violation:?}", violation.label()));
-    assert!(
-        super::super::persistence_contract::sometimes_outstanding(&[expectation.outstanding()]),
-        "inconclusive: every outstanding write's completion was observed before the disable"
-    );
     let landings: Vec<String> = landed
         .landings
         .iter()
@@ -1247,8 +1347,10 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         landed.landings.len()
     );
     eprintln!("observe: late-landing none within {}", window.as_millis());
-    stop(&mut disk);
-    teardown(registration, disk);
+    assert!(
+        expectation.leaves_one_unreturned(),
+        "inconclusive: the pick ahead of the disable returned all three rewrites"
+    );
 }
 
 #[test]
@@ -1868,7 +1970,7 @@ fn the_standing_stop_asks_the_queue_pairs_of_the_bound_entry_s_kind() {
     }
 }
 
-/// `stop_on` attaches the bound disk and detaches it after `stop_outstanding` proves the stop.
+/// `stop_on` runs [`stop_over`] on the bound disk, which it attaches at the configured depth.
 /// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
 #[cfg(test)]
 fn stop_on(
@@ -1877,23 +1979,43 @@ fn stop_on(
     (reads, writes): (u64, u64),
     hold: Option<Duration>,
 ) -> String {
-    let (registration, disk) = start_with(lock, env, arena, stop_asked(lock));
-    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
-    if let Some(hold) = hold {
-        let micros = u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
-        for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
-            let count = u32::try_from(count).expect("a count within the schedule");
-            if count > 0 {
-                let rc = table
-                    .driver()
-                    .inject(opcode, true, micros, count, INTERNAL_ERROR);
-                assert_eq!(rc, 0, "SPDK installs the injection");
+    let attach = || {
+        let (registration, disk) = start_with(lock, env, arena, stop_asked(lock));
+        let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+        let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+            .map_err(|(error, _)| error)
+            .unwrap();
+        if let Some(hold) = hold {
+            let micros =
+                u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
+            for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
+                let count = u32::try_from(count).expect("a count within the schedule");
+                if count > 0 {
+                    let rc = table
+                        .driver()
+                        .inject(opcode, true, micros, count, INTERNAL_ERROR);
+                    assert_eq!(rc, 0, "SPDK installs the injection");
+                }
             }
         }
-    }
+        (registration, table)
+    };
+    stop_over(arena, attach, (reads, writes), hold)
+}
+
+/// The stop schedule of [`stop_with`] over the table that `attach` attaches: the bound disk's, or the scripted
+/// driver's over a heap arena. It dispatches `reads` reads and `writes` writes, takes the witness, stops the
+/// table through [`stop_outstanding`] and detaches the driver behind the proof. A witness that fails unwinds
+/// under the guard, ahead of the first stop call. With `hold`, the attach had SPDK withhold the commands: the
+/// schedule watches them held back ahead of the stop and names the hold in the row it returns.
+#[cfg(test)]
+fn stop_over<'a, 'l, N: Native>(
+    arena: &'a BufferArena<TestPlatform>,
+    attach: impl FnOnce() -> (ArenaRegistration<'a>, SpdkTable<'a, 'l, N>),
+    (reads, writes): (u64, u64),
+    hold: Option<Duration>,
+) -> String {
+    let (registration, mut table) = attach();
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
     let tokens = dispatch_of(&mut table, arena, reads, writes);
@@ -1989,8 +2111,8 @@ const WATCH: Duration = Duration::from_secs(1);
 ///
 /// A poll delivers a terminal, or the number of outstanding commands differs from `held`.
 #[cfg(test)]
-fn held_back<'a>(
-    table: &mut SpdkTable<'a, '_, Spdk>,
+fn held_back<'a, N: Native>(
+    table: &mut SpdkTable<'a, '_, N>,
     out: &mut Vec<Terminal<'a>>,
     held: usize,
 ) -> Duration {
@@ -2264,6 +2386,135 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     ));
 }
 
+/// The window a read that no poll rang is held through, as a multiple of the time the device took for a rung
+/// read of the same range, and that window's floor.
+#[cfg(test)]
+const UNRUNG_WINDOW: (u32, Duration) = (100, Duration::from_millis(100));
+
+/// Makes reaping polls alone until the one command the table holds out ends as the read `token`. Returns the
+/// reaping polls made and the bytes read.
+#[cfg(test)]
+fn reaped_to_its_end<N: Native>(
+    table: &mut SpdkTable<'_, '_, N>,
+    token: CommandToken,
+) -> (u64, Vec<u8>) {
+    let (begun, mut polls, mut out) = (Instant::now(), 0u64, Vec::with_capacity(1));
+    while out.is_empty() {
+        assert!(begun.elapsed() < PATIENCE, "the rung read ends");
+        table.poll_arrived(&mut out);
+        polls += 1;
+        assert!(
+            !out.is_empty() || !table.recorded_loss(),
+            "the table lost its device with the read outstanding"
+        );
+    }
+    match out.pop() {
+        Some(Terminal::Read {
+            token: ended, done, ..
+        }) if ended == token => (polls, done.bytes().to_vec()),
+        other => panic!("the read ends otherwise: {other:?}"),
+    }
+}
+
+/// Through the reaping polls of a window no completion comes of a read that the driver accepted and no ordinary
+/// poll followed, and behind one ordinary poll a reaping poll takes that read's completion whole.
+///
+/// The first read is the case's own control. On a device of kind `ebs` its submit writes it to its queue
+/// pair. On a device of kind `nvme` the submit keeps it with the driver (`SpdkDisk::issue`), and the driver's
+/// next pick with room, ordinary or reaping, writes it (`SpdkDisk::submit_held`). One ordinary poll follows
+/// the submit and on kind `nvme` writes the read, and reaping polls alone then bring its terminal: a reaping
+/// poll hands over a completion that stands at the device. The time from that ordinary poll to the terminal
+/// gives the window, [`UNRUNG_WINDOW`]. The second read, of the same range, is submitted, and the case makes
+/// no ordinary poll behind its submit until the window has passed: on kind `ebs` the submit wrote it, and on
+/// kind `nvme` the first reaping poll of the window writes it. The case counts the reaping polls it makes
+/// inside the window and fails where it made none. Each of them takes no completion from the device and hands
+/// nothing over. One ordinary poll follows, which hands over nothing, and reaping polls alone then bring the
+/// second read's terminal, with the bytes the first read gave.
+///
+/// The case observes completions and reads no doorbell, so a read that a poll of the window released and that
+/// the device finished behind the window's end would pass it. That no reaping poll writes the submission
+/// doorbell rests on the native case over the scripted registers, `crates/spdk-sys/src/reap_tests.rs`.
+///
+/// The `reaping polls:` line states the two times and the polls counted. Its result applies to the driver
+/// and the disk of that run.
+#[test]
+#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
+fn a_read_written_and_not_rung_stays_off_the_device_through_reaping_polls_until_an_ordinary_poll() {
+    let (lock, env) = bound();
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let (registration, disk) = start(&lock, &env, &arena);
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    // Held while a read is at the device, so an unwind aborts before its buffer returns.
+    let guard = AbortOnUnwind;
+    let first = dispatch_of(&mut table, &arena, 1, 0)[0];
+    let rung = Instant::now();
+    assert_eq!(
+        table.poll(&mut Vec::with_capacity(1)).delivered,
+        0,
+        "the ordinary poll reaps ahead of its ring, so it hands over nothing of a read it releases"
+    );
+    let (control_polls, control) = reaped_to_its_end(&mut table, first);
+    let took = rung.elapsed();
+    let window = (took * UNRUNG_WINDOW.0).max(UNRUNG_WINDOW.1);
+    assert!(
+        window < PATIENCE,
+        "the window {window:?} stays inside the case's patience"
+    );
+    let second = dispatch_of(&mut table, &arena, 1, 0)[0];
+    let (written, mut held) = (Instant::now(), 0u64);
+    while written.elapsed() < window {
+        let mut none = Vec::with_capacity(1);
+        let (report, taken) = table.poll_arrived(&mut none);
+        assert_eq!(
+            (report.delivered, report.stale, taken, none.len()),
+            (0, 0, 0, 0),
+            "a reaping poll {:?} behind the submit of a read that no poll rang: (terminals delivered, stale \
+             completions, completions taken from the device, terminals handed over)",
+            written.elapsed()
+        );
+        assert!(!table.recorded_loss(), "the table lost its device");
+        held += 1;
+    }
+    assert!(
+        held > 0,
+        "the window of {window:?} behind the second read's submit held no reaping poll, so the case observed \
+         nothing of that read inside it"
+    );
+    assert_eq!(
+        table.poll(&mut Vec::with_capacity(1)).delivered,
+        0,
+        "the ordinary poll that releases the read hands over nothing of it"
+    );
+    let released = Instant::now();
+    let (polls, bytes) = reaped_to_its_end(&mut table, second);
+    eprintln!(
+        "reaping polls: the rung read ended {took:?} behind its ring, over {control_polls} reaping polls; the \
+         read that no poll rang stood through {held} reaping polls over {window:?}, and ended {:?} behind the \
+         ordinary poll, over {polls} reaping polls",
+        released.elapsed()
+    );
+    assert_eq!(bytes.len(), SPAN as usize);
+    assert!(
+        bytes == control,
+        "the released read gives the bytes the first read of the same range gave"
+    );
+    drop(guard);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
+    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
+    env.finish(&watchdog).unwrap();
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+    eprintln!(
+        "through the counted reaping polls of the window no completion of the second read came, and behind one \
+         ordinary poll a reaping poll took it whole"
+    );
+}
+
 #[cfg(test)]
 fn shut_table<'l, N: Native>(
     mut table: SpdkTable<'_, 'l, N>,
@@ -2530,6 +2781,54 @@ fn the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk() {
     assert_eq!(disk.witness().stop, stopped.reports.last().copied());
 }
 
+/// The witness's two bounds at their least: one read accepted, and an output with room for one terminal. The
+/// output's capacity is the case's premise, since the witness reads its room from it. The pick makes one native
+/// completion poll and the witness credits the one read; the stop behind it ends that read once, as `Quiesced`,
+/// behind one unproven register read and the proving read. A witness that asked room for more than one terminal
+/// would name the room here, and one that asked more than one accepted command without a staged terminal would
+/// name a drain.
+#[test]
+fn one_read_and_room_for_one_terminal_earn_a_witness_of_one() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut table = scripted_table(&arena, &mut registration, "scripted:least-witness");
+    let tokens = dispatch_of(&mut table, &arena, 1, 0);
+    script_disable(1);
+    let mut out = Vec::with_capacity(1);
+    assert_eq!(
+        out.capacity(),
+        1,
+        "premise: the output has room for one terminal and no more"
+    );
+    assert_eq!(witness(&mut table, &mut out), Ok(1));
+    assert_eq!(
+        count(Call::Poll),
+        1,
+        "one native completion poll for the witness pick"
+    );
+    assert_eq!(census(&table, &arena), (1, 1, 0));
+    let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
+    check_stopped(&stopped, &tokens);
+    assert_eq!(
+        (stopped.first_outstanding, stopped.left_to_delivery),
+        (1, 0)
+    );
+    assert_eq!(
+        (
+            &stopped.completed[..],
+            &stopped.quiesced_reads[..],
+            &stopped.unknown_writes[..]
+        ),
+        (&[][..], &tokens[..], &[][..]),
+        "the stop ends the one read once, as quiesced"
+    );
+    drop(out);
+    assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
 #[test]
 fn a_read_the_first_stop_call_completes_still_certifies_the_disable() {
     let (env, arena) = (
@@ -2663,6 +2962,35 @@ fn an_early_drain_fails_the_outstanding_witness() {
     );
     drop(out);
     assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
+/// A table that holds no command earns no witness, and the witness names the drain: the pick has the schedule's
+/// room, no loss stands ahead of it or behind it and it delivers nothing, but the driver holds no accepted
+/// command, so the pick makes no native completion poll. A witness that read the driver's report of the pick
+/// ahead of the commands left waiting would name a pick that the driver does not report drained.
+#[test]
+fn a_table_that_holds_no_command_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:witness-over-no-command";
+    let mut table = scripted_table(&arena, &mut registration, address);
+    let mut out = Vec::with_capacity((READS + WRITES) as usize);
+    assert_eq!(
+        witness(&mut table, &mut out),
+        Err(StopFailure::Drained {
+            accepted: 0,
+            staged: 0,
+            delivered: 0
+        })
+    );
+    assert_eq!(
+        count(Call::Poll),
+        0,
+        "no native completion poll for the witness pick"
+    );
 }
 
 /// A witness pick that completes one of the eight commands delivers it, so the witness fails as drained,
