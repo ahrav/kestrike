@@ -20,6 +20,7 @@ use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, bind_eni, bind_volume, new_binder, rebooted, request,
 };
 use super::expected_identity_tests::recorded_on_vfio;
+use super::fake_routes4;
 use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, data_opened};
 use super::identity::ControllerIdentity;
 use super::names;
@@ -85,6 +86,7 @@ fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         (binder.kernel.outputs.borrow_mut()).insert(ROUTES.into(), Some(RECORDED.into()));
+        fake_routes4::list(&binder.kernel);
         bind_eni(&binder, None, &FakeMetadata::new())
             .expect("premise: the bind on a host with no names file");
         let record = mappings_path(&fixture.state_dir());
@@ -538,7 +540,8 @@ fn a_bind_that_names_no_interface_reads_no_names_file() {
         .expect("a bind of a volume alone");
 }
 
-/// A capture records a type of service as `ip` lists it, under a name or as `0x` and hexadecimal digits, and
+/// A capture that read the printed listing recorded a type of service as `ip` lists it, under a name or as
+/// `0x` and hexadecimal digits, a capture of the tool's JSON records it as `0x` and two digits, and
 /// the check's table covers those two forms. `ip` reads a word that no line of `rt_dsfield` names as
 /// hexadecimal digits, behind a sign and `0x` or `0X` or neither, so an `EF` is the stock file's name of 184
 /// on a host with that file and the number 239 on a host without it. A release refuses the record that holds a
@@ -559,12 +562,14 @@ fn a_release_refuses_a_recorded_type_of_service_that_spells_a_number_in_another_
             fixture.file("etc/iproute2/rt_dsfield", STOCK[3].1);
         }
         let binder = new_binder(&fixture);
-        let routes = format!(
-            "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 \n10.9.0.0/16 tos {tos} scope link \n"
-        );
-        (binder.kernel.outputs.borrow_mut()).insert(ROUTES.into(), Some(routes));
-        bind_eni(&binder, None, &FakeMetadata::new())
-            .expect("premise: a capture takes a type of service as any one word");
+        let mut mappings =
+            bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind");
+        // The record of a capture that took a type of service as the one word the listing held.
+        let route = format!("10.9.0.0/16 tos {tos} scope link");
+        (mappings.eni.as_mut().unwrap().net.routes).push(route);
+        mappings
+            .write(&mappings_path(&fixture.state_dir()))
+            .unwrap();
         binder.kernel.runs.borrow_mut().clear();
         binder.kernel.processes.borrow_mut().clear();
         binder.kernel.writes.borrow_mut().clear();

@@ -16,6 +16,7 @@ use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::EniError;
 use super::fake_links;
+use super::fake_routes4;
 use super::fixture::{ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ};
 use super::mappings::Mappings;
 
@@ -80,11 +81,16 @@ impl State {
     }
 }
 
-/// Puts `state` and `address_lines` on the fixture's ENI, as `ip` lists them.
+/// Puts `state` and `address_lines` on the fixture's ENI, as `ip` lists them:
+/// the routes as the printed listing by device and, for a capture, as the
+/// tool's JSON of the same routes.
 fn install(kernel: &FakeKernel, state: &State, address_lines: String) {
-    let mut outputs = kernel.outputs.borrow_mut();
-    outputs.insert(ADDRESSES.to_owned(), Some(address_lines));
-    outputs.insert(ROUTES.to_owned(), Some(state.route_lines.clone()));
+    {
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(ADDRESSES.to_owned(), Some(address_lines));
+        outputs.insert(ROUTES.to_owned(), Some(state.route_lines.clone()));
+    }
+    fake_routes4::list(kernel);
 }
 
 /// What a release batch restores, read back from its `ip` command lines.
@@ -409,6 +415,23 @@ fn released_beside(
     route_lines: &str,
     host_lines: &str,
 ) -> Option<Vec<String>> {
+    let (_fixture, binder) = bound_beside(address_lines, route_lines, host_lines)?;
+    binder.kernel.runs.borrow_mut().clear();
+    binder.release(&[]).expect("the release");
+    let runs = binder.kernel.runs.borrow().clone();
+    Some(runs)
+}
+
+/// The fixture's ENI bound over `route_lines` and `address_lines` on a
+/// host whose complete route listing holds `host_lines`, as
+/// [`released_beside`] takes them, with no release behind the bind; `None`
+/// for a bind the capture refused with `routes`, which must have written
+/// nothing.
+fn bound_beside(
+    address_lines: &str,
+    route_lines: &str,
+    host_lines: &str,
+) -> Option<(Fixture, super::binder::Binder<FakeKernel>)> {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let state = State::listed(route_lines);
@@ -417,6 +440,7 @@ fn released_beside(
         HOST_ROUTES.to_owned(),
         Some(format!("{host_lines}{ENS6_LOCAL}")),
     );
+    fake_routes4::list(&binder.kernel);
     match bind_eni(&binder, None, &FakeMetadata::new()) {
         Err(BindError::Eni(EniError::Unverifiable(detail))) => {
             assert_eq!(detail, "routes", "the refusal's detail");
@@ -426,9 +450,7 @@ fn released_beside(
         }
         bound => {
             bound.expect("the bind");
-            binder.kernel.runs.borrow_mut().clear();
-            binder.release(&[]).expect("the release");
-            Some(binder.kernel.runs.borrow().clone())
+            Some((fixture, binder))
         }
     }
 }
@@ -968,7 +990,7 @@ fn release_replays_each_route_after_the_routes_that_reach_its_gateway() {
         [
             "10.0.9.1 scope host",
             "10.0.8.0/24 via 10.0.9.1 scope link",
-            "10.0.1.0/24 proto via scope link src 10.0.1.5",
+            fake_routes4::recorded("10.0.1.0/24 proto via scope link src 10.0.1.5").as_str(),
             "10.0.0.0/8 via 10.0.8.1",
             "10.2.0.0/16 via 10.0.1.1 proto static",
             "10.64.0.0/16 via 10.0.1.1 onlink",
@@ -1019,7 +1041,7 @@ fn a_device_less_host_route_in_the_eni_listing_is_passed_over() {
 /// routes refuse under the recorded destination and metric. A host route
 /// the bind would remove refuses too: a main-table one whose source address
 /// is the device's, and one through a nexthop object the listing names no
-/// other device for. So does a line with an attribute that has no value.
+/// other device for.
 #[test]
 fn a_device_less_host_route_under_a_recorded_route_s_key_refuses_the_bind() {
     let listed =
@@ -1037,7 +1059,6 @@ fn a_device_less_host_route_under_a_recorded_route_s_key_refuses_the_bind() {
         "blackhole 10.99.0.0/16 src 10.0.1.5",
         "unreachable 10.99.0.0/16 proto static src 10.0.1.5 metric 9",
         "blackhole 10.99.0.0/16 nhid 8",
-        "blackhole 10.99.0.0/16 metric",
     ] {
         assert_eq!(released_batch(&primary(), &listed(host)), None, "{host}");
     }
@@ -1081,7 +1102,7 @@ fn a_route_s_realm_binds_only_in_the_numeric_forms_ip_reads_back() {
         let batch =
             released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{realm}: refused"));
         assert!(
-            route_commands(&batch).contains(&route),
+            route_commands(&batch).contains(&fake_routes4::recorded(&route)),
             "{realm}: {batch:?}"
         );
     }
@@ -1153,7 +1174,7 @@ fn a_route_listed_without_the_scope_replay_would_change_refuses_the_bind() {
         let batch =
             released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{route}: refused"));
         assert!(
-            route_commands(&batch).iter().any(|run| run == route),
+            route_commands(&batch).contains(&fake_routes4::recorded(route)),
             "{route}: {batch:?}"
         );
     }
@@ -1176,7 +1197,7 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
         "10.8.0.0/16 via 10.0.1.1 proto table",
         "10.8.0.0/16 via 10.0.1.1 proto dead metric 5",
         "10.8.0.0/16 via 10.0.1.1 proto linkdown",
-        "10.8.0.0/16 proto encap scope 253",
+        "10.8.0.0/16 proto encap scope link",
         "10.8.0.0/16 tos offload via 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 congctl lock rttvar",
         "10.8.0.0/16 proto metric scope link",
@@ -1185,7 +1206,7 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
         let batch =
             released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{route}: refused"));
         assert!(
-            route_commands(&batch).iter().any(|run| run == route),
+            route_commands(&batch).contains(&fake_routes4::recorded(route)),
             "{route}: {batch:?}"
         );
     }
@@ -1193,7 +1214,9 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
     let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 proto dead dead linkdown \n");
     let batch = released_batch(&primary(), &listed).expect("the flagged route binds");
     assert!(
-        route_commands(&batch).contains(&"10.8.0.0/16 via 10.0.1.1 proto dead".to_owned()),
+        route_commands(&batch).contains(&fake_routes4::recorded(
+            "10.8.0.0/16 via 10.0.1.1 proto dead"
+        )),
         "{batch:?}"
     );
     for route in [
@@ -1208,18 +1231,18 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
 }
 
 /// A word outside the attributes release replays refuses the bind, and so
-/// does an attribute whose value is missing or malformed. A `dev` word is
-/// none of the listing by device, which prints no route's device: a route
-/// line that names its device is the complete listing's, where a route of
-/// the ENI's device is one the listing by device holds, and the capture
-/// records nothing of it.
+/// does an attribute whose value is malformed: the tool's JSON holds each
+/// as a member outside those a route of the device may hold, or as a
+/// member of another form. A route of the device's own listing that names
+/// the device is the device's as every other.
 #[test]
 fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
-    let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 dev ens6 \n");
-    assert_eq!(
-        released_batch(&primary(), &listed),
-        None,
-        "a route line that names its device is the complete listing's, and the listing by device holds no line of it"
+    let named = "10.8.0.0/16 via 10.0.1.1";
+    let listed = format!("{PREFIX_ROUTE}{named} dev ens6 \n");
+    let batch = released_batch(&primary(), &listed).expect("a route that names its device binds");
+    assert!(
+        route_commands(&batch).contains(&named.to_owned()),
+        "{batch:?}"
     );
     for route in [
         "10.8.0.0/16 via 10.0.1.1 pervasive",
@@ -1227,7 +1250,6 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.8.0.0/16 via 10.0.1.1 uid 0",
         "10.8.0.0/16 from 10.0.1.0/24 via 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 expires 30sec",
-        "10.8.0.0/16 via 10.0.1.1 metric",
         "10.8.0.0/16 via 10.0.1.1 metric five",
         "10.8.0.0/16 via gateway",
         "10.8.0.0/16 via inet6 10.0.1.1",
@@ -1237,15 +1259,12 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.0.0.0/08 via 10.0.1.1",
         "10.8.0.0/+16 via 10.0.1.1",
         "ten.eight/16 via 10.0.1.1",
-        "10.8.0.0/16 via 10.0.1.1 mtu lock",
         "10.8.0.0/16 via 10.0.1.1 mtu big",
         "10.8.0.0/16 via 10.0.1.1 scope via",
         "10.8.0.0/16 scope uplink",
         "10.8.0.0/16 scope 256",
         "multicast default via inet6 fe80::1 scope link",
         "10.8.0.0/16 nexthop via 10.0.1.1 weight 1",
-        "10.8.0.0/16 via 10.0.1.1 proto zebra\u{a0}tos 0x10",
-        "10.8.0.0/16 via 10.0.1.1 proto zebra\u{2003}onlink",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
         assert_eq!(released_batch(&primary(), &listed), None, "{route}");
@@ -1265,7 +1284,7 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         let batch =
             released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{route}: refused"));
         assert!(
-            route_commands(&batch).iter().any(|run| run == route),
+            route_commands(&batch).contains(&fake_routes4::recorded(route)),
             "{route}: {batch:?}"
         );
     }
@@ -1329,7 +1348,7 @@ fn a_route_that_a_release_would_replay_as_another_refuses_the_bind() {
     let bound_as_listed = |route: &str| {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
         let batch = released_batch(&primary(), &listed)?;
-        Some(route_commands(&batch).iter().any(|run| run == route))
+        Some(route_commands(&batch).contains(&fake_routes4::recorded(route)))
     };
     let admitted: Vec<&str> = (rows.iter())
         .filter(|(refused, _)| bound_as_listed(refused).is_some())
@@ -1426,7 +1445,10 @@ fn two_routes_under_one_replace_key_refuse_the_bind() {
             released_batch(&primary(), &listed).unwrap_or_else(|| panic!("{pair:?}: refused"));
         let routes = route_commands(&batch);
         for route in pair {
-            assert!(routes.iter().any(|run| run == route), "{pair:?}: {batch:?}");
+            assert!(
+                routes.contains(&fake_routes4::recorded(route)),
+                "{pair:?}: {batch:?}"
+            );
         }
     }
 }
@@ -1610,12 +1632,12 @@ fn a_route_with_a_program_s_annotation_is_read_by_none_of_its_attributes() {
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
     let bound = |host: &str| released_beside(&primary(), &listed, &format!("{host} \n")).is_some();
     let refused = [
-        "10.60.0.0/16 \\\tnexthop encap bpf in audit out dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1",
-        "10.9.0.0/16  encap bpf in policy metric 7 hook.o via 10.1.1.1 dev d1",
-        "10.50.0.0/16  encap bpf in policy table 7 hook.o via 10.1.1.1 dev d1 src 10.0.1.5",
-        "10.9.0.0/16  encap bpf xmit policy dev ens6 metric dev d1 scope link",
-        "10.60.0.0/16  encap bpf in audit out via 10.1.1.1 dev d1",
-        "10.50.0.0/16  encap bpf in policy table 7 hook.o via 10.1.1.1 dev d1 src 10.1.1.5",
+        "10.60.0.0/16 \\\tnexthop encap bpf in \"audit out\" dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1",
+        "10.9.0.0/16  encap bpf in \"policy metric 7 hook.o\" via 10.1.1.1 dev d1",
+        "10.50.0.0/16  encap bpf in \"policy table 7 hook.o\" via 10.1.1.1 dev d1 src 10.0.1.5",
+        "10.9.0.0/16  encap bpf xmit \"policy dev ens6 metric\" dev d1 scope link",
+        "10.60.0.0/16  encap bpf in \"audit out\" via 10.1.1.1 dev d1",
+        "10.50.0.0/16  encap bpf in \"policy table 7 hook.o\" via 10.1.1.1 dev d1 src 10.1.1.5",
     ];
     assert_eq!(
         refused.map(bound),
@@ -1652,11 +1674,11 @@ fn a_route_with_a_program_s_annotation_refuses_the_bind_whatever_its_words_read_
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
     let bound = |host: &str| released_beside(&primary(), &listed, &format!("{host} \n")).is_some();
     let refused = [
-        "blackhole 10.99.0.0/16 encap bpf in policy nexthop hook.o:[entry] src 10.0.1.5",
-        "blackhole 10.50.0.0/16 encap bpf out audit metric src 10.0.1.5",
-        "blackhole 10.50.0.0/16 nhid 8  encap bpf in policy dev d1",
-        "10.50.0.0/16  encap bpf in policy dev d1\n10.99.0.0/16 table 7 hook.o via 10.1.1.1 dev d1 src 10.0.1.5",
-        "10.50.0.0/16  encap bpf in policy dev d1\n10.99.0.0/16 nexthop via 10.1.1.1 dev d1 src 10.0.1.5",
+        "blackhole 10.99.0.0/16 encap bpf in \"policy nexthop hook.o:[entry]\" src 10.0.1.5",
+        "blackhole 10.50.0.0/16 encap bpf out \"audit metric\" src 10.0.1.5",
+        "blackhole 10.50.0.0/16 nhid 8  encap bpf in \"policy dev d1\"",
+        "10.50.0.0/16  encap bpf in \"policy dev d1\n10.99.0.0/16 table 7 hook.o\" via 10.1.1.1 dev d1 src 10.0.1.5",
+        "10.50.0.0/16  encap bpf in \"policy dev d1\n10.99.0.0/16 nexthop\" via 10.1.1.1 dev d1 src 10.0.1.5",
     ];
     assert_eq!(
         refused.map(bound),

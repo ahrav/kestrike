@@ -20,6 +20,7 @@ use super::held_directory::HeldDirectory;
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
 use super::listing::{self, Value};
+use super::saved;
 use super::tool::{LIMITS, Running, idle};
 
 /// The search path of every tool the bind runs, as root.
@@ -433,6 +434,40 @@ pub trait Kernel {
         census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>>;
 
+    /// Starts `program` with `args` for a settled listing run of a route
+    /// dump: a program that takes one command a process and writes the
+    /// kernel's own messages of a route listing and no text, as
+    /// `ip route save` does. The run is settled as
+    /// [`start_settled_listing`](Self::start_settled_listing) settles a
+    /// run of printed lines, under no census, and the output of a run is
+    /// the dump's messages as text, one a line (`saved::lines`): the
+    /// bytes of each as hexadecimal digits, with its sequence number and
+    /// its port, which differ between two runs of one table, as zeros.
+    /// A caller starts the run where it feeds and finishes it: a run
+    /// that is started and not finished is left to its drop, as every
+    /// started run is.
+    ///
+    /// An implementation that starts a process says in a body of its own
+    /// how it takes the dump's bytes, as [`SysfsKernel`] does: a tool
+    /// runner that reads text refuses them. The provided body is for an
+    /// implementation that answers a listing itself: it hands the call to
+    /// that implementation's `start_settled_listing`, whose answer is the
+    /// text of the dump.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_settled_listing`](Self::start_settled_listing) for a
+    /// program that takes one command a process, and `InvalidInput` for
+    /// `args` under which the program takes its commands on its standard
+    /// input.
+    fn start_settled_dump<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_settled_listing(program, args, None)
+    }
+
     /// Runs `program` as [`run`](Self::run) does, as a listing run: it is
     /// started through [`start_listing`](Self::start_listing), fed and
     /// finished.
@@ -777,6 +812,11 @@ struct SettledListing<'c> {
     args: Vec<String>,
     input: String,
     census: Option<Box<Census<'c>>>,
+    /// Whether the program writes a route dump and no text
+    /// ([`Kernel::start_settled_dump`]): the output of each of its
+    /// processes is then read as bytes and handed on as the text of its
+    /// messages.
+    dump: bool,
     /// The reading ahead of the first run, which the feed takes: none
     /// with no census and for an input of zero bytes.
     ahead: Option<io::Result<[u32; 7]>>,
@@ -793,7 +833,9 @@ impl SettledListing<'_> {
     /// the end of the one before, and the run's listing is their outputs
     /// in that order. Each process ends by the settled run's deadline. A
     /// process that fails ends the run with its error, and none is
-    /// started behind it.
+    /// started behind it. The output of a process that writes a route
+    /// dump is the text of the dump's messages (`saved::lines`), and a
+    /// dump outside its form fails the run as a process does.
     fn listed(&self, first: Option<Running>, args: &[&str]) -> io::Result<String> {
         let by_deadline = |words: &[&str]| {
             Ok::<_, io::Error>(
@@ -818,7 +860,10 @@ impl SettledListing<'_> {
                 .collect();
             let mut one = by_deadline(&words)?;
             one.feed("");
-            listed.push_str(&one.run()?);
+            match self.dump {
+                true => listed.push_str(&saved::lines(&one.run_bytes()?)?),
+                false => listed.push_str(&one.run()?),
+            }
         }
         Ok(listed)
     }
@@ -1363,6 +1408,31 @@ impl Kernel for SysfsKernel {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             input: String::new(),
             census,
+            dump: false,
+            ahead: None,
+        }))
+    }
+
+    /// The run is a settled listing run whose processes start at the
+    /// finish, each a listing run of the tool runner whose standard
+    /// output is taken as bytes (`Running::run_bytes`) and handed on as
+    /// the text of the dump's messages.
+    fn start_settled_dump<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        if !one_command_a_process(args) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Box::new(SettledListing {
+            deadline: Instant::now() + LIMITS.total,
+            first: None,
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            input: String::new(),
+            census: None,
+            dump: true,
             ahead: None,
         }))
     }

@@ -14,6 +14,7 @@ use std::path::Path;
 
 use super::eni::{Eni, EniError, without_proxy};
 use super::fake_neighbors::{Entry, READ, not_found};
+use super::fake_routes4;
 use super::fixture::{
     ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, neighbor_entry, not_run,
     spawn_quiet,
@@ -47,7 +48,7 @@ fn unlisted(hops: &[Ipv4Addr]) -> (Fixture, FakeKernel, Eni) {
         .map(|hop| neighbor_entry(&hop.to_string(), Some(&mac(*hop).1), "REACHABLE"))
         .collect();
     fs::write(fixture.root.join("neigh/ens6"), entries).unwrap();
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     (kernel.outputs.borrow_mut()).insert(READ[0].to_owned(), Some("[]\n".to_owned()));
     let eni = fixture.host.resolve_eni(&FakeMetadata::new(), ENI).unwrap();
     (fixture, kernel, eni)

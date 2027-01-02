@@ -23,6 +23,7 @@ use super::binder::{
     mappings_path,
 };
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed, stale_gateway};
+use super::fake_routes4;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
     group_of, listened, make_fifo, owner_dir, record_at, release as reader_of,
@@ -116,7 +117,7 @@ impl World {
     fn tool(&self, owner: Owner) -> Binder<FakeKernel> {
         Binder {
             host: self.fixture.host.clone(),
-            kernel: FakeKernel::new(&self.fixture.host),
+            kernel: fake_routes4::kernel(&self.fixture.host),
             state_dir: self.dir(owner),
         }
     }
@@ -2119,7 +2120,7 @@ fn the_inspector_s_read_tells_another_function_at_the_address_from_the_one_the_b
     assert_eq!(inspected(&world), own, "control: the unchanged function");
     world.leave(X);
     world.attach(V2, X);
-    let kernel = FakeKernel::new(&world.fixture.host);
+    let kernel = fake_routes4::kernel(&world.fixture.host);
     let host = &world.fixture.host;
     for (path, value) in [
         (host.pci(X).join("driver_override"), "vfio-pci"),

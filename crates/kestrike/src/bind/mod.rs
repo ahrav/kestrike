@@ -392,6 +392,8 @@ mod fake_neighbors;
 #[cfg(test)]
 mod fake_routes;
 #[cfg(test)]
+mod fake_routes4;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
@@ -546,7 +548,6 @@ mod rule_attachment_tests;
 mod ruled_read_tests;
 #[cfg(test)]
 mod ruled_record_tests;
-#[cfg(test)]
 mod saved;
 // The cases read messages as a host that puts the low byte first writes them.
 #[cfg(all(test, target_endian = "little"))]

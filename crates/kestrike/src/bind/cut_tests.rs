@@ -40,6 +40,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use super::binder::{BindError, Binder, VFIO, mappings_path};
 use super::binder_tests::bind_eni;
 use super::fake_links;
+use super::fake_routes4;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, INSTANCE, Journal, ROUTE_READ, VOLUME,
     euid, host_at, neighbor_entry, temp_base, with_non_utf8_base,
@@ -444,7 +445,7 @@ fn the_binder_child_runs_its_action_to_its_cut() {
 fn journaled_binder(root: &Path, journal: &Path, cut: Option<&'static Cut>) -> Binder<FakeKernel> {
     let host = host_at(root);
     let state_dir = root.join("run");
-    let kernel = FakeKernel::new(&host);
+    let kernel = fake_routes4::kernel(&host);
     let open = || {
         OpenOptions::new()
             .create(true)

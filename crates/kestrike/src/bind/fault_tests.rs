@@ -40,6 +40,7 @@ use super::binder_tests::{
     SECONDARY_BDF, between_checks, bind_eni, neighbors_untouched, new_binder, observed,
     stale_gateway, untouched, with_secondary_under,
 };
+use super::fake_routes4;
 use super::fixture::{
     BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, euid, group_of, on_writable_tmpfs,
     temp_base, tmpfs_or, tmpfs_or_temp_dir,
@@ -1469,7 +1470,7 @@ fn exclusion_guard_state_race() {
     bound.binder.kernel.after_write.replace(Some((
         "nvme/bind",
         Box::new(move || {
-            FakeKernel::new(&host)
+            fake_routes4::kernel(&host)
                 .write(&host.bind_file("vfio-pci"), ENI_BDF)
                 .unwrap();
         }),

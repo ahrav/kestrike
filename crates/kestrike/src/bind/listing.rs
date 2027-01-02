@@ -1000,6 +1000,12 @@ pub(crate) fn proxies(listing: &[Value]) -> Result<Vec<Neighbor<'_>>, Refusal> {
 /// The number of the main table, as `-N` prints it in the member `table`.
 pub(crate) const MAIN: u32 = 254;
 
+/// The members of an encapsulation's object that name a program: those
+/// of a `bpf` encapsulation and that of the `seg6local` action
+/// `End.BPF`. The tool prints the program's annotation as the member's
+/// string.
+const PROGRAMS: [&str; 4] = ["in", "out", "xmit", "endpoint"];
+
 /// One route of a route listing: the members the binder decides from.
 #[derive(Debug)]
 pub(crate) struct Route<'v> {
@@ -1024,6 +1030,34 @@ pub(crate) struct Route<'v> {
     pub(crate) metric: Option<u32>,
     /// The words of the member `flags`; none for a route without it.
     pub(crate) flags: Vec<&'v str>,
+    /// The member `gateway`, a gateway of the route's own family.
+    pub(crate) gateway: Option<&'v str>,
+    /// The members `family` and `host` of the member `via`, a gateway of
+    /// another family than the route's.
+    pub(crate) via: Option<(&'v str, &'v str)>,
+    /// The member `prefsrc`, the route's preferred source address.
+    pub(crate) source: Option<&'v str>,
+    /// The member `tos`, the route's type of service, which `-N` prints
+    /// as `0x` and two hexadecimal digits.
+    pub(crate) tos: Option<&'v str>,
+    /// The members `from`, where the object holds it, and `to` of the
+    /// member `flow`, the route's realms, each a number in a string under
+    /// `-N`.
+    pub(crate) realms: Option<(Option<&'v str>, &'v str)>,
+    /// Whether the route holds the member `nhid`, the id of a nexthop
+    /// object.
+    pub(crate) object: bool,
+    /// Whether the route holds the member `encap`. An encapsulation of a
+    /// next hop stands in that hop's object and is none of the route's.
+    pub(crate) encapsulated: bool,
+    /// Whether the route's encapsulation, or a next hop's, names a
+    /// program: its object holds a member of [`PROGRAMS`]. The tool
+    /// prints a program's annotation as that member's one string.
+    pub(crate) annotated: bool,
+    /// The members of the one object of the member `metrics`, in listed
+    /// order: each metric under its name with its value. The tool prints
+    /// no member for a metric's lock.
+    pub(crate) metrics: Option<&'v [(String, Value)]>,
     /// Every member of the route's object, the unread ones among them.
     members: &'v [(String, Value)],
 }
@@ -1050,9 +1084,13 @@ impl<'v> Route<'v> {
                 .ok_or(Refusal::Route(name))
         };
         // The tool prints an encapsulation as an object from 6.3.0 on. At 6.2.0 it prints a
-        // string, and the encapsulation's own members stand beside the route's.
+        // string, and the encapsulation's own members stand beside the route's. The answer is
+        // whether the object names a program.
         let encapsulated = |members: &'v [(String, Value)]| match member(members, "encap") {
-            None | Some(Value::Object(_)) => Ok(()),
+            None => Ok(false),
+            Some(Value::Object(block)) => {
+                Ok(PROGRAMS.iter().any(|name| member(block, name).is_some()))
+            }
             Some(_) => Err(Refusal::Route("encap")),
         };
         // The interface index of the one link named `name`.
@@ -1063,7 +1101,7 @@ impl<'v> Route<'v> {
                 _ => Err(Refusal::Route("dev")),
             }
         };
-        encapsulated(members)?;
+        let mut annotated = encapsulated(members)?;
         let hops = match member(members, "nexthops") {
             None => Vec::new(),
             Some(Value::Array(hops)) => (hops.iter())
@@ -1071,7 +1109,7 @@ impl<'v> Route<'v> {
                     let Value::Object(hop) = hop else {
                         return Err(Refusal::Route("nexthops"));
                     };
-                    encapsulated(hop)?;
+                    annotated |= encapsulated(hop)?;
                     index(string(hop, "dev")?.ok_or(Refusal::Route("dev"))?)
                 })
                 .collect::<Result<_, _>>()?,
@@ -1085,6 +1123,37 @@ impl<'v> Route<'v> {
             Some(_) => return Err(Refusal::Route("metric")),
         };
         let flags = strings(members, "flags").map_err(|()| Refusal::Route("flags"))?;
+        // A gateway of another family: the tool prints its family's name and its address.
+        let via = match member(members, "via") {
+            None => None,
+            Some(Value::Object(via)) => {
+                let family = string(via, "family")?.ok_or(Refusal::Route("via"))?;
+                Some((family, string(via, "host")?.ok_or(Refusal::Route("via"))?))
+            }
+            Some(_) => return Err(Refusal::Route("via")),
+        };
+        let realms = match member(members, "flow") {
+            None => None,
+            Some(Value::Object(flow)) => Some((
+                string(flow, "from")?,
+                string(flow, "to")?.ok_or(Refusal::Route("flow"))?,
+            )),
+            Some(_) => return Err(Refusal::Route("flow")),
+        };
+        let object = match member(members, "nhid") {
+            None => false,
+            Some(Value::Number(id)) if u32::try_from(*id).is_ok() => true,
+            Some(_) => return Err(Refusal::Route("nhid")),
+        };
+        // The tool prints a route's metrics as the members of one object in an array.
+        let metrics = match member(members, "metrics") {
+            None => None,
+            Some(Value::Array(metrics)) => match &metrics[..] {
+                [Value::Object(metrics)] => Some(&metrics[..]),
+                _ => return Err(Refusal::Route("metrics")),
+            },
+            Some(_) => return Err(Refusal::Route("metrics")),
+        };
         Ok(Self {
             kind: number("type")?,
             destination: string(members, "dst")?.ok_or(Refusal::Route("dst"))?,
@@ -1095,8 +1164,24 @@ impl<'v> Route<'v> {
             hops,
             metric,
             flags: flags.unwrap_or_default(),
+            gateway: string(members, "gateway")?,
+            via,
+            source: string(members, "prefsrc")?,
+            tos: string(members, "tos")?,
+            realms,
+            object,
+            encapsulated: member(members, "encap").is_some(),
+            annotated,
+            metrics,
             members,
         })
+    }
+
+    /// Whether each member of the route's object is one of `names`. The
+    /// form refuses a member name twice in one object, so each of `names`
+    /// stands once at the most.
+    pub(crate) fn holds_only(&self, names: &[&str]) -> bool {
+        (self.members.iter()).all(|(name, _)| names.contains(&name.as_str()))
     }
 
     /// Whether the members of the route's object are exactly `names`, in
@@ -1167,6 +1252,17 @@ pub(crate) struct Rule<'v> {
     /// device by now.
     pub(crate) incoming_detached: bool,
     pub(crate) outgoing_detached: bool,
+    /// Whether the rule holds the member `not`, which inverts its
+    /// selectors.
+    pub(crate) inverted: bool,
+    /// The members `srclen` and `dstlen`, the prefix length of `src` and
+    /// of `dst`, which the tool prints for an address that is no host
+    /// address.
+    pub(crate) source_length: Option<u32>,
+    pub(crate) destination_length: Option<u32>,
+    /// The number of the member `table`, the table the rule looks up;
+    /// `None` for a rule that holds none.
+    pub(crate) table: Option<u32>,
     /// Every member of the rule's object, the unread ones among them.
     members: &'v [(String, Value)],
 }
@@ -1185,14 +1281,24 @@ impl<'v> Rule<'v> {
         let priority = priority.ok_or(Refusal::Rule("priority"))?;
         // A rule that looks no table up holds no `table`, and one that does holds the table's
         // number.
-        let table = string("table")?;
-        if table.is_some_and(|digits| canonical_number::<u32>(digits.as_bytes()).is_none()) {
-            return Err(Refusal::Rule("table"));
-        }
-        // The kernel's mark of a detached name: the tool prints the member with `null`.
-        let detached = |name: &'static str| match member(members, name) {
+        let table = match string("table")? {
+            None => None,
+            Some(digits) => {
+                Some(canonical_number::<u32>(digits.as_bytes()).ok_or(Refusal::Rule("table"))?)
+            }
+        };
+        // A member the tool prints with `null` where the rule holds the mark: the kernel's mark
+        // of a detached name, and `not`.
+        let marked = |name: &'static str| match member(members, name) {
             None => Ok(false),
             Some(Value::Null | Value::Bool(true)) => Ok(true),
+            Some(_) => Err(Refusal::Rule(name)),
+        };
+        let length = |name: &'static str| match member(members, name) {
+            None => Ok(None),
+            Some(Value::Number(length)) => {
+                (u32::try_from(*length).map(Some)).map_err(|_| Refusal::Rule(name))
+            }
             Some(_) => Err(Refusal::Rule(name)),
         };
         Ok(Self {
@@ -1201,10 +1307,24 @@ impl<'v> Rule<'v> {
             destination: string("dst")?,
             incoming: string("iif")?,
             outgoing: string("oif")?,
-            incoming_detached: detached("iif_detached")?,
-            outgoing_detached: detached("oif_detached")?,
+            incoming_detached: marked("iif_detached")?,
+            outgoing_detached: marked("oif_detached")?,
+            inverted: marked("not")?,
+            source_length: length("srclen")?,
+            destination_length: length("dstlen")?,
+            table,
             members,
         })
+    }
+
+    /// Whether each member of the rule's object is one of `names`.
+    pub(crate) fn holds_only(&self, names: &[&str]) -> bool {
+        (self.members.iter()).all(|(name, _)| names.contains(&name.as_str()))
+    }
+
+    /// Whether the rule's object holds a member `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        member(self.members, name).is_some()
     }
 
     /// The rule as [`words`] shows it.

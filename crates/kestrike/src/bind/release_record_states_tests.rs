@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, not_utf8, observed};
+use super::fake_routes4;
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, make_fifo};
 use super::lock::OwnerLock;
 use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, Mappings, MappingsError};
@@ -173,7 +174,7 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
     let name = mappings_path(&state_dir);
     let (done, answer) = mpsc::channel();
     let releaser = thread::spawn(move || {
-        let kernel = FakeKernel::new(&host);
+        let kernel = fake_routes4::kernel(&host);
         let binder = Binder {
             host,
             kernel,

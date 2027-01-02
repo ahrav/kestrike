@@ -1,6 +1,7 @@
 use super::eni::EniError;
 use super::eni_classes_tests::{COMPLETE, LOCAL_COPY, OWN, ROUTES, derived6, set, with_ipv6};
 use super::fake_routes::Route;
+use super::fake_routes4;
 use super::fixture::{FakeKernel, Fixture};
 
 const OWN_COPY: &str = "10.0.1.0/24 dev ens6 proto kernel scope link src 10.0.1.5 metric 1003\n";
@@ -66,7 +67,7 @@ struct Shape<'a> {
 
 fn captured(shape: &Shape<'_>) -> Result<Vec<String>, EniError> {
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     if let Some(table) = shape.inet6 {
         fixture.file("proc/thread-self/net/if_inet6", table);
     }
@@ -82,7 +83,7 @@ fn captured(shape: &Shape<'_>) -> Result<Vec<String>, EniError> {
     if let Some(routes6) = &shape.routes6 {
         kernel.routes6.replace(routes6.clone());
     }
-    (fixture.host.net_state(&kernel, "ens6")).map(|state| state.routes)
+    (fake_routes4::net_state(&fixture.host, &kernel, "ens6")).map(|state| state.routes)
 }
 
 #[test]
@@ -195,24 +196,24 @@ fn a_route_the_complete_listing_alone_names_under_the_device_refuses_the_capture
     ];
     for (name, by_device, agreeing, alone) in rows {
         let fixture = Fixture::new(512);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         set(&kernel, ROUTES, Some(by_device.into()));
         set(&kernel, COMPLETE, Some(agreeing));
-        let state = fixture.host.net_state(&kernel, "ens6");
+        let state = fake_routes4::net_state(&fixture.host, &kernel, "ens6");
         assert!(state.is_ok(), "premise, {name}: {state:?}");
         set(&kernel, COMPLETE, Some(alone));
-        let state = fixture.host.net_state(&kernel, "ens6");
+        let state = fake_routes4::net_state(&fixture.host, &kernel, "ens6");
         assert_eq!(state, Err(EniError::Unverifiable("routes")), "{name}");
     }
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     let gained = "10.8.0.0/16 via 10.0.1.1";
     set(
         &kernel,
         COMPLETE,
         Some(format!("{OWN_COPY}{gained} dev ens6\n{LOCAL_COPY}")),
     );
-    let first = fixture.host.net_state(&kernel, "ens6");
+    let first = fake_routes4::net_state(&fixture.host, &kernel, "ens6");
     assert_eq!(first, Err(EniError::Unverifiable("routes")));
     set(&kernel, ROUTES, Some(format!("{OWN}{gained}\n")));
     let later = fixture
@@ -254,10 +255,10 @@ fn an_ipv6_route_the_complete_listing_alone_names_under_the_device_refuses_the_c
     for (name, alone) in rows {
         let (fixture, kernel) = with_ipv6();
         kernel.routes6.replace(agreeing.clone());
-        let state = fixture.host.net_state(&kernel, "ens6");
+        let state = fake_routes4::net_state(&fixture.host, &kernel, "ens6");
         assert!(state.is_ok(), "premise, {name}: {state:?}");
         kernel.routes6.replace(alone);
-        let state = fixture.host.net_state(&kernel, "ens6");
+        let state = fake_routes4::net_state(&fixture.host, &kernel, "ens6");
         assert_eq!(state, Err(EniError::Unverifiable("routes")), "{name}");
     }
 }

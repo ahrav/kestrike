@@ -71,6 +71,7 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, SECONDARY_BDF, bind_eni, new_binder, with_secondary,
 };
 use super::eni::{EniError, HostRoutes, IP_SHOW};
+use super::fake_routes4;
 use super::fixture::{
     ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests, neighbor_entry,
     one_answer,
@@ -449,24 +450,27 @@ impl Kernel for Hosted<'_> {
         // The route read of a restore: its two listings and no other line, the first by the
         // interface index of the release's device.
         let read = HostRoutes::shows(&format!("if{}", self.interface.index));
-        // The listing by the interface's name, which a bind's capture alone asks for.
-        let own = format!("route show table all dev {}", self.interface.name);
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
             ("ip", shows) if shows == IP_SHOW && read.as_deref() == Some(input) => {
                 Ok(self.routes.read(self.interface))
             }
-            ("ip", shows)
-                if shows == IP_SHOW && input.lines().any(|line| line.trim_end() == own) =>
-            {
+            // The listing of the IPv4 routes of every table, which a bind's capture alone asks
+            // for as the tool's JSON: the fake prints the host's table of this instant in that
+            // form, from the printed listings of it.
+            ("ip", ["-4", "-json", "-details", "-N"]) => {
                 let held = self.routes.held();
                 let listings = [
-                    (format!("ip -4 -o {own}"), held.own(self.interface)),
+                    (
+                        format!("ip -4 -o route show table all dev {}", self.interface.name),
+                        held.own(self.interface),
+                    ),
                     (ROUTE_READ[1].to_owned(), held.complete()),
                 ];
                 drop(held);
                 let scripted = listings.map(|(line, listed)| (line, Some(listed)));
                 self.inner.outputs.borrow_mut().extend(scripted);
+                fake_routes4::list(&self.inner);
                 self.inner.run(program, args, input)
             }
             _ => self.inner.run(program, args, input),
@@ -545,7 +549,7 @@ fn release(
 ) -> Result<(), BindError> {
     let _ending = Ending(routes);
     let kernel = Hosted {
-        inner: FakeKernel::new(host),
+        inner: fake_routes4::kernel(host),
         routes,
         interface,
         record: mappings_path(&state_dir),
@@ -574,6 +578,7 @@ fn second_bound((fixture, metadata): &Tree, gateway: &str) -> PathBuf {
     let listing = format!("ip -4 -o route show table all dev {}", SECOND.name);
     let routes = Some(format!("{} \n{gateway} \n", SECOND.prefix));
     binder.kernel.outputs.borrow_mut().insert(listing, routes);
+    fake_routes4::list(&binder.kernel);
     let entry = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
     fixture.neighbor(SECOND.name, &entry);
     let manifest = Fixture::manifest_of(&fixture.host);
@@ -617,6 +622,7 @@ fn released_at_once(first: &Tree, second: &Tree) -> Left {
     let listing = format!("ip -4 -o route show table all dev {}", FIRST.name);
     let routes = Some(format!("{} \n{GATEWAY_ROUTE} \n", FIRST.prefix));
     binder.kernel.outputs.borrow_mut().insert(listing, routes);
+    fake_routes4::list(&binder.kernel);
     bind_eni(&binder, None, &first.1).expect("premise: the first owner's bind succeeds");
     // The first interface is on `vfio-pci` from here on, and its routes are off the host.
     let fixture = &second.0;
@@ -792,7 +798,7 @@ fn bound_beside_a_release(first: &Tree, second: &Tree, start: Start) -> Beside {
             let binder = Binder {
                 host: fixture.host.clone(),
                 kernel: Hosted {
-                    inner: FakeKernel::new(&fixture.host),
+                    inner: fake_routes4::kernel(&fixture.host),
                     routes: &routes,
                     interface: FIRST,
                     record: mappings_path(&fixture.state_dir()),

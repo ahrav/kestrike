@@ -14,6 +14,7 @@
 use super::eni::{EniClass, EniError, NetState};
 use super::fake_links::{self, Link};
 use super::fake_routes::{self, Hop, LISTED, READ6, Route, Rule};
+use super::fake_routes4;
 use super::fixture::{ENI_MAC, FakeKernel, Fixture};
 
 /// The `if_inet6` line of the ENI's link-local address, and the address
@@ -34,7 +35,7 @@ const IP: Captured = Err(EniError::Unverifiable("ip"));
 /// its kernel.
 fn host6() -> (Fixture, FakeKernel) {
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL);
     (fixture, kernel)
 }
@@ -114,7 +115,7 @@ fn a_link_local_address_of_a_device_named_with_a_space_outside_ascii_is_not_the_
     const OTHER: &str = "ens6\u{2003}";
     let captured = |routes: &[Route]| {
         let fixture = Fixture::new(512);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         fixture.file(
             "proc/thread-self/net/if_inet6",
             &format!("fe800000000000000000000000000009 07 40 20 80 {OTHER}\n"),
@@ -165,18 +166,21 @@ fn a_capture_s_ipv6_read_of_iproute2_6_2_0_and_6_10_0_is_three_json_arrays_of_on
     assert_eq!(began, [first], "one process read the three listings");
 }
 
-/// The program of a capture's printed IPv4 listings holds no batch. `ip`
-/// asks the kernel for a
+/// The program of a capture's IPv4 routes holds no batch. `ip` asks the
+/// kernel for a
 /// strict route listing, which walks no route's cached exceptions, only
 /// for a command of its arguments, so the program is started as
-/// `ip -4 -o` alone, and its listings, the device's routes, every route
-/// of the host and the rules, are its three commands in that order, each
-/// a process's of the system kernel. A capture whose program of the IPv4
-/// routes was a batch would start `ip -4 -o` under `-batch`. The one
+/// `ip -4 -json -details -N` alone, and its two commands, each a process
+/// of the system kernel's, are the complete listing of every table and,
+/// behind it, that listing by the device, the check of the first. The printed
+/// rule listing is the one command of `ip -4 -o`. The route dump's
+/// program, `ip -4`, is not started where no route of the device holds
+/// a metric. A capture whose program of the IPv4
+/// routes was a batch would start it under `-batch`. The one
 /// other program a capture starts under `-4` is the batch that lists the
 /// links and the IPv4 rules as JSON, which lists no route.
 #[test]
-fn a_capture_s_ipv4_read_is_three_commands_of_a_program_that_holds_no_batch() {
+fn a_capture_s_ipv4_route_read_is_two_commands_of_a_program_that_holds_no_batch() {
     let (fixture, kernel) = host6();
     let state = fixture.host.net_state(&kernel, "ens6");
     assert!(state.is_ok(), "{state:?}");
@@ -184,7 +188,14 @@ fn a_capture_s_ipv4_read_is_three_commands_of_a_program_that_holds_no_batch() {
     let started: Vec<&String> = (starts.iter())
         .filter(|start| start.starts_with("ip -4"))
         .collect();
-    assert_eq!(started, ["ip -4 -o", "ip -4 -json -details -N -batch -"]);
+    assert_eq!(
+        started,
+        [
+            "ip -4 -o",
+            "ip -4 -json -details -N",
+            "ip -4 -json -details -N -batch -"
+        ]
+    );
     let runs = kernel.runs.borrow();
     let ipv4: Vec<&String> = (runs.iter())
         .filter(|run| run.starts_with("ip -4"))
@@ -192,9 +203,9 @@ fn a_capture_s_ipv4_read_is_three_commands_of_a_program_that_holds_no_batch() {
     assert_eq!(
         ipv4,
         [
-            "ip -4 -o route show table all dev ens6",
-            "ip -4 -o route show table all",
             "ip -4 -o rule show",
+            "ip -4 -json -details -N route show table all",
+            "ip -4 -json -details -N route show table all dev ens6",
             "ip -4 -json -details -N link show",
             "ip -4 -json -details -N rule show"
         ]
@@ -677,7 +688,10 @@ fn a_capture_of_the_fixture_s_second_eni_judges_its_own_ipv6_routes() {
     let read = |routes: &[Route]| {
         let fixture = Fixture::new(512);
         fixture.netdev("ens7", "0000:00:07.0", "0a:77:77:77:77:77", 0x1003);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        // The device holds no IPv4 route, and its listing by device prints none.
+        let by_device = "ip -4 -o route show table all dev ens7";
+        fake_routes4::script(&kernel, by_device, Some(String::new()));
         fixture.file(
             "proc/thread-self/net/if_inet6",
             "fe800000000000000000000000000007 07 40 20 80     ens7\n",
@@ -711,7 +725,7 @@ fn a_capture_of_the_fixture_s_second_eni_judges_its_own_ipv6_routes() {
 fn an_ipv6_program_fed_no_command_prints_nothing_or_the_capture_refuses() {
     let read = |printed: Option<&str>| {
         let fixture = Fixture::new(512);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         if let Some(printed) = printed {
             let unfed = "ip -6 -json -details -N".to_owned();
             (kernel.outputs.borrow_mut()).insert(unfed, Some(printed.to_owned()));

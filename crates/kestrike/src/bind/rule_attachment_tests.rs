@@ -34,6 +34,7 @@ use super::eni::{EniClass, EniError, NetState};
 use super::eni_classes_tests::{set, with_ipv6};
 use super::fake_links::{self, Link};
 use super::fake_routes::{READ4, READ6, RULES4_PRINTED, Rule, rules_json, rules4_json};
+use super::fake_routes4;
 use super::fixture::{ENI_MAC, FakeKernel, Fixture};
 use super::host::Kernel;
 use super::listing;
@@ -50,7 +51,7 @@ const PRIORITY: u32 = 32765;
 /// `if_inet6`, and one with IPv6 whose ENI holds its link-local address.
 fn hosts() -> [(Fixture, FakeKernel); 2] {
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     [(fixture, kernel), with_ipv6()]
 }
 
@@ -59,7 +60,7 @@ fn hosts() -> [(Fixture, FakeKernel); 2] {
 fn captured(script: impl Fn(&FakeKernel)) -> Captured {
     hosts().map(|(fixture, kernel)| {
         script(&kernel);
-        fixture.host.net_state(&kernel, "ens6")
+        fake_routes4::net_state(&fixture.host, &kernel, "ens6")
     })
 }
 
@@ -545,21 +546,23 @@ fn a_listing_of_the_links_and_the_ipv4_rules_outside_its_form_refuses_the_captur
 /// that takes its commands as a batch, the links ahead of the rules, and
 /// reads the printed rule listing of its IPv4 program beside them. A
 /// capture that listed the links in another process than the rules would
-/// start a second program for them, and one that took its link listing
-/// from the IPv6 program would start none on the host without IPv6.
+/// start a second batch for them, and one that took its link listing
+/// from the IPv6 program would start none on the host without IPv6. The
+/// program of the IPv4 routes opens with the same arguments and holds no
+/// batch.
 #[test]
 fn a_capture_reads_the_links_and_the_ipv4_rules_as_two_json_arrays_of_one_process() {
     for (fixture, kernel) in hosts() {
-        let state = fixture.host.net_state(&kernel, "ens6");
+        let state = fake_routes4::net_state(&fixture.host, &kernel, "ens6");
         assert!(state.is_ok(), "{state:?}");
         let starts = kernel.starts.borrow();
         let started: Vec<&String> = (starts.iter())
-            .filter(|start| start.starts_with("ip -4 -json"))
+            .filter(|start| start.starts_with("ip -4 -json") && start.ends_with("-batch -"))
             .collect();
         assert_eq!(started, ["ip -4 -json -details -N -batch -"]);
         let runs = kernel.runs.borrow();
         let listed: Vec<usize> = (runs.iter().enumerate())
-            .filter(|(_, run)| run.starts_with("ip -4 -json"))
+            .filter(|(_, run)| READ4.contains(&run.as_str()))
             .map(|(at, _)| at)
             .collect();
         let first = *listed
@@ -740,7 +743,7 @@ fn the_links_and_the_ipv4_rules_share_the_bound_of_one_tool_run() {
     };
     let read = |count: usize| {
         let fixture = Fixture::new(512);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         set(&kernel, RULES4_PRINTED, Some(filler(count)));
         let printed = |command: &str| {
             // Each array is the batch program's, fed the one command, as the capture starts it.
@@ -748,7 +751,10 @@ fn the_links_and_the_ipv4_rules_share_the_bound_of_one_tool_run() {
             listed.expect("the fixture's kernel lists").len()
         };
         let lengths = (printed("link show\n"), printed("rule show\n"));
-        (lengths, fixture.host.net_state(&kernel, "ens6").map(drop))
+        (
+            lengths,
+            fake_routes4::net_state(&fixture.host, &kernel, "ens6").map(drop),
+        )
     };
     // One rule's object and its comma.
     let ((links, few), _) = read(2);

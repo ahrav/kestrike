@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, observed, untouched};
+use super::fake_routes4;
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture};
 use super::lock::DeviceLock;
 use super::mappings::Mappings;
@@ -137,7 +138,7 @@ fn a_second_owner_s_bind_during_another_bind_s_move_refuses_with_lock_and_moves_
     let second_dir_made = fs::create_dir_all(&second_dir).is_ok();
     let second = Rc::new(Binder {
         host: fixture.host.clone(),
-        kernel: FakeKernel::new(&fixture.host),
+        kernel: fake_routes4::kernel(&fixture.host),
         state_dir: second_dir,
     });
 

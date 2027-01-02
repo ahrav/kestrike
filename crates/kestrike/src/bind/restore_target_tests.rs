@@ -514,6 +514,7 @@ fn each_restore_batch_orders_the_mtu_link_addresses_and_routes() {
         ),
     );
     drop(outputs);
+    super::fake_routes4::list(&binder.kernel);
     let mappings =
         bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI-only bind succeeds");
     let net = mappings.eni.map(|eni| eni.net);

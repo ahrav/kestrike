@@ -18,6 +18,7 @@ use std::net::Ipv4Addr;
 
 use super::eni::{Eni, EniError};
 use super::fake_neighbors::{Entry, LISTED, READ, json, of_device, table};
+use super::fake_routes4;
 use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture};
 
 /// The hop every case but the first resolves, and the hardware address its
@@ -32,7 +33,7 @@ const MAC: [u8; 6] = [0x0a, 0, 0, 0, 1, 9];
 fn listed(proxies: &str, entries: &str) -> (Fixture, FakeKernel, Eni) {
     let fixture = Fixture::new(512);
     fs::write(fixture.root.join("neigh/ens6"), "").unwrap();
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     for (line, output) in READ.into_iter().zip([proxies, entries]) {
         let scripted = Some(output.to_owned());
         kernel
@@ -75,7 +76,7 @@ fn reachable() -> Entry {
 fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
     let fixture = Fixture::new(512);
     fs::write(fixture.root.join("neigh/ens6"), "").unwrap();
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     let once = VecDeque::from([Some("[]\n".to_owned())]);
     kernel.queued.borrow_mut().insert(READ[1].to_owned(), once);
     kernel.answers.borrow_mut().insert(HOP, LLADDR);
@@ -555,7 +556,7 @@ fn a_read_behind_a_solicitation_refuses_as_the_first_read_does() {
     for (entries, refusal) in later {
         let fixture = Fixture::new(512);
         fs::write(fixture.root.join("neigh/ens6"), "").unwrap();
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         let once = VecDeque::from([Some("[]\n".to_owned())]);
         kernel.queued.borrow_mut().insert(READ[1].to_owned(), once);
         let scripted = Some(entries.clone());
@@ -647,7 +648,7 @@ fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
     for (line, first, later) in scripts {
         let fixture = Fixture::new(512);
         fs::write(fixture.root.join("neigh/ens6"), &own).unwrap();
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         let once = VecDeque::from([Some(first)]);
         kernel.queued.borrow_mut().insert(line.to_owned(), once);
         (kernel.outputs.borrow_mut()).insert(line.to_owned(), Some(later));

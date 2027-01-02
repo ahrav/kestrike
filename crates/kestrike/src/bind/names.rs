@@ -90,6 +90,17 @@ const PROTOCOLS: [(&str, u32); 21] = [
 const SCOPES: [(&str, u32); 5] = [("global", 0), ("site", 200), ("link", 253), ("host", 254), ("nowhere", 255)];
 const TABLES: [(&str, u32); 3] = [("default", 253), ("main", 254), ("local", 255)];
 
+/// The name `ip` holds built in for the protocol `number`, under which it prints the protocol where no names
+/// file names it otherwise; `None` for a number it holds no name for, which it prints as the number.
+pub(crate) fn protocol(number: u32) -> Option<&'static str> {
+    (PROTOCOLS.iter().find(|(_, value)| *value == number)).map(|(name, _)| *name)
+}
+
+/// The name `ip` holds built in for the scope `number`, as [`protocol`] gives a protocol's.
+pub(crate) fn scope(number: u32) -> Option<&'static str> {
+    (SCOPES.iter().find(|(_, value)| *value == number)).map(|(name, _)| *name)
+}
+
 /// A names file, or a drop-in directory, outside the closed form: its path on the host, the line counted from 1,
 /// or 0 where the entry itself is refused, and the refused construct.
 #[derive(Debug, Clone, PartialEq, Eq)]

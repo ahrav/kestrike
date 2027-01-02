@@ -51,6 +51,7 @@ use sha2::{Digest, Sha256};
 use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::cut_tests::handed;
+use super::fake_routes4;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
     host_at, owner_dir, status_quiet, temp_base, tools, with_non_utf8_base,
@@ -168,7 +169,7 @@ fn the_supervised_binder_child_runs_its_call() {
         .collect();
     replay_control::connect(root.clone(), &handed(SOCKET), &mode);
     let host = host_at(&root);
-    let kernel = FakeKernel::new(&host);
+    let kernel = fake_routes4::kernel(&host);
     let state_dir = root.join(format!("owner-{owner}"));
     kernel.journal.replace(Some(Journal {
         log: OpenOptions::new()
@@ -1153,7 +1154,7 @@ fn two_readable_records_of_a_device_on_vfio_fail_the_census() {
     let live = Live::enter();
     let host = replay.fixture.host.clone();
     let binder = Binder {
-        kernel: FakeKernel::new(&host),
+        kernel: fake_routes4::kernel(&host),
         state_dir: replay.state_dir(1),
         host,
     };

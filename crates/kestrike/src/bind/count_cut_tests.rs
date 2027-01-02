@@ -25,6 +25,7 @@ use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder};
 use super::cut_tests::{DEADLINE, LIFETIME, STRAY, handed, reached, rendezvous};
 use super::fake_disk::{Reference, hold_open, soft_size};
+use super::fake_routes4;
 use super::fixture::{
     Action, BDF, FakeKernel, Fixture, Journal, Live, VOLUME, host_at, temp_base, with_non_utf8_base,
 };
@@ -98,7 +99,7 @@ fn the_count_child_binds_to_its_cut() {
     let cut: usize = env(AT).parse().unwrap();
     let host = host_at(&root);
     let state_dir = root.join("run");
-    let kernel = FakeKernel::new(&host);
+    let kernel = fake_routes4::kernel(&host);
     let log = || {
         let mut options = OpenOptions::new();
         options.create(true).append(true).open(handed(LOG)).unwrap()

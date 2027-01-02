@@ -15,6 +15,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fake_links::{self, Address, Link};
 use super::fake_routes::READ6;
+use super::fake_routes4;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
@@ -40,7 +41,7 @@ pub(super) const ALLOWLISTED: VfioPosture = VfioPosture {
 pub(super) fn new_binder(fixture: &Fixture) -> Binder<FakeKernel> {
     Binder {
         host: fixture.host.clone(),
-        kernel: FakeKernel::new(&fixture.host),
+        kernel: fake_routes4::kernel(&fixture.host),
         state_dir: fixture.state_dir(),
     }
 }
@@ -4560,7 +4561,7 @@ fn release_unbinds_from_vfio_pci_only_a_device_it_guards() {
     binder.kernel.after_write.replace(Some((
         "nvme/bind",
         Box::new(move || {
-            let probe = FakeKernel::new(&host);
+            let probe = fake_routes4::kernel(&host);
             probe.write(&host.bind_file("vfio-pci"), ENI_BDF).unwrap();
         }),
     )));
@@ -4719,6 +4720,7 @@ fn an_eni_amazon_ec2_net_utils_policy_routes_refuses_before_any_write() {
         );
         outputs.insert("ip -4 -o rule show".into(), Some(rules));
         drop(outputs);
+        fake_routes4::list(&binder.kernel);
         let refused = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new());
         assert!(
             matches!(&refused, Err(BindError::Eni(EniError::Unverifiable(detail))) if *detail == expected),
@@ -4946,6 +4948,9 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
         drop(queued);
         let witness = Some(LOOPBACK_LOCAL.to_owned());
         (binder.kernel.outputs.borrow_mut()).insert(ROUTE_READ[1].to_owned(), witness);
+        // The tool prints the same routes as JSON for each of the bind's two captures.
+        let listed = [routes, second_routes];
+        fake_routes4::queue(&binder.kernel, "ens6", &listed, LOOPBACK_LOCAL);
         let bound = bind_eni_through(&binder, &FakeMetadata::new());
         (fixture, binder, bound)
     };
@@ -5673,7 +5678,7 @@ fn bind_takes_its_override_back_from_a_device_whose_driver_its_rollback_cannot_r
 /// own: an unbind from its current driver, an override naming `driver`, and
 /// a bind.
 fn rebind(host: &Host, bdf: &str, driver: &str) {
-    let probe = FakeKernel::new(host);
+    let probe = fake_routes4::kernel(host);
     fs::create_dir_all(host.sys.join("bus/pci/drivers").join(driver)).unwrap();
     if host.driver(bdf).is_some() {
         probe
@@ -7092,8 +7097,12 @@ fn route_commands(processes: &[Vec<String>]) -> Vec<Vec<&String>> {
         .collect()
 }
 
-/// The bind of [`released_processes`]: the fixture's ENI bound over `routes` as its IPv4 route listing and
-/// the second address, with the fixture that holds its record.
+/// The bind of [`released_processes`]: the fixture's ENI bound beside the second address, with the
+/// fixture that holds its record, in which the ENI's routes are `routes`, one a line, as a capture
+/// that read the printed listing recorded them: in the listing's own words, the names of a host's
+/// files among them. A release replays a record of that build as it replays one of this build, and
+/// a capture of this build records a protocol and a type of service under no name of a host's
+/// file.
 fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
@@ -7105,9 +7114,11 @@ fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) 
             Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255"),
         ])),
     );
-    outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
     drop(outputs);
-    bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    let mut mappings = bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    let net = &mut mappings.eni.as_mut().expect("the ENI's binding").net;
+    net.routes = routes.lines().map(str::to_owned).collect();
+    (mappings.write(&mappings_path(&fixture.state_dir()))).expect("the record");
     (fixture, binder)
 }
 

@@ -15,7 +15,8 @@ use super::binder::{BindError, mappings_path};
 use super::binder_tests::{between_checks, bind_eni, new_binder, observed, untouched};
 use super::eni::NetState;
 use super::fake_links::{self, Address, FOREVER};
-use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture};
+use super::fake_routes4;
+use super::fixture::{ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture};
 use super::mappings::Mappings;
 
 // The two command lines the fake kernel answers for the ENI's addresses and
@@ -115,6 +116,9 @@ fn bind_seeing(addresses: [String; 2], routes: [&str; 2]) -> Outcome {
             SHOW_ROUTE.into(),
             routes.map(|listing| Some(listing.to_owned())).into(),
         );
+        drop(queued);
+        // The tool prints the same routes as JSON for each of the bind's two captures.
+        fake_routes4::queue(&binder.kernel, "ens6", &routes, ENS6_LOCAL);
     })
 }
 

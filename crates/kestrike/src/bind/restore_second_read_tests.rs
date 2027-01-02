@@ -4,6 +4,7 @@
 
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, observed};
+use super::fake_routes4;
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture};
 use super::host::Kernel;
 use std::fs;
@@ -43,7 +44,7 @@ fn release_with_a_bind_after_the_unbind(third: Option<&'static str>) -> Released
                     None,
                     "premise: release's unbind took effect"
                 );
-                let actor = FakeKernel::new(&host);
+                let actor = fake_routes4::kernel(&host);
                 fs::create_dir_all(host.sys.join("bus/pci/drivers").join(third)).unwrap();
                 actor
                     .write(&host.pci(ENI_BDF).join("driver_override"), third)

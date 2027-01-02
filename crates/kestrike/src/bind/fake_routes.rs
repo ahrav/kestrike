@@ -435,7 +435,7 @@ pub(super) const RULES4_PRINTED: &str = "ip -4 -o rule show";
 /// The number `-N` prints for each table a printed rule of a case names:
 /// the kernel's three, and three that a case's host names in its own
 /// file, which the fixture's host numbers from 100 on.
-const TABLES: [(&str, u32); 6] = [
+pub(super) const TABLES: [(&str, u32); 6] = [
     ("local", 255),
     ("main", 254),
     ("default", 253),
@@ -447,7 +447,7 @@ const TABLES: [(&str, u32); 6] = [
 /// names: `static`, and two that a case's host names in its own file,
 /// one of them with no-break spaces in the name, which the fixture's
 /// host numbers from 200 on.
-const PROTOCOLS: [(&str, u32); 3] = [
+pub(super) const PROTOCOLS: [(&str, u32); 3] = [
     ("static", 4),
     ("lookup\u{a0}main\u{a0}proto\u{a0}x", 200),
     ("ens6", 201),

@@ -78,6 +78,7 @@ use super::eni_tests::table_reads;
 use super::fake_links::{self, Link};
 use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fake_routes::{self, Route, Rule};
+use super::fake_routes4;
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, one_answer,
     spawn_quiet,
@@ -140,7 +141,8 @@ const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >>
 /// torn run, the file its third argument names: the same arrays without
 /// one element, or with another array in the place of one. Its fourth
 /// argument names the torn runs as the third
-/// argument of [`TORN`] does: `first`, `later`, `ticking-odd` and
+/// argument of [`TORN`] does: `first`, `odd`, `later`, `second-fourth`,
+/// `not-second`, `ticking-odd` and
 /// `ticking-first` tear the runs they tear there, `twice` tears the first
 /// and the second run alone, `second-third` the second and the third run
 /// alone and `every` every run, and any other word
@@ -152,7 +154,8 @@ const TORN6: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >
      cat > /dev/null; \
      case \"$4:$((runs % 2)):$runs\" in \
      first:0:0 | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* | twice:?:[01] \
-     | second-third:?:[12] | every:*) \
+     | second-third:?:[12] | every:* | odd:0:* | second-fourth:1:[13] | not-second:0:* \
+     | not-second:1:[!1]*) \
      listed=\"$3\" ;; \
      *) listed=\"$2\" ;; esac; \
      case \"$4\" in \
@@ -174,6 +177,12 @@ const SCRIPTED: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo ru
 /// removes it with that address, so a capture that lists it refuses the
 /// bind with `"routes"`.
 const HELD: &str = "10.50.0.0/16 via 10.2.64.1 dev ens5 src 10.0.1.5 ";
+
+/// The route of [`HELD`] as the tool's JSON holds it under `-details
+/// -N`: a route added with no protocol word stands at protocol 3, and one
+/// through a gateway at scope 0.
+const HELD4: &str = "{\"type\":\"1\",\"dst\":\"10.50.0.0/16\",\"gateway\":\"10.2.64.1\",\"dev\":\"ens5\",\
+                     \"table\":\"254\",\"protocol\":\"3\",\"scope\":\"0\",\"prefsrc\":\"10.0.1.5\",\"flags\":[]}";
 
 /// The route the fixture's bind records first: the prefix route of the
 /// ENI's one address, as `ip` lists it by device.
@@ -231,6 +240,12 @@ enum Read {
     Routes,
     /// A capture's IPv4 listings.
     Capture,
+    /// A capture's listing of the IPv4 routes of every table, the tool's
+    /// JSON of one command.
+    CaptureRoutes,
+    /// A capture's dump of the IPv4 routes, which it asks for where a
+    /// route of the device holds metrics.
+    CaptureDump,
     /// A capture's IPv6 listings.
     Capture6,
     /// A capture's JSON listings of the host's links and its IPv4 rules.
@@ -443,6 +458,10 @@ impl Torn {
             None => without(listing, self.line),
         };
         fs::write(&torn, replaced).expect("premise: the torn arrays are written");
+        // The stand-in is a batch, fed the run's commands on its standard input, also for the
+        // program of a capture's IPv4 routes, whose two commands the tool takes one a process:
+        // the stand-in prints that program's two arrays as one run, and the runner compares a
+        // run's output by the binder's own input either way.
         let args = [
             "-c", TORN6, "ip", &noted, &whole, &torn, self.runs, "-batch", "-",
         ];
@@ -542,6 +561,8 @@ impl Started for Relisted<'_> {
             (["-json", "link", "show"], _) => Read::Links,
             (["-json", "-details", "-N", "-batch", "-"], _) => Read::Addresses,
             (["-4", "-json", "-details", "-N", "-batch", "-"], _) => Read::CaptureRules,
+            (["-4", "-json", "-details", "-N"], _) => Read::CaptureRoutes,
+            (["-4"], _) => Read::CaptureDump,
             (args, _) if args.contains(&"-6") => Read::Capture6,
             _ if input.starts_with("neigh ") => Read::Neighbors,
             _ if input.contains("rule show") => Read::Capture,
@@ -568,7 +589,7 @@ impl Started for Relisted<'_> {
                 // input and takes its readings of the census by it. Every other stand-in is fed
                 // the fake's listing, and the binder holds no such run to a census.
                 let fed = match read {
-                    Read::Capture6 | Read::CaptureRules | Read::Neighbors => {
+                    Read::Capture6 | Read::CaptureRules | Read::CaptureRoutes | Read::Neighbors => {
                         (torn.start_arrays(self.settled, &listing, self.census))
                             .map(|stand_in| stand_in.feed(input))
                     }
@@ -851,6 +872,7 @@ fn released_beside(
         if !captured.is_empty() {
             let listed = Some(format!("{PREFIX_ROUTE} \n{captured}"));
             (binder.kernel.outputs.borrow_mut()).insert(CAPTURED_ROUTES.to_owned(), listed);
+            fake_routes4::list(&binder.kernel);
         }
         bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
         binder
@@ -1169,7 +1191,7 @@ fn bound_on(
     stand_ins: Vec<(Read, Box<dyn Started>)>,
     torn: impl FnOnce(&Fixture, &FakeKernel) -> Option<Torn>,
 ) -> (Bound, Vec<usize>) {
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     let torn = torn(fixture, &kernel);
     let binder = stood_in(fixture, kernel, stand_ins, torn);
     let manifest = Fixture::manifest_of(&binder.host);
@@ -1247,6 +1269,7 @@ fn unverifiable(what: &'static str) -> Result<(), String> {
 fn a_bind_whose_capture_ip_flags_as_interrupted_is_refused_before_any_driver_write() {
     for read in [
         Read::Capture,
+        Read::CaptureRoutes,
         Read::Capture6,
         Read::CaptureRules,
         Read::Addresses,
@@ -1390,6 +1413,7 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
 fn a_bind_whose_listings_print_other_text_on_standard_error_is_refused_as_one_ip_flags() {
     for read in [
         Read::Capture,
+        Read::CaptureRoutes,
         Read::Capture6,
         Read::CaptureRules,
         Read::Addresses,
@@ -1429,6 +1453,7 @@ fn a_bind_whose_listings_print_other_text_on_standard_error_is_refused_as_one_ip
 fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
     let seen = bound_through(&[
         (Read::Capture, ""),
+        (Read::CaptureRoutes, ""),
         (Read::Capture6, ""),
         (Read::CaptureRules, ""),
         (Read::Addresses, ""),
@@ -1450,6 +1475,7 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
             &[][..],
             &[
                 (Read::Capture, Ended::Listed),
+                (Read::CaptureRoutes, Ended::Listed),
                 (Read::Capture6, Ended::Listed),
                 (Read::CaptureRules, Ended::Listed),
                 (Read::Addresses, Ended::Listed),
@@ -1486,14 +1512,14 @@ fn released_beside_another_gateway(runs: &'static str) -> (Released, Vec<usize>)
 }
 
 /// Binds the fixture's ENI on a host whose complete IPv4 listing holds
-/// [`HELD`] from the start, with each IPv4 listing run of a capture going
-/// through a [`TORN`] stand-in that leaves that route out on the runs
-/// `runs` names.
+/// [`HELD`] from the start, with each listing run of a capture's IPv4 routes going
+/// through a [`TORN6`] stand-in that leaves that route, the element
+/// [`HELD4`], out on the runs `runs` names.
 fn bound_beside_a_held_route(runs: &'static str) -> (Bound, Vec<usize>) {
     bound_beside(Vec::new(), |fixture, kernel| {
         let complete = Some(format!("{HELD}\n{ENS6_LOCAL}"));
-        (kernel.outputs.borrow_mut()).insert(ROUTE_READ[1].to_owned(), complete);
-        Some(Torn::of(fixture, Read::Capture, HELD, runs))
+        fake_routes4::script(kernel, ROUTE_READ[1], complete);
+        Some(Torn::of(fixture, Read::CaptureRoutes, HELD4, runs))
     })
 }
 
@@ -1569,7 +1595,7 @@ fn a_bind_whose_capture_s_first_run_leaves_out_a_held_route_reads_again_and_is_r
         let (seen, ran) = bound_beside_a_held_route("first");
         assert_eq!(
             seen.ended,
-            [(Read::Capture, Ended::Listed)],
+            [(Read::CaptureRoutes, Ended::Listed)],
             "{}",
             settled(&seen.ended)
         );
@@ -1583,13 +1609,13 @@ fn a_bind_whose_capture_s_first_run_leaves_out_a_held_route_reads_again_and_is_r
             ),
             (unverifiable("routes"), false, false, Some("ena"), vec![3]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             listing run of a capture's IPv4 routes)"
         );
     });
 }
 
 /// A settled read hands out no listing that no second run confirmed. The
-/// capture's IPv4 program leaves the route out on its first run and on
+/// capture's program of the IPv4 routes leaves the route out on its first run and on
 /// every other odd one, and prints it on each even one, so no two runs in
 /// a row agree. The read ends behind the most runs it takes and fails as a
 /// failed listing run does: the bind is refused with `"ip"`, before any
@@ -1604,7 +1630,7 @@ fn a_bind_whose_capture_never_prints_one_listing_twice_in_a_row_is_refused_at_th
         let (seen, ran) = bound_beside_a_held_route("odd");
         assert_eq!(
             seen.ended,
-            [(Read::Capture, Ended::Unsettled)],
+            [(Read::CaptureRoutes, Ended::Unsettled)],
             "{}",
             settled(&seen.ended)
         );
@@ -1618,13 +1644,13 @@ fn a_bind_whose_capture_never_prints_one_listing_twice_in_a_row_is_refused_at_th
             ),
             (unverifiable("ip"), false, false, Some("ena"), vec![6]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             listing run of a capture's IPv4 routes)"
         );
     });
 }
 
 /// A read of a table that nothing changes takes two runs and no third.
-/// Every run of the capture's IPv4 program prints the listings whole, with
+/// Every run of the capture's program of the IPv4 routes prints the listing whole, with
 /// the route of another device whose preferred source is the ENI's
 /// address: the bind is refused with `"routes"` behind exactly two runs. A
 /// read that ran its program a third time would add a run to every
@@ -1637,7 +1663,7 @@ fn a_bind_whose_capture_prints_every_run_whole_is_judged_behind_two_runs() {
         let (seen, ran) = bound_beside_a_held_route("never");
         assert_eq!(
             seen.ended,
-            [(Read::Capture, Ended::Listed)],
+            [(Read::CaptureRoutes, Ended::Listed)],
             "{}",
             settled(&seen.ended)
         );
@@ -1651,13 +1677,13 @@ fn a_bind_whose_capture_prints_every_run_whole_is_judged_behind_two_runs() {
             ),
             (unverifiable("routes"), false, false, Some("ena"), vec![2]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             listing run of a capture's IPv4 routes)"
         );
     });
 }
 
 /// The last two runs a read takes can be the two that agree. The capture's
-/// IPv4 program leaves the route out on its second and its fourth run and
+/// program of the IPv4 routes leaves the route out on its second and its fourth run and
 /// prints it on every other one, so no two runs in a row agree ahead of
 /// the fifth and the sixth, which both print the listings whole and hold
 /// each line of the runs before them. The read hands out that listing and
@@ -1671,7 +1697,7 @@ fn a_bind_whose_capture_agrees_on_its_fifth_and_sixth_run_is_judged_behind_six_r
         let (seen, ran) = bound_beside_a_held_route("second-fourth");
         assert_eq!(
             seen.ended,
-            [(Read::Capture, Ended::Listed)],
+            [(Read::CaptureRoutes, Ended::Listed)],
             "{}",
             settled(&seen.ended)
         );
@@ -1685,7 +1711,7 @@ fn a_bind_whose_capture_agrees_on_its_fifth_and_sixth_run_is_judged_behind_six_r
             ),
             (unverifiable("routes"), false, false, Some("ena"), vec![6]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             listing run of a capture's IPv4 routes)"
         );
     });
 }
@@ -1740,7 +1766,7 @@ fn a_release_whose_route_read_s_first_run_leaves_out_another_device_s_route_read
 }
 
 /// A settled read hands out no listing that lacks a line one of its runs
-/// printed. The first run of the capture's IPv4 program prints the route of
+/// printed. The first run of the capture's program of the IPv4 routes prints the route of
 /// another device whose preferred source is the ENI's address, and every
 /// later run prints the listings without it, as `ip` prints them where
 /// each of those runs lost the route to a removal between two replies. The
@@ -1758,7 +1784,7 @@ fn a_bind_whose_capture_lists_a_held_route_on_its_first_run_alone_is_refused_at_
         let (seen, ran) = bound_beside_a_held_route("later");
         assert_eq!(
             seen.ended,
-            [(Read::Capture, Ended::Unsettled)],
+            [(Read::CaptureRoutes, Ended::Unsettled)],
             "{}",
             settled(&seen.ended)
         );
@@ -1772,7 +1798,7 @@ fn a_bind_whose_capture_lists_a_held_route_on_its_first_run_alone_is_refused_at_
             ),
             (unverifiable("ip"), false, false, Some("ena"), vec![6]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             listing run of a capture's IPv4 routes)"
         );
     });
 }
@@ -2179,7 +2205,7 @@ fn a_bind_whose_capture_lists_a_held_route_on_its_second_run_alone_is_refused_at
         let (seen, ran) = bound_beside_a_held_route("not-second");
         assert_eq!(
             seen.ended,
-            [(Read::Capture, Ended::Unsettled)],
+            [(Read::CaptureRoutes, Ended::Unsettled)],
             "{}",
             settled(&seen.ended)
         );
@@ -2193,7 +2219,7 @@ fn a_bind_whose_capture_lists_a_held_route_on_its_second_run_alone_is_refused_at
             ),
             (unverifiable("ip"), false, false, Some("ena"), vec![6]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             listing run of a capture's IPv4 routes)"
         );
     });
 }

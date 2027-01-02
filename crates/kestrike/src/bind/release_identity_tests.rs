@@ -27,6 +27,7 @@ use super::binder_tests::{
     observed, rewritten, standing,
 };
 use super::expected_identity_tests::recorded_on_vfio;
+use super::fake_routes4;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of, make_fifo, owner_dir,
     record_at,
@@ -603,7 +604,7 @@ fn a_record_whose_serial_is_not_its_volume_s_is_refused_on_every_driver() {
         let bytes = fs::read(&record).unwrap();
         if driver.is_none() {
             let unbind = fixture.host.unbind_file("vfio-pci");
-            let unbound = FakeKernel::new(&fixture.host).write(&unbind, BDF);
+            let unbound = fake_routes4::kernel(&fixture.host).write(&unbind, BDF);
             unbound.expect("premise: the unbind");
         }
         let binder = new_binder(&fixture);
@@ -686,7 +687,7 @@ fn one_device_that_shows_no_identity_refuses_the_whole_record_ahead_of_every_wri
     for (shows, driver, hides) in [(BDF, "nvme", ENI_BDF), (ENI_BDF, "ena", BDF)] {
         let fixture = Fixture::new(4096);
         let record = recorded(&fixture, BOTH, false);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         for (path, value) in [
             (fixture.host.unbind_file("vfio-pci"), shows),
             (fixture.host.pci(shows).join("driver_override"), driver),
@@ -739,7 +740,7 @@ fn a_release_with_an_identity_refuses_an_unmarked_device_that_shows_no_identity(
                 let fixture = Fixture::new(4096);
                 let record = recorded(&fixture, identity, marked);
                 if driver.is_none() {
-                    let kernel = FakeKernel::new(&fixture.host);
+                    let kernel = fake_routes4::kernel(&fixture.host);
                     let unbind = fixture.host.unbind_file("vfio-pci");
                     kernel.write(&unbind, bdf).expect("premise: the unbind");
                 }

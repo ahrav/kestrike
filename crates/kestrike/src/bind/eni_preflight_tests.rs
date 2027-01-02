@@ -58,6 +58,8 @@ fn bind_with(attribute: Option<&Attribute>) -> Outcome {
             .borrow_mut()
             .insert(command, Some(output));
     }
+    // The other forms of a printed IPv4 route listing an attribute plants.
+    super::fake_routes4::list(&binder.kernel);
     let line = attribute
         .and_then(|attribute| attribute.inet6)
         .unwrap_or_default();

@@ -15,6 +15,7 @@ use std::os::unix::fs::DirBuilderExt;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{GUEST, guest_binder, guest_fixture, new_binder, observed, untouched};
+use super::fake_routes4;
 use super::fixture::{BDF, FakeKernel, Fixture, VOLUME};
 use super::host::Kernel;
 use super::identity::{ControllerIdentity, IdentityError};
@@ -64,7 +65,7 @@ pub(super) fn recorded_on_vfio(
     mappings
         .write(&path)
         .map_err(|error| format!("premise: the record is written: {error}"))?;
-    let kernel = FakeKernel::new(&host);
+    let kernel = fake_routes4::kernel(&host);
     let moves = [
         (host.pci(&resolved.bdf).join("driver_override"), "vfio-pci"),
         (host.unbind_file("nvme"), resolved.bdf.as_str()),

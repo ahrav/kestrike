@@ -9,6 +9,7 @@
 use super::eni::EniError;
 use super::fake_links::{self, Address, Link};
 use super::fake_routes::{READ4, Route, Rule, rules_json};
+use super::fake_routes4;
 use super::fixture::{FakeKernel, Fixture};
 
 /// The command line of the capture's IPv4 rule listing.
@@ -23,7 +24,7 @@ const RULES_NAMING_ETH9: &str = "0:\tfrom all lookup local\n32765:\tfrom all iif
 #[test]
 fn an_alias_with_a_newline_leaves_the_capture_its_state() {
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     let link = fake_links::ens6().alias("uplink\nof rack 4");
     fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
     let state = fixture
@@ -52,12 +53,12 @@ fn captured_on(
     host: impl FnOnce(&Fixture, &FakeKernel),
 ) -> Result<(), EniError> {
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
     let rules = Some(rules.to_owned());
     kernel.outputs.borrow_mut().insert(RULES.into(), rules);
     host(&fixture, &kernel);
-    fixture.host.net_state(&kernel, "ens6").map(drop)
+    fake_routes4::net_state(&fixture.host, &kernel, "ens6").map(drop)
 }
 
 /// Scripts `kernel` to print `rule` among the kernel's three rules in its
@@ -180,7 +181,7 @@ fn an_alternative_name_with_a_line_feed_refuses_the_capture_with_text() {
         Err(EniError::Unverifiable("text"))
     );
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
     let listed = Some(rules.to_owned());
     kernel.outputs.borrow_mut().insert(RULES.into(), listed);
@@ -220,7 +221,7 @@ fn an_alternative_name_with_a_word_of_a_kernel_s_own_rule_refuses_the_capture_wi
         Err(EniError::Unverifiable("rules"))
     );
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
     let listed = Some(rules.to_owned());
     kernel.outputs.borrow_mut().insert(RULES.into(), listed);
@@ -270,7 +271,7 @@ fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
     // host whose other device holds the rule's name where `held` says so.
     let read = |link: &Link, held: bool| {
         let fixture = Fixture::new(512);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
         let listed = Some(rules.to_owned());
         kernel.outputs.borrow_mut().insert(RULES.into(), listed);
@@ -305,7 +306,7 @@ fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
 #[test]
 fn a_rule_spelled_behind_an_alias_s_newline_is_no_rule_of_the_host() {
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     let link = fake_links::ens6().alias("x\n7: from all lookup ens6");
     fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
     let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
@@ -326,13 +327,14 @@ const OTHER_LOCAL: &str =
 /// prints `listing`, on a host on which the ENI holds no route.
 fn captured_addresses(listing: String) -> Result<Vec<String>, EniError> {
     let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     let mut outputs = kernel.outputs.borrow_mut();
     outputs.insert(fake_links::address_listing("ens6"), Some(listing));
     outputs.insert(OWN_ROUTES.into(), Some(String::new()));
     outputs.insert(EVERY_ROUTE.into(), Some(OTHER_LOCAL.into()));
     drop(outputs);
-    (fixture.host.net_state(&kernel, "ens6")).map(|state| state.addresses)
+    fake_routes4::list(&kernel);
+    (fake_routes4::net_state(&fixture.host, &kernel, "ens6")).map(|state| state.addresses)
 }
 
 /// The address listing of the fixture's ENI with `addresses`.
@@ -421,7 +423,7 @@ fn an_inet6_object_of_addr_info_is_held_to_the_address_table_and_another_family_
     // listing holds `addresses`.
     let captured = |table: &str, addresses: &[Address]| {
         let fixture = Fixture::new(512);
-        let kernel = FakeKernel::new(&fixture.host);
+        let kernel = fake_routes4::kernel(&fixture.host);
         fixture.file("proc/thread-self/net/if_inet6", table);
         kernel.routes6.replace(match table {
             "" => vec![],
@@ -437,7 +439,8 @@ fn an_inet6_object_of_addr_info_is_held_to_the_address_table_and_another_family_
         outputs.insert(OWN_ROUTES.into(), Some(String::new()));
         outputs.insert(EVERY_ROUTE.into(), Some(OTHER_LOCAL.into()));
         drop(outputs);
-        (fixture.host.net_state(&kernel, "ens6")).map(|state| state.addresses)
+        fake_routes4::list(&kernel);
+        (fake_routes4::net_state(&fixture.host, &kernel, "ens6")).map(|state| state.addresses)
     };
     let own = inet6(OWN);
     assert_eq!(

@@ -181,6 +181,7 @@ fn released_through(captured: &str, script: impl FnOnce(&FakeKernel)) -> Release
         CAPTURED_ROUTES.into(),
         Some(format!("{PREFIX_ROUTE} \n{captured}")),
     );
+    super::fake_routes4::list(&binder.kernel);
     bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
     script(&binder.kernel);
     binder.kernel.runs.borrow_mut().clear();
@@ -701,6 +702,7 @@ fn a_rerun_behind_a_committed_append_and_a_refused_route_reads_again_and_appends
             "{PREFIX_ROUTE} \n{GATEWAY_ROUTE} \n{LATER_ROUTE} \n"
         )),
     );
+    super::fake_routes4::list(&binder.kernel);
     bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
     let prefix = format!("{PREFIX_ROUTE} \n{OWN_LOCAL}");
     let appended = format!("{prefix}{GATEWAY_ROUTE} \n");
@@ -1147,6 +1149,7 @@ fn a_release_whose_record_holds_no_route_succeeds_beside_route_listings_with_no_
     let (fixture, metadata) = with_secondary();
     let binder = new_binder(&fixture);
     (binder.kernel.outputs.borrow_mut()).insert(CAPTURED_ROUTES.into(), Some(OWN_LOCAL.into()));
+    super::fake_routes4::list(&binder.kernel);
     let bound = bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
     let recorded = bound.eni.map(|eni| eni.net.routes);
     let mut outputs = binder.kernel.outputs.borrow_mut();
@@ -1191,6 +1194,7 @@ fn a_bind_beside_route_listings_with_no_table_word_is_refused_before_any_driver_
         outputs.insert(CAPTURED_ROUTES.into(), Some(own.to_owned()));
         outputs.insert(HOST_ROUTES.into(), Some(host.to_owned()));
         drop(outputs);
+        super::fake_routes4::list(&binder.kernel);
         let answer = bind_eni(&binder, None, &metadata)
             .map(|bound| bound.eni.map(|eni| eni.net.routes))
             .map_err(|error| format!("{error:?}"));
@@ -1952,6 +1956,7 @@ fn a_release_whose_record_holds_no_route_fails_the_mac_check_of_its_route_read()
         let (fixture, metadata) = with_secondary();
         let binder = new_binder(&fixture);
         (binder.kernel.outputs.borrow_mut()).insert(CAPTURED_ROUTES.into(), Some(OWN_LOCAL.into()));
+        super::fake_routes4::list(&binder.kernel);
         let bound = bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
         let record = mappings_path(&fixture.state_dir());
         let written = std::fs::read(&record).expect("premise: the bind wrote its record");
@@ -2145,28 +2150,16 @@ fn a_link_of_another_type_at_the_index_fails_a_bind_s_rollback_whatever_its_alia
 /// `vfio-pci` fails behind the ENI's unbind from `ena`, and the host's
 /// complete listing shows the second interface's route under the recorded
 /// key from then on, where the bind's own captures listed no route of
-/// another device. The rollback returns the ENI to `ena`, runs no replace
+/// another device: a capture reads the tool's JSON of the routes, which
+/// the case leaves as the fixture's host prints it, and the rollback's
+/// route read the printed listings the case scripts. The rollback returns the ENI to `ena`, runs no replace
 /// of the recorded route, which the kernel would refuse, and removes the
 /// record; the bind answers its failed driver step.
 #[test]
 fn a_failed_bind_s_rollback_restores_beside_another_device_s_route() {
     let replace = route("replace", PREFIX_ROUTE);
-    let listings = |bound: &[String]| bound.iter().filter(|run| *run == HOST_ROUTES).count();
     let (fixture, metadata) = with_secondary();
     let binder = new_binder(&fixture);
-    bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
-    let captures = listings(&binder.kernel.runs.borrow());
-    drop(binder);
-    drop(fixture);
-
-    let (fixture, metadata) = with_secondary();
-    let binder = new_binder(&fixture);
-    // The bind's captures read the complete listing `captures` times, each with no route of another device
-    // beside the local-table entry of the ENI's address.
-    binder.kernel.queued.borrow_mut().insert(
-        HOST_ROUTES.into(),
-        std::iter::repeat_n(Some(ENS6_LOCAL.to_owned()), captures).collect(),
-    );
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
         OWN_ROUTES.into(),
@@ -2182,8 +2175,8 @@ fn a_failed_bind_s_rollback_restores_beside_another_device_s_route() {
     let answer = bind_eni(&binder, None, &metadata);
     let runs = binder.kernel.runs.borrow();
     assert!(
-        captures > 0,
-        "premise: a bind's captures read the complete listing"
+        runs.iter().any(|run| run == super::fake_routes4::ROUTES4),
+        "premise: the bind's captures read the tool's JSON of the routes: {runs:?}"
     );
     assert_eq!(
         (

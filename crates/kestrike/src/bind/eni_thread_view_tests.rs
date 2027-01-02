@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder, observed};
 use super::eni::EniError;
+use super::fake_routes4;
 use super::fixture::{
     Action, BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, VOLUME,
     mountinfo, watched,
@@ -118,7 +119,7 @@ fn the_route_census_is_the_thread_s() {
 }
 
 fn ipv6_reads(fixture: &Fixture) -> Vec<String> {
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     assert!(
         fixture.host.net_state(&kernel, "ens6").is_ok(),
         "premise: the capture admits the device"
@@ -147,7 +148,7 @@ fn the_ipv6_address_table_is_probed_and_read_in_the_thread_s_view() {
         no_command,
         "the table present in the leader's view alone: the IPv6 program runs no command"
     );
-    let kernel = FakeKernel::new(&thread.host);
+    let kernel = fake_routes4::kernel(&thread.host);
     thread.file("proc/thread-self/net/if_inet6", GLOBAL);
     assert_eq!(
         thread.host.net_state(&kernel, "ens6").map(drop),
@@ -170,7 +171,7 @@ fn a_missing_thread_network_directory_refuses() {
         fixture.host.proc.join("self/net/dev").exists(),
         "premise: the leader's network directory stands"
     );
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6").map(drop),
         Err(EniError::Unverifiable("addresses")),
@@ -253,7 +254,7 @@ fn a_thread_in_another_namespace_is_refused_whichever_view_holds_the_default_rou
 #[test]
 fn the_capture_and_the_next_hops_refuse_a_thread_in_another_namespace() {
     let fixture = split();
-    let kernel = FakeKernel::new(&fixture.host);
+    let kernel = fake_routes4::kernel(&fixture.host);
     let eni = (fixture.host)
         .resolve_eni(&FakeMetadata::new(), ENI)
         .expect("premise: the ENI resolves in one namespace");
