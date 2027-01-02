@@ -3737,9 +3737,14 @@ impl Cell {
     /// object's key or is saturated: the warm loader excludes version 0 of a key while any interval of the key is
     /// held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
-    /// such a version excludes leaves the retained set, and the history records an INVALIDATE of it with the coverage in
-    /// force, every version under a saturated page: the event stands for a hold that got no acknowledgment, and for the
+    /// such a version excludes leaves the retained set, and its first settlement records an INVALIDATE of it: of the
+    /// versions that each INVALIDATE of the world names and not of the page's own interval, or of every version under a
+    /// saturated page. The event stands for a hold that got no acknowledgment, and for the
     /// other objects of such a page. An INVALIDATE no version covers leaves its object retained.
+    ///
+    /// An object whose INVALIDATE is in [`Cell::invalidated`] already gets no second event, so the recorded one keeps
+    /// the interval of the first settlement or acknowledgment. A later page whose interval is wider, or that is
+    /// saturated, adds none, and a refill at another version that such a page covers is not judged by it.
     fn settle_held(&mut self, tenure: Tenure) {
         use crate::failover::records::CoveragePage;
         use crate::storage::page_coverage::{decode_entries, page_of};

@@ -11,6 +11,7 @@ use super::obligation::Obligation;
 use super::outcome::{NoInformation, Outcome};
 use super::preservation::{NEVER_SERVED, preserved};
 use super::recovery_tests::attached;
+use super::retention_definition::judged;
 use super::script::{Open, Script};
 use super::tenure_golden::{CUT, T1};
 use super::verdict::{RuleText, Verdict, Violation};
@@ -353,7 +354,8 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
 }
 
 /// A block has its number on one device alone. Device 7 captured the cut and loads it: the fault and the refusal row
-/// excuse the cut's members where both stand on device 7, and lose them where either stands on device 8.
+/// excuse the cut's members where both stand on device 7, and lose them where either stands on device 8. The
+/// definition names the same lost capture in each arm.
 #[test]
 fn a_refusal_is_excused_by_a_fault_and_a_refusal_row_of_the_loads_own_device_alone() {
     for (fault, refusal) in [(7, 7), (8, 7), (7, 8), (8, 8)] {
@@ -364,14 +366,41 @@ fn a_refusal_is_excused_by_a_fault_and_a_refusal_row_of_the_loads_own_device_alo
         s.activate(attached(7), Some(T1), Some(CUT));
         s.load_refused(attached(refusal), (T1, CUT), BLOCK);
         let what = format!("the fault on {fault}, the refusal on {refusal}");
+        let history = s.clone().finish();
+        let defined = judged(history.rows(), &[K]).map(|fault| (fault.text, fault.op));
         if (fault, refusal) == (7, 7) {
-            let accounts = preserved(&s.finish());
+            assert_eq!(defined, None, "{what}");
+            let accounts = preserved(&history);
             let accounts = accounts.unwrap_or_else(|verdict| panic!("{what}: {verdict:?}"));
             assert_eq!(accounts[0].excused, [(K, A)], "{what}");
         } else {
             let lost = rule!("a retained entry outside every damage set was lost on host loss");
+            assert_eq!(defined, Some((lost.text(), capture)), "{what}");
             assert_lost(s, lost, capture, &what);
         }
+    }
+}
+
+/// Each refusal row of the tenure and the cut ends the load's reads, one of another device too. The load met the fault
+/// of block 20, whose row is still open at the first of two refusal rows, so it excuses nothing, on whichever device
+/// that first row stands.
+#[test]
+fn a_refusal_row_of_any_device_bounds_the_fault_that_the_next_one_names() {
+    for first in [7, 8] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        let capture = s.captured(attached(7), (K, A), CUT, (ROW, 10));
+        let fault = s.begin_damaged(attached(7), Some(BLOCK));
+        s.activate(attached(7), Some(T1), Some(CUT));
+        s.load_refused(attached(first), (T1, CUT), OTHER_BLOCK);
+        s.close(fault, None);
+        s.load_refused(attached(7), (T1, CUT), BLOCK);
+        let what = format!("the first refusal row on {first}");
+        let history = s.clone().finish();
+        let defined = judged(history.rows(), &[K]).map(|fault| (fault.text, fault.op));
+        let lost = rule!("a retained entry outside every damage set was lost on host loss");
+        assert_eq!(defined, Some((lost.text(), capture)), "{what}");
+        assert_lost(s, lost, capture, &what);
     }
 }
 

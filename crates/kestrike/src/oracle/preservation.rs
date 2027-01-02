@@ -126,15 +126,18 @@
 //! lookup comes after it. The retention module states
 //! the rule. A damage row that names
 //! no unit states the loss of the whole volume, which a cut-naming
-//! activation contradicts, so it excuses nothing. The caller records damage
+//! activation contradicts, so it excuses nothing. A start ahead of the
+//! activation is asked of damage that names a unit, and of no row of the whole
+//! volume, which retention reads. The caller records damage
 //! rows from the faults it injected, so recovery's own loss report excuses
 //! nothing: a `LoadRefused` row excuses no member without the damage row of
 //! the unit it names.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only
-//! live lookups count: a recovery-ledger lookup serves no member and sets no
-//! damage bound.
+//! live lookups count: an answered recovery-ledger lookup serves no member and
+//! sets no bound on damage of a member's own units. It does bound the damage
+//! that a refusal row names ([`refused_on_damage`]).
 //!
 //! An activation whose own tenure dropped its cut has an empty retained set
 //! (`retention`), so its account holds no member. The account's `dropped`
@@ -565,7 +568,7 @@ fn revived<'r>(
 
 /// Whether `lookup` is a live lookup tagged at or above `activation`'s
 /// tenure and answered after the activation. A recovery-ledger lookup is
-/// evidence about the recovery, so it serves no member and bounds no damage.
+/// evidence about the recovery, so it serves no member and bounds no damage of a member's own units.
 fn after_activation(lookup: &Row, log: &ActivationLog, activation: &Activation) -> bool {
     lookup.kind == ActionKind::Lookup
         && !lookup.evidence.is_recovery()

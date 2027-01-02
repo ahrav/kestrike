@@ -243,9 +243,19 @@ fn a_hit_in_a_tenure_that_no_cut_started_restores_no_live_only_entry() {
 /// that no capture left asks for. Where the eviction leaves a capture on each unit, or
 /// there is none, both units are asked, and the damage is retired. The fault ahead of
 /// the second activation accounts for the entry that its tenure leaves out.
+///
+/// A capture that the damage of a refused load excuses asks for no unit either. The cut captures
+/// the entry on a second unit behind the fault of the journal block, and that unit fails. The
+/// second load refuses the cut on the block. The refusal excuses the first capture, so the
+/// restore of the first load may have read that one, and it retires no damage of the second
+/// unit. With the block's fault ahead of both captures, or with no refusal, nothing excuses the
+/// first capture, and the entry is lost there.
 #[test]
 fn a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation() {
     for (history, due) in [
+        ("A1 0<A J 0<A+ qA+ T<0 rA T<0 L0", None),
+        ("A1 J 0<A 0<A+ qA+ T<0 rA T<0 L0", Some((LOST, 3))),
+        ("A1 0<A J 0<A+ qA+ T<0 rA T<0", Some((LOST, 2))),
         ("A1 0<A 0<A+ 1<A+ T<0 qA+ T<1 eA 0<A+ qA+ 1'rA T<0", None),
         (
             "A1 0<A 0<A+ 1<A+ T<0 qA+ T<1 eA 0<A 0<A+ qA qA+ 1'rA T<0",

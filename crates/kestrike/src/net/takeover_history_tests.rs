@@ -740,7 +740,8 @@ struct World {
     /// rows wherever a history sets a row later. The image holds the seeded checkpoint and A's
     /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
     /// whatever number the history gave the checkpoint's cut. A tenure takes a copy of the repairs where its
-    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy and stops a
+    /// bootstrap starts ([`Serving::started`]), with each one of the seeded checkpoint that nobody noted
+    /// ([`World::repaired_unnoted`]), and [`activate`] notes the tenure's load with that copy and stops a
     /// tenure whose world gained a repair since.
     repairs: Vec<(u32, usize)>,
     /// The media as the world's build found them ([`World::assemble`]): one copy of every byte, taken once, behind
@@ -1510,6 +1511,22 @@ impl World {
         held.is_some_and(|(now, left)| now == left)
     }
 
+    /// Each unit of the seeded checkpoint that a damage row names and that holds its bytes again with no repair noted
+    /// behind that row, as [`World::flip`] and [`World::land`] leave one: the unit with the number of its damage rows, in
+    /// the form of [`World::repairs`].
+    fn repaired_unnoted(&self) -> Vec<(u32, usize)> {
+        let first = row_unit(self.a.named, 0) - 1;
+        let slot = first..first + self.a.named.units;
+        let damaged: BTreeSet<u32> = self.damaged().filter(|unit| slot.contains(unit)).collect();
+        let whole = damaged
+            .into_iter()
+            .filter(|unit| self.as_written(u64::from(*unit)));
+        let whole = whole.map(|unit| (unit, self.damage_rows(unit)));
+        whole
+            .filter(|repair| !self.repairs.contains(repair))
+            .collect()
+    }
+
     /// A's acknowledged INVALIDATE of object `n`: its coverage page write and its row.
     fn invalidate(&mut self, n: u8) {
         self.fixture_only("invalidate");
@@ -1779,13 +1796,6 @@ impl World {
     /// `Decider::Owner`), when a witness ([`Event::Untrusted`]) that the history records has no `Publish` of its
     /// object behind it, and when a second witness stands ahead of that `Publish`.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
-        self.history_presuming(group, false)
-    }
-
-    /// [`World::history`], and where `presumed`, with the rows that a whole capture could have put there for each clipped
-    /// load ([`report_match::Load::clipped`]): a refusal row for each recorded fault ahead of the load, unless the whole
-    /// history shows its tenure in use, and no activation for a load that held on an unread block.
-    fn history_presuming(&self, group: Option<&[u8]>, presumed: bool) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),
             "a history is judged with a lie listed and unarmed: {:?}",
@@ -1797,11 +1807,7 @@ impl World {
             armed.is_empty(),
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
-        let clipped = self.loads.iter().filter(|_| presumed);
-        let clipped: Vec<_> = clipped
-            .filter_map(|load| load.clipped(&self.events))
-            .collect();
-        let mut used = self.used_drops(&clipped).into_iter();
+        let mut used = self.used_drops().into_iter();
         let lied = self.loads.iter().filter_map(|load| load.lied(&self.events));
         let lied: Vec<_> = lied.collect();
         let mut script = Script::new();
@@ -1817,27 +1823,18 @@ impl World {
                 script.in_tenure(None);
             }
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
-            let of_row = row && used.next() == Some(true);
-            let clipped = clipped.iter().find(|(of, ..)| *of == at);
-            let clipped = clipped.filter(|_| used.next() != Some(true));
-            let held = clipped.is_some_and(|(.., faults)| faults.is_empty());
+            let used = row && used.next() == Some(true);
             if let Some(lie) = open.remove(&at) {
                 script.close(lie, None);
-            } else if !held
-                && event
-                    .object()
-                    .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
+            } else if event
+                .object()
+                .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                if of_row {
+                if used {
                     script.without_information_next();
                 }
                 let stale = self.stale_reads.contains(&at);
                 event.record_by(if stale { STALE_CLIENT } else { CLIENT }, &mut script);
-            }
-            if let Some((_, load, faults)) = clipped {
-                for &unit in faults {
-                    script.load_refused(EVIDENCE, *load, unit);
-                }
             }
         }
         script.finish()
@@ -1848,19 +1845,16 @@ impl World {
     /// before the first activation.
     /// A durable eviction counts as use in the active tenure.
     /// `used_drops` reads the whole history because a qualifying event in any key group counts as use when its tenure
-    /// matches the drop's tenure. A load of `clipped` counts as one row more, behind its activation.
-    fn used_drops(&self, clipped: &[report_match::Clipped]) -> Vec<bool> {
+    /// matches the drop's tenure.
+    fn used_drops(&self) -> Vec<bool> {
         let row =
             |event: &Event| matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
-        if clipped.is_empty() && !self.events.iter().any(row) {
+        if !self.events.iter().any(row) {
             return Vec::new();
         }
         let mut script = Script::new();
-        for (at, event) in self.events.iter().enumerate() {
+        for event in &self.events {
             event.record(&mut script);
-            if let Some((_, load, _)) = clipped.iter().find(|(of, ..)| *of == at) {
-                script.load_refused(EVIDENCE, *load, 0);
-            }
         }
         crate::oracle::used_drops(&script.finish())
     }
@@ -1868,11 +1862,14 @@ impl World {
     fn unread_ahead(&self, at: usize) -> Option<(Tenure, u8)> {
         let ahead = &self.events[..at];
         let reads: Vec<(Tenure, u8)> = ahead.iter().filter_map(Event::answered).collect();
+        let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
         let named = |event: &Event| match event {
             Event::Read {
                 answer: Answer::Unanswered(_),
                 ..
             } => None,
+            // An object that the world does not list is a member of no group, so no tenure owes a read of it.
+            Event::Invalidate { n, .. } if !listed(*n) => None,
             event => event.object(),
         };
         reads.iter().find_map(|&(tenure, _)| {
@@ -2009,10 +2006,6 @@ impl World {
     /// the volume's steps: a violation under `Restart`, `Inconclusive::Malformed`, or `Inconclusive::Truncated` when a
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
-    /// A loss is judged once more with the rows that a whole capture could have put there for a clipped load
-    /// ([`World::history_presuming`]). Where that history passes whole, the clipped capture is the one ground of the
-    /// loss, and the monitor's `Truncated` stands in its place for a capture that passed its bound. Where it fails, by
-    /// whatever rule, the first verdict stands, with its own row.
     /// When the monitor passes, the two legs of [`report_match`] judge each load [`activate`] noted against the
     /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
     /// the load's `Activate` row in the world's events.
@@ -2044,12 +2037,7 @@ impl World {
     /// - Once every verdict passes, and no earlier: when a tenure's guard is still armed, and when the guard
     ///   record holds a conflict or a skipped slot, which panics whether or not a guard is armed.
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
-        let judged = self.judged_history();
-        let lost = |verdict: &Verdict| matches!(verdict.violated(), Some((Obligation::Restart, _)));
-        if judged.as_ref().is_err_and(lost) && self.judged_presuming(true).is_ok() {
-            self.ownership()?;
-        }
-        let total = judged?;
+        let total = self.judged_history()?;
         self.ownership()?;
         report_match::judge(&self.events, &self.loads)?;
         assert!(
@@ -2185,21 +2173,15 @@ impl World {
     /// than once ([`World::key_groups`]). When two groups' accounts of one activation name different tenures
     /// ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
-        self.judged_presuming(false)
-    }
-
-    /// [`World::judged_history`] over the histories of [`World::history_presuming`].
-    fn judged_presuming(&self, presumed: bool) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
         self.receipts_end_a_surfaced_read();
         self.damage_outside_reads();
         check_clients(&self.history(None))?;
         let groups = self.key_groups();
-        let judge = |group: &[u8]| preserved(&self.history_presuming(Some(group), presumed));
-        let groups = groups.iter().map(|group| judge(group));
+        let groups = groups.iter().map(|group| self.judged_group(group));
         let mut pairs = self.evictions_behind_a_restore_of_another_group();
         pairs.extend(self.row_units_read_for_another_group());
-        let pairs = pairs.iter().map(|pair| judge(pair));
+        let pairs = pairs.iter().map(|pair| self.judged_group(pair));
         let judged: Vec<_> = groups
             .chain(pairs.map(|judged| judged.map(|_| Vec::new())))
             .collect();
@@ -2528,7 +2510,7 @@ fn a_get_that_ended_with_no_byte_behind_an_admitted_frame_keeps_that_its_owner_f
             cause: LoadCause::Saved,
         });
         assert_eq!(
-            world.used_drops(&[]),
+            world.used_drops(),
             [admitted],
             "admitted {admitted}: the tenure used its cut where an owner of it found an object"
         );
@@ -3061,10 +3043,13 @@ struct Serving<'w> {
     /// The world's record of when each checkpoint slot of the media last took new bytes ([`sample_units`]).
     landed: Rc<RefCell<Landed>>,
     /// The world's repairs as they stood when the tenure's bootstrap started ([`World::repairs`]), each ahead of
-    /// every read of the tenure's load. [`activate`] notes the load with these and stops a tenure whose world
+    /// every read of the tenure's load, and behind them the repairs of the seeded checkpoint's units that nobody noted
+    /// ([`World::repaired_unnoted`]). [`activate`] notes the load with these and stops a tenure whose world
     /// gained a repair since: a landing made while the bootstrap is open, or behind its end and ahead of the
     /// activation, is not ordered against the load's read of the unit by any row.
     repairs: Vec<(u32, usize)>,
+    /// The number of repairs that the world had noted when the tenure's bootstrap started.
+    repaired: usize,
     /// The number of unit damage rows the world's history held when the tenure's bootstrap started. [`activate`]
     /// stops a tenure whose history gained one since.
     damaged: usize,
@@ -4363,7 +4348,8 @@ impl<'w> Serving<'w> {
             recovery_line: None,
             members: Rc::clone(&world.members),
             landed: Rc::clone(&world.landed),
-            repairs: world.repairs.clone(),
+            repairs: [world.repairs.clone(), world.repaired_unnoted()].concat(),
+            repaired: world.repairs.len(),
             damaged: world.damaged().count(),
             accepted,
             fell: false,
@@ -4437,7 +4423,7 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         late.is_empty(),
         "the history gained damage rows of the units {late:?} while the bootstrap of tenure {tenure:?} was open"
     );
-    let landed = world.repairs.iter().skip(serving.repairs.len());
+    let landed = world.repairs.iter().skip(serving.repaired);
     let landed: Vec<(u32, usize)> = landed.copied().collect();
     assert!(
         landed.is_empty(),

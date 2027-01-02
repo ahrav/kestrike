@@ -116,8 +116,8 @@
 //! - Damage on the unit that a refused load names excuses each member of that
 //!   activation, where it begins ahead of the activation and ends behind the member's
 //!   capture, ahead of each refusal row and of the tenure's first answered lookup, while
-//!   the tenure made no use of the cut. The damage and the refusal row stand in the scope
-//!   of the activation's row, and so does the damage of the whole volume.
+//!   the tenure made no use of the cut. The damage and the refusal row that names its unit
+//!   stand in the scope of the activation's row, and so does the damage of the whole volume.
 //!
 //! [`judged`] sets a forbidden start beside the keys' orders, and [`memberships`] says
 //! which captures an activation has to restore.
@@ -669,8 +669,9 @@ impl<'r> Judge<'r> {
     /// entry in its cut ahead of the restoring tenure's activation. For each of them,
     /// were it the one read, some capture on it that the activation is held to has to
     /// be left with nothing that excuses it: no damage of its row unit behind the
-    /// capture that the restore does not read behind, and no damage of its payload unit
-    /// behind the capture. Only then does the restore retire the damage that it reads behind on
+    /// capture that the restore does not read behind, no damage of its payload unit
+    /// behind the capture, and no damage that the activation's load refused the cut on.
+    /// Only then does the restore retire the damage that it reads behind on
     /// those row units. One unit whose captures all stay excused leaves a doubt, and a
     /// doubt retires nothing. No restore retires damage of a payload unit, unless the
     /// entry's row stands on it too.
@@ -695,8 +696,8 @@ impl<'r> Judge<'r> {
         let first = self.first_reply(by);
         let started = &self.started[by];
         let mut refusals = self.of_load(by, ActionKind::LoadRefused);
-        refusals.retain(|(_, row)| row.evidence.scope() == started.scope);
         let refused = refusals.iter().map(|of| of.0).min();
+        refusals.retain(|(_, row)| row.evidence.scope() == started.scope);
         let damage: Vec<&Row> = (rows.iter())
             .filter(|row| {
                 row.kind == ActionKind::Damaged

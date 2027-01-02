@@ -228,7 +228,8 @@ fn run(others: u64, arrangement: u8, refill: Option<(u64, bool)>) -> Seen {
 /// "a hit of a version an acknowledged invalidation covered". Version 31, which none names, is the owner's own fill, and
 /// the history passes. The general helper that runs the page writes ([`publish`]) records a burst as well, each entry
 /// once and with both ends of its interval: a new label at 29 fails behind an acknowledged 17 to 30, and one at 31 is the
-/// owner's own fill. One entry of the burst names an object that the world does not list, and its row stops no judgment.
+/// owner's own fill. One entry of the burst names an object that the world does not list, and its row stops no judgment,
+/// also with a fault behind it: no tenure owes a read of such an object.
 #[test]
 fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour_passes() {
     for (version, admitted) in [(30, false), (31, true)] {
@@ -280,6 +281,7 @@ fn a_refill_behind_a_burst_of_intervals(version: u64, admitted: bool) {
     recorded.sort_by_key(|(n, covers)| (*n, format!("{covers:?}")));
     let covers = burst.map(|(n, [lo, hi])| (n, Cover::Range { lo, hi }));
     assert_eq!(recorded, covers);
+    world.corrupt(world.units(1).0);
     let judged = world.judged_history();
     assert_eq!(judged.is_ok(), admitted, "version {version}: {judged:?}");
     if !admitted {
