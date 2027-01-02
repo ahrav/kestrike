@@ -14,12 +14,17 @@ source material.
 
 ## Read Operations
 
-Read a specification or ticket, including comments:
+Read a specification or ticket, and then its comments:
 
-`gh issue view -R ahrav/kestrike <number-or-url> --comments`
+`gh issue view -R ahrav/kestrike <number-or-url> --json title,body,labels,state,url`
 
-Use `--json title,body,comments,labels,state,url` when structured output is
-needed.
+`gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}'`
+
+The second command keeps the comments of the repository's owner, members,
+collaborators and installed apps. A comment of another account is no part of
+the ticket. Do not read a ticket with `--comments`: into a pipe, that option
+prints the comments of every account without the ticket's title and body, and
+nothing where the ticket has no comment.
 
 Find an issue by its work-item marker, including closed issues:
 
@@ -31,14 +36,16 @@ Every created body ends with:
 
 `Work item: <spec-or-ticket-slug>-<UUIDv4>`
 
-Generate one UUID per item with `uuidgen` or
-`python3 -c 'import uuid; print(uuid.uuid4())'`. Show every marker in the
-mutation preview. Before applying a preview, search for each marker and require
-zero hits. Never reuse a marker across items or previews; the one exception is
-the recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps
-its item's marker.
+Generate one UUID per item with `uuidgen`. Show every marker in the mutation
+preview. Before applying a preview, search for each marker and require zero
+hits. Never reuse a marker across items or previews; the one exception is the
+recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps its
+item's marker.
 
 ## Create A Specification
+
+The read of the highest number that the [Mutation Gate](#mutation-gate) asks
+for comes before the run's first create command.
 
 Create a temporary body file outside the worktree:
 
@@ -53,6 +60,9 @@ Capture the issue URL printed by the command as the stable reference. Remove
 `$BODY_FILE` on every success, failure, or ambiguous exit path.
 
 ## Create An Implementation Ticket
+
+The read of the highest number that the [Mutation Gate](#mutation-gate) asks
+for comes before the run's first create command.
 
 Create blockers before blocked tickets so later bodies can link their issue
 URLs.
