@@ -3,8 +3,11 @@
 Read this before you deploy, configure or run the zone reconciler service,
 or change `crates/kestrike-reconciler`. The service runs one zone's
 reconciler loop. It observes and plans: it reads the store and the EC2
-control plane, and it writes no store record and makes no mutating provider
-call.
+control plane, and in a build without the lab cfg it writes no store
+record and makes no mutating provider call. A lab build whose
+configuration holds `lab_acts` carries its plan out where its start's
+premises hold, which they do not on this tree
+([The acting start of a lab build](#the-acting-start-of-a-lab-build)).
 
 ## Commands
 
@@ -2828,6 +2831,7 @@ the settle time beside it, as `WindowSettle { window: ..., ... }` and
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. The loop reads each host's newest report once a survey, and a report that the next one replaces ahead of that read is read by nobody: the alarm rows that fire on the rise of a count then take the report behind it as their first reading. At a `tick_us` equal to the period and a read whose place in the tick moves by up to one second from tick to tick, that is one report in 60 in the mean with no failed read, 0.7 to 1.8 in 100 by the hosts' clocks and phases, in virtual time over the loop's own reads; at half the period it is none, and one in 100 where one tick in 100 takes 15 s. This service's report source answers `Unreachable` for every host, so the figures are for the source that takes its place. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default of 10 s is above the period. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. On a zone that holds a shard of shared reach, the loop names a standby one step a shard a survey, behind a report of the candidate that advanced at or behind the first survey of that tenure, and each step carries the shard record's `(g, owner, E)` and refuses `Stale` at another: at one `E`, one tick to read the tenure, a report period and a tick to reserve, and a tick to designate, three ticks and one report period in all. A rise of `E` between two surveys, as a roll or a restart of the owner makes, delays that by no tick while the in-flight limit leaves the shard a unit and `writes_per_tick` covers every step of the tick's plan with the shard's step added: the plan then reserves a standby need's census slot again at the record's `E` and holds the step its host is due behind that reservation (`Start::next` in `crates/kestrike/src/failover/zone_loop/plan.rs`; the entry of 2026-12-29 on a reservation at a later attempt in `docs/DECISIONS.md`), so the reservation, the attach record and the attach request each take the tick they take at one `E`. On a tick whose plan holds `writes_per_tick` steps or more the reservation stands alone, behind the other steps, and the shard's step waits for a tick that covers it. The designation waits, as at one `E`, for a report of the candidate that advanced at or behind the first survey of the record's tenure (`Zone::undated`): beside an owner whose `E` rises ahead of each survey that is a survey on which the candidate's report advances, one report period later at the most. A rise between a survey and its actuation refuses that tick's reservation `Stale`, the step behind it waits, and the next survey goes on. A fresh need's slot, and a slot of another generation or owner, take the reservation alone and their next step on the survey behind it. A zone of single-reach shards, which take no standby, runs at any period the other checks admit. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort)`: such a file needs a `window` above 2000000, a number the line does not print. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. The loop reads `report_period` for that check and prints it; no other rule acts on it. Each owner's own loader refuses a `report_period_us` below 10000 (`DEVICE_REPORT_PERIOD_FLOOR_US` in `crates/kestrike/src/host/config.rs`), so state here what the owners' files state. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. The service holds `window` to `detach_settle_us`, both read as microseconds, the unit of an owner's `window_us`: `window` times 1226000 stays below `detach_settle_us` times 774000, which takes the window on a clock 226,000 parts per million slow and the settle time on a clock 226,000 parts per million fast (`CLOCK_RATE_PPM` in `crates/kestrike/src/failover/single_reach.rs`; WINDOW-BELOW-SETTLE at the field `detach_settle_us` of `ZoneConfig` states what a window that reaches the settle time leaves open). The default `detach_settle_us` of 300 s admits a `window` up to 189396411, and a file with a `window` of 189396412 is refused with `zone configuration refused: WindowSettle`: raise `detach_settle_us`, or lower `window_us` at each owner and `window` with it. A file that an earlier build admitted can be refused so. The service reads `window` as this file states it and opens no owner's file, so it stays with the operator to keep `window` at the longest `window_us` of the zone's owners: an owner whose own file states a longer window serves under it, and no check of the service reads that. The owner's own loader refuses a `window_us` of 75758565 or more and a `registrant_max` below 3, whatever this file states, so a window below that and above `window` is what is left for the operator to compare. |
+| `lab_acts` | Optional, and a lab build's alone: the member that asks the service to carry its plans out, with its members `assignment`, `host_key` and `takes_over` ([The acting start of a lab build](#the-acting-start-of-a-lab-build)). A file without it plans in every build, and a build without the lab cfg refuses a file that holds it, by the member's name. |
 
 A whole file follows, this guide's one example of it, with the paths of
 [Deployment](#deployment). It states the twelve fields that every file
@@ -4618,10 +4622,11 @@ The files:
   alone, so the member is a number on every tick: a tick whose directory
   or store read failed prints the entries the loop held ahead of that
   survey, and that number is no read of the store. A new run of the
-  service starts with no entry and counts from 0. This service runs the
-  survey alone and actuates no step, so every document it writes prints
-  `"owed": 0` and every status line `owed=0`; a count above 0 comes from a
-  loop that runs the gated actuation. The count stands in `status.json`
+  service starts with no entry and counts from 0. In a build without the
+  lab cfg this service runs the survey alone and actuates no step, so
+  every document it writes prints `"owed": 0` and every status line
+  `owed=0`; a count above 0 comes from a loop that runs the gated
+  actuation, as the acting start of a lab build does. The count stands in `status.json`
   and the status line alone: `status.sealed` and its schema hold no such
   field, and no alarm row reads it. A document carries `owed` from format
   6 on, and a reader that requires it refuses a document of a lower
@@ -6914,14 +6919,18 @@ table whose shard records name the old table's namespace withdraws under
 `Namespace` and exits 3.
 
 The service reads its AWS credentials from the instance role, through
-IMDSv2, and from no other source. Grant the role these actions and no
-other:
+IMDSv2, and from no other source. Grant the role of a service that plans
+these actions and no other:
 
 - `dynamodb:DescribeTable` and `dynamodb:GetItem` on the store table;
 - `ec2:DescribeVolumes`, `ec2:DescribeVolumeStatus` and
   `ec2:DescribeInstanceStatus`.
 
-The run sends those five actions only. The loop calls `ZoneLoop::tick`,
+In a build without the lab cfg, and in a lab build whose start plans, the
+run sends those five actions only. The acting start of a lab build sends
+three more, which
+[The role and the user of a start that acts](#the-role-and-the-user-of-a-start-that-acts)
+names. The planner's loop calls `ZoneLoop::tick`,
 whose survey reads, `ZoneLoop::ended`, which records the loop time of the
 tick's end and sends nothing, and `ZoneLoop::deadline`, and its zone
 listings send the three describe actions. The reconciler's gated steps take a gate that
@@ -6957,6 +6966,304 @@ the statements of `main` ahead of its dispatch free of the names by which
 the binary opens the state directory and the store table. The branch of
 `process::verdict` for a boot clock that fails to read is run by no test
 either, since the clock is the process's own.
+
+## The acting start of a lab build
+
+A build under the lab cfg `kestrike_lab`, which no shipped binary is,
+compiles one more start of the service: a start whose rounds carry the
+survey's plan out. Each such round calls the zone loop's `actuate` once,
+behind its survey and with that survey, ahead of the round's seal and
+publish, so a step's result reads in the next round's status. A build
+without the lab cfg compiles no call of the actuation, no constructor of a
+gate and no sender of `AttachVolume`, `DetachVolume` or `PutItem`
+(`crates/kestrike-reconciler/src/act/`; the case
+`the_service_opens_no_deploy_phase_and_calls_no_actuation` of the crate
+holds the one call to the file that the lab cfg guards).
+
+On this tree the program itself acts in no build. Its lab start reads three
+of its premises as missing, prints each, and plans:
+[The premises of a start](#the-premises-of-a-start) states them. The cases
+of `crates/kestrike-reconciler/tests/acts.rs` run the acting start's own
+loop with the premises given as values.
+
+### The setting
+
+The service acts only where its configuration file holds the optional
+member `lab_acts`. Without the member the service plans, in every build.
+
+| Member of `lab_acts` | Meaning |
+| --- | --- |
+| `assignment` | The absolute path of the signed assignment of the host the service runs on, the file `assignment` that `kestrike-owner init` writes into the owner's state directory. |
+| `host_key` | The absolute path of the host key that assignment verifies under, the file `host.key` of the same directory. The service reads the key once, for that verification, and keeps no copy. |
+| `takes_over` | Optional. A host number: the holder of the zone's acting loop that this start takes the zone over from ([One acting loop a zone](#one-acting-loop-a-zone)). |
+
+A build without the lab cfg refuses a file that holds the member, at
+`init`, `run`, `verdict` and `check`, behind the file's path, with
+`` configuration field "lab_acts": this build carries out no plan and reads the member in no word; a lab build alone takes it, and a service without it plans only ``
+and exit code 2. The line prints no value of the member. A lab build
+loads the member and reads neither file at the load.
+
+The service reads both files as the user it runs as, and no file's mode
+is widened for it: it runs as the user that holds the owner's state
+directory on its host. A start that cannot read or verify one of them
+prints the cause behind
+`` act: the assignment of this service's own host gave no qualification: ``
+and plans.
+
+### The premises of a start
+
+A start whose file holds `lab_acts` acts only where four premises hold.
+One judgment reads the four and names every missing one, each on a line
+`` act: lab_acts is set and this start plans only: <premise> ``. A start
+that lacks one plans for its whole run.
+
+| Premise | Where the program reads it | On this tree |
+| --- | --- | --- |
+| The build writes the loss fence's mark. | `writes_fence_mark` of `crates/kestrike/src/failover/zone_loop/actuate.rs`, the kernel crate's own reading of `marks_written`. | Missing in every build. |
+| The service has a source of host reports. | The source the program installs. | Missing: the program installs none. |
+| The service has a judgment over the words of the zone's hosts. | The judgment the program installs. | Missing: the program installs none. |
+| The assignment of the service's own host names the zone that the file's `name` names. | The assignment at `lab_acts.assignment`, verified under the key at `lab_acts.host_key`, whose instance is the machine's own. | Read at each start. |
+
+No member of the file, environment variable or argument states that a
+premise holds. The standby gate is made from the qualification of that
+assignment and from nothing else.
+
+### What holds a round
+
+A start that acts judges the words of the hosts its directory lists at
+its first round and at each round whose directory file is another than
+the one judged, ahead of that round's act. A round is carried out whole
+or not at all. The first cause that holds a round is printed once, as
+`` tick <n>: act: the round's plan is not carried out: <cause>; at_us=<t> ``,
+and again where the cause changes. A held round writes no record and
+sends the provider nothing. The causes:
+
+- a listed host's word does not hold, or no judgment was made for the
+  round's directory;
+- the directory lists no host of the instance that the service's
+  assignment names;
+- the directory lists a disk, or a listed shard has no record that was
+  read and states a shared reach: this start acts for shards of shared
+  reach alone, and an absent record states none;
+- the plan holds a step of a shard that the service's own host owns: a
+  loop acts for a shard from another host than its owner's;
+- the plan holds a step of a shard whose volume no word names;
+- the round's write of the zone's record was not acknowledged, or
+  another host's loop holds the zone
+  ([One acting loop a zone](#one-acting-loop-a-zone)).
+
+Stop the service before you list a disk in a directory file of its zone.
+The judgment's answer holds no time: a word holds for a directory file
+and not for an age.
+
+### One acting loop a zone
+
+The state directory's lock keeps a second run off one directory. One
+record of the store keeps a second host's loop from acting for the zone:
+`acting#<zone>`, which holds the zone and the number of the host whose
+loop acts (`crates/kestrike/src/failover/acting_loop.rs`). A lab build
+alone reads and writes it, and the `--version` answer of a lab build
+alone declares it, as `family=acting-loop`. The decoder prints it under
+`kestrike-record acting#<zone>`. A build without the lab cfg neither reads nor
+writes the record. The record is no family of the declared format set
+that `format-set` prints.
+
+- A round's first act stands behind the round's own acknowledged write
+  of the record, at the version of the loop's last acknowledged write. A
+  write whose reply did not come, a store that refused or did not answer
+  and a write that lost its condition each end the round with nothing
+  carried out. Behind a reply that did not come the next round reads the
+  record first.
+- Where the table holds no record the loop creates it. Of two loops that
+  start at one instant the table accepts one create, and the other loop
+  is turned away.
+- A loop that reads its own host's number writes the record back and
+  goes on, as the same host's next start does.
+- A loop that reads another host's number is turned away ahead of its
+  first call at the provider: it names the holder, carries nothing out
+  until its next start, and plans. So is a loop whose write lost its
+  condition to another loop's write.
+- No reading of time takes a zone over. A start takes it over only in
+  its first round and only where `takes_over` names the very host the
+  record holds. The loop that took over plans no step until the warm-up
+  of its start has ended, and records a gone host's next attach entry a
+  settle time behind its first survey, as every new loop does
+  (`a_new_loop_records_a_gone_hosts_next_entry_a_settle_time_after_its_first_survey`
+  in `crates/kestrike/src/failover/zone_loop_tests/reclaim.rs`). A start
+  whose first round was held reads the record in a later round and is
+  turned away: start it again.
+
+To move a zone's acting loop to another host:
+
+1. Stop the service of the host the record names, and read that its
+   unit is inactive. A round of it that began ahead of the takeover can
+   still act for as long as one tick and one call last, and nothing in
+   the record stops a request that has left.
+2. Set `takes_over` in the other host's file to the number that
+   `kestrike-record acting#<zone>` prints as `holder`.
+3. Start that host's service. Its first round prints
+   `` act: this loop of host <n> took the zone over from host <m> by the configuration's word, in the first round of its start, and carries its first step out behind that start's warm-up ``.
+4. Take `takes_over` out of the file again: a later start over its own
+   record needs no word, and a word that names another host than the
+   record's holder takes nothing over.
+
+The record does not replace the person's check that one reconciler runs
+for each zone
+([step 2 of RB-activation](../runbooks/failover/RB-activation.md) and
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md)):
+the start line of a service that acts says so.
+
+### The lines of a run
+
+Each line stands on standard error behind `kestrike-reconciler: `. A
+line with `at_us=` carries the loop's clock in microseconds, or
+`at_us=unread` where the clock did not read. A line is printed where it
+appears first or differs from the round before, not on every round.
+
+| Line | Form |
+| --- | --- |
+| An owner host taken for lost | `` tick <n>: act: owner host <h> of shard <s> taken for lost: instance <i>, volume <v>, read <verdict>; standby host <b> reports kind=<k> outcome=<o> check=<c> age_us=<a>; the provider lists it <state>, first shown so at_us=<t>; at_us=<t> `` |
+| A step carried out | `` tick <n>: act: step <kind> shard=<s> host=<h> volume=<v> answer=<verdict> `` with ` reply=`, ` reclaim=` and ` replaced=` where the step gave one, then ` at_us=<t>` |
+| A standby chosen | `` tick <n>: act: standby chosen: shard=<s> host=<h> volume=<v> at_us=<t> `` behind the `Designate` step that named it |
+
+The first line states what the service read for the lost host: the
+standby's refused takeover with its age, from the standby's report
+entry of the shard's volume, and the provider's state of the host with
+`at_us` of the first round whose listing showed that state. A standby
+with no such entry reads `holds no report entry of the shard's volume`,
+and a host the listing does not hold reads
+`the provider's last listing holds no row of it`.
+
+Further lines: the words' judgment for a directory version, the round
+that is not carried out, a provider answer of this service's own (below),
+a round whose step returned at or past `tick_us`, and the last line of
+the run.
+
+### What the start does for each step
+
+The start carries out the takeover's road: it ends a lost owner's
+attach entry, asks for the volume's detach, records the entry gone or
+writes the deposed owner's mark behind two settled lists, reserves,
+records an attach, attaches, and names a standby. Every wait of the
+fence, every budget of calls and writes, every settle time and every
+alarm is the zone loop's own
+(`crates/kestrike/src/failover/zone_loop/actuate.rs`): the start adds no
+wait, no retry and no second sender. Each attach and detach goes out at
+most once in a step, a reply that did not come is unknown, and the loop
+lists again before it asks again.
+
+| Step of a plan | This start |
+| --- | --- |
+| `Reserve`, `Release`, `RecordAttach`, `Designate`, `End`, `ReleaseAttach` | Carried out: store writes of the loop. |
+| `Attach` | Carried out: one `AttachVolume`. A refusal of the provider is the step's wait `AttachRefused`, which doubles up to the loop's bound, and the road of the other steps goes on. |
+| `Detach` | Carried out: one graceful `DetachVolume`. |
+| `Replace` | Its store writes that need no create run as the loop has them. Every create is refused. |
+
+This start creates no volume. Its provider refuses every layout, so a
+step that would start a create writes no receipt and ends at the loop's
+alarm on each round, and a receipt that the table already holds as
+issued stays issued under its alarm. Neither is a wait: such a shard
+stays at its alarm for a person. The round prints
+`` tick <n>: act: this service creates no volume: its provider refused <k> layouts in this round, and each step that would create one stays at its alarm ``.
+
+This start hands no request to an owner host. Its sink answers each
+request as not acknowledged and counts it, and the line reads
+`` tick <n>: act: this service hands no request to an owner host: its sink answered <k> requests `Unknown` in this round ``.
+The deploy phase is the one reader of the sink, and the service opens
+none, so no round of it reaches the sink.
+
+The service nominates nobody: which standby takes a shard over stays
+with the host agents.
+
+### An end in the middle
+
+A stop of the service between two of its writes and calls costs time
+and nothing else: the next start holds no memory of the run, reads the
+zone again and goes on from what the table and the provider show. The
+loop reads its stop flag between rounds alone, and each attach and
+detach is one blocking request inside a round, so behind the service's
+end no call of it is open at the provider. Its last line reads
+`` act: the service ends with no call of it open at the provider: its last call was <call>, answered <reply>, in the round that returned at_us=<t> ``,
+or `` it sent no attach and no detach ``. What the provider still does
+with a request that it took is bounded by the settle time of a detach
+request (REQUEST-SETTLE in `actuate.rs`). A start over another table
+carries nothing over: the start keeps no state outside the process but
+the watermark of the state directory, which the run withdraws under as
+before.
+
+| The run ends behind | The next start | Case |
+| --- | --- | --- |
+| the write of the zone's record, ahead of a step | reads its own host's number in the record and writes it back | `a_start_goes_on_over_its_own_record_and_takes_another_s_over_by_the_matching_word_alone` (`tests/acts.rs`) |
+| the first of the two writes that end the owner's attach entry | writes the shard back ahead of the detach | `a_restart_between_an_ends_two_writes_writes_the_shard_back_ahead_of_the_detach` (`zone_loop_tests/confirmed_ends.rs`) |
+| the end of the owner's attach entry, a detach request, or the first settled list | finds the entry ended, holds no memory of a request, and takes the detach and the mark behind two settled lists of its own | `an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end` (`zone_loop_tests/takeover_fence.rs`) |
+| the mark or the gone entry | finds it written | the same case's last state |
+
+Inside one run, a write of the zone's record whose reply did not come
+and a detach whose reply did not come each leave a round that the next
+round goes on from
+(`an_unanswered_write_of_the_zone_s_record_ends_its_round_and_the_next_round_reads_first`,
+`an_unanswered_detach_is_asked_again_behind_a_list_and_the_settle_time`).
+No case stops the service's own process in the middle of a road and
+starts it again: the rows above rest on the zone loop's cases, under
+`crates/kestrike/src/failover/`, and on the start's empty memory.
+
+### The role and the user of a start that acts
+
+A start that acts sends three actions more than the planner's five. A
+lab deployment that sets `lab_acts` grants the service's role, beside
+the reads of [Deployment](#deployment):
+
+- at the provider, to attach a volume of the zone to an instance of the
+  zone and to detach one (`ec2:AttachVolume`, `ec2:DetachVolume`), and
+  no create, delete, tag or modify of a volume;
+- at the store table, to put an item under a condition
+  (`dynamodb:PutItem`), and no delete.
+
+A role without `dynamodb:PutItem` carries nothing out: the round's
+write of the zone's record is refused, and the round's line says so.
+This guide makes and changes no role. The service runs as the user that
+holds the owner's state directory on its host, since it reads that
+host's assignment and host key.
+
+### What a round of a start that acts costs
+
+A round is the survey and then the step. The step adds, at the most,
+`writes_per_tick` store-writing steps, `calls_per_tick` provider calls
+and the attachment lists that the steps read, and ahead of them the one
+read or write of the zone's record. The loop begins no spend `tick_us`
+or more behind its survey (CALL-IN-TICK), so a round ends late by one
+call's deadline and no more, and a round whose survey alone takes
+`tick_us` carries nothing out. The step runs ahead of the round's
+publish, so a status is published later by the step's time. A round
+whose step returned at or past `tick_us` prints
+`` tick <n>: act: the round's step returned <a> us behind its survey's start, <b> us of them its own, at or past tick_us (<c> us) ``.
+Set `tick_us` with room for the step, as
+[step 4 of RB-activation](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source)
+asks.
+
+### The cases of the acting start
+
+`crates/kestrike-reconciler/tests/acts.rs` is compiled under the lab cfg
+alone and runs the service's own loop, in a process of its own for each
+case, over stand-ins of the store's table and of the provider, with the
+report source, the words' judgment and the fence mark's premise given as
+values by the case. Its first case plays a lost owner's road: the owner
+host stops, the standby's report states its refused takeover, and the
+service ends the owner's attach entry, asks for the detach, waits out
+two settled lists and writes the deposed owner's mark, with no command
+of a person. No lane command builds the target, and no lane holds its
+cases: run
+`cargo test --locked -p kestrike-reconciler --test acts` by hand in a
+build under the lab cfg, whose flags and marker
+[the lab step of the CI guide](ci.md) states, and read its count, since
+the target holds no case in a build without the cfg. Run
+`cargo test --locked -p kestrike-reconciler` in a build without the lab
+cfg beside it, whose cases hold the setting's refusal and the planner.
+
+What those cases do not show on this tree: a build that itself writes
+the loss fence's mark into a receipt, a source of host reports of the
+tree, a judgment over the hosts' words of the tree, and the program
+going on with every premise read from its own build.
 
 ## Name service and network path
 

@@ -28,7 +28,7 @@ one host of the kind `ebs` an owner of a lab build answered a client's
 requests this way, over first shard and volume records that a program outside
 this tree had made. The takeover and
 the volume replacement that this page describes run in the crate's test builds
-alone, and the reconciler service observes and plans with no store write and
+alone, and in every build of this tree the reconciler service observes and plans with no store write and
 no mutating provider call ([the reconciler guide](agents/reconciler.md)).
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
 lists the gates. So this page sizes a zone that no program starts. The page

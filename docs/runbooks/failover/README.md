@@ -608,7 +608,7 @@ number what the same tick's sealed status holds for that class under
 document carries `class` from `"format": 4` on; a document of a lower format
 prints none. `owed` is the number of abandons the zone loop owes when the
 tick's survey runs, the loop's own count and no read of the store; the
-reconciler service of this tree actuates no step and prints 0 on every tick
+reconciler service of this tree actuates no step in any build and prints 0 on every tick
 ([the reconciler guide](../../agents/reconciler.md#status-output) states the
 count). A document carries `owed` from `"format": 6` on. It carries
 `unserved_us` and `unserved_past` from `"format": 7` on. `run` names the process that wrote the document
@@ -2249,7 +2249,7 @@ file is a change of the deployment and no part of an edit.
 ## Production reach on this tree
 
 The zone reconciler service (`crates/kestrike-reconciler`) observes and
-plans. It writes no store record and makes no mutating provider call, as
+plans. In a build without the lab cfg it writes no store record and makes no mutating provider call, and the acting start of a lab build lacks three of its premises on this tree, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
 gated steps take a gate (`StandbyGate`, `OperatorRelease`) that test builds
 construct; a lab build under the lab cfg `kestrike_lab`, which no shipped

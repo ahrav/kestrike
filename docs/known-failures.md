@@ -125,7 +125,10 @@ handling of these returns cannot be established, do not start it.
 
 ## No takeover begins by itself
 
-The reconciler service runs its survey alone: no production path of this tree
+The reconciler service runs its survey alone in every build of this tree, a
+lab build's among them, whose acting start lacks three of its premises here
+([the reconciler guide](agents/reconciler.md#the-acting-start-of-a-lab-build)):
+no production path of this tree
 reaches a write of the reconciler
 ([RB-activation](runbooks/failover/RB-activation.md)). It also installs no
 source of host reports, so no candidate for a takeover is ever chosen

@@ -38085,6 +38085,54 @@
       "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the literal intent references, rows and lists of items of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, over the case's repository, which holds no list verification/ledgers.txt, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's statement of its refusal, with no ledger read; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table; the planted run departs from the row's statement in its exit status as well, so the exit status alone is enough to reject it, and the control shows the lost refusal and not the comparison of a refusal's code, entry and reason"
     },
     {
+      "id": "the-reconciler-service-acts-in-a-lab-build-behind-four-premises-and-one-record",
+      "property": "ACT-PREMISES; ONE-ACTING-LOOP",
+      "transition": "the judgment of a start of kestrike-reconciler whose configuration holds lab_acts, over its four values; the codec of the record acting#<zone> of a zone's acting loop; kestrike-record acting#<zone> over a value of that record",
+      "invariant": "a start acts only where its build writes the loss fence's mark, it has a source of host reports, it has a judgment over the words of the zone's hosts, and the assignment of its own host names the configured zone by its exact name, and a start that lacks several names every one of them, in the fields' order; the record of a zone's acting loop is sixteen bytes, the magic ACTG, format 1, the zone and the holder's host number, each big-endian, and its decoder refuses another length, magic or format and a holder of zero, in that order; kestrike-record prints the record's key, format, zone and holder only where the decoder accepts the value and the record names the key's zone, and refuses a zone's key in another spelling than the writer's",
+      "job": "workspace",
+      "tests": [
+        "act::premises::tests::a_start_acts_with_all_four_premises_and_names_every_missing_one",
+        "failover::acting_loop::tests::a_record_encodes_as_its_sixteen_bytes_in_layout_order",
+        "failover::acting_loop::tests::the_decoder_refuses_a_length_a_magic_a_version_and_a_zero_holder_in_that_order",
+        "acting_loop::the_record_of_a_zone_s_acting_loop_prints_its_zone_and_its_holder"
+      ],
+      "controls": [
+        {
+          "test": "act::premises::tests::a_start_acts_with_all_four_premises_and_names_every_missing_one",
+          "violation": "a judgment that names another set of premises than the start lacks"
+        },
+        {
+          "test": "failover::acting_loop::tests::the_decoder_refuses_a_length_a_magic_a_version_and_a_zero_holder_in_that_order",
+          "violation": "a value that is no record of a zone's acting loop decodes, or is refused out of order"
+        }
+      ],
+      "reference": "the rows of the judgment's table, written out with the premises each row lacks; the sixteen bytes written out by hand in the codec's case and in the decoder's; the cases of crates/kestrike-reconciler/tests/acts.rs, which a build under the lab cfg alone compiles and no lane builds, run the acting start's loop over stand-ins of the table and of the provider with the premises given as values, and no record cites them; a pass shows no round that a build of this tree carries out by itself, since the program lacks three of the four premises in every build"
+    },
+    {
+      "id": "the-reconciler-service-without-the-lab-cfg-refuses-the-setting-and-compiles-no-act",
+      "property": "ACT-SETTING; STANDBY-GATE",
+      "transition": "kestrike-reconciler init, run, verdict and check of a build without the lab cfg over a configuration file that holds the member lab_acts; the loaders of the configuration over such a file; the sources of crates/kestrike-reconciler and the files the closed-gates rule reads, as the checkout holds them",
+      "invariant": "each of the four words ends at status 2 with one line on standard error that names the member and prints no value of it, writes nothing on standard output, and init makes no state directory; a build without the lab cfg refuses the member at the load and a lab build takes its two absolute paths; among the sources of the service outside its test files one file names a call of an actuation, act/lab.rs, which holds one call and which act/mod.rs declares once, behind cfg(kestrike_lab), and no source opens or rebuilds a deploy phase or queues a command of the deploy gate; among the Rust sources the closed-gates rule reads, the tests of the service among them, the lab cfg's name stands in the listed files alone, of the service's crate those of its acting start, and the service's manifest declares the name to the compiler's cfg check once and sets nothing",
+      "job": "workspace",
+      "tests": [
+        "setting::a_program_without_the_lab_cfg_refuses_lab_acts_at_each_word_and_makes_no_state_directory",
+        "config::tests::a_build_without_the_lab_cfg_refuses_the_setting_by_name_and_a_lab_build_takes_it",
+        "status::tests::the_service_opens_no_deploy_phase_and_calls_no_actuation",
+        "gates_closed_tests::no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg"
+      ],
+      "controls": [
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "clause 3: crates/kestrike-reconciler/src/run.rs names kestrike_lab, and LAB_SOURCES does not list the file"
+        },
+        {
+          "test": "setting::a_program_without_the_lab_cfg_refuses_lab_acts_at_each_word_and_makes_no_state_directory",
+          "violation": "a program without the lab cfg takes the member lab_acts"
+        }
+      ],
+      "reference": "the refusal's line written out whole in the case, held against the built program's standard error, standard output and exit status at each word; the compiler, which builds the module act::lab under the cfg alone; the text of the service's sources, read by the names of the four calls; a pass leaves unjudged a call of an actuation that a source assembles under another name, and what a build under the lab cfg does, which no lane builds for this crate"
+    },
+    {
       "id": "the-running-file-word-names-each-file-by-digest-and-starts-none",
       "property": "RUNNING-BOUND; STARTS-NOTHING-IT-NAMES",
       "transition": "kestrike-reconciler running-file over two replies of the service manager that the case scripts: a copy of the built program that runs while another file is renamed over its name; a second reply that differs from the first in its InvocationID line alone, one that differs in its MainPID line alone and one that differs in its ActiveState line alone; two equal replies of which the second is returned once the process they name has ended; the reply of a unit that the manager does not hold, and a unit that reads deactivating and one that reads activating, each beside a process that lives; two equal replies that read an active unit, with MainPID=0, and with a process that lives and an InvocationID that is empty, one of 31 lowercase hexadecimal digits, one of 32 digits whose last is an upper-case letter, one of 33 digits and one of 32 characters whose last is the letter g; a process that ended and was not reaped; a manager that gives no reply, a reply with no ExecStart line and a reply with two; a kept path with no entry, one that is a symbolic link to a file that reads and one that is a directory, and a unit's path that is that link and one that is relative; a script that writes a mark when it is started, as the file at the unit's path and as a kept file; two runs over one invocation and unchanged files, with two kept files named against the order of their names; the word's write to a standard output that takes no byte, to a pipe whose reader has gone and to a descriptor opened for reading; each command line the program refuses: a relative path, a path given twice in one spelling and in two, a --kept with no path behind it and another argument; the command line the parse takes, with no path, with one and with three; the command that asks the service manager, read as it is built and started for a script in the program's place, for a script that exits 3, for one that prints a byte outside UTF-8 and for an absent program; the module's text with its comment lines left out, read for the commands it names and for the body of the function that asks the service manager; and the read of a file's SHA-256 over three known bytes, over a path with no entry and over a device node",

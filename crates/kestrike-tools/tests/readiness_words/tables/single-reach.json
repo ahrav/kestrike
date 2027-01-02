@@ -18,7 +18,7 @@
           "or a receipt with no mark, drives nothing until a tick's evidence writes the mark.",
           "It gives a created disk up on one of four facts: its volume record reads retired; its host reads `Lost`; the list `disks` of the directory file holds the shard's own lost disk and no longer the created one on its host; or, on `Instance` reach, this tick's whole listing shows the instance of the disk's attach event `terminated`. `retire_created` then retires the disk, and `abandon` opens the next attempt under the same mark. A list that holds neither disk gives nothing up.",
           "The pick of the disk chooses the successor's host",
-          "No shipped build performs this change: the loop's actuation is behind `StandbyGate`, which no production build constructs, and the reconciler service of this tree runs the survey alone."],
+          "No shipped build performs this change: the loop's actuation is behind `StandbyGate`, which no production build constructs, and the reconciler service of this tree runs the survey alone in every build, a lab build's among them."],
    "out": ["until a loop acts on the evidence", "no step of the loop reads the evidence", "is the caller's to choose"]},
   {"case": "the_committed_runbooks_give_one_act_for_each_state_of_the_instance_behind_a_lost_disk",
    "document": "docs/runbooks/failover/RB-blocker.md",

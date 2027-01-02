@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (with hosts lost across partitions and `holds.zone_host` true, one shard can still name a standby lost earlier while another keeps its lost owner and shows `SelfSuspect` for its surviving standby; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -66,7 +66,7 @@
   and `release` refuse `SingleReach`, so the host's live attach of that shard's active volume stays live and its
   census entry stays listed. On this tree each of those steps takes `StandbyGate`, whose constructors compile
   in test builds and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary is, so the
-  reconciler service runs none of them: every expectation of the loop below reads
+  reconciler service of a shipped build runs none of them, and on this tree a lab build's runs none either, whose acting start lacks three of its premises ([the reconciler guide](../../agents/reconciler.md#the-acting-start-of-a-lab-build)): every expectation of the loop below reads
   `TBD - BLOCKS EXECUTION` here.
 
 ### Step 1: Drain the host
