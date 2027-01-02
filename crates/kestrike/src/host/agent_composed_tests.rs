@@ -44,7 +44,7 @@ use crate::failover::records::{Host, Namespace, ShardRecord};
 use crate::failover::report::{
     Members, Phase, Reader, Recovery as Part, RecoveryCheck, RecoveryKind, RecoveryNext,
     RecoveryOutcome, RecoveryStatus, Refusal as ReportedRefusal, StoreClass,
-    Withdrawal as ReportedWithdrawal,
+    Withdrawal as ReportedWithdrawal, WriterId,
 };
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
@@ -61,7 +61,7 @@ use crate::storage::AuthorityRefusal;
 use crate::storage::EngineBudget;
 use crate::storage::Operation;
 use crate::storage::ServingClock;
-use crate::storage::device::sim::Media;
+use crate::storage::device::sim::{Media, Origin};
 use crate::storage::gate_fixture::{
     Control, ReportPeriod, Ticking, Windowed, ZeroClock, arena_with, registry,
 };
@@ -2223,8 +2223,8 @@ struct Seen {
     nominations: usize,
     /// Whether the owner's device accepted a read in the poll of a turn that reads [`SERVES`].
     reads: bool,
-    /// Whether it accepted one at any other time: in the poll of a turn that reads a refusal or a withdrawal, or
-    /// behind the last poll.
+    /// Whether it accepted a read, or refused a medium submit, at any other time: in the poll of a turn that reads a
+    /// refusal or a withdrawal, or behind the last poll.
     refused_reads: bool,
     /// The owner's Reports that the double took.
     reports: usize,
@@ -2259,24 +2259,30 @@ fn watch(scene: Scene) -> Seen {
             .find_map(|entry| entry.holder.then_some(entry.pair))
             .expect("the owner's pair holds the table");
         let (mut owner, mut standby) = agents(&store);
-        // `Periods::new` holds the duties' periods to the owner's own window (POLL-WITHIN-WINDOW), as a host's
-        // configuration does. C's authority and duties are built under the double's own period and window.
+        // `Periods::new` holds the duties' periods to the window that the scene caps (POLL-WITHIN-WINDOW), as a host's
+        // configuration holds them to the owner's own window. A scene that caps none builds them under the double's
+        // `u64::MAX`, which is no window of an owner's start. C's authority and duties are built under the double's own
+        // period and window.
         let mut duties = linked_duties(&stage, records(), owner.link);
         drop(settings);
         let (turns, round_now) = (Cell::new(0), Cell::new(0));
         let anchor = Cell::new(None::<(u64, usize, usize)>);
-        // The reads that the owner's device accepted up to the newest poll, and those of the polls whose turn reads
-        // `SERVES`. C's device counts its own.
+        // The reads that the owner's device accepted up to the newest poll, beside those with the medium submits that
+        // it refused, and both counts for the polls whose turn reads `SERVES`. C's device counts its own.
         let device = stage.rounds.control.clone();
-        let accepted = || device.accepted(Operation::Read);
-        let (polled, open) = (Cell::new(0), Cell::new(0));
+        let submits = || {
+            let reads = device.accepted(Operation::Read);
+            let refused = device.refused(Origin::Model) + device.refused(Origin::Script);
+            (reads, reads + refused)
+        };
+        let (polled, open) = (Cell::new((0, 0)), Cell::new((0, 0)));
         let since = || anchor.get().map(|(at, ..)| round_now.get() - at);
         let succeeded = RefCell::new(None::<Succeeded>);
         let ledger = RefCell::new(Ledger::default());
         let mut before = SERVES;
         let mut read = Vec::<(Authority, u64)>::new();
         let (mut sealed, mut counted) = (Vec::new(), None);
-        let mut reader = Reader::default();
+        let (mut reader, mut writer) = (Reader::default(), None);
         let mut healthy = true;
         let (served, _) = stage.serve_until(
             |rounds, round, stop| {
@@ -2286,8 +2292,8 @@ fn watch(scene: Scene) -> Seen {
                 let reached = preempted || (!scene.takeover && turns.get() >= 20);
                 if reached && anchor.get().is_none() {
                     let mut table = registry.borrow_mut();
-                    anchor.set(Some((round, accepted(), table.reports_by(holder))));
-                    polled.set(accepted());
+                    anchor.set(Some((round, submits().1, table.reports_by(holder))));
+                    polled.set(submits());
                     table.silent = (scene.silent > 0).then_some(holder);
                     rounds
                         .skip
@@ -2305,17 +2311,21 @@ fn watch(scene: Scene) -> Seen {
                 turns.set(turns.get() + 1);
                 let report = a.authority_report();
                 let reading = (report.state, report.refusal, report.withdrawal);
-                let reads = accepted();
-                let taken = reads - polled.replace(reads);
+                let (reads, tried) = submits();
+                let (read_before, tried_before) = polled.replace((reads, tried));
                 if since().is_some() && reading == SERVES {
-                    open.set(open.get() + taken);
+                    let (open_reads, open_tried) = open.get();
+                    open.set((
+                        open_reads + reads - read_before,
+                        open_tried + tried - tried_before,
+                    ));
                 }
                 let exit = duties.turn(a, now);
                 let isolated = scene.takeover && turns.get() > 20;
                 let bytes = exchange(&mut owner, &mut standby, now, isolated);
                 healthy &= owner.agent.healthy(now);
                 let entry = bytes.map(|bytes| {
-                    let (entry, served) = entry_of(&mut reader, &bytes);
+                    let (entry, served) = entry_of(&mut reader, &mut writer, &bytes);
                     let before = std::mem::replace(&mut counted, served);
                     (
                         entry,
@@ -2350,7 +2360,7 @@ fn watch(scene: Scene) -> Seen {
             stage.rounds.round();
             ledger.collect(&stage.rounds);
         }
-        let (_, reads, reports) = anchor.get().expect("the tenure reached its anchor");
+        let (_, tried, reports) = anchor.get().expect("the tenure reached its anchor");
         let table = registry.borrow();
         let c_served = succeeded.into_inner().map_or(Vec::new(), |taken| {
             assert_eq!(taken.exit, Exit::Stopped, "C serves to its stop");
@@ -2364,8 +2374,8 @@ fn watch(scene: Scene) -> Seen {
             sealed,
             healthy,
             nominations: standby.nominations.get(),
-            reads: open.get() > 0,
-            refused_reads: accepted() - reads > open.get(),
+            reads: open.get().0 > 0,
+            refused_reads: submits().1 - tried > open.get().1,
             reports: table.reports_by(holder) - reports,
             replies: (ledger.fence)
                 .is_some_and(|fence| stage.rounds.delivered_since(CLIENT_END, fence) > 0),
@@ -2387,10 +2397,20 @@ fn watch(scene: Scene) -> Seen {
 }
 
 /// The entry of the shard's active volume in the report `bytes` that the owner's agent seals, with its count of served
-/// reads. `reader` reads every report of the walk, so it refuses one that it took before.
-fn entry_of(reader: &mut Reader, bytes: &[u8]) -> (Entry, Option<u64>) {
+/// reads. `reader` reads every report of the walk, so it refuses one that it took before, and `writer` holds the host
+/// and the boot of the walk's first report, so a report that another writer of the host seals fails here.
+fn entry_of(
+    reader: &mut Reader,
+    writer: &mut Option<WriterId>,
+    bytes: &[u8],
+) -> (Entry, Option<u64>) {
     let report = reader.accept(bytes, reader_key).unwrap();
     assert_eq!(report.writer.host, a_host());
+    assert_eq!(
+        report.writer,
+        *writer.get_or_insert(report.writer),
+        "one writer seals every report of a walk"
+    );
     let entry = (report.entries.iter())
         .find(|entry| (entry.shard, entry.volume) == (shard(), volume_id()))
         .expect("the report holds the active volume's entry");
@@ -2480,8 +2500,8 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     assert_eq!(watch(inside), serves_on());
 
     // A serving clock past the period makes a Report due, which is certified a turn on. In the one poll until then
-    // the owner submits a read, whose reply its withdrawal denies, and behind that poll it submits none; an ended
-    // window refuses the read as well.
+    // the owner submits a read, whose reply its withdrawal denies, and behind that poll its device takes no read and
+    // refuses no medium submit; an ended window refuses the read as well.
     let serving_moves = 1_200;
     let past = |scene| Scene {
         serving_moves,
