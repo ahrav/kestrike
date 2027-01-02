@@ -22,7 +22,8 @@
 //! ahead of its activation accounts for an entry that the load lost by itself, also
 //! where its first attempt never took hold. One that an earlier tenure acknowledged is
 //! ordered below the activation, also where it was sent behind it, so it hides such a
-//! loss as well. No row tells either of them from a right omission.
+//! loss as well: its cover can have been committed ahead of the fence, and the rows do
+//! not say when. No row tells either of them from a right omission.
 //! No effect of the activated tenure behind the entry's restore removes it: a
 //! member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an
@@ -42,7 +43,9 @@
 //! ([`judge_ledger`]), and the entry's capture and the activation's row stand
 //! in its scope, its hypothesis or its qualified profile under one identity.
 //! Of such rows the latest of each fact is read, with the fence that it was
-//! read behind, the one of the first tenure activated behind the row. A
+//! read behind, the one of the first tenure activated behind the row. An exclusion
+//! that names a frozen identity was read from the media, and it speaks of the first
+//! load behind it alone ([`observed`]). A
 //! `RecoveryExclusion` row, on either side of the invalidation, states that a
 //! committed coverage page covers the entry or that the load applies a whole
 //! record of its removal: the entry is no member, also where its version lies
@@ -84,8 +87,7 @@
 //! that was in flight at an earlier one.
 //!
 //! Two physical allocations under one label are not judged unless the recorder
-//! tells them apart. An exclusion read from an uncertified journal block is
-//! evidence for the replay that applied it, and for no later load.
+//! tells them apart.
 //!
 //! A member is served when a lookup tagged
 //! with the activated tenure or a later one, answered after the activation,
@@ -341,7 +343,8 @@ pub(super) struct Observed {
 /// The record speaks of the one upload that its label names. It says nothing about the
 /// cover of another label of the key, also where the recorder read it from a page that
 /// covers that label too. And a later capture of the entry by the tenure that left it out
-/// is not weighed against the record.
+/// is not weighed against a record that names no frozen identity. One that names one speaks
+/// of no later load ([`observed`]), so a load of that capture owes the entry.
 pub(super) fn removed(
     rows: &[&Row],
     counted: &[&Row],
@@ -362,9 +365,11 @@ pub(super) fn removed(
 /// An exclusion stays true once it is true, whatever other effect was open and on
 /// whichever side of the invalidation it was read: a committed page that covers the
 /// entry, or the applied removal of its frozen identity, removes it. So it counts for
-/// each unanswered invalidation invoked ahead of the activation, and at each later
-/// activation of the cut as well. One that was read from an uncertified journal block is
-/// no evidence for a later load, and no row tells it apart, so it counts here too. A
+/// each unanswered invalidation invoked ahead of the activation. One that names a frozen
+/// identity was read from the media, and a later load applies that removal only where it
+/// reads it again: it counts for the first activation behind it alone. One with none is the
+/// reading of a committed page, whose cover stays, and it counts at each later activation of
+/// the cut as well, also beside a later row that names an identity and counts no more. A
 /// binding says of those invoked ahead of its own row
 /// alone that they left the entry in place.
 fn observed(
@@ -378,8 +383,14 @@ fn observed(
     let activated =
         |row: &&&Row| row.kind == ActionKind::Restart && row.responded == Some(activation.at);
     let scope = rows.iter().find(activated)?.evidence.scope();
+    // Whether `row` can speak of the judged load: a removal read from the media speaks of the next load alone.
+    let speaks = |row: &&Row| {
+        let between = |of: &Activation| row.responded < Some(of.at) && of.at < activation.at;
+        row.frozen.is_none() || !log.activations().iter().any(between)
+    };
     let of_load = facts(counted, activation, entry, fact)
-        .filter(|row| [entry.evidence.scope(), scope] == [row.evidence.scope(); 2]);
+        .filter(|row| [entry.evidence.scope(), scope] == [row.evidence.scope(); 2])
+        .filter(speaks);
     let at = of_load.filter_map(|row| row.responded).max()?;
     let fence = log.activations().iter().find(|later| later.at > at)?;
     Some(Observed {

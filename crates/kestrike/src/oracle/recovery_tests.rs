@@ -2158,7 +2158,8 @@ enum Step {
 /// [`an_exclusion_by_an_unknown_outcome_is_inconclusive`].
 ///
 /// Where a later tenure activates the cut again, each activation reads the facts
-/// ahead of it alone, and two rows hold that by what each activation can observe.
+/// ahead of it alone, and of the exclusions with a frozen identity those behind the earlier
+/// activation alone. Two rows hold the first by what each activation can observe.
 /// Damage that the later tenure records excuses nothing of the earlier one, so a
 /// binding of the later fence read for the earlier activation leaves a member with
 /// no service and no excuse. A label that the earlier tenure published takes the
@@ -2181,7 +2182,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     // The tenure of each account with its members, its served and its excused, or the violated rule, or `None` for an
     // unknown exclusion.
     type Expected = Result<&'static [(Tenure, u32, u32, usize)], Option<&'static str>>;
-    let cases: [(&[Step], Expected); 59] = [
+    let cases: [(&[Step], Expected); 63] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok(&[(T1, 0, 0, 0)]),
@@ -2541,6 +2542,55 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (
             &[InvalidatedAt(7), ExcludedFrozen, Activated, Missed],
             Ok(&[(T1, 0, 0, 0)]),
+        ),
+        // A removal that was read from the media speaks of the next load alone, so the second
+        // load of the cut needs a reading of its own. The reading of a page speaks of both.
+        (
+            &[
+                InvalidatedAt(7),
+                ExcludedFrozen,
+                Activated,
+                Missed,
+                ActivatedAbove,
+                Missed,
+            ],
+            Err(Some(lost)),
+        ),
+        (
+            &[
+                InvalidatedAt(7),
+                ExcludedFrozen,
+                Activated,
+                Missed,
+                ExcludedFrozen,
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+        ),
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                Activated,
+                Missed,
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+        ),
+        // So it does where a removal was read behind it, which says nothing of the second load.
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                ExcludedFrozen,
+                Activated,
+                Missed,
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
         ),
     ];
     for (steps, expected) in cases {
@@ -2951,6 +3001,45 @@ fn an_exclusion_that_the_ledger_refuses_to_count_forbids_the_entry_and_certifies
         panic!("a refused exclusion accounts for an entry that no interval holds");
     };
     assert_eq!((violation.op, violation.rule.text()), (op, lost));
+}
+
+/// The tenure that a recorded removal had leave an entry out captures it again, and the next
+/// tenure loads that capture and misses. An exclusion with a frozen identity speaks of the first
+/// load alone, so the second one owes the entry, and it is lost at the second capture. One with
+/// none is the reading of a page that covers the entry for good, and neither account has a
+/// member. Nothing weighs the second capture against the first omission.
+#[test]
+fn a_capture_behind_a_removal_read_from_the_media_is_owed_to_the_load_of_it() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let (t1, t2) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+    for frozen in [true, false] {
+        let mut s = Script::new();
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(3);
+        s.close(publication, Some(ACK));
+        s.captured(RECOVERED, (K, A), CutId(1), (0, 1));
+        let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+        invalidate_version(&mut s, 7, timed_out);
+        if frozen {
+            s.exclusion(RECOVERED, K, A, 1);
+        } else {
+            s.fact(RECOVERED, K, A, DurableFact::RecoveryExclusion);
+        }
+        s.activate(RECOVERED, Some(t1), Some(CutId(1)));
+        let op = s.captured(RECOVERED, (K, A), CutId(2), (0, 1));
+        s.activate(RECOVERED, Some(t2), Some(CutId(2)));
+        s.in_tenure(Some(t2));
+        s.lookup(K, MISSING, None);
+        let history = s.finish();
+        if !frozen {
+            assert_eq!(accounts(&history, op), Ok(vec![(0, 0), (0, 0)]));
+            continue;
+        }
+        let Verdict::Violation(violation) = check(&history) else {
+            panic!("the second load leaves out what its cut captured");
+        };
+        assert_eq!((violation.op, violation.rule.text()), (op, lost));
+    }
 }
 
 /// Each fact is read behind the fence of the first tenure activated behind its row. A

@@ -184,8 +184,9 @@ fn an_acknowledged_invalidation_accounts_for_an_omission_only_where_it_was_sent_
         ("A1 0<A T<0 m x1?", None),
         // The lower tenure acknowledged it behind the activation, and the order of the tenures
         // puts it below. So it hides a loss, though no request had been sent when the load
-        // ended.
+        // ended. At version 0 each interval of the key does the same.
         ("A1 0<A T<0 0'x1 m", None),
+        ("A0 0<A T<0 0'x7 m", None),
         // The restore answers what the cut owes.
         ("A1 0<A T<0 rA hA x1 m", None),
         ("A1 0<A T<0 rA hA (1x1 m )1", None),
@@ -310,6 +311,8 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A (11'x1 T<0 m )1", members(0)),
         ("A1 0<A (11'x1 T<0 m x1 )1", members(0)),
         ("A0 0<A (11'x7 T<0 )1", members(0)),
+        // So does one that the lower tenure acknowledged behind the activation. It hides a loss.
+        ("A0 0<A T<0 0'x7 m", members(0)),
         // Nobody knows whether the unanswered attempt took hold, and the one that the tenure
         // acknowledged was sent behind its activation.
         ("A1 0<A T<0 x1? m x1", unknown(2)),
