@@ -762,3 +762,82 @@ fn a_removed_entry_bars_each_later_tenure_and_an_unread_journal_decides_nothing(
         "a journal that stayed unread"
     );
 }
+
+/// The host loss of `Config::host_loss` on root 1, whose first lost shard publishes one FILL in its boot workload. With
+/// `certified`, the duties of that shard's boot tenure first run on over a moving storage clock, until the shard record
+/// certifies the FILL's block. `plant` is armed for the loads of the run. With `later`, the shard's last tenure
+/// publishes one more FILL behind its load and is torn down, which joins that one to the checkpoint that the record
+/// names then.
+fn host_loss_behind_a_fill(
+    certified: bool,
+    plant: Option<DeltaReplayPlant>,
+    later: bool,
+) -> Report {
+    let config = Config::host_loss(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        for step in 1.. {
+            let serving = live[0].as_mut().expect("the boot tenure");
+            let fills = fleet.cells[0].world.journaled_fills(serving);
+            let [(fill, block, _)] = fills[..] else {
+                panic!("premise: one FILL of the boot workload: {fills:?}");
+            };
+            assert_eq!(fill, FILLS[0], "premise: the boot workload's FILL");
+            let record = fleet.cells[0].record_read();
+            let suffix = record.ancestry.as_slice().last().expect("a suffix");
+            assert!(
+                block >= suffix.certified || certified && step > 1,
+                "premise"
+            );
+            if !certified || block < suffix.certified {
+                break;
+            }
+            assert!(step < 400, "premise: the duties certify the FILL's block");
+            set_clock(serving.storage, &[Some(step * ROUND_US * 1_000)]);
+            let exit = super::actors::duties(serving);
+            assert_eq!(exit, None, "premise: the boot tenure serves on");
+        }
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(plant));
+        let ran = fleet.run_hosts(live, slots);
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        if later {
+            let mut serving = live[0].take().expect("the last tenure");
+            let filled = serving.fill(&mut fleet.cells[0].world, FILLS[1]);
+            assert!(filled, "premise: the later FILL published");
+            assert!(fleet.tear_down(0, serving), "premise: the owner shut down");
+        }
+        ran
+    });
+    let report = played.expect("a run inside the limits");
+    println!("{}", report.summary());
+    report
+}
+
+/// The loss of an owner whose FILL the shard record certifies: the next owner owes that FILL. A load that drops it
+/// fails the sweep, with no FILL joined behind it and with one, and a load that brings it back earns the run's credit.
+/// A FILL whose block never landed is owed by nobody, so the run earns its credit with a load that drops inserts and
+/// with one that applies them.
+#[test]
+fn a_lost_owner_s_certified_fill_is_owed_by_the_next_load_and_an_unwritten_one_is_not() {
+    let drops = Some(DeltaReplayPlant::DropInserts);
+    let short = Verdict::Fail(oracles::UNSERVED, "shard 1 served 7 of 8".into());
+    for later in [false, true] {
+        let dropped = host_loss_behind_a_fill(true, drops, later);
+        assert_eq!(dropped.verdicts.retained, short, "a later FILL: {later}");
+        assert_ne!(dropped.credit(), Verdict::Pass, "a later FILL: {later}");
+    }
+    let restored = host_loss_behind_a_fill(true, None, false);
+    assert_eq!(restored.credit(), Verdict::Pass, "{}", restored.summary());
+    let sweep = restored.shards[0].recoveries.last().map(|last| last.sweep);
+    assert_eq!(
+        sweep,
+        Some(Some((8, 8))),
+        "the FILL beside the seven objects"
+    );
+    for plant in [None, drops] {
+        let unwritten = host_loss_behind_a_fill(false, plant, false);
+        assert_eq!(unwritten.credit(), Verdict::Pass, "{plant:?}");
+    }
+}

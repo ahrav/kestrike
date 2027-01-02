@@ -6,6 +6,9 @@
 //! for each entry of the cut that the successor loads ([`Cell::rows_of`]), refuses each that is gone ([`Cell::revived`])
 //! and reads the journal of each later tenure that another follows ([`Cell::unread`]). Where no journal settled the cell,
 //! each of these leaves every check as it is.
+//!
+//! A lost tenure whose journal settles nothing leaves its FILLs to the next load all the same: that load owes each one
+//! that the shard record certifies ([`Cell::join_certified`]).
 
 use super::super::{Answer, Event, Left};
 use super::*;
@@ -37,11 +40,34 @@ pub(super) struct Settled {
 
 impl Cell {
     /// Ends `serving`'s tenure as a crash or the loss of its host does, with no device round of the tenure behind it: the
-    /// cell's close, then the settlement by the journal. `phase` names the objects whose INVALIDATEs the serving phase
-    /// holds under the tenure.
+    /// cell's close, then the settlement by the journal, and where that settles nothing the join of the FILLs that the
+    /// record certifies ([`Cell::join_certified`]). `phase` names the objects whose INVALIDATEs the serving phase holds
+    /// under the tenure.
     pub(super) fn lose(&mut self, serving: &Serving<'_>, counted: bool, phase: &[u8]) {
+        let fills = self.world.journaled_fills(serving);
         let held = self.close_holding(serving, counted, phase);
-        self.settle_by_journal(held);
+        if self.settle_by_journal(held).is_none() {
+            self.join_certified(serving.tenure, &fills);
+        }
+    }
+
+    /// Joins to the named checkpoint's cut each of `fills`, the FILLs of lost `tenure` ([`World::journaled_fills`]), that
+    /// the next load owes: its record's last block lies below the certified end, and every block that the load reads
+    /// below that end verifies on the media ([`left_by`]). Nobody owes a FILL whose block never landed or that lies at or
+    /// above the end.
+    fn join_certified(&mut self, tenure: Tenure, fills: &[(u8, u64, u32)]) {
+        let record = self.record_read();
+        let mut chain = record.ancestry.as_slice().to_vec();
+        let own = chain.last_mut();
+        let Some(last) = own.filter(|last| tenure_of(last.session) == tenure) else {
+            return;
+        };
+        last.end = last.certified;
+        let certified = last.certified;
+        let unit = |lsn| self.world.unit(block_unit(lsn));
+        if left_by(self.world.shard, &[], (record.cut, &chain), unit).is_some() {
+            self.world.join_durable(fills, certified);
+        }
     }
 
     /// [`Cell::close`], with what the tenure's journal can settle behind its last device round: the INVALIDATEs that the
