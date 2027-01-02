@@ -3,7 +3,9 @@
 //! differ, that misses, is refused or fails ends the run with a failed line of the phase
 //! `read_back`, and a read-back the client answers `busy` is offered again in its place. Where
 //! one turn decides a read-back that is no hit and one whose bytes differ, the run's stop and
-//! its failed line are the differing one's. The
+//! its failed line are the differing one's. Where one turn decides several read-backs that are
+//! no hit, the run's stop and its failed line are those of the one the client handed over
+//! first. The
 //! control runs the driver compiled beside a comparison that is a constant false
 //! and shows the check fire.
 
@@ -368,6 +370,78 @@ fn a_read_back_of_other_bytes_outranks_a_read_back_of_its_turn_that_is_no_hit() 
             );
             assert!(stopped, "{order}: {ended:?}");
             stops_at(&file, "read_back", wrong.key, 1);
+        }
+    }
+}
+
+/// Of the read-backs of one turn that were not served, the first that the client hands over
+/// is the run's stop. The first read-backs are admitted in one pass and decided in one turn,
+/// the first behind the steady phase. Two of them are not served, each for a cause of its own
+/// among a miss, a refusal and a failure, in each pairing of two causes and in both orders of
+/// the pair; in the last scene the three of the turn are not served, one for each cause. The
+/// client hands the turn's decisions over in the order of their admission or in its reverse.
+/// The returned stop, its sentence and the file's failed line name the key and the cause of
+/// the read-back that was handed over first, and every planted decision reached the driver in
+/// the turn of that stop. A driver in which a later read-back that was not served replaces an
+/// earlier one ends each of these runs with the key and the cause of the one handed over last.
+#[test]
+fn the_first_of_the_unserved_read_backs_of_one_turn_is_the_run_s_stop_and_its_failed_line() {
+    let case = Case::new();
+    let misses = misses(&case);
+    assert!(misses.len() >= 3 && CONCURRENCY >= 3, "{misses:?}");
+    // A missed key's read-back is its GET behind its GETs of the steady phase.
+    let read_back = |asked: &Asked| case.steady_gets_of(asked.key, case.steady.len());
+    let unserved = [
+        (Decision::Miss, Cause::Miss, "miss"),
+        (Decision::Refused, Cause::Refused, "refused"),
+        (Decision::Failed, Cause::Error, "error"),
+    ];
+    // The causes of the turn's first read-backs, in the order of their admission.
+    let scenes: [&[usize]; 7] = [
+        &[0, 1],
+        &[1, 0],
+        &[0, 2],
+        &[2, 0],
+        &[1, 2],
+        &[2, 1],
+        &[0, 1, 2],
+    ];
+    for causes in scenes {
+        for reversed in [false, true] {
+            let mut rig = Rig::default();
+            for (asked, cause) in misses.iter().zip(causes) {
+                let to = Change::To(unserved[*cause].0.clone());
+                rig = rig.and_get(asked.key, read_back(asked), to);
+            }
+            rig.reversed = reversed;
+            let (file, ended) = case.run(&mut rig, drive);
+            let order = format!("the causes {causes:?} reversed {reversed}");
+            assert_eq!(
+                rig.changed,
+                causes.len(),
+                "{order}: every decision reached the driver"
+            );
+            assert_eq!(rig.changed_at, Some(rig.calls), "{order}");
+            // The first that the client handed over: the first admitted, or the last of the
+            // planted ones where the rig hands the turn's decisions over in reverse.
+            let first = if reversed { causes.len() - 1 } else { 0 };
+            let (key, (_, cause, why)) = (misses[first].key, &unserved[causes[first]]);
+            let stop = ended.expect_err(&order);
+            let stopped = matches!(
+                &stop,
+                Stop::Failed { phase: Phase::ReadBack, key: at, cause: found }
+                    if *at == key && found == cause
+            );
+            assert!(stopped, "{order}: {stop:?}");
+            assert_eq!(
+                stop.to_string(),
+                format!("the run stopped in read_back at the GET of key {key}: {why}"),
+                "{order}"
+            );
+            let failed = format!(
+                "{{\"failed\":{{\"phase\":\"read_back\",\"key\":{key},\"why\":\"{why}\",\"offset\":null}}}}"
+            );
+            assert_eq!(file.last(), failed, "{order}");
         }
     }
 }

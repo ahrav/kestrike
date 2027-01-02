@@ -9,10 +9,12 @@
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
-//! comes up needs a device, and runs in the host exercise. One case starts
+//! comes up needs a device, and runs in the host exercise. Two cases start
 //! `kestrike-end-to-end`, the crate's other program over a hosted client,
 //! through `CARGO_BIN_EXE_kestrike-end-to-end`: a SIGTERM that waited for
-//! that program ends its run at 1 ahead of its client's start.
+//! that program ends its run at 1 ahead of its client's start, and a start
+//! of its client that is refused ends its run at 2, by that status and by no
+//! signal, where the refusal's sentence meets the file size limit.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::ffi::OsStr;
@@ -384,6 +386,23 @@ owner.read_bytes 262144
 owner.read_buffer_bytes 262145
 ";
 
+/// Writes into `root` a settings file of `kestrike-end-to-end` and returns its path: the plan
+/// and the tape of the program's fixture, a samples path in `root`, a mappings path under a
+/// directory of `root` that does not stand, and [`END_TO_END_SETTINGS`]. The file names no
+/// `page_command`, so a run over it makes no child, and the start of its client is refused
+/// ahead of any native step, so such a run needs no device.
+fn end_to_end_settings(root: &Path) -> PathBuf {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/end_to_end/fixture");
+    let settings = root.join("settings");
+    let text = format!(
+        "plan {fixture}/plan\ntape {fixture}/tape\nsamples {}\nmappings {}\n{END_TO_END_SETTINGS}",
+        root.join("samples").display(),
+        root.join("absent/mappings").display(),
+    );
+    written(&settings, &text);
+    settings
+}
+
 /// `kestrike-end-to-end` takes its stop signals through the library's guard, which its own
 /// `main` installs. A shell that was started with SIGTERM blocked sends itself SIGTERM, which
 /// then waits, and becomes the built program, over the plan and the tape of the program's
@@ -397,14 +416,7 @@ owner.read_buffer_bytes 262145
 fn a_sigterm_that_waited_for_the_end_to_end_program_ends_its_run_at_one_ahead_of_its_client_s_start()
  {
     let root = scratch("end-to-end-stop");
-    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/end_to_end/fixture");
-    let settings = root.join("settings");
-    let text = format!(
-        "plan {fixture}/plan\ntape {fixture}/tape\nsamples {}\nmappings {}\n{END_TO_END_SETTINGS}",
-        root.join("samples").display(),
-        root.join("absent/mappings").display(),
-    );
-    written(&settings, &text);
+    let settings = end_to_end_settings(&root);
     let program = env!("CARGO_BIN_EXE_kestrike-end-to-end");
     let becomes = "kill -s TERM \"$$\" && exec \"$@\"";
     let words = ["-c", becomes, "sh", program, "measure"].map(OsStr::new);
@@ -424,6 +436,69 @@ fn a_sigterm_that_waited_for_the_end_to_end_program_ends_its_run_at_one_ahead_of
         "kestrike-end-to-end: the run was asked to stop ahead of the client's start: SIGTERM\n"
     );
     assert!(output.stdout.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `kestrike-end-to-end` sets the signals of a refused write ignored ahead of its client's
+/// start, through the library's call, which its own `main` hands in. The built program is
+/// started over a settings file whose client's start is refused, with a regular file as its
+/// error stream. The control, with no limit: the run ends at status 2, and the last line of
+/// the file is the sentence of a start that was refused. Ahead of that sentence the program
+/// writes at the most the warning of a hard core limit of zero, and that ahead of the call,
+/// with `SIGXFSZ` as the program was started with; it opens no other file for writing, since
+/// it creates its samples file only behind a client that started. So the second run's limit
+/// of a file's size is one byte under the control's output: it cuts the sentence's last byte
+/// and nothing ahead of it. Under that limit, with `SIGXFSZ` at its default action as the
+/// program starts, the write of that byte fails as a write: the run ends at status 2 all the
+/// same, by no signal, and the file holds the control's output less its last byte. A program
+/// whose `main` hands in a call that sets no signal ignored ends there by `SIGXFSZ`, as the
+/// premise's shell does.
+#[test]
+fn the_end_to_end_program_at_the_file_size_limit_ends_a_refused_start_by_its_status() {
+    let root = scratch("end-to-end-limit");
+    let settings = end_to_end_settings(&root);
+    let taken = |name: &str| fs::File::create(root.join(name)).unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "echo line >&2"])
+        .env_clear()
+        .stderr(taken("shell"));
+    let premise = ran(capped(&mut shell, 0));
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "the premise: under the limit, a write to a regular file ends a process that keeps the default disposition: {premise:?}"
+    );
+    let step = |name: &str, limit: Option<u64>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-end-to-end"));
+        command
+            .env_clear()
+            .arg("measure")
+            .arg(&settings)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(taken(name));
+        let output = match limit {
+            Some(limit) => ran(capped(&mut command, limit)),
+            None => ran(&mut command),
+        };
+        (output.status, fs::read(root.join(name)).unwrap())
+    };
+    let (free, whole) = step("free", None);
+    let said = String::from_utf8_lossy(&whole);
+    assert_eq!(free.code(), Some(2), "the control: {said}");
+    let refused = said.lines().last().is_some_and(|last| {
+        last.starts_with("kestrike-end-to-end: the hosted client did not start: ")
+    });
+    assert!(refused && said.ends_with('\n'), "the control: {said}");
+    let (limited, cut) = step("limited", Some(whole.len() as u64 - 1));
+    assert_eq!(limited.signal(), None, "{limited:?}");
+    assert_eq!(limited.code(), Some(2), "{limited:?}");
+    assert_eq!(
+        cut,
+        whole[..whole.len() - 1],
+        "the limit refused the sentence's last byte alone"
+    );
     let _ = fs::remove_dir_all(&root);
 }
 

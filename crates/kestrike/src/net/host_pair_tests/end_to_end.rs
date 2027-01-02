@@ -525,12 +525,19 @@ fn held(
     Ok(())
 }
 
+/// The client case's relay: writes `line` and one line feed through `out` and returns what the
+/// write returned, so a line that the stream does not take whole reaches [`held`] as the
+/// relay's refusal.
+fn relay_to(out: &mut dyn Write, line: &str) -> io::Result<()> {
+    writeln!(out, "{line}")
+}
+
 /// The client role of the profile `end-to-end`: one measured run of the benchmark, held
 /// against the recorded baseline. The lane's witnesses are the harness's `ok` line for this
-/// case and the comparison's closing line among the lines the case relays. The relay writes
-/// each line on the locked standard error and hands a refused write back to [`held`], which
-/// fails the case by it: `eprintln!` would panic there, past the kill and the reap of the
-/// child that printed the line.
+/// case and the comparison's closing line among the lines the case relays. The relay is
+/// [`relay_to`] over the locked standard error: it writes each line there and hands a refused
+/// write back to [`held`], which fails the case by it: `eprintln!` would panic there, past
+/// the kill and the reap of the child that printed the line.
 #[test]
 #[ignore = "needs the host pair with a supervised owner serving, the built program kestrike-end-to-end with its settings file, the tools binary, the recorded baseline and the KESTRIKE_END_TO_END_* inputs"]
 fn the_client_holds_a_measured_run_against_the_baseline() {
@@ -541,7 +548,7 @@ fn the_client_holds_a_measured_run_against_the_baseline() {
     let inputs: Vec<String> = inputs.collect();
     let inputs = inputs.try_into().expect("the case reads ten inputs");
     let shares = SHARES.map(Duration::from_secs);
-    let mut relay = |line: &str| writeln!(io::stderr().lock(), "{line}");
+    let mut relay = |line: &str| relay_to(&mut io::stderr().lock(), line);
     if let Err(failed) = held(&inputs, shares, &mut relay) {
         panic!("{}", failed.said);
     }
@@ -726,8 +733,11 @@ fn a_passing_run_starts_its_three_children_in_turn_and_relays_each_line() {
 /// run's report, whose closing line counts one clear row of two; the passing report with a
 /// closing line that counts one row, clear, under the record's two, with its closing line
 /// twice, with its closing line ahead of its `COMPARE` lines, and with that line cut ahead
-/// of its last brace. Each run states no digest of the owner's, and starts the program with
-/// two words.
+/// of its last brace. So does the passing report with a closing line that counts one row
+/// under the record's two and two clear, whose `clear` alone is the count of the record's
+/// rows, and the passing report with its closing line taken off, which fails by the sentence
+/// of a comparison that printed no closing line. Each run states no digest of the owner's, and
+/// starts the program with two words.
 #[test]
 fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_the_report() {
     let short = format!("{}\n", PASSING.lines().next().unwrap());
@@ -742,6 +752,12 @@ fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_
     assert!(
         cut != passing && one_row != passing,
         "premise: the closing line changed"
+    );
+    let rows_off = passing.replacen("\"rows\": 2, \"clear\": 2", "\"rows\": 1, \"clear\": 2", 1);
+    assert!(
+        rows_off != passing && rows.starts_with("COMPARE ") && !rows.contains("COMPARED "),
+        "premise: the closing line's `rows` changed, and the report less its closing line \
+         holds its `COMPARE` lines and no closing line"
     );
     let states = |rows: u8, clear: u8| {
         format!(
@@ -787,6 +803,13 @@ fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_
             cut.as_str(),
             0,
             "measure-compare's closing line is no JSON text: ".to_owned(),
+        ),
+        (PASSING, rows_off.as_str(), 0, states(1, 2)),
+        (
+            PASSING,
+            rows,
+            0,
+            "measure-compare printed no closing line".to_owned(),
         ),
     ];
     for (lines, report, status, opening) in runs {
@@ -1038,6 +1061,27 @@ fn a_line_that_the_relay_refuses_fails_the_case_which_reaps_a_tool_and_hands_the
     assert_eq!(started.lines().count(), 1, "{started}");
     standing.kill().and_then(|()| standing.wait()).unwrap();
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// The client case's relay, [`relay_to`], writes the line and one line feed through the
+/// writer it is given, and nothing else, and hands back a write that the writer refuses:
+/// over `/dev/full`, whose every write the system refuses for want of space, the system's
+/// error of that refusal, and over a buffer of no byte, which takes none and reports no
+/// error, the error of a line that is not written whole. A relay that drops the result of
+/// its write answers both as done, and the client case then passes a run whose lines reached
+/// no stream.
+#[test]
+fn the_client_case_s_relay_writes_its_line_and_hands_back_a_write_that_its_stream_refuses() {
+    let mut taken = Vec::new();
+    relay_to(&mut taken, "COMPARED {}").expect("a vector takes the line");
+    assert_eq!(taken, b"COMPARED {}\n");
+    let full = OpenOptions::new().write(true).open("/dev/full");
+    let mut full = full.expect("the host has the full device");
+    let refused = relay_to(&mut full, "COMPARED {}").expect_err("the full device takes no line");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENOSPC), "{refused}");
+    let mut none: &mut [u8] = &mut [];
+    let refused = relay_to(&mut none, "COMPARED {}").expect_err("a buffer of no byte takes none");
+    assert_eq!(refused.kind(), io::ErrorKind::WriteZero, "{refused}");
 }
 
 /// WHOLE TRANSCRIPT: a pair program that prints its lines and then a line that is no UTF-8
