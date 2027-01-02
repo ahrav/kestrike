@@ -3671,9 +3671,11 @@ modes through the made entries, so the caller's umask narrows neither. It gives 
 in `PEAK_RSS_OWN` and the runner's process ID in `PEAK_RSS_RUNNER`, in place of the values an outer
 runner gave. A BINARY that
 writes its own peak there, as 1 to 19 decimal digits of KiB and a line feed, gets a row of four fields,
-`<basename>\t<exit N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
-crate write it from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, which counts no
-child, where the runner is their parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
+`<basename>\t<exit N>\t<peak KiB>\t<own peak KiB>`. On 64-bit Linux outside Miri, test targets that
+compile the crate's test module tree, such as `net_unit`, include the writer. An ordinary integration
+target such as `bind_kind` links the regular library and does not. The writer of the `kestrike` crate
+writes the figure from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, which counts no
+child, where the runner is its parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
 two variables has another parent and writes nothing. The figure is the process's own statement of its
 high-water mark when the handler runs: memory it takes behind the handler shows in the first figure
 alone, and the runner holds no second reading of the process without its children. A BINARY that

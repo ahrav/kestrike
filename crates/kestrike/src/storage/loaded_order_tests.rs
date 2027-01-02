@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 
 use super::allocation::AllocationId;
 use super::budget::WorkBudget;
+use super::completed::Completed;
 use super::evict_tests::generous;
+use super::lookup::LookupError;
 use super::lookup_tests::lookup;
 use super::maintain::MaintainReport;
 use super::maintain_tests::{maintain, storage_arena, watermarks};
@@ -68,13 +70,27 @@ impl Pool {
         pool
     }
 
+    /// Puts a key that stands nowhere.
     fn put(&mut self, n: u32) {
+        self.place(n, |completed| {
+            completed.publish(RETRIES, &mut generous()).unwrap();
+        });
+    }
+
+    /// Puts a key again over the one that stands.
+    fn refresh(&mut self, n: u32) {
+        self.place(n, |completed| {
+            let put = completed.replace(RETRIES, &mut generous()).unwrap();
+            assert!(put.replaced.is_some(), "premise: key {n} stands");
+        });
+    }
+
+    fn place(&mut self, n: u32, publish: impl FnOnce(Completed<'_, TestPlatform>)) {
         let claim = self.storage.reserve(Some(4), Some(100), &mut generous());
         let mut claim = claim.expect("premise: a free slot for each fill");
         claim.mark_written();
         let completed = claim.complete(named(n), u64::MAX, &mut generous());
-        let published = completed.ok().unwrap().replace(RETRIES, &mut generous());
-        published.unwrap();
+        publish(completed.ok().unwrap());
         self.ages.insert(n, self.written.len() as u64);
         self.written.push(n);
         for call in 0.. {
@@ -98,12 +114,16 @@ impl Pool {
     /// Reads a key and puts it back where it is gone, which it returns.
     fn misses(&mut self, n: u32) -> bool {
         let mut reader = self.storage.register().unwrap();
-        let gone = lookup(&mut reader, &named(n), RETRIES).is_err();
+        let found = lookup(&mut reader, &named(n), RETRIES).map(drop);
         drop(reader);
-        if gone {
-            self.put(n);
+        match found {
+            Ok(()) => false,
+            Err(LookupError::Missing) => {
+                self.put(n);
+                true
+            }
+            Err(error) => panic!("key {n}: {error:?}"),
         }
-        gone
     }
 
     /// Reads one of the last `newest` keys written.
@@ -241,27 +261,28 @@ fn a_reader_of_the_newest_97_in_100_keeps_its_keys_behind_two_restarts() {
     );
 }
 
-/// One key that is older than a filling of the pool and takes more than one read in 1,024 lowers the horizon faster than
-/// the other reads raise it: a read below it takes one part in 256 of its age, and any other gives one in 262,144. So it
-/// names no member, the hand alone selects, and the readers of the newest keys miss. `docs/sizing.md` states this limit
-/// with its two ways out. A key with one read in 256 does this here. One with a read in 4,096 is evicted instead, and
-/// one put again within each filling of 20,000 puts is never the oldest for long, and the readers miss nothing.
+/// An example of what `docs/sizing.md` says of frequent hits on a much older resident. The oldest key of this pool takes
+/// one read in 256, and some reads of the newest keys miss. In a second pool it is put again ahead of each filling, from
+/// the start on, and none of them misses. Another workload need not read the same.
 #[test]
-fn an_old_key_with_more_than_one_read_in_1_024_holds_the_age_rule_off_until_it_is_put_again() {
-    let keys = [(4_096, None), (256, None), (256, Some(19_000))];
-    let missed = keys.map(|(share, again)| {
+fn one_old_key_read_every_256_gets_costs_newest_hits_and_refreshing_it_from_the_start_avoids_them()
+{
+    let missed = [None, Some(19_000)].map(|again| {
         let mut pool = Pool::full(false);
         assert!(!pool.misses(0), "premise: the oldest key stands");
         let (mut missed, mut reads) = (0, 0);
         for fill in 0..2 * RESIDENTS {
             if again.is_some_and(|fills| fill % fills == 0) {
-                pool.put(0);
+                pool.refresh(0);
             }
             pool.fill();
             for _ in 0..19 {
                 reads += 1;
-                if reads % share == 0 {
-                    pool.misses(0);
+                if reads % 256 == 0 {
+                    assert!(
+                        !pool.misses(0),
+                        "premise: the old key is read for ever and stays"
+                    );
                 } else {
                     missed += u32::from(pool.misses_of_newest(19_400));
                 }
@@ -271,9 +292,9 @@ fn an_old_key_with_more_than_one_read_in_1_024_holds_the_age_rule_off_until_it_i
         missed
     });
     assert!(
-        missed[0] == 0 && missed[1] > 0 && missed[2] == 0,
-        "of 760,000 reads beside 40,000 fills, missed of the newest 97 in 100: {missed:?}, beside an old key that takes one \
-         read in 4,096, beside one that takes one in 256, and beside that one put again each 19,000 fills"
+        missed[0] > 0 && missed[1] == 0,
+        "of 760,000 reads beside 40,000 fills, missed of the newest 97 in 100: {missed:?}, beside the old key and beside \
+         the one put again each 19,000 fills"
     );
 }
 

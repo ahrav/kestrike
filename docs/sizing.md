@@ -297,10 +297,11 @@ is the count of puts since its own, and one get in 1,024 finds an object older
 than the age that the volume keeps. In simulation gets of the newest objects then
 found them all while the list was shorter than the objects at rest, where a volume
 that goes by the marks alone missed some of them. A list as long as the volume's
-objects missed under both. An object that is older than a filling and takes more
-than one get in 1,024 holds that age at its own, and gets of the newest objects
-can then miss as under the marks alone, so put such an object again within each
-filling or keep it in the client.
+objects missed under both. On `nvme` or `ebs`, frequent hits on a much older
+resident, roughly one hit in a thousand, can leave the hand choosing victims,
+so some gets of the newest keys can miss. In the simulated workload, replacing
+that key before each filling prevented those misses. Serving it from a
+valid client copy also removes those hits from the owner's sample.
 
 How long a list the volume keeps hangs on its size, since the count of the
 objects at rest moves with their sizes: the list and a 64th of it have to stay
@@ -646,13 +647,16 @@ of its read of its role, and a tenure keeps it from pass to pass: the copy in
 chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a
 list, and 88 bytes an entry for the side list. The headroom and the allowance
 charge these bytes already, so no budget and no largest `keys_max` moves with
-them. What moves is the memory in use, which stands at its most from the
+them. The copy and side list are at their largest from the start, on a waiting
+standby as well. The figures below are for those two allocations alone.
+What moves is the memory in use, which stands at its most from the
 start, on a waiting standby as well: 232,848 bytes at 1,024 keys,
 177,391,280 at 1,000,000 and 320,189,320 at 1,817,671, of which the copy
-takes 160,228,640. The first pass of a tenure adds the units that it encodes,
-4,105 bytes for each, and the tenure keeps them from pass to pass: 44,335
-units and 181,995,175 bytes at 1,817,671 objects of one extent. An owner of an
-earlier build allocated the copy as
+takes 160,228,640. The first encode allocates the units its cut needs. At
+1,817,671 objects of one extent it stages 44,335 units, charged at 4,105 bytes
+each, or 181,995,175 bytes. Later passes reuse the buffers, grow the set when
+needed and can release it in part or in full. An owner of an earlier build
+allocated the copy as
 its residents grew, and the side list at each pass for the residents of that
 pass.
 
@@ -1460,10 +1464,9 @@ operations. This volume's 64,000 operations are 4 for each 262,144 of its
 4,194,304,000 bytes, so its 64 MiB of read buffers are 1,024 of 65,536 bytes
 and a read holds 3 commands ahead of its first: the record of the largest
 object leaves in four commands at once, and a record of
-65,536 bytes or fewer in one. A record holds a header and its metadata beside
-the body: with 48 bytes of metadata a body of up to 65,344 bytes leaves in one
-command there, and a body of 65,536 in two, the second for 196 bytes. A volume
-of 32,000 operations and the same
+65,536 bytes or fewer in one. With 48 bytes of metadata, a body of up to 65,344
+bytes fits one read there, and a body of 65,536 needs two. A volume of 32,000
+operations and the same
 bytes reads it in two commands of 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
@@ -1484,9 +1487,10 @@ receipt, and a command that fails its check is read a second time only where a
 buffer is free. Hits of 8,076, 8,192, 15,743 and 241,011 bytes in equal
 parts at nine tenths of that volume ask 151,300 read commands a second, so the
 128 carry them while a command takes 0.84 ms in the mean. Cut in four they ask
-96,200, and 1.32 ms. No field of an owner's report states this time; the
-volume's own metrics at its provider do. Where commands take longer, waiting
-gets fill the 128
+96,200, and 1.32 ms. No field of the owner's report gives the mean time of these
+read commands. Compare the required mean with the provider's read-latency metric
+for the volume; it measures the I/O the provider counts. Where commands take
+longer, waiting gets fill the 128
 places and a further get ends `Pressure`; the program that asked may submit it
 again.
 
@@ -3843,7 +3847,10 @@ that a key takes.
 write of its key's page, and one store call carries 16 of the pages that hold
 a waiting purge. While a store call brings 16 keys or fewer, up to 1,600
 purges a second at a call of 10 ms and 800 at one of 20 ms, the page count
-costs a purge nothing. Above that rate the pages that wait grow with `B`, up
+costs a purge nothing. Each store call is followed by one synced write to the
+disk of the state directory, so the rate is 16 over the time of the two
+together. The two figures are then the most, at a write that takes no time.
+Above that rate the pages that wait grow with `B`, up
 to the round of `B / 16` store calls that [a purge the owner
 declines](agents/hosted-client.md#a-purge-the-owner-declines) states, 27 calls
 for 430 pages and 150 for 2,400. In simulation the longest wait grew with the page

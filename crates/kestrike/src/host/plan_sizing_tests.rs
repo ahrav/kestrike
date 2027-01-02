@@ -902,12 +902,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let encoded = crate::failover::records::slot_units(rows);
     let each = crate::storage::checkpoint::PER_UNIT as u64;
     page.states(&format!(
-        "The first pass of a tenure adds the units that it encodes, {} bytes for each, and the tenure keeps them \
-         from pass to pass: {} units and {} bytes at {} objects of one extent.",
-        grouped(each),
+        "At {} objects of one extent it stages {} units, charged at {} bytes each, or {} bytes.",
+        grouped(rows),
         grouped(encoded),
-        grouped(encoded * each),
-        grouped(rows)
+        grouped(each),
+        grouped(encoded * each)
     ));
     let (many, raised) = (20_000_000_u64, 4 * GIB);
     let refused = standing_within(128 * GIB, many, 1024, ENGINE_BYTES).unwrap_err();
@@ -4670,6 +4669,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         brought(10),
         brought(20)
     ));
+    page.states(&format!(
+        "Each store call is followed by one synced write to the disk of the state directory, so the rate is {AT_ONCE} \
+         over the time of the two together.",
+    ));
     let rounds = [430_usize, 2_400].map(|pages| pages.div_ceil(AT_ONCE));
     page.states(&format!(
         "up to the round of `B / 16` store calls that [a purge the owner \
@@ -5676,12 +5679,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         );
         let plan = new_plan(&configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap());
         let record = |body: u64| plan.storage.record().layout(48, body as u32).record_len();
+        let most = largest(|body| record(body) <= part, 1, part);
+        assert_eq!([most, part].map(record), [65_536, 65_732]);
         page.states(&format!(
-            "with 48 bytes of metadata a body of up to {} bytes leaves in one command there, and a body of {} in two, \
-             the second for {} bytes.",
-            grouped(largest(|body| record(body) <= part, 1, part)),
-            grouped(part),
-            record(part) - part
+            "With 48 bytes of metadata, a body of up to {} bytes fits one read there, and a body of {} needs two.",
+            grouped(most),
+            grouped(part)
         ));
         page.states(&format!(
         "| `ebs` with no rate stated, or under 2 stated operations for each {whole} stated bytes | 1 | 1 | \
