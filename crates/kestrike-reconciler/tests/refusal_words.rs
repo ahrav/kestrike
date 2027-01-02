@@ -177,10 +177,14 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
         ),
         (
             &["owner", "window"],
-            json!(189_396_412),
-            "WindowSettle",
-            "`owner.window` times 1226000 must be below `detach_settle_us` times 774000: raise \
-             `detach_settle_us`, or lower each owner's window and `owner.window` with it",
+            json!(75_758_565),
+            "WindowFloor",
+            "`owner.window` times 1226000 must be below 120000000 times 774000: lower each owner's window and \
+             `owner.window` with it, and keep it above the \
+             larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+             `owner.clock_error`; where no window holds both, first lower the larger of `owner.report_deadline` \
+             and `owner.report_period`, the deadline where they are equal, and `owner.clock_error` where the sum \
+             still leaves no window, at each owner as well",
         ),
         (
             &["debt_max_us"],

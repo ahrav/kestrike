@@ -548,10 +548,26 @@ impl Watermark {
         true
     }
 
+    /// Whether this watermark holds each mark of `other` at a version, a value and an adopted checkpoint no lower
+    /// and in no conflict with it. It compares no observation ([`recalls`](Self::recalls)): a format 2 file and a
+    /// conversion's stage hold none.
     pub(crate) fn covers(&self, other: &Self) -> bool {
         (other.marks.iter()).all(|(entry, mark)| {
             (self.marks.get(entry)).is_some_and(|held| {
                 held.agrees(mark) && held.version >= mark.version && held.order() >= mark.order()
+            })
+        })
+    }
+
+    /// PRESENCE-KEPT between two files: whether this watermark holds each observation of `other`, or one of its own
+    /// of that record at a later version. An observation refuses records above its version as well
+    /// ([`check_presence`](Self::check_presence)), so a later mark with none, as a conversion or format 2 leaves
+    /// it, would admit a record that `other`'s client refuses. An observation at the later version shows that a
+    /// client read the record there, and it refuses from there on.
+    fn recalls(&self, other: &Self) -> bool {
+        (other.marks.iter().filter(|(_, mark)| mark.seen.0.is_some())).all(|(entry, mark)| {
+            (self.marks.get(entry)).is_some_and(|held| {
+                held.seen == mark.seen || (held.version > mark.version && held.seen.0.is_some())
             })
         })
     }
@@ -1590,19 +1606,25 @@ impl FileLog {
     }
 
     /// `clears` returns `(device, inode)` for a regular file at the log's displaced name that passes the `owner`
-    /// check, has exactly one link, and holds a watermark that `live` covers.
+    /// check, has exactly one link, and holds a watermark that `live` covers and recalls
+    /// ([`Watermark::covers`], [`Watermark::recalls`]).
     pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> Option<(u64, u64)> {
         let met = (self.dir.regular_placed(&self.displaced(), false)).and_then(|file| {
             let bytes = own_bytes(&file, owner, || ())?;
             let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
             let entry = file.metadata()?;
-            Ok((entry.nlink() == 1 && live.covers(&mark)).then_some((entry.dev(), entry.ino())))
+            let held = live.covers(&mark) && live.recalls(&mark);
+            Ok((entry.nlink() == 1 && held).then_some((entry.dev(), entry.ino())))
         });
         met.ok().flatten()
     }
 
-    fn cleared(&self, live: &Watermark, owner: u32) {
-        if self.clears(live, owner).is_some() {
+    /// Unlinks the file at the displaced name where `live`, the marks read from `file`, clears it and the log's name
+    /// still links `file`. Another log put back there since the read can be older than both, and the displaced file
+    /// then stays and the replacement behind this call refuses. A log put back behind that look is not seen.
+    fn cleared(&self, file: &File, live: &Watermark, owner: u32) {
+        let stands = || matches!(self.dir.links_placed(&self.name, file), Ok(true));
+        if self.clears(live, owner).is_some() && stands() {
             let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
         }
     }
@@ -1618,7 +1640,7 @@ impl FileLog {
             version,
             owner,
         } = read;
-        self.cleared(&mark, owner);
+        self.cleared(&file, &mark, owner);
         let table = match version == FORMAT {
             true => {
                 let at = crate::bind::DISPLACED_SUFFIX;
@@ -2048,5 +2070,7 @@ mod decode_tests;
 #[cfg(test)]
 #[path = "watermark_formats_tests.rs"]
 mod formats_tests;
+#[cfg(test)]
+pub(super) use formats_tests::in_format_2;
 #[cfg(test)]
 pub(crate) use formats_tests::in_own_group;

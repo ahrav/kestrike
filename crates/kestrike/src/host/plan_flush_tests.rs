@@ -22,7 +22,7 @@ use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, RequestId, SessionState, UploadOutcome};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::owner_fixture::set_clock;
-use crate::storage::{CacheVersion, SuffixRefusal, SuffixShort};
+use crate::storage::{CacheVersion, CaptureError, SuffixRefusal, SuffixShort};
 
 /// `None` plans a shared volume.
 fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
@@ -1920,7 +1920,8 @@ const STORE_US: u64 = 10_000;
 
 /// `large` counts the granted large PUTs of the second half and `waited` those of them that met a run waiter;
 /// `longest_us` is the longest time from a large PUT's PREPARE to its grant. `early` counts the blocks sealed
-/// younger than the flush interval while a PUT waited for a run.
+/// younger than the flush interval while a PUT waited for a run, and `unasked` names the block behind each one that
+/// was sealed so while none waited and in no turn that began a pass.
 #[derive(Debug, Default)]
 struct Granted {
     large: u64,
@@ -1929,6 +1930,7 @@ struct Granted {
     failed: u64,
     blocks: u64,
     early: u64,
+    unasked: Vec<u64>,
 }
 
 /// A copy of the volume as a power cut left it, with each PUT published ahead of the cut: its number, its body and
@@ -1943,9 +1945,17 @@ struct Offered {
     id: RequestId,
     number: u64,
     body: usize,
+    bytes: Vec<u8>,
     prepared: Option<u64>,
     supplied: u32,
     waited: bool,
+}
+
+/// The body of PUT `number`, `len` bytes that no other PUT's body and no other place of its own repeats in order.
+fn full_body(number: u64, len: usize) -> Vec<u8> {
+    let words = (0..len.div_ceil(8) as u64)
+        .flat_map(|at| ((number + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ at).to_le_bytes());
+    words.take(len).collect()
 }
 
 fn full_config() -> Config {
@@ -1974,7 +1984,6 @@ fn puts_on_a_full_volume(
         },
         ..plan.suffix
     };
-    let objects = BODIES.map(|body| vec![0x5A_u8; body]);
     let mut state = 7_u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut draw = move || {
         state ^= state << 13;
@@ -1990,6 +1999,7 @@ fn puts_on_a_full_volume(
     let mut published = Vec::<(u64, usize, u64)>::new();
     let mut granted = Granted::default();
     let (mut pending, mut lost) = (None::<(u64, u64, u64)>, None::<Lost>);
+    let mut passes = 0_u32;
     let script = &mut |round: &mut Round<'_, '_>| {
         round.control.advance_to(round.now);
         if round.stop.load(Ordering::Relaxed) {
@@ -2021,9 +2031,17 @@ fn puts_on_a_full_volume(
         let waiters = PUTS.take().map_or(0, |report| report.run_waiters);
         let backlog = round.storage.suffix_backlog().expect("the log is open");
         // One open block and no sealed one stood a round ago, younger than its interval by a round and more.
-        let early = pending.is_some_and(|(was, blocks, age_ns)| {
-            waiters > 0 && head == was + 1 && blocks == 1 && age_ns + 200_000 < flush_ns
+        let ahead = pending.is_some_and(|(was, blocks, age_ns)| {
+            head == was + 1 && blocks == 1 && age_ns + 200_000 < flush_ns
         });
+        let early = ahead && waiters > 0;
+        // A pass seals the open block in the turn that begins it, whether or not it publishes later.
+        let next = round.storage.capture_side_len(passes + 1);
+        let began = next != Err(CaptureError::Superseded);
+        passes += u32::from(began);
+        if ahead && !early && !began {
+            granted.unasked.push(head);
+        }
         pending = Some((head, backlog.blocks, backlog.age_ns.unwrap_or(u64::MAX)));
         granted.early += u64::from(early);
         if early && cut_at == Some(granted.early) {
@@ -2067,7 +2085,7 @@ fn puts_on_a_full_volume(
                     mine.swap_remove(at);
                     continue;
                 }
-                let object = &objects[put.body];
+                let object = &put.bytes;
                 match put.prepared {
                     None => {
                         let prepared = client.prepare(put.id, 0, object.len() as u32, 60_000);
@@ -2115,6 +2133,7 @@ fn puts_on_a_full_volume(
                     id,
                     number,
                     body,
+                    bytes: full_body(number, BODIES[body]),
                     prepared: None,
                     supplied: 0,
                     waited: false,
@@ -2165,6 +2184,11 @@ fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put
         (1..=gathered.waited).contains(&gathered.early),
         "a block goes ahead of its interval for a waiting PUT, and at most one for each: {gathered:?}"
     );
+    assert!(
+        gathered.unasked.is_empty(),
+        "no block goes ahead of its interval where no PUT waits, but for the one that a pass seals at its start: \
+         {gathered:?}"
+    );
 }
 
 /// The wrong form leaves the block that holds the run's removals open for its interval, so the PUT waits for that
@@ -2186,7 +2210,6 @@ fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_i
 fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two_writes_and_serves_no_other_bytes()
  {
     let _memory = super::holding_mib(770);
-    let objects = BODIES.map(|body| vec![0x5A_u8; body]);
     let config = full_config();
     let plan = planned(&config).expect("the configuration plans");
     super::on_threads([1, 2, 3], |ordinal| {
@@ -2210,7 +2233,12 @@ fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two
         for ((number, body, at_us), (outcome, bytes)) in asked.iter().zip(&served) {
             let age_us = lost.at_us - at_us;
             match outcome {
-                Fetched::Complete => assert!(*bytes == objects[*body], "{ordinal}: {number}"),
+                Fetched::Complete => {
+                    assert!(
+                        *bytes == full_body(*number, BODIES[*body]),
+                        "{ordinal}: {number}"
+                    );
+                }
                 Fetched::Missing => {}
                 other => panic!("{ordinal}: PUT {number}, {age_us} us old, reads {other:?}"),
             }

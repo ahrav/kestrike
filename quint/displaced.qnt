@@ -437,7 +437,8 @@ module displaced {
   }
   pure def stopsReuse(end: str): bool = true
   /// The command ends in a posted error ("error") or in an end that the driver made up ("made up"). The fill or the
-  /// pass that waited for it is given up. For a payload, `granted` says whether the pool holds the unit back.
+  /// pass that waited for it is given up: for a payload the fill that the write is of, since a command that an earlier
+  /// fill left open can end beside a later fill. For a payload, `granted` says whether the pool holds the unit back.
   action fails(area: str, part: int, end: str, granted: bool): bool = {
     nondet w = outAt(area, part).oneOf()
     val torn = { of: { ...w, data: { ...w.data, kind: "torn" } }, n: 1 }
@@ -447,7 +448,7 @@ module displaced {
         flying: if (area == "block" and end == "made up") disk.flying.union(Set(torn)) else disk.flying },
       log' = { ...log, turns: log.turns and (area == "payload" or not(stopsReuse(end))),
         again: if (area == "block") opensResend(end) else log.again },
-      work' = { ...work, filling: if (area == "payload") NOTHING else work.filling,
+      work' = { ...work, filling: if (area == "payload" and w.data.entry == work.filling) NOTHING else work.filling,
         withheld: if (area == "payload" and granted) work.withheld.union(Set(w.place.at)) else work.withheld,
         wrote: if (area == "slot") work.wrote.union(Set(w.place.at)) else work.wrote,
         pass: if (area == "slot" and work.pass.slot == w.place.at) NO_CHECKPOINT else work.pass },

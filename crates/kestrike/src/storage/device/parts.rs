@@ -5,10 +5,15 @@
 //!   the command names stay with the command.
 //! - PARTS-ALL-WRITTEN: the completion reads success only where the device took every part and every part posted
 //!   success, so a posted success covers each byte of a written range.
-//! - POSTED-OR-UNSENT: [`PartEnd::Posted`] carries the first status other than success that a part posted. The
-//!   device took every part and answered each, so the same bytes may go to the same range again.
-//!   [`PartEnd::Unsent`] says that the device took only a prefix of the parts. The driver withheld the rest, so
-//!   the status covers the prefix alone and the caller ends the write there.
+//! - POSTED-OR-UNSENT: [`PartEnd::Posted`] carries a status other than success that a part posted, also where the
+//!   driver withheld a later part: bytes of a part that posted an error can still land, so the caller keeps the
+//!   range as it does behind any posted error. The device holds no part and answered each that it took, so the same
+//!   bytes may go to the same range again, except where the status deposes the owner: that owner writes nothing more,
+//!   and the status says nothing of the parts that the driver sent or withheld behind it.
+//!   [`PartEnd::Unsent`] says that the device took only a prefix of the parts and that each of them posted success.
+//!   The driver withheld the rest, so the status covers the prefix alone and the caller ends the write there.
+//! - DEPOSED-FIRST: of the statuses that the parts posted, the first that [`deposes`](DeviceStatus::deposes) goes
+//!   ahead of every other, so the owner learns of its removal from the command that met it.
 
 use super::super::IO_UNIT;
 use super::status::DeviceStatus;
@@ -22,9 +27,10 @@ pub(crate) enum PartEnd {
     Out,
     /// The last part ended, the device took every part, and each posted success.
     Whole,
-    /// The last part ended and the device took every part. The status is the first other than success.
+    /// The last part ended. The status is the first that deposes the owner, or, where none does, the first other
+    /// than success.
     Posted(DeviceStatus),
-    /// The device took only a prefix of the parts, and every part of that prefix ended.
+    /// The device took only a prefix of the parts, and every part of that prefix posted success.
     Unsent,
 }
 
@@ -190,8 +196,8 @@ impl Parts {
             return PartEnd::Single;
         };
         let long = &mut self.open[at];
-        if !success {
-            long.failed.get_or_insert(status);
+        if !success && (long.failed).is_none_or(|kept| status.deposes() && !kept.deposes()) {
+            long.failed = Some(status);
         }
         long.out = long.out.saturating_sub(1);
         if long.out > 0 {
@@ -199,8 +205,8 @@ impl Parts {
         }
         let long = self.open.swap_remove(at);
         match (long.unsent, long.failed) {
-            (true, _) => PartEnd::Unsent,
-            (false, Some(status)) => PartEnd::Posted(status),
+            (_, Some(status)) => PartEnd::Posted(status),
+            (true, None) => PartEnd::Unsent,
             (false, None) => PartEnd::Whole,
         }
     }

@@ -128,6 +128,12 @@ impl Set {
         kept.map(|kept| kept.ids())
     }
 
+    fn kept_shown(&self, host: Host) -> usize {
+        let seq = self.cell.volume(1).latest_entry(host).unwrap().0;
+        let kept = (self.cell.zone.clean).get(&(shard(1), volume(1), seq));
+        kept.map_or(0, |kept| kept.shown())
+    }
+
     fn keeps(&mut self, last: Host) -> u64 {
         unlist(&mut self.cell, last);
         let standby = Some(self.standby);
@@ -850,6 +856,28 @@ fn a_relisting_that_one_survey_or_one_writer_alone_sees_starts_the_kept_listing_
             }
         }
     }
+}
+
+/// A stray instance in a complete listing holds the write, so the first listing stands while the strays come and go.
+#[test]
+fn a_kept_listing_holds_the_instances_of_the_last_settle_time_alone() {
+    let (mut set, _, last) = Set::due(true, true);
+    let config = set.cell.bounds.config();
+    let recent = usize::try_from((config.detach_settle_us + config.tick_us) / config.tick_us);
+    let recent = recent.unwrap() + 1;
+    let strays = 4 * recent as u64;
+    let own = attachments(&mut set.cell).clone();
+    for number in 0..strays {
+        let mut rows = own.clone();
+        rows.push(row(crate::failover::sim::host(100 + number)));
+        *attachments(&mut set.cell) = rows;
+        set.tick();
+        assert!(!set.cell.volume(1).fenced(last), "stray {number}");
+        let kept = set.kept_shown(last);
+        assert!(kept <= recent + 1, "stray {number}: {kept} instances");
+    }
+    *attachments(&mut set.cell) = own;
+    set.completes("the strays are gone");
 }
 
 #[test]

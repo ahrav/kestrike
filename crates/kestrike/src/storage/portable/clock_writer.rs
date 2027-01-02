@@ -464,10 +464,8 @@ pub(crate) fn open_input(path: &Path, flags: i32, device: bool) -> io::Result<Fi
     if kind.is_file() || (device && kind.is_char_device()) {
         Ok(file)
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the file is of another type than its reader takes",
-        ))
+        // The kind alone: a clock reading reaches this place on the publication path, and an error with a text of its own allocates.
+        Err(io::ErrorKind::InvalidInput.into())
     }
 }
 

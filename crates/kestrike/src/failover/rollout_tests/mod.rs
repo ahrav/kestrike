@@ -513,6 +513,12 @@ impl World {
             .filter(|record| !self.omitted.contains(&record.shard))
             .map(|record| {
                 let (state, blocker) = self.states[&record.shard];
+                let lacks = |standby: Host| {
+                    let mut rows = self.listed.iter().flatten();
+                    let row = rows.find(|row| row.volume == record.active);
+                    let id = instance_of_host(standby);
+                    row.is_some_and(|row| row.attachments.iter().all(|held| held != id.as_str()))
+                };
                 ShardFact {
                     shard: record.shard,
                     record: (!self.unread.contains(&record.shard)).then_some(record),
@@ -523,6 +529,7 @@ impl World {
                     completable: (self.completable.get(&record.shard))
                         .map_or(Some(true), |read| *read),
                     fencing: false,
+                    unlisted: record.standby.is_some_and(lacks),
                 }
             })
             .collect();

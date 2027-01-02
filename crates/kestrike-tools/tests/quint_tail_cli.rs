@@ -88,7 +88,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("tail", &CASES, "rewrite-", Some("displaced-typecheck"));
 }
 
-const CASES: [(&str, &str); 118] = [
+const CASES: [(&str, &str); 123] = [
     ("tail-typecheck", "ok"),
     ("tail-safety", "ok safety"),
     ("tail-block-safety", "ok safety"),
@@ -112,6 +112,10 @@ const CASES: [(&str, &str); 118] = [
     ("tail-answered-first-later-version-safety", "ok safety"),
     ("tail-answered-first-two-fills-safety", "ok safety"),
     ("tail-answered-first-three-versions-safety", "ok safety"),
+    (
+        "tail-answered-first-versions-under-a-hit-safety",
+        "ok safety",
+    ),
     (
         "tail-broad-answered-first-three-versions-on-three-pages-safety",
         "ok safety",
@@ -173,6 +177,10 @@ const CASES: [(&str, &str); 118] = [
         "violation unreached",
     ),
     (
+        "tail-reach-start-loses-the-tail-page-and-installs-the-version-with-no-row",
+        "violation unreached",
+    ),
+    (
         "tail-reach-lost-page-read-whole-at-the-next-start",
         "violation unreached",
     ),
@@ -214,6 +222,10 @@ const CASES: [(&str, &str); 118] = [
     ),
     (
         "tail-reach-replaced-version-s-units-used-again-while-the-new-page-waits",
+        "violation unreached",
+    ),
+    (
+        "tail-reach-replaced-version-s-units-used-again-behind-the-hit-s-answer",
         "violation unreached",
     ),
     (
@@ -386,6 +398,10 @@ const CASES: [(&str, &str); 118] = [
         "violation LostPageLosesItsOwnersAlone",
     ),
     (
+        "tail-control-object-with-no-row-lost-to-a-failed-read",
+        "violation LostPageLosesItsOwnersAlone",
+    ),
+    (
         "tail-control-lost-page-s-owners-stay-listed",
         "violation LostPageLosesItsOwnersAlone",
     ),
@@ -395,6 +411,10 @@ const CASES: [(&str, &str); 118] = [
     ),
     (
         "tail-control-units-back-under-an-open-hit",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-control-replaced-version-s-units-back-under-an-open-hit",
         "violation OtherOwnersStand",
     ),
     (

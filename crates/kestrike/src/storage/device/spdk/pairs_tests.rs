@@ -6,10 +6,10 @@ use super::super::disk::{
 use super::super::geometry::DeviceRange;
 use super::super::identify::{IdentifySnapshot, TransferLimits};
 use super::super::identify_tests::SERIAL;
-use super::attach_tests::{CONFIG, configure_with, script, stop};
+use super::attach_tests::{CONFIG, configure_binding, configure_with, local_drive, script, stop};
 use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, live_rings, register};
-use super::limits::{Limits, NamespaceFacts, Slice};
+use super::limits::{Limits, NamespaceFacts, Slice, completion_cap};
 use super::native::Pointers;
 use super::staging::LOOKED;
 use crate::bind::DeviceKind;
@@ -65,6 +65,29 @@ pub(super) fn submit_at(
         PAGE as u32
     };
     let memory = DmaRange::new(NonNull::from(page).cast(), at, len);
+    submit_to(disk, kind, (token, unit), memory)
+}
+
+/// Each page of `pages` once, so that a submit makes no reference over a page that an earlier command holds.
+fn parted(pages: &mut [u8]) -> Vec<DmaRange> {
+    let (parted, _) = pages.as_chunks_mut::<PAGE>();
+    let range = |(at, page)| DmaRange::new(NonNull::from(page).cast(), at * PAGE, PAGE as u32);
+    parted.iter_mut().enumerate().map(range).collect()
+}
+
+/// Stops `disk`, which ends each command that is out, so that its pages can go.
+pub(super) fn stopped(disk: &mut SpdkDisk<'_, Scripted>) {
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(disk.witness().accepted, 0);
+}
+
+fn submit_to(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    kind: Kind,
+    (token, unit): (u64, u64),
+    memory: DmaRange,
+) -> Result<(), RefusalReason> {
     let (token, device) = (
         CommandToken::from_raw(token),
         DeviceRange::new(unit * PAGE as u64, PAGE as u32).unwrap(),
@@ -153,8 +176,15 @@ fn on_nvme_a_pick_sends_a_turn_s_reads_in_the_reverse_of_their_submits_with_each
         (Write, 30, "a write"),
         (Read, 21, "the third object's second piece"),
     ];
+    let sectors = (PAGE / 512) as u64;
+    SCRIPT.with_borrow_mut(|script| {
+        script.medium = true;
+        let stored = (0..32 * sectors).map(|lba| (lba, vec![(lba / sectors) as u8 + 1; 512]));
+        script.media = stored.collect();
+    });
+    let parts = parted(&mut pages);
     for (token, (kind, unit, why)) in turn.into_iter().enumerate() {
-        let taken = submit_at(&mut disk, kind, (token as u64, unit), &mut pages);
+        let taken = submit_to(&mut disk, kind, (token as u64, unit), parts[token]);
         assert_eq!(taken, Ok(()), "{why}");
     }
     assert_eq!(
@@ -162,7 +192,7 @@ fn on_nvme_a_pick_sends_a_turn_s_reads_in_the_reverse_of_their_submits_with_each
         [(true, 30)],
         "the write goes at its submit, and each read waits for the pick"
     );
-    let mut picked = pick(&mut disk, 8);
+    let mut picked: Vec<u64> = (0..3).flat_map(|_| pick(&mut disk, 8)).collect();
     picked.sort_unstable();
     let sent = [
         (true, 30),
@@ -188,6 +218,11 @@ fn on_nvme_a_pick_sends_a_turn_s_reads_in_the_reverse_of_their_submits_with_each
         [0, 1, 2, 3, 4, 5, 6],
         "each command is reported once"
     );
+    for (token, (kind, unit, why)) in turn.into_iter().enumerate() {
+        let held = if kind == Read { unit as u8 + 1 } else { 0 };
+        let page = &pages[token * PAGE..][..PAGE];
+        assert!(page.iter().all(|&byte| byte == held), "{why}: {}", page[0]);
+    }
 
     let mut pages = vec![0u8; 8 * PAGE];
     let mut ebs = driver(
@@ -196,14 +231,17 @@ fn on_nvme_a_pick_sends_a_turn_s_reads_in_the_reverse_of_their_submits_with_each
         2,
         &mut pages,
     );
+    let parts = parted(&mut pages);
     for (token, unit) in [(0, 0), (1, 1)] {
-        assert_eq!(submit_at(&mut ebs, Read, (token, unit), &mut pages), Ok(()));
+        let taken = submit_to(&mut ebs, Read, (token, unit), parts[token as usize]);
+        assert_eq!(taken, Ok(()));
     }
     assert_eq!(
         reached(),
         [(false, 0), (false, 1)],
         "on ebs each read goes at its submit, in the order of the submits"
     );
+    stopped(&mut ebs);
 }
 
 #[test]
@@ -378,6 +416,94 @@ fn two_held_reads_on_the_two_pairs_stay_unsent_behind_a_withdrawn_registration()
     }
 }
 
+/// Every place of both pairs of a local drive's attach holds a kept read of the largest transfer, and the scripted layer refuses a submit that finds no request left of those its own pair was allocated with. It would split a longer command and take a request for each part, which no kept read makes it do.
+///
+/// A third turn takes one request from one pair alone, so the two counts differ by one: that pair refuses its last read, and the other finds a request for each. A refusal ends the turn's sends, and the read kept first is sent last, so that one stands on the short pair. Where that is the second pair, a read of the first has left ahead of it and is still out. The refusal is the controller's loss, and the driver keeps all twelve reads, the refused one among them, up to its stop.
+#[test]
+fn on_nvme_a_kept_read_in_each_place_of_each_pair_finds_its_request() {
+    for short in [0, 1] {
+        SCRIPT.take();
+        let entry = local_drive(&format!("scripted:held-every-place-{short}"));
+        let largest = SCRIPT.with_borrow_mut(|script| {
+            script.bounded = true;
+            let facts = script.facts.as_mut().unwrap();
+            facts.max_queue_size = 8;
+            facts.max_transfer
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            queue_depth: 100,
+            queue_pairs: 2,
+            ..CONFIG
+        };
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let mut disk = configure_binding(&entry, &mut registration, config, limits).unwrap();
+        let (depth, len) = (disk.geometry().queue_depth, disk.geometry().max_transfer);
+        assert_eq!((depth, len), (12, largest), "premise");
+        let mut pages = vec![0u8; (depth * len) as usize];
+        let whole = NonNull::from(&mut pages[..]).cast::<u8>();
+        disk.mark_verified(DmaRange::new(whole, 0, depth * len));
+        let live = SCRIPT.with_borrow(|script| [script.live_pairs[0], script.live_pairs[1]]);
+        for turn in 1..=3 {
+            let (mut taken, mut refuses) = ([6, 6], Vec::new());
+            if turn == 3 {
+                taken[short] -= 1;
+                refuses.push((live[short], -libc::ENOMEM));
+                SCRIPT.with_borrow_mut(|script| {
+                    *script.requests.get_mut(&live[short]).unwrap() -= 1;
+                });
+            }
+            let sent = count(Call::Submit);
+            for read in 0..depth {
+                let at = (read * len) as usize;
+                // SAFETY: each token's range lies inside `pages`, apart from every other's.
+                let memory = DmaRange::new(unsafe { whole.add(at) }, at, len);
+                let device = DeviceRange::new(u64::from(3 * read * len), len).unwrap();
+                let token = CommandToken::from_raw(read.into());
+                // SAFETY: no reference into `pages` is made while a read is out.
+                let kept = unsafe { disk.submit_read(token, device, memory) };
+                assert_eq!(kept, Ok(()), "turn {turn}, read {read}");
+                if (turn, short, read) == (3, 1, 0) {
+                    SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+                    assert!(pick(&mut disk, 1).is_empty(), "premise: it left and is out");
+                }
+            }
+            let mut picked = Vec::new();
+            while picked.len() < depth as usize && !disk.lost() {
+                let more = pick(&mut disk, depth as usize);
+                assert!(disk.lost() || !more.is_empty(), "turn {turn}: {picked:?}");
+                picked.extend(more);
+            }
+            let of = |refused: bool| {
+                SCRIPT.with_borrow(|script| {
+                    (script.submits[sent..].iter())
+                        .filter(|submitted| (submitted.rc != 0) == refused)
+                        .map(|submitted| (submitted.qpair, submitted.rc))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let (found, refused) = (of(false), of(true));
+            let found = live.map(|pair| found.iter().filter(|sent| sent.0 == pair).count());
+            assert_eq!(
+                (found, refused),
+                (taken, refuses),
+                "short {short}, turn {turn}: the reads that found a request on each pair, and a refused one"
+            );
+            let (loss, out) = match turn {
+                3 => (Some(ControllerEvent::Reset), depth as usize),
+                _ => (None, 0),
+            };
+            assert_eq!(
+                (disk.controller_event(), disk.witness().accepted),
+                (loss, out),
+                "short {short}, turn {turn}: the loss, and the reads that are still out"
+            );
+        }
+        stop(disk, registration);
+    }
+}
+
 #[test]
 fn on_nvme_a_read_alone_in_a_turn_leaves_at_the_turn_s_pick_and_ends_in_it_as_on_ebs() {
     for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
@@ -480,18 +606,38 @@ fn a_read_beside_a_read_that_is_out_stays_on_its_pair_while_the_pair_has_room() 
 fn a_read_the_native_layer_refused_is_no_neighbour_and_its_retry_goes_beside_the_read_it_touches() {
     let mut pages = vec![0u8; 4 * PAGE];
     let mut disk = driver("scripted:pairs-refused", limits_of(8, 10, 2), 2, &mut pages);
-    assert_eq!(submit_at(&mut disk, Kind::Read, (0, 0), &mut pages), Ok(()));
+    let parts = parted(&mut pages);
+    let mut read = |at: u64| submit_to(&mut disk, Kind::Read, (at, at), parts[at as usize]);
+    assert_eq!(read(0), Ok(()));
     SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    assert_eq!(read(1), Err(RefusalReason::QueueFull));
+    assert_eq!(read(2), Ok(()));
+    assert_eq!(read(1), Ok(()));
     assert_eq!(
-        submit_at(&mut disk, Kind::Read, (1, 1), &mut pages),
-        Err(RefusalReason::QueueFull)
+        placed(),
+        [0, 0, 1, 0],
+        "the unit behind the refused read alone goes by the count, none beside 1, and the retry begins where the first pair's accepted read ended, as the refused submit did"
     );
-    assert_eq!(submit_at(&mut disk, Kind::Read, (1, 1), &mut pages), Ok(()));
+    stopped(&mut disk);
+}
+
+#[test]
+fn a_refused_read_that_is_retried_at_once_goes_beside_the_read_it_touches() {
+    let mut pages = vec![0u8; 2 * PAGE];
+    let address = "scripted:pairs-refused-at-once";
+    let mut disk = driver(address, limits_of(8, 10, 2), 2, &mut pages);
+    let parts = parted(&mut pages);
+    let mut read = |at: u64| submit_to(&mut disk, Kind::Read, (at, at), parts[at as usize]);
+    assert_eq!(read(0), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    assert_eq!(read(1), Err(RefusalReason::QueueFull));
+    assert_eq!(read(1), Ok(()));
     assert_eq!(
         placed(),
         [0, 0, 0],
-        "the retry begins where the first pair's accepted read ended, as the refused submit did"
+        "the refusal keeps what the driver holds of the accepted read, so the retry goes beside it and not by the count"
     );
+    stopped(&mut disk);
 }
 
 #[test]
@@ -589,7 +735,7 @@ fn a_driver_of_one_pair_places_a_read_with_no_look_at_the_reads_that_are_out() {
             Err(RefusalReason::QueueFull),
             "{row}: the depth of 6 is taken"
         );
-        let mut picked = pick(&mut disk, 8);
+        let mut picked: Vec<u64> = (0..3).flat_map(|_| pick(&mut disk, 8)).collect();
         picked.sort_unstable();
         assert_eq!(picked, [0, 1, 2, 3, 4, 5], "{row}");
         let mut used = placed();
@@ -605,11 +751,14 @@ fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pair
     let limits = limits_of(8, 100, 2);
     let mut disk = driver("scripted:pairs-full", limits, 2, &mut pages);
     assert_eq!(disk.geometry().queue_depth, 12, "two pairs of 6 commands");
+    let parts = parted(&mut pages);
+    let submit =
+        |disk: &mut _, kind, token| submit_to(disk, kind, (token, 0), parts[token as usize]);
     for token in 0..7 {
-        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+        assert_eq!(submit(&mut disk, Kind::Write, token), Ok(()));
     }
     for token in 7..12 {
-        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+        assert_eq!(submit(&mut disk, Kind::Read, token), Ok(()));
     }
     assert_eq!(
         placed(),
@@ -618,7 +767,7 @@ fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pair
     );
     for kind in [Kind::Read, Kind::Write] {
         assert_eq!(
-            submit(&mut disk, kind, 12, &mut pages),
+            submit(&mut disk, kind, 12),
             Err(RefusalReason::QueueFull),
             "{kind:?}: the thirteenth command"
         );
@@ -628,17 +777,23 @@ fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pair
         12,
         "a full driver makes no native submit"
     );
-    let mut picked = pick(&mut disk, 12);
+    assert_eq!(completion_cap(limits.io_queue_size), 2, "premise");
+    let mut picked = Vec::new();
+    for ends in [4, 8, 12] {
+        picked.extend(pick(&mut disk, 12));
+        assert_eq!(picked.len(), ends, "a pick's poll of each pair takes two");
+    }
     picked.sort_unstable();
     assert_eq!(picked, (0..12).collect::<Vec<_>>());
     for token in 0..6 {
-        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+        assert_eq!(submit(&mut disk, Kind::Write, token), Ok(()));
     }
     assert_eq!(
         placed()[12..],
         [0; 6],
         "each delivered command gave its place on its pair back"
     );
+    stopped(&mut disk);
 }
 
 #[test]
@@ -775,7 +930,7 @@ fn a_ring_behind_a_reaping_pick_polls_the_pair_it_left_entries_unrung_on_and_cou
             (0, mark),
             "{kind}: a second ring makes no native call"
         );
-        let mut left = pick(&mut disk, 8);
+        let mut left: Vec<u64> = (0..2).flat_map(|_| pick(&mut disk, 8)).collect();
         left.sort_unstable();
         assert_eq!(
             left,

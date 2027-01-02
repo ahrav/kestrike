@@ -9,6 +9,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::Instant;
 
 use super::super::config_tests::config;
 use super::super::handle::Shell;
@@ -1090,7 +1091,7 @@ fn the_clock_answers_while_a_wait_blocks_on_a_request_with_no_terminal() {
     self::ended(runtime);
 }
 
-/// Four threads each submit 25 gets of an object of their own and wait each out, while a fifth stops the runtime once the first gets have completed and one more get, of a key the owner never answers, stands outstanding across that stop. Every get reaches its one terminal or its refusal: complete with its own object's bytes, stopped by the stop, or refused under the stopped cause with no ticket. Every completion is released once, and a second release of its ticket is refused. The outstanding get reads the stopped outcome through its wait and is released once, and a get submitted behind the stop is refused under the stopped cause. Behind the last, the handle's table holds no entry in use: the stop discharged the outstanding get, whose buffer the polling side took and never gave back, and its entry left the count with its release.
+/// Four threads each submit 25 gets of an object of their own and wait each out, while a fifth stops the runtime once the first gets have completed and one more get, of a key the owner never answers, stands outstanding across that stop. Every get reaches its one terminal or its refusal: complete with its own object's bytes, stopped by the stop, or refused under the stopped cause with no ticket. Every completion is released once, and a second release of its ticket is refused. A waiter stands parked on the outstanding get from ahead of the stop, and the stop wakes it with the stopped outcome, ahead of the get's own deadline; the get is released once, and a get submitted behind the stop is refused under the stopped cause. Behind the last, the handle's table holds no entry in use: the stop discharged the outstanding get, whose buffer the polling side took and never gave back, and its entry left the count with its release.
 #[test]
 fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() {
     const GETS: usize = 25;
@@ -1100,8 +1101,28 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
         let (key, bytes) = object(which);
         stored(handle, &key, &bytes[..1], &bytes[1..]);
     }
-    // One get of a key the owner never answers stands outstanding across the stop, whatever the four threads' gets have reached by then.
-    let outstanding = got(handle, &[HELD; 32]);
+    // One get of a key the owner never answers stands outstanding across the stop, whatever the four threads' gets have reached by then, with one waiter parked on it. Its deadline stands behind every wait of the case, so a waiter the stop leaves asleep gives no answer in time.
+    let mut now = 0;
+    assert_eq!(now_us(handle, &mut now), OK);
+    let beyond = now + 6 * PROMPT.as_micros() as u64;
+    let mut result = sentinel::<SubmitResult>();
+    assert_eq!(get(handle, [HELD; 32].as_ptr(), beyond, &mut result), OK);
+    assert_eq!(result.ticket_present, PRESENT, "the handle takes the get");
+    let outstanding = result.ticket;
+    let (wake, woken) = mpsc::channel();
+    let waiting = thread::spawn(move || {
+        let _ = wake.send(waited(handle, outstanding).outcome);
+    });
+    let parked =
+        || tables::resolve(handle).is_some_and(|held| held.parked_on(outstanding.entry) > 0);
+    let began = Instant::now();
+    while !parked() && began.elapsed() < PROMPT {
+        thread::yield_now();
+    }
+    assert!(
+        parked(),
+        "premise: the waiter is parked on the outstanding get ahead of the stop"
+    );
 
     let completed = Arc::new(AtomicUsize::new(0));
     let (go, gone) = mpsc::channel();
@@ -1151,6 +1172,13 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
     let stop = stopped.recv_timeout(2 * PROMPT);
     assert_eq!(stop, Ok((OK, PRESENT)), "the fifth thread's stop returns");
     stopping.join().expect("the stopping thread ends");
+    // The wake is read ahead of the getters' joins: each getter may wait out a deadline of its own, and the outstanding get's deadline has to stand behind this read.
+    assert_eq!(
+        woken.recv_timeout(PROMPT),
+        Ok(abi::outcome(Outcome::Stopped)),
+        "the stop ended the get that stood across it and woke its waiter, whose deadline is still ahead"
+    );
+    waiting.join().expect("the waiting thread ends");
 
     let (mut complete, mut ended) = (0, 0);
     for getter in getting {
@@ -1161,12 +1189,6 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
     assert_eq!(ended, 4 * GETS, "each get reached a terminal or a refusal");
     assert!(complete >= 8, "the gets ahead of the stop completed");
 
-    let stood = waited(handle, outstanding);
-    assert_eq!(
-        stood.outcome,
-        abi::outcome(Outcome::Stopped),
-        "the get that stood across the stop was ended by it"
-    );
     assert_eq!(requests::completion_release(handle, outstanding), OK);
     let again = requests::completion_release(handle, outstanding);
     assert_eq!(again, REFUSED, "a completion is released once");

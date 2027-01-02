@@ -341,10 +341,13 @@ pub enum ConfigRefusal {
     EnrollStuck,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
-    /// WINDOW-BELOW-SETTLE: `owner.window` times `1_000_000 + CLOCK_RATE_PPM` is at or above `detach_settle_us`
-    /// times `1_000_000 - CLOCK_RATE_PPM`, both read as microseconds. A window counted on a clock that slow
-    /// lasts at least as long as the settle time counted on a clock that fast.
-    WindowSettle { window: u64, detach_settle_us: u64 },
+    /// WINDOW-BELOW-SETTLE: `owner.window` times `1_000_000 + CLOCK_RATE_PPM` is at or above
+    /// [`DETACH_SETTLE_FLOOR_US`] times `1_000_000 - CLOCK_RATE_PPM`, both read as microseconds. A window counted
+    /// on a clock that slow lasts at least as long as the floor counted on a clock that fast, and every
+    /// `detach_settle_us` that [`ZoneConfig::validate`] admits is above the floor. The loader of an owner's file
+    /// refuses the same window by the same comparison (`window_reaches`), so each owner whose file states it
+    /// would refuse its start.
+    WindowFloor,
     /// `debt_max_us <= detach_settle_us`.
     DebtMax,
     /// `create_backoff_max_us` is below `create_backoff_us`.
@@ -369,8 +372,8 @@ pub enum ConfigRefusal {
 /// The requirement of the failed check: each field of it between backquotes, as a configuration file spells
 /// it, each fixed bound by its value, and no value of the configuration. Two arms state no requirement:
 /// `Bounds(Zero(..))` and `Bounds(Overflow)` print `` `owner` refused: `` and the nested refusal's name, as
-/// `Zero(Window)`, which names the record `owner`, no field of it as the file spells it, and no bound. The
-/// two window refusals carry the window they judged and print none of their numbers.
+/// `Zero(Window)`, which names the record `owner`, no field of it as the file spells it, and no bound.
+/// `Bounds(WindowTooShort { .. })` carries the window it judged and prints none of its numbers.
 impl fmt::Display for ConfigRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -412,10 +415,14 @@ impl fmt::Display for ConfigRefusal {
                 f,
                 "`detach_settle_us` times {FENCE_PERIODS} must fit 64 bits"
             ),
-            Self::WindowSettle { .. } => write!(
+            Self::WindowFloor => write!(
                 f,
-                "`owner.window` times {} must be below `detach_settle_us` times {}: raise `detach_settle_us`, or \
-                 lower each owner's window and `owner.window` with it",
+                "`owner.window` times {} must be below {DETACH_SETTLE_FLOOR_US} times {}: lower each owner's \
+                 window and `owner.window` with it, and keep it above the larger of `owner.report_period` and \
+                 `owner.report_deadline`, plus `owner.report_deadline` plus `owner.clock_error`; where no window \
+                 holds both, first lower the larger of `owner.report_deadline` and `owner.report_period`, the \
+                 deadline where they are equal, and `owner.clock_error` where the sum still leaves no window, at \
+                 each owner as well",
                 1_000_000 + CLOCK_RATE_PPM,
                 1_000_000 - CLOCK_RATE_PPM
             ),
@@ -606,7 +613,7 @@ impl ZoneConfig {
     /// [`ConfigRefusal::ReportPeriod`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
-    /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::WindowSettle`], [`ConfigRefusal::DebtMax`],
+    /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::WindowFloor`], [`ConfigRefusal::DebtMax`],
     /// [`ConfigRefusal::Backoff`],
     /// [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
     /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`],
@@ -625,13 +632,19 @@ impl ZoneConfig {
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
-    /// duty periods (`host::duties::Periods::new`) hold a listing for less than `floor_us`.
+    /// duty periods (`host::duties::Periods::new`) hold a listing for less than `floor_us`. WINDOW-BELOW-SETTLE: a
+    /// settle time that this floor admits can be shorter than a window that the production floor admits, so the
+    /// window is held to the settle time itself, with [`ConfigRefusal::WindowFloor`].
     #[cfg(test)]
     pub(crate) fn validate_under_settle_floor(
         self,
         floor_us: u64,
     ) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(floor_us, 1, 0, 0)
+        let reaches = window_reaches(self.owner.window, self.detach_settle_us);
+        let bounds = self.validated(floor_us, 1, 0, 0)?;
+        (!reaches)
+            .then_some(bounds)
+            .ok_or(ConfigRefusal::WindowFloor)
     }
 
     /// The checks of [`ZoneConfig::validate`], with `floor_us` the value `detach_settle_us` must exceed.
@@ -705,11 +718,8 @@ impl ZoneConfig {
         let fence_us = (self.detach_settle_us)
             .checked_mul(FENCE_PERIODS)
             .ok_or(ConfigRefusal::FenceBound)?;
-        if window_reaches(o.window, self.detach_settle_us) {
-            return Err(ConfigRefusal::WindowSettle {
-                window: o.window,
-                detach_settle_us: self.detach_settle_us,
-            });
+        if window_reaches(o.window, DETACH_SETTLE_FLOOR_US) {
+            return Err(ConfigRefusal::WindowFloor);
         }
         if self.debt_max_us <= self.detach_settle_us {
             return Err(ConfigRefusal::DebtMax);

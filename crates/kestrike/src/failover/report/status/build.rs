@@ -255,6 +255,7 @@ pub struct Builder<'a> {
     /// UNFENCED-LOST: per shard, the `(g, owner, E)` of an unfenced read of its coverage page 0, as the caller
     /// reports it through [`Builder::page_zero`].
     page_zero: BTreeMap<Shard, Target>,
+    attempts_max: u32,
     unlisted: bool,
     unread: bool,
     uncounted: bool,
@@ -424,6 +425,7 @@ impl<'a> Builder<'a> {
             exhausted: BTreeSet::new(),
             errored: BTreeSet::new(),
             page_zero: BTreeMap::new(),
+            attempts_max: u32::MAX,
             unlisted: false,
             unread: false,
             uncounted: false,
@@ -442,6 +444,12 @@ impl<'a> Builder<'a> {
     /// volume as lost on a complete listing only when the volume is among them.
     pub fn errored(&mut self, volumes: impl IntoIterator<Item = VolumeId>) {
         self.errored = volumes.into_iter().collect();
+    }
+
+    /// `attempts_max` takes the zone's `create_attempts_max`: a shard whose open receipt stands above it keeps its need
+    /// in the count (`attempt_serves`).
+    pub fn attempts_max(&mut self, attempts_max: u32) {
+        self.attempts_max = attempts_max;
     }
 
     /// `page_zero` receives, per shard, the `(g, owner, E)` under which a read of the shard's coverage page 0 found
@@ -564,7 +572,9 @@ impl<'a> Builder<'a> {
         let lost_owner =
             matches!(class, Class::Fresh | Class::Blocked) && !replacing && lost(record.owner);
         let unfenced = lost_owner && self.unfenced(status.shard, record);
-        if let Some(need) = need_of(records, lost).filter(|_| !attempt_serves(records)) {
+        if let Some(need) =
+            need_of(records, lost).filter(|_| !attempt_serves(records, self.attempts_max))
+        {
             count_one(&mut self.part.needs[need_at(need)]);
         }
         self.uncounted |= lost_owner && !unfenced;

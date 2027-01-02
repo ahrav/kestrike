@@ -1951,10 +1951,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    /// Polls until the table holds no command, for at most a Report's deadline or the patience. A serving volume
+    /// sends its next Report in the turn that takes the end of one that outlasted the period, which would keep the
+    /// table occupied for the whole wait. The close needs no serving window from here on, so it ends the Reports
+    /// first and waits for the one outstanding.
     fn await_commands(&mut self) {
         let Some(deadline) = self.volume.report_timeout() else {
             return;
         };
+        self.volume.end_reports();
         let (begun, bound) = (self.now(), deadline.min(self.patience_us()));
         while self.witnesses.served
             && self.failure.is_none()
@@ -2029,11 +2034,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                     hook();
                 }
             });
+            // The `close` that ends the volume's wait for following reads asks the driver's stop. The stop's
+            // `patience` counts from ahead of that call, so the time the call takes is part of it.
+            let asked = waited_behind.then(|| self.now());
             let progress = self.volume.close();
-            // The stop's `patience` counts from the `close` that ends the volume's wait for following reads.
             let waits = self.volume.close_waits();
-            if waited_behind && !waits {
-                begun = self.now();
+            if let Some(asked) = asked.filter(|_| !waits) {
+                begun = asked;
             }
             waited_behind = waits;
             let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));

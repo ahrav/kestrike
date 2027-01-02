@@ -612,7 +612,10 @@ pub fn ready_cases() -> Result<Vec<Case>, Refusal> {
     cases.push(mutant(name, &ENDED_PREEMPT_MOVES, mutations)?);
 
     let unfenced = unfenced_processes(7);
-    let recipe = offered(&ARM_BEHIND_DECISION, "restartRegister(5)");
+    let recipe = offered(
+        &ARM_BEHIND_DECISION,
+        "restartRegister(5), restartDeviceFail(5)",
+    );
     let end = waited(5, "bumped");
     cases.extend(run(
         "armRegisterWaitsOutDecidedPreempt",
@@ -620,6 +623,12 @@ pub fn ready_cases() -> Result<Vec<Case>, Refusal> {
         &unfenced,
         &end,
     )?);
+    let name = "tenure-run-armRegisterWaitsOutDecidedPreempt-fails-ahead-of-landing";
+    let extra = ending("waitEnd", recipe.len(), &end);
+    let mutations = dropped(&unfenced, ARM_FAILED_REGISTER_WAITS);
+    cases.push(violated(directed(
+        name, "waitEnd", &recipe, mutations, &extra,
+    ))?);
     let recipe = [
         ARM_BEHIND_DECISION.clone(),
         acts(&["restartRegister(5)"]),
@@ -654,5 +663,70 @@ pub fn ready_cases() -> Result<Vec<Case>, Refusal> {
         unfenced_processes(7),
         unreached,
     ))?);
+
+    let moving = |edits: &[Replacement]| {
+        let edits = edits.iter().copied().map(edit).collect();
+        [takeover_unwaited(), edits].concat()
+    };
+    let name = "tenure-mutant-reclaim-landing-leaves-holder";
+    let leaves = moving(&[LANDING_LEAVES_HOLDER]);
+    let f = directed(name, "unreached", &ENDED_PREEMPT_MOVES, leaves, unreached);
+    cases.push(Case::try_from(f)?);
+    let name = "landing-moves-holder-unrecorded";
+    let unrecorded = moving(&[LANDING_MOVES_UNRECORDED]);
+    cases.push(mutant(name, &ENDED_PREEMPT_MOVES, unrecorded)?);
+
+    let two = unfenced_processes(6);
+    let recipe = [
+        FIRST_LANDED.clone(),
+        acts(&["any { restartReady(5), besideLands(true) }"]),
+    ]
+    .concat();
+    let end = concat!(
+        "ev.act == \"endedPreemptLands\" and ev.id == 1 and procs.get(5).phase == \"records\" ",
+        "and rc.due == \"\" and st.beside == Set() and rc.spared == Set((\"h2\", false, false)) ",
+        "and holder == \"h1\" and rc.regs == Set(\"h1\") and not(retired.contains(\"v1\"))",
+    );
+    cases.extend(run("readyWaitsOutTheLaterLanding", &recipe, &two, end)?);
+    let name = "tenure-run-readyWaitsOutTheLaterLanding-first-landing-ends-both";
+    let extra = ending("waitEnd", recipe.len(), end);
+    let mutations = dropped(&two, FIRST_LANDING_ENDS_BOTH);
+    cases.push(violated(directed(
+        name, "waitEnd", &recipe, mutations, &extra,
+    ))?);
+
+    let recipe = offered(&BESIDE_LANDED, "takeoverReport1(5)");
+    let end = concat!(
+        "ev.act == \"endedPreemptLands\" and ev.id == 0 and procs.get(5).phase == \"bumped\" ",
+        "and rc.due == \"\" and st.beside == Set() and rc.spared == Set((\"h2\", false, false)) ",
+        "and holder == \"h1\" and rc.regs == Set(\"h1\") and not(retired.contains(\"v1\"))",
+    );
+    cases.extend(run("registerWaitsOutTheLaterLanding", &recipe, &two, end)?);
+    let name = "tenure-run-registerWaitsOutTheLaterLanding-first-landing-ends-both";
+    let extra = ending("waitEnd", recipe.len(), end);
+    let mutations = dropped(&two, BESIDE_LANDING_ENDS_BOTH);
+    cases.push(violated(directed(
+        name, "waitEnd", &recipe, mutations, &extra,
+    ))?);
+
+    let prefix = TWO_ISSUERS_ON_OWN_FENCE.as_slice();
+    let name = "tenure-reclaim-afterTwoDecisions";
+    let bound = bounded(name, prefix.len(), BESIDE_TURNS)?;
+    let extra = format!(
+        "{RECLAIM_INIT}{}{safety}{ISSUERS_WAIT}",
+        prefixed(prefix, Some("besideStep"))
+    );
+    let own = processes(5);
+    let f = declared(name, "issuerSafety", own.clone());
+    cases.push(passing(searched(f, bound, extra.clone()), bound)?);
+    for (suffix, wait) in [
+        ("no-wait-on-decided-preempt", PREEMPT_STANDS),
+        ("first-landing-ends-both", FIRST_LANDING_ENDS_BOTH),
+        ("beside-landing-ends-both", BESIDE_LANDING_ENDS_BOTH),
+    ] {
+        let name = format!("{name}-mutant-{suffix}");
+        let f = declared(name, "IssuersWait", dropped(&own, wait));
+        cases.push(beyond(searched(f, bound, extra.clone()), prefix.len())?);
+    }
     Ok(cases)
 }

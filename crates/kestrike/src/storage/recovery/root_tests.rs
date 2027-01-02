@@ -6,7 +6,7 @@ use super::block::{
     FormatId, Header, Layout, Role, RootRead, Roots, Undecodable, roots, seal, verified,
 };
 use super::layout::Slot;
-use super::root::{Decision, Probed, Root, decide, decode, encode};
+use super::root::{Decision, Labeled, Probed, Root, continued, decide, decode, encode, highest};
 use super::{MetadataOutcome, ROOT_AREA};
 
 const LAYOUT: Layout = Layout {
@@ -514,6 +514,105 @@ fn a_continuation_root_carries_its_history_in_the_block_trailer() {
             "{history}"
         );
     }
+}
+
+/// The root a warm tenure of session 9 writes over each pair, worked by hand: it takes the format ID, the history and
+/// the incarnation of the higher root and goes to the other slot, and to A over two copies of one root. It is none over
+/// a pair with no valid root, over two format IDs that no committed label settles, over two roots that tie and differ,
+/// over a slot that was not read or that shows another version or layout, and under a session the higher root reached.
+#[test]
+fn a_warm_tenure_continues_the_higher_root_in_the_other_slot_or_writes_none() {
+    let root = |generation, history, incarnation| Root {
+        generation,
+        history,
+        incarnation,
+        sequence: 0,
+        ..golden(0..0)
+    };
+    let valid = |format, root: &Root| -> Probed { Some(Ok((format, root.clone()))) };
+    let other = FormatId([0x5A; 16]);
+    let (low, high, continued_high) = (root(4, 4, 4), root(6, 6, 6), root(6, 4, 3));
+    let tied = Root {
+        journal: 0..1,
+        ..high.clone()
+    };
+    let (invalid, blank) = (
+        Some(Err(Undecodable::Invalid)),
+        Some(Err(Undecodable::Blank)),
+    );
+    let foreign: Probed = Some(Err(Undecodable::Foreign { version: 0x8003 }));
+    let unsupported: Probed = Some(Err(Undecodable::Unsupported { version: 0x8003 }));
+    let contracts = (golden(0..0).clock, golden(0..0).feed);
+    let shared = Labeled::Shared;
+    let over = |a: &Probed, b: &Probed, session| continued(a, b, shared, session, contracts);
+    let own = |history, incarnation| root(9, history, incarnation);
+    for (a, b, expected) in [
+        (
+            valid(FORMAT, &high),
+            valid(FORMAT, &low),
+            Some((Slot::B, FORMAT, own(6, 6))),
+        ),
+        (
+            valid(FORMAT, &low),
+            valid(FORMAT, &high),
+            Some((Slot::A, FORMAT, own(6, 6))),
+        ),
+        (
+            valid(FORMAT, &high),
+            valid(FORMAT, &high),
+            Some((Slot::A, FORMAT, own(6, 6))),
+        ),
+        (
+            valid(FORMAT, &continued_high),
+            valid(FORMAT, &low),
+            Some((Slot::B, FORMAT, own(4, 3))),
+        ),
+        (valid(other, &low), valid(FORMAT, &high), None),
+        (valid(FORMAT, &high), valid(FORMAT, &tied), None),
+        (valid(FORMAT, &tied), valid(FORMAT, &high), None),
+        (
+            invalid.clone(),
+            valid(FORMAT, &low),
+            Some((Slot::A, FORMAT, own(4, 4))),
+        ),
+        (
+            valid(FORMAT, &low),
+            blank.clone(),
+            Some((Slot::B, FORMAT, own(4, 4))),
+        ),
+        (invalid, blank, None),
+        (valid(FORMAT, &high), None, None),
+        (None, valid(FORMAT, &high), None),
+        (valid(FORMAT, &high), foreign, None),
+        (unsupported, valid(FORMAT, &high), None),
+        (
+            valid(FORMAT, &high),
+            Some(Err(Undecodable::ForeignLayout)),
+            None,
+        ),
+    ] {
+        assert_eq!(over(&a, &b, 9), expected, "{a:?} {b:?}");
+        let Some((slot, format, root)) = expected else {
+            continue;
+        };
+        let written = valid(format, &root);
+        let (a, b) = match slot {
+            Slot::A => (written, b),
+            Slot::B => (a, written),
+        };
+        assert_eq!(highest(&a, &b, shared), Some((slot, format, &root)));
+    }
+    let (a, b) = (valid(other, &low), valid(FORMAT, &high));
+    let committed = continued(&a, &b, Labeled::Committed(FORMAT), 9, contracts);
+    assert_eq!(committed, Some((Slot::A, FORMAT, own(6, 6))));
+    for session in [5, 6] {
+        let pair = (valid(FORMAT, &high), valid(FORMAT, &low));
+        assert_eq!(over(&pair.0, &pair.1, session), None, "{session}");
+    }
+    let (slot, format, written) = over(&valid(FORMAT, &high), &valid(FORMAT, &low), 9).unwrap();
+    let bytes = block(format, &written, slot);
+    let read = decode(Crc32c::detect(), LAYOUT, &bytes, slot);
+    assert_eq!(read, Ok((FORMAT, own(6, 6))));
 }
 
 #[test]

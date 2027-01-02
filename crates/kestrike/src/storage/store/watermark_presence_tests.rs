@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::sim::Shared;
-use super::watermark::Watermark;
+use super::watermark::{Watermark, in_format_2};
 use super::{Alarm, Client, FileLog, Key, Regression, StoreError, Version, WatermarkLog};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::records::{Ancestry, Host, NamedCheckpoint, ShardRecord, Suffix};
@@ -254,6 +254,76 @@ fn a_client_reopened_on_its_predecessor_s_log_file_refuses_the_early_clear_and_t
             "{case}: no presence"
         );
     }
+}
+
+/// PRESENCE-KEPT over a file at the log's displaced name, by what the client that wrote it refuses. That client
+/// observed a record that names no checkpoint at `E = 2`, and the record two versions above it names a capture of
+/// the session at `E = 1`. Its file refuses that record. A log with no observation admits it, at the version
+/// between the two as well as in format 2, so with the file beside such a log the open refuses and both files
+/// stand. The log that observed the version between the two refuses the record by itself, and its open removes the
+/// file.
+#[test]
+fn an_open_keeps_a_displaced_log_that_refuses_a_record_which_the_log_by_itself_admits() {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-measured", 0o700);
+    let [path, displaced] = ["mark", "mark.displaced"].map(|name| directory.join(name));
+    let store = seeded();
+    let observed = || {
+        let read = opened(&store, &path).read::<ShardRecord>(key()).unwrap();
+        assert_eq!(*read.value(), unnamed(2), "premise: the observed record");
+        std::fs::read(&path).unwrap()
+    };
+    put(&store, unnamed(2));
+    let earlier = in_format_2(&unobserved(&store, &path));
+    let aside = observed();
+    put(&store, unnamed(2));
+    unobserved(&store, &path);
+    let bare = std::fs::read(&path).unwrap();
+    let own = observed();
+    put(&store, named(2));
+    let lay = |name: &Path, bytes: &[u8]| {
+        std::fs::remove_file(name).ok();
+        let mut options = std::fs::OpenOptions::new();
+        let mut file = (options.write(true).create_new(true).mode(0o600))
+            .open(name)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+    };
+    let read = || {
+        let log = FileLog::new(path.clone()).unwrap();
+        let mut client = Client::open(store.clone(), log).map_err(|error| error.kind())?;
+        Ok::<_, ErrorKind>(client.read::<ShardRecord>(key()).map(drop))
+    };
+    let alone = |log: &[u8]| {
+        lay(&path, log);
+        read()
+    };
+    let refused = Ok(Err(StoreError::Regression(Regression::Checkpoint(shard()))));
+    assert_eq!(alone(&aside), refused, "the displaced file's own client");
+    let rows = [
+        ("a version later, with no observation", &bare, Ok(Ok(()))),
+        ("format 2", &earlier, Ok(Ok(()))),
+        ("a version later, with its own", &own, refused),
+    ];
+    for (case, log, answer) in rows {
+        assert_eq!(alone(log), answer, "{case}: the log by itself");
+        lay(&path, log);
+        lay(&displaced, &aside);
+        let beside = read();
+        let left = [&path, &displaced].map(|name| std::fs::read(name).ok());
+        if answer == refused {
+            assert_eq!(beside, refused, "{case}: beside the displaced file");
+            assert_eq!(left[1], None, "{case}: the displaced name");
+        } else {
+            let stood = [Some(log.clone()), Some(aside.clone())];
+            assert_eq!(beside, Err(ErrorKind::AlreadyExists), "{case}: the open");
+            assert_eq!(left, stood, "{case}: both files");
+            std::fs::remove_file(&displaced).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// Negative control: a client that compares no presence, the planted one, admits on its predecessor's log file

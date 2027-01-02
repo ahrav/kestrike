@@ -111,7 +111,7 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     built: Option<NvmeBinding>,
     admitted: Option<FreshAdmission>,
     /// `unconfirmed` preserves the host-ID failure distinction so `ready()` can return `Ok(())` in
-    /// `Mode::Reserving` even in `State::Unready`.
+    /// `Mode::Reserving` even in `State::Unready` and in `State::Refused`.
     unconfirmed: bool,
     /// A step's wait ended because the clock passed the step's deadline (DEADLINE-NAMED).
     late: bool,
@@ -185,7 +185,8 @@ enum State<'a, D: Disk, C> {
     /// The connect closure returned an attach error, which the fencer keeps for [`Fencer::refused_attach`]. Every
     /// later start answers with it again and runs no second connect: with its driver condition where
     /// [`Driver::of_attach`] names one, and with the error itself otherwise, which the reserving [`Fencer::start`]
-    /// reads as `Ok`, so `ready` refuses.
+    /// reads as `Ok`, so `ready` refuses. For `HostIdUnconfirmed(_)` or `HostIdMismatch`, `ready()` returns
+    /// `Ok(())` in `Mode::Reserving`, and the sequence refuses at `Check::HostId`.
     Refused(SpdkAttachError),
     /// The connect attached the driver and a readiness step failed; `release` returns the driver. Where that step
     /// was an install that refused with an attach error, the fencer keeps the error for
@@ -375,7 +376,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// A sequence whose check names the refusal keeps that check as its cause: the restart's and the takeover's
     /// `Check::Driver` for a driver condition, and the single-reach check that wraps the error. Every other step
     /// that refuses behind the failed connect names no cause of its own (`Check::Ready`; `Check::HostId`, which
-    /// a reserving sequence reaches behind an install that could not confirm the host identifier; and the fresh
+    /// a reserving sequence reaches when attach or install fails to confirm the host identifier; and the fresh
     /// path's `Check::HostId` for any attach error), and this error is that refusal's cause: a Host Identifier
     /// command that did not end in the driver's admin timeout reads
     /// `SpdkAttachError::HostIdUnconfirmed failure=Timeout` there. A connect that attached and then failed another readiness step keeps no reason: the refusal carries
@@ -471,19 +472,15 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             }
             Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk, None),
             Err(ConnectError::Unready(disk, unready)) => {
-                self.unconfirmed = matches!(
-                    unready,
-                    Unready::Install(
-                        SpdkAttachError::HostIdUnconfirmed(_) | SpdkAttachError::HostIdMismatch
-                    )
-                );
                 let install = match unready {
                     Unready::Install(error) => Some(error),
                     Unready::Map(_) | Unready::Verify(_) | Unready::Reservations(_) => None,
                 };
+                self.unconfirmed = install.as_ref().is_some_and(unconfirmed);
                 self.state = State::Unready(*disk, install);
             }
             Err(ConnectError::Attach(error)) => {
+                self.unconfirmed = unconfirmed(&error);
                 let start = refused(&error);
                 self.state = State::Refused(error);
                 return Err(start);
@@ -850,6 +847,15 @@ impl<P: Platform, D: Disk, C: Connect<D>> Fencer<'_, P, D, C> {
             _ => Ok(()),
         }
     }
+}
+
+/// A `true` result lets `ready()` return `Ok(())` in `Mode::Reserving` after an attach or install error, so the
+/// sequence refuses at `Check::HostId`.
+fn unconfirmed(error: &SpdkAttachError) -> bool {
+    matches!(
+        error,
+        SpdkAttachError::HostIdUnconfirmed(_) | SpdkAttachError::HostIdMismatch
+    )
 }
 
 /// What a start answers for an attach error the connect closure returned: the error's driver condition where

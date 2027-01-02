@@ -52,6 +52,33 @@ fn a_hold_names_the_body_on_its_unit_and_zeroes_the_unit_s_tail() {
     assert_eq!(room[end + 3192], 0xEE, "byte 12,288 of the buffer");
 }
 
+/// A buffer whose data lease ended stays out of the pool while a reference reads it, so it still takes one of the three places data has in a pool of four with one kept back. Two more data leases fill the cap; a third, or a control lease turned to data, would take the buffer that is kept back, and a control lease takes it. The reference's end gives the place back.
+#[test]
+fn a_buffer_a_reference_holds_behind_its_lease_s_end_keeps_its_place_under_the_data_cap() {
+    let pool = test_pool(4, 1).unwrap();
+    let mut first = pool.acquire(PacketUse::Data).unwrap();
+    first.set_len(BODY);
+    let hold = pool.hold_inner(&mut first, 0..BODY).unwrap();
+    drop(first);
+    let _second = pool.acquire(PacketUse::Data).unwrap();
+    let third = pool.acquire(PacketUse::Data).unwrap();
+    assert!(
+        pool.acquire(PacketUse::Data).is_err(),
+        "the free buffer is kept back"
+    );
+    let mut control = pool.acquire(PacketUse::Control).expect("the reserve");
+    assert!(!control.has_data_room());
+    assert!(control.retain_as_data().is_err(), "a control lease as data");
+    drop(third);
+    assert!(control.retain_as_data().is_ok(), "a data lease ended");
+    assert!(pool.acquire(PacketUse::Data).is_err(), "the cap again");
+    drop(hold);
+    assert!(
+        pool.acquire(PacketUse::Data).is_ok(),
+        "the reference's place is free"
+    );
+}
+
 #[test]
 fn a_check_s_hold_and_an_edged_hold_leave_the_bytes_behind_a_body_and_pad_back_zeroes_them() {
     let pool = test_pool(4, 1).unwrap();

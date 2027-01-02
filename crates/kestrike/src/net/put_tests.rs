@@ -14,9 +14,9 @@ use crate::storage::owner_fixture::{
 use crate::storage::seeded::SplitMix64;
 use crate::storage::volume_fixture::{BUFFER, arena_classed};
 use crate::storage::{
-    AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, PutClass,
-    RawPartition, RefusalReason, SMALL_EXTENT, Storage, SubmitRefusal, VolumeWatermarks,
-    WorkBudget,
+    AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, LENT, PoolKind,
+    PoolSpec, PutClass, RawPartition, RefusalReason, SMALL_EXTENT, Storage, SubmitRefusal,
+    VolumeWatermarks, WorkBudget,
 };
 
 use super::auth::{KeyEntry, KeyRing};
@@ -38,8 +38,8 @@ use super::memory::EndpointConfig;
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    FOUR_SLOTS, Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
-    configured_client, drive, entries, key, open, payload, pool, wide_key,
+    CAPS, FOUR_SLOTS, Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner,
+    client_config, configured_client, drive, entries, key, open, payload, pool, wide_key,
 };
 use super::ownership::Shard;
 use super::packet::PacketPool;
@@ -220,7 +220,9 @@ thread_local! {
     static ROOMY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The owner's receive pool holds `config.batch.max(8) + 32 * config.put.puts` packets.
+/// The owner's receive pool holds `config.batch.max(8) + 32 * config.put.puts` packets and stands in the arena of the owner's
+/// volume, as the product's does, so a fill lists an upload's packets in its write commands. A pool of an arena of its
+/// own is foreign to the volume's command table, which takes no packet of it.
 pub(super) fn scene_roomy(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     scene_roomy_over(storage(8), config, put, body);
 }
@@ -246,6 +248,18 @@ pub(super) fn scene_roomy_capped(
     put: &[u32],
     body: impl FnOnce(Scene<'_, '_>),
 ) {
+    scene_roomy_sourced(storage, config, drawn, SOURCES, put, body);
+}
+
+/// [`scene_roomy_capped`] with `sources` source slots at client 0.
+pub(super) fn scene_roomy_sourced(
+    storage: Storage<TestPlatform>,
+    config: OwnerConfig,
+    drawn: Option<Drawn<'_>>,
+    sources: u32,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
     let client = ClientConfig {
         caps: config.caps,
         ..client_config(0)
@@ -255,7 +269,7 @@ pub(super) fn scene_roomy_capped(
         storage,
         (config, true),
         client,
-        SOURCES,
+        sources,
         put,
         drawn,
         |scene| {
@@ -1103,10 +1117,12 @@ fn read_buffers(config: &OwnerConfig) -> u32 {
 
 /// The arenas one scene takes its memory from.
 struct Arenas {
-    /// The owner's buffer arena.
+    /// The owner's buffer arena, with its packets in a roomy scene.
     buffers: BufferArena<TestPlatform>,
-    /// The packet arenas of the owner, client 0, client 1 and the spare, in that order.
-    packets: [BufferArena<TestPlatform>; 4],
+    /// The packet arena of an owner with no room for its packets beside its volume's buffers.
+    receive: Option<BufferArena<TestPlatform>>,
+    /// The packet arenas of client 0, client 1 and the spare, in that order.
+    packets: [BufferArena<TestPlatform>; 3],
     /// Client 0's source arena. Its read-response pool, which the source slots take their buffers from, holds one buffer where client 0 holds no source slot.
     sourcing: BufferArena<TestPlatform>,
     /// The spare's source arena, sized as client 0's.
@@ -1135,22 +1151,22 @@ impl Arenas {
             read_buffers(config),
             staged.max(attach_floor(storage)).max(4),
         );
-        let owner = if ROOMY.get() {
-            config.batch.max(8) + 32 * config.put.puts
-        } else {
-            32
-        };
+        let len = attach.map_or(BUFFER, |shape| shape.buffer_bytes);
+        let maintenance = crate::storage::volume_fixture::maintenance_len();
+        let mut pools =
+            crate::storage::volume_fixture::specs_with((read, len), (receive, len), maintenance, 0);
+        let roomy = ROOMY.get();
+        if roomy {
+            pools.push(PoolSpec {
+                kind: PoolKind::PacketReceive,
+                count: config.batch.max(8) + 32 * config.put.puts,
+                buffer_len: 16384,
+            });
+        }
         Self {
-            buffers: match attach {
-                None => crate::storage::volume_fixture::arena_with(read, receive),
-                Some(shape) => crate::storage::volume_fixture::pools_on(
-                    TestPlatform::heap(4096),
-                    (read, shape.buffer_bytes),
-                    (receive, shape.buffer_bytes),
-                    crate::storage::volume_fixture::maintenance_len(),
-                ),
-            },
-            packets: [owner, 32, 32, 32].map(|count| super::packet::test_arena(count, 16384)),
+            buffers: crate::storage::volume_fixture::arena_of(TestPlatform::heap(4096), &pools),
+            receive: (!roomy).then(|| super::packet::test_arena(32, 16384)),
+            packets: [32; 3].map(|count| super::packet::test_arena(count, 16384)),
             // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
@@ -1178,11 +1194,11 @@ struct Pools<'m> {
 impl<'m> Pools<'m> {
     /// The pools over `arenas` for a scene whose client 0 and its spare run under `first`.
     fn over(arenas: &'m Arenas, first: ClientConfig, batch: u32) -> Self {
-        let [receive, clients @ ..] = arenas.packets.each_ref();
+        let receive = arenas.receive.as_ref().unwrap_or(&arenas.buffers);
         Self {
             arenas,
             receive: reserving(receive, batch.max(8)),
-            clients: clients.map(view),
+            clients: arenas.packets.each_ref().map(view),
             releases: [first.caps.slots, 4, first.caps.slots]
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap()),
             first,
@@ -1519,14 +1535,53 @@ impl<'s, 'm> Scene<'s, 'm> {
         }
     }
 
+    /// The object that answered `request` toward `peer` since the last call, each piece at the offset that its frame
+    /// states. `None` where a frame of another kind answered, where the frames state no one length, or where the
+    /// fragments are not each of the stated count once; the link keeps none of its frames.
+    pub(super) fn answered(&mut self, peer: usize, request: u64) -> Option<Vec<u8>> {
+        let crc = Crc32c::detect();
+        let (mut object, mut seen, mut whole) = (Vec::new(), Vec::new(), true);
+        let mut stated = None;
+        self.nets[peer].borrow_mut().retain(0, |bytes| {
+            if let Ok(frame) = parse(crc, bytes, false)
+                && frame.header().request == request
+            {
+                let header = frame.header();
+                let (at, piece) = (header.offset as usize, frame.raw_body());
+                // The first frame's length and count are the reply's: a later frame that states others fails it.
+                let (total, count) = *stated.get_or_insert((header.total, header.count));
+                object.resize(total as usize, 0);
+                seen.resize(count as usize, 0_u32);
+                whole &=
+                    header.kind == Kind::Data && (total, count) == (header.total, header.count);
+                match object.get_mut(at..at + piece.len()) {
+                    Some(place) => place.copy_from_slice(piece),
+                    None => whole = false,
+                }
+                match seen.get_mut(header.index as usize) {
+                    Some(count) => *count += 1,
+                    None => whole = false,
+                }
+            }
+            false
+        });
+        (whole && !seen.is_empty() && seen.iter().all(|&count| count == 1)).then_some(object)
+    }
+
     /// Every frame the owner sent toward `peer` since the last call, parsed,
     /// in send order; the link keeps none of them.
     pub(super) fn sent(&mut self, peer: usize) -> Vec<Header> {
+        let sent = self.sent_whole(peer).into_iter();
+        sent.map(|(header, _)| header).collect()
+    }
+
+    /// [`sent`](Self::sent) with the body of each frame.
+    pub(super) fn sent_whole(&mut self, peer: usize) -> Vec<(Header, Vec<u8>)> {
         let crc = Crc32c::detect();
         let mut sent = Vec::new();
         self.nets[peer].borrow_mut().retain(0, |bytes| {
             if let Ok(frame) = parse(crc, bytes, false) {
-                sent.push(frame.header());
+                sent.push((frame.header(), frame.raw_body().to_vec()));
             }
             false
         });
@@ -9045,6 +9100,13 @@ struct Bound {
     joined: Option<u64>,
 }
 
+/// The bytes that the last turn's fills copied: the larger of what the turn's copy budget debited and what the fills
+/// copied out of lent pieces since `before`. The first piece of a lent upload counts in both.
+pub(super) fn copied_in_turn(scene: &Scene<'_, '_>, before: usize) -> usize {
+    let (lent, _) = LENT.get();
+    scene.owner.put_turn_copy_bytes().max(lent - before)
+}
+
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
 /// Write commands are checked twice: the PUT report's count the turn's budget charged, and the volume's submitted writes, which count each write command the table accepted. Maintenance steps are the steps the call's budget counted by kind, and one maintenance call at most runs per poll, counted from the owner's report. Copy bytes are the per-turn copy budget's own count, which the PUT core's payload copies and resend comparisons charge; the check is of that accounting, which caps each copy at the budget's remaining bytes before the copy and debits each comparison before it runs.
 fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
@@ -9055,11 +9117,12 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     let maintain_calls = scene.owner.report().maintained + scene.owner.report().maintenance_refused;
     let parked = scene.owner.parked_count() as usize;
     let turn = scene.turn;
+    let (copied_before, _) = LENT.get();
     scene.turns(1);
     let commands = (scene.owner.put_report().write_commands - writes) as usize;
     let submits = (scene.owner.volume_report().writes_submitted - submitted) as usize;
     let members = scene.owner.volume_report().write_members - members;
-    let copied = scene.owner.put_turn_copy_bytes();
+    let copied = copied_in_turn(scene, copied_before);
     let (maintained, stopped) = scene.owner.maintain_spent();
     let calls =
         scene.owner.report().maintained + scene.owner.report().maintenance_refused - maintain_calls;
@@ -11319,7 +11382,7 @@ fn two_shard_storage() -> Storage<TestPlatform> {
     crate::storage::owner_fixture::two_shard_sequence_storage(
         THREE_EXTENT_LENGTHS.0 as usize,
         RUN_WAIT_SHAPE,
-        1,
+        (PUTS, 1),
     )
 }
 
@@ -12266,6 +12329,188 @@ fn version_zero_and_named_version_fills_meet_coverage() {
             "a versioned FILL covered after its payload write is refused at the insert"
         );
     });
+}
+
+/// One client holds its two PUT places: one upload has the client's one large place and the other waits for it. A
+/// third BEGIN that is refused leaves the upload that waits in its place: behind the end of the first it is granted
+/// and published. The causes are a version that an INVALIDATE covers, the client's live GET under a backlog of one,
+/// the wire slot of the first upload, a wire slot at its last generation, and a key that the first or the waiting
+/// upload fills. On the wire slot of the upload that waits they are a generation that the slot refused already and the
+/// last one. With none of them the BEGIN takes that place and draws its authority, also where the client's GET fills
+/// its share of requests, on the wire slot of the upload that waits, and where the two uploads of another client leave
+/// the shard no free fill record. Behind the end of the first it is granted, published and read.
+///
+/// One refusal ends the upload that waits: the shard of the BEGIN's key has no free fill record, and that upload holds
+/// its own in the other shard, so its end frees none there. The first is published all the same.
+#[test]
+fn a_begin_that_is_refused_ends_no_upload_that_waits_and_an_admitted_one_draws_its_authority() {
+    use super::put_turn_tests::{THREE, Upload, piece, ready};
+    use crate::storage::{BeginError, CacheVersion};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ahead {
+        Nothing,
+        /// The client's GET holds its last request under a backlog of this many.
+        Get(u32),
+        /// The third BEGIN's request was refused once, at a version that the INVALIDATE covers.
+        Refused,
+        /// Two uploads of the other client hold the last fill records.
+        Crowd,
+        /// No record is free in the shard of the third key, and the upload that waits has its own in the other shard.
+        Elsewhere,
+    }
+    use Ahead::{Crowd, Elsewhere, Get, Nothing, Refused};
+    let last = |slot| request(slot, crate::net::GENERATION_LIMIT);
+    for (third, (third_key, version), ahead, refused) in [
+        (request(2, 1), (8, 9), Nothing, Some(Status::Covered)),
+        (
+            request(2, 1),
+            (8, 10),
+            Get(1),
+            Some(Status::RequestPressure),
+        ),
+        (
+            request(0, 2),
+            (8, 10),
+            Nothing,
+            Some(Status::RequestPressure),
+        ),
+        (last(2), (8, 10), Nothing, Some(Status::CounterExhausted)),
+        (request(2, 1), (5, 10), Nothing, Some(Status::InProgress)),
+        (request(2, 1), (6, 10), Nothing, Some(Status::InProgress)),
+        (
+            request(1, 2),
+            (8, 10),
+            Refused,
+            Some(Status::RequestPressure),
+        ),
+        (last(1), (8, 10), Nothing, Some(Status::CounterExhausted)),
+        (request(2, 1), (8, 10), Nothing, None),
+        (request(2, 1), (8, 10), Get(2), None),
+        (request(1, 2), (8, 10), Nothing, None),
+        (request(2, 1), (8, 10), Crowd, None),
+        (
+            request(2, 1),
+            (8, 10),
+            Elsewhere,
+            Some(Status::StoragePressure),
+        ),
+    ] {
+        let case = format!("{third:#x}, {third_key} at {version}, {ahead:?}");
+        let backlog = match ahead {
+            Get(backlog) => Some(backlog),
+            Nothing | Refused | Crowd | Elsewhere => None,
+        };
+        let config = OwnerConfig {
+            caps: CAPS,
+            put: PutConfig {
+                small_puts: 2,
+                peer_small_puts: 1,
+                run_wait_us: 1_000_000,
+                get_backlog: backlog.unwrap_or(1),
+                ..THREE.put
+            },
+            ..THREE
+        };
+        let storage = match ahead {
+            Elsewhere => {
+                let (slots, records) = (RUN_WAIT_SHAPE, (config.put.puts, 2));
+                crate::storage::owner_fixture::two_shard_sequence_storage(64, slots, records)
+            }
+            _ => lending_storage(6, 4, 4),
+        };
+        scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
+            let _store = covering(&mut scene, 8, (0, 9));
+            let stored = scene.storage;
+            let shard = stored.route(&key(third_key)).unwrap().shard().0;
+            let name = match ahead {
+                Elsewhere => names_in(stored, 1 - shard).next().unwrap(),
+                _ => 6,
+            };
+            let at = request(1, 1);
+            let objects = [51, 52].map(|seed| payload(45_000, seed));
+            let (held, count) = ready(&mut scene, 1, request(0, 1), 5, &objects[0]);
+            let begin = named_begin(&mut scene, at, name, 0);
+            let serial = scene.one(1, &begin).allocation;
+            let asks = |scene: &mut Scene<'_, '_>, (at, serial, name)| {
+                let lengths = prepare(serial, objects[1].len() as u32, 60_000);
+                let asks = scene.frame(1, Kind::PutPrepare, at, name, lengths);
+                let answers = scene.send(1, &asks);
+                answers.iter().map(|it| it.kind).collect::<Vec<_>>()
+            };
+            let waiting = (at, serial, name);
+            assert_eq!(asks(&mut scene, waiting), [], "premise: the PREPARE waits");
+            if backlog.is_some() {
+                let get = scene.get(1, request(3, 1), 1);
+                scene.inject(1, &get);
+                scene.polls(1);
+                let share = scene.owner.peer_census(PeerId(1)).active;
+                assert_eq!(share, config.peer_requests, "premise: a full share");
+            }
+            if ahead == Refused {
+                let covered = named_begin(&mut scene, third, third_key, 9);
+                assert_eq!(error(&scene.one(1, &covered)), Some(Status::Covered));
+            }
+            if ahead == Crowd {
+                scene.begin(0, request(2, 1), 1);
+                scene.begin(0, request(3, 1), 2);
+                let mut budget = WorkBudget::new(1 << 12);
+                let full = stored.begin_fill(&key(9), CacheVersion(0), 1, &mut budget);
+                assert_eq!(full.err(), Some(BeginError::FillSlotsFull), "premise");
+            }
+            let mut fills = Vec::new();
+            if ahead == Elsewhere {
+                let full = names_in(stored, shard).find_map(|name| {
+                    let mut budget = WorkBudget::new(1 << 12);
+                    let begun = stored.begin_fill(&key(name), CacheVersion(0), 1, &mut budget);
+                    begun.map(|fill| fills.push(fill)).err()
+                });
+                assert_eq!(full, Some(BeginError::FillSlotsFull), "premise");
+            }
+            let begin = named_begin(&mut scene, third, third_key, version);
+            scene.inject(1, &begin);
+            scene.polls(2);
+            let answers = scene.replies(1);
+            let drawn: Vec<_> = (answers.iter())
+                .map(|answer| (answer.kind, answer.request, error(answer)))
+                .collect();
+            let kind = refused.map_or(Kind::PutAuthority, |_| Kind::PutError);
+            assert_eq!(drawn, [(kind, third, refused)], "{case}: {answers:?}");
+            let next = match refused {
+                None => Some((third, answers[0].allocation, third_key)),
+                Some(_) => (ahead != Elsewhere).then_some(waiting),
+            };
+            let waits = scene.owner.put_report().class_waiters;
+            assert_eq!(waits, u32::from(next == Some(waiting)), "{case}");
+            let store = |scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8]| {
+                for index in 0..count {
+                    let (header, body) = piece(scene, upload, object, index);
+                    scene.inject_edited(1, &header, &body, |_| {});
+                    scene.turns(4);
+                }
+                scene.turns(8);
+                scene.replies(1);
+                [5, name].map(|name| scene.visible(name))
+            };
+            let seen = store(&mut scene, held, &objects[0]);
+            assert_eq!(seen, [true, false], "{case}: the first publishes");
+            if let Some((at, serial, name)) = next {
+                assert_eq!(
+                    asks(&mut scene, (at, serial, name)),
+                    [Kind::PutReady],
+                    "{case}"
+                );
+                let upload = Upload {
+                    at,
+                    serial,
+                    name,
+                    ..held
+                };
+                let seen = store(&mut scene, upload, &objects[1]);
+                assert_eq!(seen, [true, waits == 1], "{case}: the one that waited");
+                assert_eq!(scene.fetch(name), objects[1], "{case}: the next one");
+            }
+        });
+    }
 }
 
 /// The PUT's fingerprint includes its version, so a BEGIN resent under the same request with a different version,

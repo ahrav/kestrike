@@ -604,6 +604,9 @@ fn a_bind_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ah
     binder.release(&[]).unwrap();
     let manifest = Fixture::manifest_of(&binder.host);
     let bind = || {
+        let consulted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::clone(&consulted);
+        let ahead = super::replay_control::ahead_of("consultRead", move || seen.set(true));
         let bound = binder.bind(&BindRequest {
             device: Some(DeviceRequest::ebs(VOLUME)),
             eni: None,
@@ -611,13 +614,15 @@ fn a_bind_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ah
             wc: &manifest,
             others: std::slice::from_ref(&other),
         });
-        match bound {
+        drop(ahead);
+        let answer = match bound {
             Err(BindError::Mappings(MappingsError::Io(error))) => {
                 Ok((error.kind(), error.to_string()))
             }
             Err(BindError::OtherOwner { state_dir, .. }) => Err(Some(state_dir)),
             _ => Err(None),
-        }
+        };
+        (answer, consulted.get())
     };
     let control = bind();
     let reader = StandInType::set(stand_in_type);
@@ -630,28 +635,34 @@ fn a_bind_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ah
     drop(reader);
     assert_eq!(
         control,
-        Err(Some(other.clone())),
+        (Err(Some(other.clone())), true),
         "control: on the kernel's own type the consult reads the record that names the controller"
     );
     assert_eq!(
         served,
-        Ok((
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} must be root's or the owner's, writable by them alone, on a local file system type",
-                other.display()
-            )
-        )),
-        "a directory on a served type is refused in the state directory's words"
+        (
+            Ok((
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                    other.display()
+                )
+            )),
+            false
+        ),
+        "a directory on a served type is refused in the state directory's words, ahead of a read of its record"
     );
     let unread_type = io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(
         unread,
-        Ok((
-            unread_type.kind(),
-            format!("{}: {unread_type}", other.display())
-        )),
-        "a directory whose type read fails is refused with that read's error"
+        (
+            Ok((
+                unread_type.kind(),
+                format!("{}: {unread_type}", other.display())
+            )),
+            false
+        ),
+        "a directory whose type read fails is refused with that read's error, ahead of a read of its record"
     );
     assert!(
         !mappings_path(&fixture.state_dir()).exists(),

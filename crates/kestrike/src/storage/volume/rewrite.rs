@@ -3,7 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use super::super::allocation::AllocationId;
-use super::super::device::{AttachShape, CommandToken, DeviceRange, Disk, Rejected, Terminal};
+use super::super::device::{
+    AttachShape, CommandToken, DeviceRange, Disk, Failure, Rejected, Terminal,
+};
 use super::super::extent::ExtentLocator;
 use super::super::failed_writes::ReadFault;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
@@ -14,6 +16,7 @@ use super::attach::{Owner, Volume, map_token};
 use super::read::{ReadOp, ReadRecord, ReadStatus, Stage, Tail};
 use super::tick::{WithdrawOnUnwind, lost};
 use super::touches::Touches;
+use super::write::Ending;
 
 pub(super) const REWRITES: usize = 2;
 
@@ -66,6 +69,12 @@ impl Rewrites {
                 .any(|rewrite| rewrite.token.is_none() && !rewrite.submitting)
     }
 
+    /// Whether the submit of one unwound: no token maps its end, and no later call of this volume sends it again.
+    #[cfg(test)]
+    pub(super) fn unwound(&self) -> bool {
+        (self.held.iter().flatten()).any(|rewrite| rewrite.submitting)
+    }
+
     pub(super) fn names(&self, object: AllocationId) -> bool {
         (self.held.iter().flatten()).any(|rewrite| rewrite.object == object)
     }
@@ -104,6 +113,12 @@ pub(super) fn listed<P: Platform>(storage: &Storage<P>, object: AllocationId) ->
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Sets whether the rewrite in place is on and returns the state after the call. Kinds with `read_count` can turn it on.
+    ///
+    /// The units of a rewrite that the device fails or leaves unproven stay out of the pool for the attach, and fills go on elsewhere.
+    /// No owner program calls it. One may turn the rewrites on once three things hold that do not hold today:
+    /// - A GET that waited behind another read's rewrite looks its key up again ahead of its own read.
+    /// - A rewrite ends with its read: at the read's deadline and at its cancellation, whether it was sent or waits.
+    /// - The hit that began a rewrite is answered only while the index still names its object. An unretired slot does not show that.
     ///
     /// The first successful enable charges the `Touches` table to `budget`. Disabling rewriting after that drops the table and keeps rewriting off for the rest of the attach.
     ///
@@ -175,9 +190,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             };
             if entry.submitting {
                 if stopped {
-                    self.rewrites.take(index);
-                    self.write_held -= 1;
-                    self.free_ended(entry.read.slot);
+                    self.rewrite_ends(index);
                 }
                 continue;
             }
@@ -187,7 +200,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     (self.reads.get(slot, generation)).is_some_and(|record| record.deadline <= now);
                 if timed_out && !entry.quarantined && self.table.cancel(token).is_ok() {
                     self.report.quarantines += 1;
-                    self.rewrite_unwritten(&entry, true);
+                    self.rewrite_unwritten(&entry, (true, false));
                     if let Some(held) = self.rewrites.held[index].as_mut() {
                         held.quarantined = true;
                     }
@@ -209,6 +222,22 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
         }
         submitted
+    }
+
+    /// Drops the rewrite at `index` behind the proven stop: one that waited, or one whose submit unwound.
+    /// The range that an unwound submit recorded stands. The driver can have taken the write, and a terminal that no
+    /// token maps any more told nobody whether the device posted an error for it (FAILED-PLACE-KEPT).
+    fn rewrite_ends(&mut self, index: usize) {
+        if let Some(entry) = self.rewrites.take(index) {
+            self.write_held -= 1;
+            self.free_ended(entry.read.slot);
+        }
+    }
+
+    /// Ends every rewrite that stands at the volume's release, behind the proven stop and its last terminal, so the
+    /// release frees each hit's record with the right that it holds.
+    pub(super) fn rewrites_released(&mut self) {
+        (0..REWRITES).for_each(|index| self.rewrite_ends(index));
     }
 
     fn rewrite_ready(&mut self, entry: &Rewrite, now: u64, quota: bool) -> Step {
@@ -241,7 +270,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         Step::Submit
     }
 
+    /// Records the rewrite's range as a failed place ahead of its submit, so that an error of the device finds the
+    /// record standing however many failures the table holds then. A rewrite whose range finds no entry is given up.
     fn rewrite_submit(&mut self, index: usize, entry: Rewrite) -> bool {
+        if !self.storage.pool().failed_writes.write_begins(entry.span) {
+            self.rewrite_give_up(index, entry, false);
+            return false;
+        }
         let slot = entry.read.slot;
         let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
             return false;
@@ -272,6 +307,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 true
             }
             Err(Rejected { buffer, refusal }) => {
+                self.storage.pool().failed_writes.write_settled(entry.span);
                 record.stage = Stage::Verified(buffer);
                 self.ready.set(slot, true);
                 self.rewrites.take(index);
@@ -314,6 +350,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         };
         self.write_held -= 1;
+        // A write whose hit met its deadline ends as `Abandoned`, and the device can post an error for it too.
+        let posted = match &terminal {
+            Terminal::Abandoned {
+                status: Some(status),
+                ..
+            } => Failure::of(*status, entry.range.byte_len()).is_some_and(Failure::posted),
+            other => Ending::of(other) == Ending::Device,
+        };
         let (buffer, written) = match terminal {
             Terminal::Written { buffer, .. } => (Some(buffer), true),
             Terminal::Failed { buffer, .. } | Terminal::Quiesced { buffer, .. } => {
@@ -323,13 +367,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         let (slot, generation) = (entry.read.slot, entry.read.generation);
         if written {
+            (self.storage.pool().failed_writes).write_settled(entry.span);
             self.report.writes_done += 1;
             if let Some(touches) = self.touches.as_mut() {
                 touches.rewritten(entry.object.slot().0, entry.range.byte_len());
             }
         } else {
             self.report.writes_failed += 1;
-            self.rewrite_unwritten(&entry, false);
+            self.rewrite_unwritten(&entry, (false, posted));
         }
         let Some(record) = self.reads.get_mut(slot, generation) else {
             return;
@@ -345,13 +390,24 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
-    fn rewrite_unwritten(&mut self, entry: &Rewrite, at_deadline: bool) {
+    /// Marks the record of a rewrite that did not read as written, so the object leaves at the next maintenance call.
+    /// Where the device `posted` an error its late bytes can still land, so the record's place goes to no other object
+    /// in this attach, whether or not the hold set has room for it (FAILED-PLACE-KEPT): the range that the submit
+    /// recorded stands. Every other end proves that no byte of the write lands behind it, so that range goes.
+    fn rewrite_unwritten(&mut self, entry: &Rewrite, (at_deadline, posted): (bool, bool)) {
         let (slot, generation) = (entry.read.slot, entry.read.generation);
         let authority = (self.reads.get(slot, generation)).and_then(|record| record.authority);
         let serving = crate::failover::serving::Operation::Read;
+        let failed = &self.storage.pool().failed_writes;
+        if !at_deadline && !posted {
+            failed.write_settled(entry.span);
+        }
         if !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok() {
-            let failed = &self.storage.pool().failed_writes;
-            failed.record_read(entry.span, entry.object, ReadFault::Check, 0);
+            let fault = match posted {
+                true => ReadFault::Place,
+                false => ReadFault::Check,
+            };
+            failed.record_read(entry.span, entry.object, fault, 0);
         }
         let Some(touches) = self.touches.as_mut() else {
             return;

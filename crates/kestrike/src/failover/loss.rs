@@ -443,11 +443,14 @@ pub trait Provider {
     /// Reads the volume that a create under `token` for `layout` made, through read requests alone
     /// (SETTLE-AFTER-REFUSAL). `Ok(Some(volume))` is the one volume that carries `token`, verified as the volume
     /// such a create makes. `Ok(None)` is a complete read in which zero volumes carry `token`. The create step
-    /// calls `settle` only for an issued token whose layout [`Provider::admits`] refuses.
+    /// calls `settle` for an issued token whose layout `Layout::check_created` or [`Provider::admits`] refuses, so a
+    /// provider that admits every layout gets the call too, for a token that an earlier build issued.
     ///
     /// # Errors
     ///
-    /// [`SettleError`]. The default body returns [`SettleError::Unread`].
+    /// [`SettleError`]. The default body returns [`SettleError::Unread`]: the receipt then stays issued and holds
+    /// its unit of `replacements_inflight_max`, and no other shard's replacement starts at a limit of one, until a
+    /// provider that reads its tokens takes over. A provider that ever created a volume overrides it.
     fn settle(&mut self, _token: &str, _layout: Layout) -> Result<Option<VolumeId>, SettleError> {
         Err(SettleError::Unread)
     }

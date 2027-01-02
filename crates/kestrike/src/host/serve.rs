@@ -882,15 +882,15 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
     let stands = !matches!(authority.state, State::Withdrawn | State::Closed);
     let single_reach = authority.basis == Some(crate::storage::Basis::Record);
     let foreign = matches!(metadata, MetadataOutcome::ForeignFormat { .. });
-    let replaced = matches!(
+    let parks = matches!(
         metadata,
-        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice | MetadataOutcome::RecordBehind
     );
     match authority.flip {
         Some(flip) if authority.state == State::Withdrawn => Exit::Retire(flip),
         _ if stands && foreign && single_reach => Exit::Fault(SINGLE_REACH_FOREIGN.to_owned()),
         _ if stands && foreign => Exit::Retire(target),
-        _ if stands && replaced => Exit::Refused(Refusal::Device {
+        _ if stands && parks => Exit::Refused(Refusal::Device {
             outcome: metadata,
             tenure: target,
         }),

@@ -18,7 +18,7 @@ use crate::storage::store::Key;
 use super::actuate::{Cell, plant_volume, take_over};
 use super::directory::instance;
 use super::survey::state_of;
-use super::world::{DetachFault, Event};
+use super::world::{AttachFault, DetachFault, Event};
 
 pub(super) const TICKS: usize = 400;
 
@@ -149,6 +149,14 @@ pub(super) fn advanced_end(owner: Host) -> impl Fn(&Outcome) -> bool {
     move |outcome: &Outcome| {
         let end = matches!(outcome.step, Step::End { host, .. } if host == owner);
         end && outcome.verdict == Verdict::Advance
+    }
+}
+
+/// The owner's fenced end waits for the second of its two listings that omit the owner.
+pub(super) fn waiting_end(owner: Host) -> impl Fn(&Outcome) -> bool {
+    move |outcome: &Outcome| {
+        let end = matches!(outcome.step, Step::End { host, .. } if host == owner);
+        end && outcome.verdict == Verdict::Wait(Reason::Settling)
     }
 }
 
@@ -749,6 +757,20 @@ fn beside_a_failing_issue(writes: u32) -> (Cell, Host, Host) {
     (cell, owner, standby)
 }
 
+/// The owner's end waits a settle time for its second listing at one write a tick, and shard 2's failing write runs
+/// behind it on that tick. An end that keeps the write it waits with holds back the zone's other writes all that time.
+#[test]
+fn an_end_that_waits_for_its_second_listing_leaves_the_tick_s_write_to_the_next_step() {
+    let (mut cell, owner, standby) = beside_a_failing_issue(1);
+    let active = cell.shard(1).active;
+    for host in [owner, standby] {
+        cell.fixture.world.detach(active, instance(host.get()));
+    }
+    let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert!(outcomes.iter().any(waiting_end(owner)), "{outcomes:?}");
+    assert_eq!(second(&outcomes), UNKNOWN, "{outcomes:?}");
+}
+
 #[test]
 fn an_end_whose_newest_listing_omits_an_earlier_sighting_leaves_the_tick_s_write_to_the_next_step()
 {
@@ -1027,56 +1049,64 @@ fn the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended() {
     cell.clean();
 }
 
+/// The entry of the deposed host ended by the fence. `named`, the record also names that host standby, as a
+/// designation that crossed the end leaves it. Its entry goes gone in both forms, and the host is no candidate while
+/// its last report shows a serving machine.
 #[test]
 fn a_deposed_host_whose_last_report_shows_a_serving_machine_is_no_candidate_behind_its_gone_entry()
 {
-    let (mut cell, owner) = fenced_cell();
-    let (lost, standby) = (cell.shard(1), cell.shard(1).standby.unwrap());
-    run(&mut cell, Some(standby), TICKS, |cell| {
-        marked(&cell.volume(1), owner)
-    });
-    let others = (1..=6).filter(|&number| ![owner.get(), standby.get()].contains(&number));
-    others.for_each(|number| cell.lose(number));
-    take_over(&cell, 1);
-    let serving = VolumeEntry {
-        shard: lost.shard,
-        tenure: held_tenure(Target::of(&lost)),
-        phase: Some(OwnerPhase::Serving),
-        serving: Some(crate::failover::serving::State::Serving),
-        ..bare(lost.active.as_str(), RecordedRole::Owner)
-    };
-    let latest = |cell: &Cell| cell.volume(1).latest_entry(owner).map(|(_, e)| e.kind);
-    for tick in 0..80 {
-        let survey = cell.survey_of(|number| match number == owner.get() {
-            true => vec![serving],
-            false => Vec::new(),
+    for named in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        let (lost, standby) = (cell.shard(1), cell.shard(1).standby.unwrap());
+        run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
         });
+        let others = (1..=6).filter(|&number| ![owner.get(), standby.get()].contains(&number));
+        others.for_each(|number| cell.lose(number));
+        take_over(&cell, 1);
+        if named {
+            plant_shard(&cell, |record| record.standby = Some(owner));
+        }
+        let serving = VolumeEntry {
+            shard: lost.shard,
+            tenure: held_tenure(Target::of(&lost)),
+            phase: Some(OwnerPhase::Serving),
+            serving: Some(crate::failover::serving::State::Serving),
+            ..bare(lost.active.as_str(), RecordedRole::Owner)
+        };
+        let latest = |cell: &Cell| cell.volume(1).latest_entry(owner).map(|(_, e)| e.kind);
+        for tick in 0..80 {
+            let survey = cell.survey_of(|number| match number == owner.get() {
+                true => vec![serving],
+                false => Vec::new(),
+            });
+            assert_eq!(
+                state_of(survey.plan(), 1),
+                (ShardState::NoCandidate, Some(Blocker::NoEligibleHost)),
+                "tick {tick}, behind the entry's {:?}",
+                latest(&cell)
+            );
+            cell.actuate(&survey);
+            cell.after_actuate();
+        }
+        assert_eq!(latest(&cell), Some(EventKind::Gone));
+        assert_eq!(cell.shard(1).standby, named.then_some(owner));
+        let (survey, _) = cell.tick();
+        let (need, phase) = (Need::Standby, EnrollPhase::Unreserved);
         assert_eq!(
             state_of(survey.plan(), 1),
-            (ShardState::NoCandidate, Some(Blocker::NoEligibleHost)),
-            "tick {tick}, behind the entry's {:?}",
-            latest(&cell)
+            (
+                ShardState::Enrolling {
+                    need,
+                    phase,
+                    host: owner
+                },
+                Some(Blocker::NoEligibleHost)
+            ),
+            "a report that shows no serving machine makes the host the candidate, and the zone host hold stops its new attach"
         );
-        cell.actuate(&survey);
-        cell.after_actuate();
+        cell.clean();
     }
-    assert_eq!(latest(&cell), Some(EventKind::Gone));
-    assert_eq!(cell.shard(1).standby, None);
-    let (survey, _) = cell.tick();
-    let (need, phase) = (Need::Standby, EnrollPhase::Unreserved);
-    assert_eq!(
-        state_of(survey.plan(), 1),
-        (
-            ShardState::Enrolling {
-                need,
-                phase,
-                host: owner
-            },
-            Some(Blocker::NoEligibleHost)
-        ),
-        "a report that shows no serving machine makes the host the candidate, and the zone host hold stops its new attach"
-    );
-    cell.clean();
 }
 
 #[test]
@@ -1374,6 +1404,267 @@ fn a_stray_attachment_at_a_paused_owner_s_loss_keeps_the_owner_live_under_the_en
     let end = first_at(&seen, advanced_end(owner)).unwrap();
     let detach = first_at(&seen, requested(owner)).unwrap();
     assert!(end < detach, "the end at {end}, the detach at {detach}");
+    cell.clean();
+}
+
+/// The listing shows the owner's instance and omits the nominated standby's, so no survey plans the owner's fenced
+/// `End`. With a stray instance beside the owner's each tick alarms `Foreign` on that end once and counts it, the
+/// owner's entry stays live and no detach goes out. Without the stray no tick alarms. A plan that drops the end
+/// ahead of the stray's check raises nothing in either form. The end follows once the listing is whole. Where the
+/// stray stands longer, the fence's overdue alarm joins at `ZoneBounds::fence_us` behind the first nominated survey.
+#[test]
+fn a_stray_attachment_beside_the_owner_alarms_foreign_on_each_tick_with_no_standby_listed() {
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{ALARMS, Alarmed};
+    const ROUNDS: usize = 20;
+    let counted = |cell: &Cell| cell.zone.telemetry.events.alarms[slot(ALARMS, Alarmed::Foreign)];
+    for shown in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let live = cell.volume(1).live(owner);
+        let own = instance(standby.get()).as_str().to_owned();
+        let stray = instance(9).as_str().to_owned();
+        attachments(&mut cell).retain(|id| *id != own);
+        if shown {
+            attachments(&mut cell).push(stray.clone());
+        }
+        let (before, from) = (counted(&cell), cell.now_us);
+        let mut rounds = ROUNDS as u64;
+        for round in 0..ROUNDS {
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            assert!(!plans_end(&survey, owner), "stray {shown}, round {round}");
+            let alarms = outcomes
+                .iter()
+                .filter(|of| end_alarmed(owner, Reason::Foreign)(of));
+            assert_eq!(
+                alarms.count(),
+                usize::from(shown),
+                "stray {shown}, round {round}"
+            );
+            attachments(&mut cell).retain(|id| *id != own);
+        }
+        if shown {
+            let mut waiting = cell.now_us - from;
+            let overdue = |cell: &mut Cell| {
+                let (_, outcomes) = nominated_tick(cell, standby, FRESH_US);
+                attachments(cell).retain(|id| *id != own);
+                assert!(outcomes.iter().any(end_alarmed(owner, Reason::Foreign)));
+                outcomes.iter().any(end_alarmed(owner, Reason::Fence))
+            };
+            let bound = cell.bounds.fence_us();
+            while waiting < bound {
+                assert!(!overdue(&mut cell), "{waiting}");
+                waiting = cell.now_us - from;
+            }
+            assert!(overdue(&mut cell), "{waiting}");
+            rounds = (cell.now_us - from) / cell.bounds.config().tick_us;
+        }
+        let raised = u64::from(shown) * rounds;
+        assert_eq!(u64::from(counted(&cell) - before), raised, "stray {shown}");
+        assert_eq!(cell.volume(1).live(owner), live, "stray {shown}");
+        assert_eq!(detach_calls(&cell, owner), 0, "stray {shown}");
+        attachments(&mut cell).retain(|id| *id != stray);
+        attachments(&mut cell).push(own);
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        assert!(outcomes.iter().any(advanced_end(owner)), "stray {shown}");
+        cell.clean();
+    }
+}
+
+/// A cell whose owner is lost and whose active volume lists neither the owner nor the nominated standby. The
+/// provider refuses each later attach request, so the standby stays attached nowhere.
+fn vacated() -> (Cell, Host, Host) {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let active = cell.shard(1).active;
+    cell.lose(owner.get());
+    for host in [owner, standby] {
+        cell.fixture.world.detach(active, instance(host.get()));
+    }
+    let refused = [AttachFault::Refuse; 512];
+    cell.fixture.world.faults.attach.extend(refused);
+    (cell, owner, standby)
+}
+
+/// The volume lists nobody for `empty` ticks and then the owner again, which those listings can predate. Its entry
+/// stays live and no detach goes out. `ahead`, the standby's `Attach` runs ahead of the end and reads a listing of
+/// the volume in the end's own call; otherwise it runs behind the end. `delayed`, the survey behind those ticks is
+/// empty as well, and the volume's own listing shows the owner. An end that takes two answers of one call for its
+/// two listings takes the entry in the first two rows, one that counts the settle time of 30 ticks from the first
+/// listing's own survey takes it in the third, and one that reads no listing in its last call takes it in the
+/// fourth.
+#[test]
+fn an_owner_listed_again_within_a_settle_time_of_an_empty_listing_keeps_its_entry() {
+    for (empty, ahead, delayed) in [
+        (1, false, false),
+        (1, true, false),
+        (31, false, false),
+        (31, false, true),
+    ] {
+        let row = format!("{empty} empty ticks, ahead {ahead}, delayed {delayed}");
+        let (mut cell, owner, standby) = vacated();
+        let (active, live) = (cell.shard(1).active, cell.volume(1).live(owner));
+        assert!(live.is_some(), "{row}");
+        for tick in 0..empty + 62 {
+            if tick == empty {
+                if delayed {
+                    let stale = cell.fixture.world.volumes.clone();
+                    cell.fixture.world.faults.surveys.push_back(stale);
+                }
+                cell.fixture.world.attach(active, instance(owner.get()));
+            }
+            let entry = nomination(&cell, FRESH_US);
+            let mut survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            let planned = tick < empty + usize::from(delayed);
+            assert_eq!(plans_end(&survey, owner), planned, "{row}, tick {tick}");
+            let steps = &mut survey.edit().plan.steps;
+            steps.sort_by_key(|step| matches!(step, Step::End { .. }) == ahead);
+            if planned {
+                let (first, attaches) =
+                    (steps[0], |step: &Step| matches!(step, Step::Attach { .. }));
+                assert_eq!(attaches(&first), ahead, "{row}: {steps:?}");
+                assert!(steps.iter().any(attaches), "{row}: {steps:?}");
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+        }
+        assert_eq!(cell.volume(1).live(owner), live, "{row}");
+        assert_eq!(detach_calls(&cell, owner), 0, "{row}");
+    }
+}
+
+/// What tick 15 behind the first empty listing reads of the volume, or does.
+#[derive(Debug, Clone, Copy)]
+enum Between {
+    Nobody,
+    Owner,
+    /// The survey's row reads in use and names no instance.
+    Nameless,
+    /// The survey's volume listing fails.
+    Failed,
+    /// The volume's own listing, which the standby's `Attach` asks, fails.
+    Unanswered,
+    /// A new run of the loop makes the survey.
+    Start,
+}
+
+/// Both hosts have left the volume, and the owner's end goes out 31 ticks behind the first survey that plans it: the
+/// next survey dates the first listing, and the second follows that date by the settle time of 30 ticks. A listing
+/// that shows the owner and one that does not read each begin the pair again at tick 16. A new run plans no step for
+/// 30 s, so it begins the pair at tick 18. An end that keeps its first listing across one of them goes out at tick
+/// 31 in that row.
+#[test]
+fn an_owner_s_end_on_a_volume_both_hosts_left_waits_for_two_listings_a_settle_time_apart() {
+    use crate::failover::attachments::Unlisted;
+    use crate::failover::zone_loop::evidence::ListedVolumeState;
+    for (between, wanted) in [
+        (Between::Nobody, 31),
+        (Between::Owner, 47),
+        (Between::Nameless, 47),
+        (Between::Failed, 47),
+        (Between::Unanswered, 47),
+        (Between::Start, 49),
+    ] {
+        let (mut cell, owner, standby) = vacated();
+        let active = cell.shard(1).active;
+        let mut ended = None;
+        for tick in 0..80 {
+            let world = &mut cell.fixture.world;
+            let mut rows = world.volumes.clone();
+            let row = rows.iter_mut().find(|row| row.volume == active).unwrap();
+            match between {
+                _ if tick != 15 => {}
+                Between::Nobody => {}
+                Between::Owner => {
+                    row.attachments
+                        .push(instance(owner.get()).as_str().to_owned());
+                    row.condition.state = ListedVolumeState::InUse;
+                    world.faults.surveys.push_back(rows);
+                }
+                Between::Nameless => {
+                    row.condition.state = ListedVolumeState::InUse;
+                    world.faults.surveys.push_back(rows);
+                }
+                Between::Failed => world.faults.volumes = true,
+                Between::Unanswered => {
+                    let answers = [Err(Unlisted)].into();
+                    world.faults.answers.insert(active, answers);
+                }
+                Between::Start => cell.restart(),
+            }
+            let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            cell.fixture.world.faults.volumes = false;
+            if outcomes.iter().any(advanced_end(owner)) {
+                ended = Some(tick);
+                break;
+            }
+        }
+        assert_eq!(ended, Some(wanted), "{between:?}");
+        assert!(cell.volume(1).ended(owner), "{between:?}");
+    }
+}
+
+/// The volume lists the nominated standby alone. The listed standby proves the end, so it goes out on the first
+/// tick. An end that asks for two listings wherever the owner is omitted waits a settle time here.
+#[test]
+fn an_owner_s_end_beside_the_listed_standby_waits_for_no_second_survey() {
+    let (mut cell, owner, standby) = vacated();
+    let active = cell.shard(1).active;
+    (cell.fixture.world).attach(active, instance(standby.get()));
+    let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert!(outcomes.iter().any(advanced_end(owner)), "{outcomes:?}");
+}
+
+/// The loop keeps a first listing for the owner's end, and behind it another loop ends the entry and the standby takes
+/// the shard over. The ended entry goes gone behind two listings of its release's own. A release that counts the
+/// end's listing as its first, kept less than a settle time behind the loop's start, asks a gone mark that the
+/// reconciler refuses on every tick, and the entry stays ended.
+#[test]
+fn a_listing_kept_for_an_owner_s_end_serves_no_release_of_its_entry() {
+    let (mut cell, owner, standby) = vacated();
+    run(&mut cell, Some(standby), 2, |_| false);
+    let seq = cell.volume(1).live(owner).expect("the owner's live entry");
+    let kept = (cell.shard(1).shard, cell.shard(1).active, seq);
+    assert!(cell.zone.clean.contains_key(&kept), "the end's listing");
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    take_over(&cell, 1);
+    let gone = |cell: &Cell| {
+        let latest = cell.volume(1).latest_entry(owner).map(|(_, e)| e.kind);
+        latest == Some(EventKind::Gone)
+    };
+    run(&mut cell, None, 80, gone);
+    assert!(gone(&cell), "{:?}", cell.volume(1));
+}
+
+/// The listing holds the nominated standby's instance twice, an attachment outside the desired state as
+/// `attachments::check` reads it. The owner's entry stays live under `Alarm(Foreign)`, and the end follows the first
+/// listing that holds the instance once.
+#[test]
+fn a_standby_listed_twice_ends_no_owner_and_alarms_foreign() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let live = cell.volume(1).live(owner);
+    let own = instance(standby.get()).as_str().to_owned();
+    attachments(&mut cell).push(own.clone());
+    for round in 0..5 {
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        let alarms = outcomes
+            .iter()
+            .filter(|of| end_alarmed(owner, Reason::Foreign)(of));
+        assert_eq!(alarms.count(), 1, "round {round}: {outcomes:?}");
+        assert_eq!(cell.volume(1).live(owner), live, "round {round}");
+    }
+    let rows = attachments(&mut cell);
+    let twice = rows.iter().rposition(|id| *id == own).unwrap();
+    rows.remove(twice);
+    let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert!(outcomes.iter().any(advanced_end(owner)), "{outcomes:?}");
     cell.clean();
 }
 
@@ -2235,9 +2526,12 @@ fn an_end_whose_record_fills_behind_a_survey_that_lists_the_only_shed_s_instance
 /// The directory mapping binds the standby to X when its live entry lacks an instance binding, and the fence
 /// retains the gone entry on X. A full record at planning time blocks the End;
 /// if the record fills after planning, the owner stays live. A gone entry on an unmapped instance lets the fence
-/// reach its mark.
+/// reach its mark. The cell's listing shows X, which keeps the gone entry by itself, so each row also asks for the
+/// room under a listing that omits the entry's instance, where the standby's directory row alone decides.
 #[test]
 fn a_gone_entry_on_the_instance_the_directory_binds_to_the_standby_gives_the_fence_no_room() {
+    use crate::failover::attachments::Peer;
+    use crate::failover::reconcile::mark_room;
     use crate::failover::records::{ERA, MAX_EVENTS};
     for (looked_up, behind) in [(true, false), (true, true), (false, false), (false, true)] {
         let (mut cell, owner) = fenced_cell();
@@ -2272,6 +2566,16 @@ fn a_gone_entry_on_the_instance_the_directory_binds_to_the_standby_gives_the_fen
             false => Vec::new(),
         });
         fill(&cell, filler);
+        let full = cell.volume(1);
+        let room = |mapped| {
+            let peers = [Peer {
+                host: standby,
+                instance: mapped,
+            }];
+            let own = Some(instance(owner.get()));
+            mark_room(&full, (standby, owner), own, &peers, &[])
+        };
+        assert_eq!((room(gone), room(instance(8))), (false, true), "{row}");
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
         let ended = outcomes.iter().any(advanced_end(owner));
@@ -3469,7 +3773,7 @@ pub(super) fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), boo
 }
 
 /// ONE-FENCE (`flip_awaits` in `zone_loop::plan`): abandoning shard 1's spare reopens the takeover fence for the
-/// owner's `End` on the next survey.
+/// owner's `End` on the next survey. Both hosts have left the volume, so that end waits for its second listing.
 #[test]
 fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     use super::replace::{flipped, lost_zone, named};
@@ -3485,8 +3789,8 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     while !flipped(&cell, &lost) && rows.len() < TICKS {
         let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
         let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
-        let ended = outcomes.iter().any(advanced_end(owner));
-        rows.push((steps, awaits, replaced, ended));
+        let asked = outcomes.iter().any(waiting_end(owner));
+        rows.push((steps, awaits, replaced, asked));
         if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&host.get()) {
             cell.lose(host.get());
         }
@@ -3512,7 +3816,7 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     assert_eq!(
         (rows[abandon + 1].0, rows[abandon + 1].3),
         ((true, false), true),
-        "the survey behind the abandon ends the owner's attach: {rows:?}"
+        "the survey behind the abandon asks the owner's end: {rows:?}"
     );
     let renamed = (rows.iter().skip(abandon + 1)).position(|row| row.1);
     assert!(renamed.is_some(), "the next attempt's spare is named");
@@ -4594,6 +4898,46 @@ fn full_record_over_a_bystander_s_gone_entry() -> (Cell, Host, Host) {
     let (cell, owner, _, _) = standby_recorded_over(build);
     assert_eq!(cell.volume(1).events.len(), MAX_EVENTS);
     (cell, owner, bystander)
+}
+
+/// The owner's device holds no row for its mark, and four of six hosts are lost, so its standby gathers no quorum.
+/// The row names the quorum, which pages, and shows the entry cap beside it, for a lost owner and for a silent one.
+#[test]
+fn a_shard_whose_standby_gathers_no_quorum_names_it_ahead_of_the_entry_cap_beside_a_lost_or_silent_owner()
+ {
+    use crate::failover::standbys::Closed;
+    for lost in [true, false] {
+        let (mut cell, owner, bystander) = full_record_over_a_bystander_s_gone_entry();
+        let record = cell.shard(1);
+        let roles = [Some(owner), record.standby];
+        for number in 1..=cell.fixture.hosts {
+            if !roles.contains(&Host::new(number)) {
+                cell.lose(number);
+            }
+        }
+        cell.fixture
+            .world
+            .attach(record.active, instance(bystander.get()));
+        (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; TICKS]);
+        match lost {
+            true => cell.lose(owner.get()),
+            false => cell.silent.push(owner.get()),
+        }
+        let wanted = (
+            ShardState::Protected,
+            Some(Blocker::QuorumUnreachable),
+            Some(Closed::EntryCap),
+        );
+        let mut rows = Vec::new();
+        while rows.last() != Some(&wanted) && rows.len() < TICKS {
+            let tick = super::slot_host::publishing_tick(&mut cell, None);
+            let row = tick.survey.plan().shards[0];
+            rows.push((row.state, row.blocker, row.closed));
+            cell.actuate(&tick.survey);
+            cell.after_actuate();
+        }
+        assert_eq!(rows.last(), Some(&wanted), "{lost}: {rows:?}");
+    }
 }
 
 #[test]

@@ -482,11 +482,13 @@ type Asked = Option<(u8, RequestId, Vec<u8>)>;
 
 type Got = Result<Option<Vec<u8>>, String>;
 
+/// What a GET's client has of it at its end. An end other than whole or missing names the bytes that the client took ahead of it, where it took any.
 fn got(outcome: Fetched, bytes: &mut Vec<u8>) -> Got {
     match outcome {
         Fetched::Complete => Ok(Some(std::mem::take(bytes))),
         Fetched::Missing if bytes.is_empty() => Ok(None),
-        other => Err(format!("{other:?}")),
+        other if bytes.is_empty() => Err(format!("{other:?}")),
+        other => Err(format!("{other:?} behind {} bytes", bytes.len())),
     }
 }
 
@@ -1804,6 +1806,12 @@ fn a_live_owner_beside_reads_that_all_fail_answers_the_hit_read_ahead_and_a_miss
             Fetched::Failed(crate::net::Status::DeviceError)
         ))
     };
+    let failed = Fetched::Failed(crate::net::Status::DeviceError);
+    assert_ne!(
+        got(failed, &mut vec![0]),
+        refused(),
+        "control: one byte ahead of the same end reads as another end"
+    );
     assert_eq!(
         beside.later,
         [

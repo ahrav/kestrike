@@ -224,7 +224,7 @@ impl JournalWords {
         (self.bound()).is_some_and(|bound| bound.units == units && bound == *layout)
     }
 
-    /// Returns `true` when an attach has published a block-write verdict and layout admission fails for a mutation suffix on a storage of `units` metadata units. Admission requires a bound layout that spans `units`, passes [`Layout::check_floor`] and holds at least one delta block. A pending verdict returns `false`.
+    /// Returns `true` when an attach has published a block-write verdict and layout admission fails for a mutation suffix on a storage of `units` metadata units. Admission requires a bound layout that spans `units`, passes [`Layout::check_floor`] and holds at least one delta block. It asks for a delta block at all and not for the region that a suffix needs to open: a caller that opens one over the layout asks the region first, as the owner's duties do ahead of the tenure's set (`SuffixBounds::admitted_over`). A pending verdict returns `false`.
     pub(crate) fn admits_none(&self, units: u64) -> bool {
         let opens = |bound: Layout| {
             bound.units == units && bound.check_floor().is_ok() && delta_blocks(&bound) > 0

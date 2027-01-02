@@ -59,11 +59,11 @@
 //!   [`LocalRecords::retain_refusal`], so the next restart refuses at its local-record step with `Local::Retained` and
 //!   requests the flip. A refusal on an unknown bump outcome calls `retain_refusal` before `Fresh::run` returns.
 //!   Every other end of a run, the end of its process included, writes no retention. A failed retention refuses with
-//!   [`Check::Retention`] and removes the local record, so that restart refuses with `Local::Absent`; when the removal
-//!   also fails, restart runs on the volume behind the refusal, a failed medium command where the activation write
-//!   refused. Later fresh and restart starts of a retained attachment refuse at or before their local-record step,
-//!   preserving the request's target. A rerun at `E = 0` stopped by a retained refusal requests the recovery target of
-//!   the unknown bump that caused the retention.
+//!   [`Check::Retention`] and removes the local record, so that restart refuses with `Local::Absent`; where the record
+//!   outlives that removal, restart runs on the volume behind the refusal, a failed medium command where the activation
+//!   write refused. Later fresh and restart starts of a retained attachment refuse at or before their local-record
+//!   step, preserving the request's target. A rerun at `E = 0` stopped by a retained refusal requests the recovery
+//!   target of the unknown bump that caused the retention.
 //! - ACTIVATION-INERT: the activation unit carries no authority. The acknowledged bump and the fresh Report are the
 //!   tenure's authority, so a delayed write of a predecessor's activation record, or a torn activation unit, refuses
 //!   this attempt with no flip: `E = 1` sends the next start to the restart sequence on the same volume, and no

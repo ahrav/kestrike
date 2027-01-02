@@ -495,6 +495,11 @@ impl<'l, N: Native> Inspected<'l, N> {
         self.0.acceptance()
     }
 
+    /// Asks `deadline` ahead of the disconnect and behind each stage: an expired one parks the thread. An answer says
+    /// that the clock was clear as it was asked, and no more: where it expires behind an answer, the stage that the
+    /// answer let through runs while the watchdog contains, and the next question parks the thread. No question
+    /// follows the one ahead of the detach.
+    ///
     /// # Errors
     ///
     /// As [`stop`].
@@ -506,6 +511,10 @@ impl<'l, N: Native> Inspected<'l, N> {
         arm: impl FnOnce() -> Result<Watchdog, String>,
     ) -> Result<Watchdog, String> {
         let mut disk = self.0;
+        admit(
+            deadline,
+            "the stop outlived its deadline ahead of its disable",
+        );
         disabled(&mut disk, &mut registration, patience)?;
         admit(
             deadline,

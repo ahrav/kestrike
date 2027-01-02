@@ -42,6 +42,7 @@ use crate::failover::records::Layout;
 use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
+use super::super::capture::RESTS;
 #[cfg(test)]
 use super::super::checkpoint::PossiblyNamed;
 use super::super::checkpoint::{Cut, Reservation, StageRefusal, StagedCheckpoint, UnitTerms};
@@ -55,7 +56,7 @@ use super::super::recovery::io_share::RESERVE;
 use super::attach::Volume;
 pub(crate) use super::helpers::Panicked;
 use super::helpers::{Charge, Helpers, Job, Output};
-use super::metadata::{Command, JOURNAL, Target, UNITS};
+use super::metadata::{Command, JOURNAL, ROOT, Target, UNITS};
 
 /// The most units one call copies into a run's buffer or compares with the stage (RUN-BY-TURNS): a whole run on `ebs`
 /// and `nvme`, whose longest command is 262,144 bytes.
@@ -479,8 +480,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // A staged command leaves its cell with its buffer; one whose submit unwound gave its buffer to the driver.
         let staged = |command: &Command<'_>| command.buffer.is_some();
-        let block = (self.metadata.commands).take_if(JOURNAL, |command| staged(command));
-        self.metadata.staged -= u32::from(block.is_some());
+        for cell in [ROOT, JOURNAL] {
+            let write = (self.metadata.commands).take_if(cell, |command| staged(command));
+            self.metadata.staged -= u32::from(write.is_some());
+        }
         let unit = |command: &Command<'_>| super::metadata::unit_failed(command.target).is_some();
         for cell in UNITS {
             let ended = (self.metadata.commands).take_if(cell, |command| {
@@ -586,6 +589,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if due == u64::MAX || self.metadata.commands[JOURNAL].is_some() {
             return None;
         }
+        // The owed root leaves at the log's first record, ahead of that record's due time and beside a block that rests.
+        let due = match self.metadata.floor_due() {
+            Some(due) => due,
+            None if due == RESTS => return None,
+            None => due,
+        };
         sample()
             .filter(|&now| now >= due.max(self.metadata.delta_retry.0))
             .map(Some)
@@ -678,10 +687,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let staging = now.filter(|&now| {
             !fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.ready(now)
         });
+        // FLOOR-BEFORE-JOURNAL: the first block waits for the tenure's root, and no longer than `until`.
+        (self.metadata.floor).take_if(|floor| now.is_some_and(|now| now >= floor.until));
+        let owed = self.metadata.floor.is_some();
+        let held = fatal || shut || self.metadata.commands[ROOT].is_some();
+        let root = now.filter(|_| !held && log.due().is_some());
+        let staging = if owed { root } else { staging };
         // While `unit_owed` is set, the next eligible journal staging attempt yields so the checkpoint-unit command
         // can retry acquiring a maintenance buffer.
         let staging = staging.filter(|_| !std::mem::take(&mut self.metadata.unit_owed));
-        if let Some(now) = staging {
+        if let Some(now) = staging.filter(|_| owed)
+            && !self.stage_floor(now)
+        {
+            retry = now.saturating_add(retry_ns);
+        }
+        if let Some(now) = staging.filter(|_| !owed) {
             let buffer = (self.metadata_authorized(MetadataKind::CheckpointUnit))
                 .then(|| self.arena.acquire(PoolKind::Maintenance).ok())
                 .flatten();

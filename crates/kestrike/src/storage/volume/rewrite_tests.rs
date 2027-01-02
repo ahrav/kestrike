@@ -2,13 +2,14 @@ use std::collections::HashMap;
 
 use super::super::device::sim::{Captured, Fault};
 use super::super::device::{CommandToken, DeviceRange, Operation};
+use super::super::extent::HOLD_LIMIT;
 use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
 use super::super::lease::ExtentLease;
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::maintain_tests::generous;
 use super::super::owner::Storage;
-use super::super::owner_fixture::{held_units, write_holds};
+use super::super::owner_fixture::{fill_holds, held_units, units_taken, write_holds};
 use super::super::publish_tests::{TRIES, budget, key};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, arena, settle, step};
@@ -366,14 +367,12 @@ pub(super) fn faulted(fault: Fault) {
     for _ in 0..8 {
         let _ = storage.maintain(&mut generous());
     }
-    let (holds, units) = write_holds(&storage);
-    assert_eq!(holds.len(), 1, "{fault:?}");
-    let (held_start, len) = holds[0];
-    assert!(
-        extent.0 <= held_start && held_start + len <= extent.0 + u64::from(extent.1),
-        "{fault:?}: the hold {holds:?} lies in the extent {extent:?}"
+    let whole = u64::from(extent.1);
+    assert_eq!(
+        write_holds(&storage),
+        (vec![(extent.0, whole)], whole),
+        "{fault:?}: every unit that the write covered is held, and no other"
     );
-    assert_eq!(units, len);
     drop(other);
     settle(&mut dev.volume, &dev.control);
 }
@@ -381,6 +380,51 @@ pub(super) fn faulted(fault: Fault) {
 #[test]
 fn a_rewrite_that_the_device_fails_removes_its_record_and_holds_its_place() {
     faulted(Fault::Status(UNRECOVERED));
+}
+
+/// The hold set takes no more entry when the rewrite fails. The place of the failed write still goes to no other
+/// object, and fills go on elsewhere.
+#[test]
+fn a_rewrite_that_the_device_fails_keeps_its_place_where_the_hold_set_is_full() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let (start, len) = held_units(&storage, lease.id());
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    let _hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    fill_holds(&storage, HOLD_LIMIT);
+    dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+    steps(&mut dev, 4, &mut ends);
+    assert_eq!(report(&dev).failed, 1, "premise: the rewrite failed");
+    drop(lease);
+    for _ in 0..8 {
+        let _ = storage.maintain(&mut generous());
+        settle(&mut dev.volume, &dev.control);
+    }
+    assert!(missing(&storage, 1), "the record left");
+    assert!(
+        write_holds(&storage).0.iter().all(|(_, units)| *units == 0),
+        "premise: the hold set holds its planted entries alone"
+    );
+    assert!(
+        units_taken(&storage, (start, len)),
+        "no unit of the failed write's place is free"
+    );
+    let next = publish(&storage, &mut dev, 2, THREE_UNITS);
+    let (next_start, next_len) = held_units(&storage, next.id());
+    assert!(
+        next_start + u64::from(next_len) <= start || start + u64::from(len) <= next_start,
+        "the next object takes ({next_start}, {next_len}) of ({start}, {len})"
+    );
+    assert_eq!(dev.read(&next), bytes(THREE_UNITS, 2));
+    drop(next);
+    settle(&mut dev.volume, &dev.control);
 }
 
 #[test]

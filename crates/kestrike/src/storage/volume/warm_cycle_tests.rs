@@ -1690,6 +1690,7 @@ fn lent_fill_cut(landed: Landed, warm: bool) {
             .collect()
     };
     let before = writes(&control).len();
+    let medium = control.shared_media().borrow().clone();
     volume.lend_ahead(true);
     let len = GRANT as usize + 20_000;
     let body: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
@@ -1765,7 +1766,22 @@ fn lent_fill_cut(landed: Landed, warm: bool) {
         Err(crate::storage::FillPublishError::Incomplete),
         "{said}: the publication is refused"
     );
-    let _cut = control.cut(0xC7);
+    control.drop_pending();
+    let cut = control.cut(0xC7);
+    assert_eq!(
+        cut.sectors, [0_u64; 0],
+        "{said}: the cut leaves the segments that landed ahead of it and no other"
+    );
+    assert_eq!(
+        crate::storage::owner_fixture::at_rest(
+            &control,
+            &medium,
+            (storage.record.layout(0, len as u32).header_bytes(), &body),
+            &[payload_command, page_command]
+        ),
+        [landed != Landed::Page, landed != Landed::Payload],
+        "{said}: the later segment and the header's on the medium"
+    );
     std::mem::forget(packets);
     std::mem::forget(volume);
     std::mem::forget(storage);

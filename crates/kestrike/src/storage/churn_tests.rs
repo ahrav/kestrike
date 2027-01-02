@@ -1818,6 +1818,8 @@ impl Churn {
             (id.incarnation(), id.incarnation()),
             "the service pass left the slot at another incarnation"
         );
+        // Where the hold set took no more of a failed write's place, the tenure ends its fills: the pool refuses the
+        // next one until an attach, whose free set `attach_again` stands for once it has asked for that refusal.
         super::owner_fixture::attach_again(self.storage);
     }
 

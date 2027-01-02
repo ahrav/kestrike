@@ -59,7 +59,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::loss::Health;
-use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
+use kestrike::failover::records::{
+    Ancestry, Host, NamedCheckpoint, Namespace, Reach, Record, ShardRecord, Suffix, VolumeId,
+};
 use kestrike::failover::report::Members;
 use kestrike::failover::report::status::{
     CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm, health_at,
@@ -82,7 +84,8 @@ use serde_json::{Value, json};
 /// Names the scratch directory of the case that runs this binary as its child.
 const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
-/// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished`,
+/// `withdrawn-clock`, `withdrawn-unmarked`, `foreign`, `volume-back`, `volume-stays-back`, `checkpoint-dropped`,
+/// `checkpoint-written-above`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished`,
 /// `relisted-clock` or `late`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
 const AHEAD: &str = "KESTRIKE_RECONCILER_WALL_AHEAD_US";
@@ -361,6 +364,8 @@ struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
+    /// The item that takes the place of a key's item behind that key's first read.
+    turned: Option<(&'static str, Item)>,
     link: Option<(PathBuf, PathBuf)>,
     limit: bool,
     faults: Vec<(&'static str, Fault)>,
@@ -395,6 +400,9 @@ impl Exchange for FakeTable {
         let item = self.items.get(key).cloned();
         if self.once.iter().any(|once| once == key) {
             self.items.remove(key);
+        }
+        if let Some((key, item)) = self.turned.take_if(|(turned, _)| *turned == key) {
+            self.items.insert(key.to_owned(), item);
         }
         Ok(item)
     }
@@ -445,12 +453,14 @@ impl Refused for FakeInstances {
 /// `status-<tick>.json` and `sealed-<tick>`. On tick `block` it then makes a directory at the staged name of
 /// `status.json`, so that tick's publish fails. On tick `pause` it writes the `paused` marker, then waits up to 60 s
 /// for the stop flag, so the parent's signal arrives during that tick, and the tick goes on once the flag is set.
+/// On tick `gone` it removes the state directory, so the run makes no further entry in the one it holds open.
 /// Where `unlisted` is set, each call then fails.
 struct FakeVolumes {
     log: Log,
     scratch: PathBuf,
     pause: Option<usize>,
     block: Option<usize>,
+    gone: Option<usize>,
     relist: bool,
     unlisted: bool,
     uncaused: bool,
@@ -478,6 +488,9 @@ impl VolumeSource for FakeVolumes {
         }
         if self.block == Some(tick) {
             fs::create_dir(self.scratch.join("state").join(".status.json.staged")).unwrap();
+        }
+        if self.gone == Some(tick) {
+            fs::remove_dir_all(self.scratch.join("state")).unwrap();
         }
         if self.pause == Some(tick) {
             fs::write(self.scratch.join("paused"), b"").unwrap();
@@ -518,6 +531,30 @@ fn shard_record() -> ShardRecord {
         reach: Reach::Shared,
         label: None,
         binding: None,
+    }
+}
+
+/// Shard 1's record at `attempts` that names the checkpoint a session captured at `E = 1`.
+fn checkpointed(attempts: u32) -> ShardRecord {
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: (1 << 32) | 2,
+        capture: 1,
+        units: 4,
+    };
+    let suffix = Suffix {
+        session: named.session,
+        start: 5,
+        certified: 6,
+        end: 7,
+    };
+    ShardRecord {
+        attempts,
+        checkpoint: Some(named),
+        cut: 5,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        standby: Some(Host::new(12).unwrap()),
+        ..shard_record()
     }
 }
 
@@ -1064,7 +1101,7 @@ mod init {
     /// line of a marked string in `pages` and of a file that is the bare marked string is the fault's kind
     /// and its place, the closing quote of the mark on the file's one line, the line of a planted `format`
     /// is the fixed sentence `configuration file: a format other than 2`, which holds no check's name, and
-    /// the line of a window too short and of a window that reaches its settle time is the name of the check
+    /// the line of a window too short and of a window that reaches the settle floor is the name of the check
     /// with its requirement. No line holds the mark or the planted number.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
@@ -1118,15 +1155,18 @@ mod init {
                     .to_owned(),
             ),
             (
-                "a window that reaches its settle time",
+                "a window that reaches the settle floor",
                 written(&|config| {
                     config["owner"]["window"] = json!(NUMBER);
                     config["detach_settle_us"] = json!(NUMBER);
                 }),
                 Some(&number),
-                "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
-                 `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
-                 `owner.window` with it"
+                "zone configuration refused: WindowFloor: `owner.window` times 1226000 must be below \
+                 120000000 times 774000: lower each owner's window and `owner.window` with it, and keep it above the \
+                 larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+                 `owner.clock_error`; where no window holds both, first lower the larger of \
+                 `owner.report_deadline` and `owner.report_period`, the deadline where they are equal, and \
+                 `owner.clock_error` where the sum still leaves no window, at each owner as well"
                     .to_owned(),
             ),
         ];
@@ -1572,7 +1612,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
-            "family=Report reads=9-16".to_owned(),
+            "family=Report reads=9-17".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
@@ -2026,7 +2066,8 @@ mod check {
             stderr(&refused),
             format!(
                 "kestrike-reconciler: candidate {}: failed a check of the directory file: `disks` in a file of \
-                 format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3\n",
+                 format 2: delete the key `disks`, and list the disks again in a later edit at format 3, once every \
+                 loop of the zone runs a build that reads format 3\n",
                 next.display()
             )
         );
@@ -3616,6 +3657,7 @@ mod runs {
             log: log.clone(),
             items: BTreeMap::new(),
             once: Vec::new(),
+            turned: None,
             link: None,
             limit: scenario == "refused",
             faults: Vec::new(),
@@ -3628,6 +3670,16 @@ mod runs {
         };
         table.items.insert("shard#1".to_owned(), record);
         let state = scratch.join("state");
+        let at = |version, value| Item {
+            version: Version::new(version).unwrap(),
+            value,
+        };
+        let volume = super::long_ticks::volume_record("vol-0a", 1).encode();
+        let cleared = ShardRecord {
+            attempts: 2,
+            standby: Some(Host::new(12).unwrap()),
+            ..shard_record()
+        };
         let mut block = None;
         let pause = match scenario.as_str() {
             "steady" => Some(PAUSED_TICK),
@@ -3649,9 +3701,41 @@ mod runs {
                 block = Some(2);
                 None
             }
-            "withdrawn-clock" => {
+            "withdrawn-clock" | "withdrawn-unmarked" => {
                 table.once.push("shard#1".to_owned());
                 None
+            }
+            "foreign" => {
+                let namespace = Namespace::new([8; 16]).unwrap();
+                let foreign = ShardRecord {
+                    namespace,
+                    ..shard_record()
+                };
+                let foreign = at(1, foreign.encode());
+                table.items.insert("shard#1".to_owned(), foreign);
+                None
+            }
+            "volume-back" => {
+                let key = "volume#vol-0a";
+                table.items.insert(key.to_owned(), at(2, volume.clone()));
+                table.turned = Some((key, at(1, volume)));
+                None
+            }
+            "volume-stays-back" => {
+                let back = at(1, volume);
+                table.items.insert("volume#vol-0a".to_owned(), back);
+                Some(2)
+            }
+            "checkpoint-dropped" => {
+                let named = at(2, checkpointed(1).encode());
+                table.items.insert("shard#1".to_owned(), named);
+                table.turned = Some(("shard#1", at(3, cleared.encode())));
+                None
+            }
+            "checkpoint-written-above" => {
+                let above = at(4, cleared.encode());
+                table.items.insert("shard#1".to_owned(), above);
+                Some(2)
             }
             "directory" | "stamped" | "clock" | "late" => None,
             "absent" => {
@@ -3732,6 +3816,7 @@ mod runs {
             scratch: scratch.clone(),
             pause,
             block,
+            gone: (scenario == "withdrawn-unmarked").then_some(2),
             relist: scenario.starts_with("relisted"),
             unlisted: scenario.starts_with("unlisted") || scenario == "uncaused",
             uncaused: scenario == "uncaused",
@@ -4754,6 +4839,114 @@ mod runs {
         );
         assert_eq!(calls(&scratch).0, json!("Withdrawn(Regression)"));
         assert_eq!(status_lines(&scratch).len(), 1);
+    }
+
+    /// Whether the shipped unit's assertion refuses a start, with `state` in the place of the unit's state directory.
+    fn refused_by_the_unit(state: &Path) -> bool {
+        let unit = include_str!("../kestrike-reconciler.service");
+        let barred = "AssertPathExists=!/var/lib/kestrike-reconciler/";
+        let name = unit.lines().find_map(|line| line.strip_prefix(barred));
+        let name = name.expect("the unit asserts that an entry of the state directory is absent");
+        state.join(name).exists()
+    }
+
+    /// Behind exit 3 the run leaves an entry at the path that the unit asserts absent, so no start of the unit goes on
+    /// until a person removes it. Without the entry one would: the watermark holds no mark of a volume's record, so a
+    /// run over the store that still answers the lower version reads `Admitted`, and so does a run over a shard record
+    /// that another writer wrote above the one that dropped its checkpoint. A run by hand reads the entry at no point
+    /// and leaves it, and a second withdrawal over an entry of other bytes leaves those.
+    #[test]
+    fn behind_exit_3_the_unit_starts_nothing_that_would_go_on_until_a_person_removes_the_entry() {
+        for (withdrawing, next, alarm) in [
+            ("volume-back", "volume-stays-back", "Regression"),
+            (
+                "checkpoint-dropped",
+                "checkpoint-written-above",
+                "Checkpoint",
+            ),
+        ] {
+            let scratch = Scratch::new(withdrawing);
+            let state = scratch.path().join("state");
+            let entry = state.join("withdrawn");
+            for (run, stands) in [
+                ("the first run", None),
+                ("a second over the entry", Some("an earlier run's\n")),
+            ] {
+                let mut child = match stands {
+                    None => spawn(&scratch, withdrawing),
+                    Some(bytes) => {
+                        fs::write(&entry, bytes).unwrap();
+                        start(&scratch, withdrawing)
+                    }
+                };
+                let code = exit_code(&mut child);
+                let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+                assert_eq!(code, Some(3), "{withdrawing}, {run}: {log}");
+                let exit = json!(format!("Withdrawn({alarm})"));
+                assert_eq!(calls(&scratch).0, exit, "{withdrawing}, {run}");
+                assert!(!log.contains("the entry `withdrawn`"), "{run}: {log}");
+                let left = fs::read_to_string(&entry).unwrap();
+                let expected = stands.map_or(format!("{alarm}\n"), str::to_owned);
+                assert_eq!(left, expected, "{withdrawing}, {run}");
+                assert!(refused_by_the_unit(&state), "{withdrawing}, {run}");
+            }
+
+            let mut by_hand = start(&scratch, next);
+            await_pause(&scratch, &mut by_hand);
+            by_hand.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut by_hand), Some(0), "{next}");
+            let lines = status_lines(&scratch);
+            let admitted = |line: &String| line.ends_with("client=Admitted");
+            assert!(
+                lines.len() == 2 && lines.iter().all(admitted),
+                "{next}: {lines:?}"
+            );
+            assert!(refused_by_the_unit(&state), "{next}: no run removes it");
+            fs::remove_file(&entry).unwrap();
+            assert!(!refused_by_the_unit(&state), "{next}");
+        }
+    }
+
+    /// Each of the store client's four alarms leaves the entry with the alarm's name, and a run that a stop ends leaves
+    /// none.
+    #[test]
+    fn each_alarm_of_a_withdrawn_client_leaves_the_entry_and_a_stop_leaves_none() {
+        for (scenario, alarm) in [
+            ("regression", "Regression"),
+            ("checkpoint-dropped", "Checkpoint"),
+            ("linked-late", "Log"),
+            ("foreign", "Namespace"),
+        ] {
+            let scratch = Scratch::new(&format!("entry-{scenario}"));
+            let mut child = spawn(&scratch, scenario);
+            let code = exit_code(&mut child);
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert_eq!(code, Some(3), "{scenario}: {log}");
+            let state = scratch.path().join("state");
+            let left = fs::read_to_string(state.join("withdrawn")).unwrap();
+            assert_eq!(left, format!("{alarm}\n"), "{scenario}");
+            assert!(refused_by_the_unit(&state), "{scenario}");
+        }
+        let scratch = Scratch::new("entry-steady");
+        let mut child = spawn(&scratch, "steady");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        assert!(!refused_by_the_unit(&scratch.path().join("state")));
+    }
+
+    /// A run that cannot make the entry names the error on standard error and exits 3 all the same.
+    #[test]
+    fn a_withdrawn_run_that_cannot_leave_its_entry_names_the_error_and_exits_3() {
+        let scratch = Scratch::new("withdrawn-unmarked");
+        let mut child = spawn(&scratch, "withdrawn-unmarked");
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        assert_eq!(code, Some(3), "{log}");
+        assert_eq!(calls(&scratch).0, json!("Withdrawn(Regression)"));
+        let line = "kestrike-reconciler: the entry `withdrawn` did not record: No such file or directory (os error 2)\n";
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+        assert!(!scratch.path().join("state").exists());
     }
 
     /// A clock read that fails at the end of a tick after which the client reads admitted exits 1 without that

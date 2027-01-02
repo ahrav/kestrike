@@ -13,7 +13,7 @@ use super::extent::HeldPhase;
 use super::layout::record_len;
 use super::lookup::LookupError;
 use super::lookup_tests::{key, lookup, publish, ticks};
-use super::maintain::MaintainReport;
+use super::maintain::{DomainReport, MaintainReport};
 use super::maintain_tests::{
     evicted_by, generous, maintain, resident, storage_arena, storage_capped, watermarks,
 };
@@ -2487,4 +2487,105 @@ fn runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_s
          lands a run on the certified end alone finds no run free for those calls and evicts 24 more \
          residents: {back:?}"
     );
+}
+
+/// The journal's tail stands in block `block`, and each block below it is certified.
+fn journal(storage: &Storage<TestPlatform>, block: u64) {
+    let live = storage.live_pool().unwrap();
+    let tail = (block << LSN_SHIFT) + 1;
+    live.suffix_tail.store(tail, Ordering::Release);
+    live.journal_words().prefix.store(block, Ordering::Release);
+    storage.returns.certain.store(block, Ordering::Release);
+}
+
+/// The domain behind the maintenance calls `calls`, one each 100 microseconds, while `waiting` uploads wait for a run.
+fn beside_waiters(
+    storage: &Storage<TestPlatform>,
+    waiting: u32,
+    calls: std::ops::Range<u64>,
+) -> DomainReport {
+    let least = storage.maintain_minimum();
+    for call in calls {
+        storage.await_runs(waiting, 0, 1_000 + 100 * call);
+        let maintained = storage.maintain(&mut WorkBudget::new(least));
+        assert!(matches!(maintained, Ok(Maintained::Open(_))));
+    }
+    storage.domain_report().unwrap()
+}
+
+/// A window opens beside the longest free run for one upload and lists the volume's slots over several calls. Meanwhile
+/// clients remove the objects beside that run, so its position is free, and a second upload waits. The first takes the
+/// free run; the second one's run needs evictions, which go into the open block. A window that names its free position
+/// in the journal counts that run as free and as on its way, evicts nothing and leaves the second upload with no run.
+#[test]
+fn a_window_whose_position_came_free_evicts_for_the_second_of_two_uploads_in_the_block_that_is_open()
+ {
+    for names in [true, false] {
+        let keys = 8_192;
+        let storage = full_volume(8 * keys + 1, keys);
+        drawn_apart(&storage, keys, 8, 95);
+        storage.names_runs(names);
+        journal(&storage, 5);
+        refuse_the_largest(&storage);
+        let listing = beside_waiters(&storage, 1, 0..4);
+        let live = storage.live_pool().unwrap();
+        assert!(
+            !live.place.built() && listing.runs_free + listing.runs_out == 0,
+            "premise: the window lists the slots: {listing:?}"
+        );
+        let mut access = live.lock().unwrap();
+        let (at, len) = access.tables().extents().longest_run_at().unwrap();
+        access.release();
+        let mut reader = storage.register().unwrap();
+        for n in 0..keys {
+            let beside = lookup(&mut reader, &numbered(n), RETRIES).is_ok_and(|lease| {
+                (at + len..at + 63).contains(&held_units(&storage, lease.id()).0)
+            });
+            if beside {
+                invalidate(&storage, &numbered(n)).unwrap();
+            }
+        }
+        journal(&storage, 6);
+        free(&storage, &[]);
+        let two = beside_waiters(&storage, 2, 4..40);
+        let evicted = storage.maintain_totals().evicted;
+        assert!(
+            (two.runs_free, two.runs_out) == (1, 1) && evicted > 0,
+            "{names}: one run is free and the block holds the removals of one: {evicted} evicted, {two:?}"
+        );
+        let upload = || storage.reserve(Some(0), Some(253_888), &mut generous());
+        let (first, second) = (upload(), upload());
+        assert!(
+            first.is_ok() && second.is_err(),
+            "the first takes the free run"
+        );
+        journal(&storage, 7);
+        beside_waiters(&storage, 1, 40..60);
+        assert!(upload().is_ok(), "{names}: the block is certified");
+    }
+}
+
+/// A window lets two residents go by two steps, and both are back ahead of the step that ends it. Its run stands free and
+/// none is on its way, so the next upload behind the one that takes the run has its own made.
+#[test]
+fn a_window_whose_holders_are_back_ahead_of_its_end_leaves_no_run_on_its_way() {
+    let storage = filled(&[11, 12, 21, 26]);
+    storage.names_runs(true);
+    journal(&storage, 1);
+    refuse_four(&storage);
+    let step = || {
+        let stepped = storage
+            .removal_step(&mut generous(), (HAND_PASS, None), |_, _| {
+                Admit::Place(KEPT as u32)
+            })
+            .unwrap();
+        (stepped.window, stepped.commit.is_some())
+    };
+    let named = (Some(Stepped::Named), true);
+    assert_eq!([step(), step()], [named; 2], "premise: two victims");
+    journal(&storage, 2);
+    free(&storage, &[]);
+    assert_eq!(runs(&storage), (7, 4, 0), "premise: both are back");
+    assert_eq!(step(), (Some(Stepped::Waiting), false));
+    assert_eq!(storage.domain_report().unwrap().runs_out, 0);
 }

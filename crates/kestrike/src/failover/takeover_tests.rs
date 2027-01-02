@@ -416,6 +416,30 @@ pub(crate) fn unfenced() -> Option<(u32, InstanceId)> {
     planted.then(|| (u32::MAX, instance_of(owner_host())))
 }
 
+thread_local! {
+    static UNLISTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn listing_unanswered() -> bool {
+    UNLISTED.with(std::cell::Cell::get)
+}
+
+/// While it lives, the takeover's own listing gives no answer.
+pub(crate) struct NoListing;
+
+impl NoListing {
+    pub(crate) fn set() -> Self {
+        UNLISTED.with(|planted| planted.set(true));
+        Self
+    }
+}
+
+impl Drop for NoListing {
+    fn drop(&mut self) {
+        UNLISTED.with(|planted| planted.set(false));
+    }
+}
+
 pub(crate) struct Unfenced;
 
 impl Unfenced {
