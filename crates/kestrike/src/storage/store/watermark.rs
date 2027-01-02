@@ -54,7 +54,7 @@
 //! and loads a format 2 file's marks with no presence. [`FileLog`]'s reload replaces a format 2 file whole with
 //! its marks in format 3, each presence not observed, in a table of the source's slot count, so a conversion drops
 //! no mark and refuses no file the other format's limit admits: both formats hold at most `MAX_SLOTS` slots. This
-//! build writes no byte of format 2: a build that reads both formats and writes format 2 records a format 3 file
+//! build encodes no new record of format 2: a build that reads both formats and writes format 2 records a format 3 file
 //! in that format at its open and drops each presence it held.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,7 +101,7 @@ pub(crate) const FORMAT: u16 = 3;
 /// The format versions this build reads, low to high: format 2 and the one it writes. [`width`] gives each its
 /// layout and no layout to a version outside them.
 pub(crate) const READS: (u16, u16) = (2, 3);
-/// The bytes in format 2's header and in each of its slots, which this build reads and does not write.
+/// The bytes in format 2's header and in each of its slots. This build reads that format and encodes no record in it.
 const SLOT: usize = 64;
 /// The bytes in format 3's header and in each of its slots.
 const WIDE: usize = 2 * SLOT;
@@ -1526,8 +1526,9 @@ impl WatermarkLog for FileLog {
     /// each whole. Both load the marks the reload read where the format 2 file's bytes and its name were durable
     /// ahead of the reload; behind a raise or a record whose sync did not return, the format 2 file keeps that
     /// write's own crash outcomes until the record's directory sync returns, and a reload that returns the marks
-    /// has made them durable. The reload syncs the format 2 file through a descriptor that it opened for its read, and
-    /// that sync says nothing of a block that an earlier writer lost. A record whose directory sync fails returns that
+    /// has made them durable. The reload does not rewrite its format 2 file. Its first sync, of that file, can refuse
+    /// the conversion, and the sync's success proves nothing of the earlier write: the reload makes it through a
+    /// descriptor that it opened for its read. A record whose directory sync fails returns that
     /// error with the new file in place;
     /// behind it the log stands outside this guarantee, as behind any failed writeback.
     ///

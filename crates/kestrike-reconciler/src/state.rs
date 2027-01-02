@@ -194,6 +194,11 @@ impl LockedState {
     /// `open` returns the `InvalidData` error of `reaches_held` as [`StateError::Io`], ahead of the lock.
     /// `reaches_held` fails when `/proc/thread-self/fd/<n>/.` reaches another directory than the opened one.
     pub fn open(path: &Path) -> Result<Self, StateError> {
+        Self::locked(path).map(|(_, state)| state)
+    }
+
+    /// [`open`](Self::open), with the descriptor that it opened and locked.
+    fn locked(path: &Path) -> Result<(File, Self), StateError> {
         let directory = opened(path).map_err(StateError::Io)?;
         let meta = directory.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {
@@ -208,13 +213,14 @@ impl LockedState {
         }
         // The duplicate shares the locked open file description, so the `flock` outlives `directory`.
         let handle = HeldDirectory::duplicate(directory.as_fd()).map_err(StateError::Io)?;
-        Ok(Self {
+        let state = Self {
             identity: (meta.dev(), meta.ino()),
             state: State {
                 path: path.to_owned(),
                 handle,
             },
-        })
+        };
+        Ok((directory, state))
     }
 
     /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent behind
@@ -232,9 +238,8 @@ impl LockedState {
             _ => {}
         }
         sync_parent(path).map_err(StateError::Io)?;
-        let state = Self::open(path)?;
-        let held = state.state.handle.as_fd().try_clone_to_owned();
-        (held.and_then(|held| sync_named(&held.into()))).map_err(StateError::Io)?;
+        let (directory, state) = Self::locked(path)?;
+        sync_named(&directory).map_err(StateError::Io)?;
         Ok(state)
     }
 

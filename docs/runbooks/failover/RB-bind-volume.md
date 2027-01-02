@@ -2311,7 +2311,8 @@ What the read does not see:
       `no record stands in <directory> and that directory's sync failed`, at a bind and at a release: an
       `--other-state-dir` holds no mappings record, and the tool's sync of that directory failed, or one of the
       two calls behind it: the setting of the directory's modification time and a second sync. The tool asks the
-      three ahead of its own record and goes on only where none fails: a record removed there with no sync
+      three on reaching the check of another directory, before it publishes, gives devices back or removes its own
+      record, and goes on only where none fails: a record removed there with no sync
       behind it then does not come back behind a power cut beside the record of this run, as far as the disk and
       its file system report a lost write. The calls want a mount that can be written, and a caller who owns the
       directory or has `CAP_FOWNER`. Without them each run that reaches this check in that directory prints the

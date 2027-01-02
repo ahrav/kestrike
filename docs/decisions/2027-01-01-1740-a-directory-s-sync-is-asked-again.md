@@ -35,18 +35,26 @@ sync a file through a descriptor of their own, and none of them takes a
 success as the proof of a write:
 
 - The reload of a watermark log of format 2 syncs the log that it converts.
-  It answers behind the new file of format 3, which its own descriptor wrote
-  and which takes the three calls. A crash ahead of that file leaves the old
-  one with what was durable in it.
+  It does not rewrite it. That first sync can refuse the conversion, and its
+  success proves nothing of the earlier write. The reload answers behind the
+  new file of format 3, which its own descriptor wrote and which takes the
+  three calls. A crash ahead of that file leaves the old one with what was
+  durable in it.
 - The soak's store syncs a record's slots ahead of its read of them
   (`current` of `crates/kestrike/src/soak/store.rs`): in `load`,
-  `read_settled`, an exact write, the look at a staged copy in `cleared`, and
-  the reset's look in `unguarded`. A record that the store has not settled is
-  written again, whole or its slot, and synced through the descriptor that
-  wrote it, before the store answers from it. A settled one was so before.
+  `read_settled`, the check of a record that stands in `write`, for a create
+  as for an exact write, the look at a staged copy in `cleared`, and the
+  reset's look in `unguarded`. Ahead of a settled answer, and ahead of an
+  update that matches, a record that the store has not settled is written
+  again, whole or its slot, and synced through the descriptor that wrote it.
+  A refusal by the condition writes nothing, and no such answer says that the
+  record is on the disk.
 
-A directory that a start made keeps its own descriptor: its parent is synced,
-and then the made directory is asked. The parent can belong to another user.
+Behind a directory that a start made its parent is synced, and then the
+directory found at the checked open is asked, opened for reading as a
+directory with no link followed. The parent can belong to another user. Where
+a call fails the start tries to remove the directory, and a next one makes it
+again only where the clean-up worked and the name is still free.
 
 A key or an assignment that `init` finds and keeps asks its directory's sync
 alone, as before. That directory can belong to root, or stand on a mount
@@ -61,7 +69,8 @@ command. A record's reader that compares the file's times over its two reads
 (`contents` of `crates/kestrike-tools/src/fis_controller/mappings.rs`) can
 meet the change and refuse with `EBUSY`. A raise of a mark in place has no
 directory in it and is as it was. A publish of `status.json` holds one
-descriptor more than it did, and takes each ahead of its first change. A bind
+descriptor more than it did, and takes each before the first change of
+`status.sealed` or `status.json`; a staging entry can already have changed. A bind
 or a release that finds no record in the directory of another owner asks for
 that directory's time to be set. That wants a mount that can be written, and
 a caller who owns the directory or has `CAP_FOWNER`.
@@ -90,9 +99,9 @@ Rejected:
 
 - One `fstat` behind the sync. It failed over no loss on ext4.
 - Writing the bytes of a format 2 log back over it ahead of its sync. The
-  reload neither rewrites its format 2 source nor encodes a record in that
-  format, and the write would rest on SECTOR-ATOMIC of
-  `docs/storage-assumptions.md` for an answer that nobody takes.
+  reload does not rewrite its source, this build encodes no new record of
+  format 2, and the write would rest on SECTOR-ATOMIC of
+  `docs/storage-assumptions.md` for a success that proves nothing.
 - The two further calls inside `sync_in`, for every caller. They would go to
   the directory in the place of the written file, and a writer would then
   ask the directory where it holds the file that it wrote.

@@ -1780,10 +1780,11 @@ impl Mappings {
     /// | behind the exchange, ahead of the look or of the unlink of `R` | `W` | none | `R` |
     /// | behind the look at `X`, ahead of the swap back | `W` | none | `X` |
     /// | behind the swap back, ahead of the unlink of `W` | `X` | none | `W` |
-    /// | behind either unlink, ahead of the directory sync | `W`, or `X` | none | none |
-    /// | behind the directory sync | `W` | none | none |
+    /// | behind either unlink, ahead of the confirmed publication | `W`, or `X` | none | none |
+    /// | behind the confirmed publication, on a stack that reports a loss through its checks | `W` | none | none |
     ///
-    /// No rename of the write is synced by itself, so a power cut ahead of the directory sync can leave any
+    /// The publication is confirmed where the directory's sync and the two calls of [`sync_named`] behind it succeed.
+    /// No rename of the write is synced by itself, so a power cut ahead of that can leave any
     /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
     /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
     /// file at the staging name. While an entry occupies the displaced name, each conversion stops at step 2.

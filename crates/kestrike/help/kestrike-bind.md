@@ -1675,9 +1675,11 @@ also for an empty one, `directory`, `symbolic link`, `FIFO`, `socket`,
 `block device` or `character device`. The line holds no `sha256` for an
 entry that is no regular file, and `sha256 unread (<why>)` for a regular
 file that is longer or that the run could not read. Behind the last rename
-the run syncs each directory, also where it moved nothing, so that a
-rename which an earlier run made and did not sync stands across a power
-cut. The run ends in one of three ways:
+the run syncs each directory, asks for its modification time to be set and
+syncs it again, also where it moved nothing. Where none of the three fails,
+a rename which an earlier run made and did not sync stands across a power
+cut, on a disk and a file system that report a lost write through these
+calls. The run ends in one of three ways:
 
 - Exit 0, with the last line `move-kept: <count> moved; "<dir>" synced`
   on standard output: every entry at a staging name is moved aside, a

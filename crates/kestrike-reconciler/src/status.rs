@@ -717,7 +717,8 @@ pub fn publish(
 
 /// [`publish`], with its caller's `sync_named`. It is asked of the seal behind the sync that follows the seal's
 /// rename, or of the directory where the tick has no seal, and of the document behind the last sync. Each descriptor
-/// that it asks is taken ahead of the first rename or removal, so a tick that lacks one leaves both files as they stood.
+/// that it asks is taken before the first change of `status.sealed` or `status.json`, so a tick that lacks one leaves
+/// both as they stood. A staging entry can already have changed then.
 fn published(
     directory: &HeldDirectory,
     document: &Value,
