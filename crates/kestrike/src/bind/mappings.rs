@@ -1184,12 +1184,12 @@ fn unmoved(error: io::Error) -> io::Error {
 }
 
 /// The refusal of a removal over an entry at `aside`, the removal's own name: `AlreadyExists`, with a text that
-/// says what stands and that nothing of the directory was moved or removed.
+/// says what stands and that this removal moved and removed neither entry.
 fn removal_taken(aside: &OsStr, taken: io::Error) -> io::Error {
     let text = format!(
-        "the removal's name {aside:?} holds an entry beside the record, and nothing of the directory was moved \
-         or removed: the record stands at its name as it stood, and that entry stands as it stood. A removal \
-         sets its record aside at that name, and a removal that ended there leaves a record at it"
+        "the removal's name {aside:?} holds an entry beside the record, and this removal moved and removed \
+         neither: the record stands at its name and that entry at the removal's name, each as this removal found \
+         it. A removal sets its record aside at that name, and a removal that ended there leaves a record at it"
     );
     Precondition::error(text, taken)
 }

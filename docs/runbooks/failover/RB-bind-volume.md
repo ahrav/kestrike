@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 192 |
+| Revision | 193 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -984,8 +984,8 @@ What the read does not see:
   The first line of a `Lock(..)` and of a `Mappings(Io(..))` refusal carries a colon and the error's own text behind the code that its item quotes.
   The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
   completed, or a release with neither `--volume` nor `--record` found no mappings record, at its read under the state directory's lock or, in a
-  directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock and makes no
-  file, and printed
+  directory that holds no `bind.lock`, at its lookups of the record's name and of `mappings.removing`, where it
+  takes no lock and makes no file, and printed
   `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. That line
   shows that the directory recorded no binding at that read, and it shows no device's driver. A release is
   complete by the line that the item or the Rollback that makes it names, `released` or the cleared line, with
@@ -2508,12 +2508,19 @@ What the read does not see:
   finds no record syncs the directory ahead of its answer and refuses with `Mappings(Io(...))` of kind `Other`
   where that sync fails, and until a sync has answered, a power cut can bring the removed record back beside
   another owner's record of the same device. Where that line reads
-  `the record's name links another file than the one read, or none`, the removal found at the record's name
-  another entry than the file that the release read, or none. Where the line names `mappings.removing`, it names
+  `the record's name links another file than the one read, or none`, the removal found another entry than the
+  file that the release read, or none. It looks twice: at the record's name and, behind its own move, at
+  `mappings.removing`. An entry that it found at the second look it moved back to the record's name. Where the
+  line names `mappings.removing`, it names
   the name at which a release sets its record aside for the span of its removal, and its own words say which of
   three it is: an entry stands there beside the record, and the release moved and removed neither; the removal
   could not move the record back from there; or the removal unlinked an entry there that is not shown to be the
-  file that the release read. Neither line shows more of a device or of the directory than its words say. A
+  file that the release read. Where that line reads
+  `the record's directory took no renameat2 with RENAME_NOREPLACE`, the directory's file system refused the
+  move by which a removal sets its record aside: the
+  release had restored each recorded device that it did not skip ahead of that move, the record stands at
+  `mappings` as it stood, and a further release of the directory ends so while the directory stands on that
+  file system. Neither line shows more of a device or of the directory than its words say. A
   record that an ended release left at `mappings.removing` goes back to `mappings` under the next lock of the
   directory that a bind, a release, an owner or a client takes, where `mappings` links nothing and the entry
   reads as the directory's record; an entry there that does not read so refuses that lock with a line that

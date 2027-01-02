@@ -2138,14 +2138,19 @@ record then names a bind of an earlier boot, and a bind without
 
 A release of a state directory that holds no mappings record restores
 nothing. Where the directory holds no `bind.lock` and no entry at
-`<state-dir>/mappings`, by two lookups of which the lock file's is the
-first, a release with neither `--volume` nor `--record` takes no lock,
+`<state-dir>/mappings` or at `<state-dir>/mappings.removing`, by lookups of
+which the lock file's is the first, a release with neither `--volume` nor
+`--record` takes no lock,
 sweeps no staging entry
-and makes no file, a `bind.lock` among them. Every other release takes the state
+and makes no file, a `bind.lock` among them. A directory that holds an entry
+at `<state-dir>/mappings.removing` is no such directory: a release there
+takes the lock, and where the entry reads as the directory's record it
+restores that record's devices and removes it. Every other release takes the state
 directory's lock and reads the
 record under it. Where that read finds no entry at `<state-dir>/mappings`,
-and the lookup of that name under the same lock finds none, or where the
-two lookups found neither entry, a release with neither `--volume` nor
+and the lookups of that name and of `<state-dir>/mappings.removing` under the
+same lock find none, or where the lookups ahead of the lock found no entry, a
+release with neither `--volume` nor
 `--record` prints
 `nothing to release: the state directory "<directory>" holds no mappings record`
 on standard output and exits 0, with the directory's bytes outside
