@@ -56,16 +56,16 @@ struct Crossed {
 
 /// The row of the member that the owner's next eviction takes. The owner's hand picks it.
 fn evicted(storage: &Storage<TestPlatform>) -> CaptureEntry {
-    let stood = member_rows(storage);
+    let mut stood = member_rows(storage);
     let took = (0..8).any(|_| {
         let step = storage.evict_step(&mut WorkBudget::new(1 << 16), |_, _| true);
         step.expect("the eviction step runs").commit.is_some()
     });
     assert!(took, "premise: the owner evicts a member");
     let left = member_rows(storage);
-    let gone: Vec<_> = stood.iter().filter(|row| !left.contains(row)).collect();
-    let [row] = gone[..] else {
-        panic!("premise: the eviction takes one member: {gone:?}");
+    stood.retain(|row| !left.contains(row));
+    let [row] = &stood[..] else {
+        panic!("premise: the eviction takes one member: {stood:?}");
     };
     row.clone()
 }
@@ -394,8 +394,8 @@ fn control_a_replay_that_excludes_nothing_serves_both_evicted_members_from_the_p
     }
 }
 
-/// A copy of the cut volume from which a start installs `rows`, as a wrong load of the cut volume would: the named slot
-/// holds a stage of them, and the record lists no suffix to replay.
+/// A copy of the cut volume whose named slot holds a stage of `rows`, and whose record lists no suffix to replay. The
+/// unchanged loader installs an admissible set, as a wrong load of the cut volume would, or refuses a conflicting one.
 fn installing(cut: &Crossed, rows: Vec<CaptureEntry>) -> (Shared, Media) {
     use crate::failover::records::Record;
     use crate::storage::store::{Outcome, Store, Write};
@@ -457,21 +457,18 @@ fn control_a_load_that_keeps_the_checkpoint_s_row_of_a_replaced_key_serves_its_o
 fn control_a_load_that_keeps_an_evicted_member_beside_a_refill_is_refused_and_one_that_drops_the_refills_misses_them()
  {
     let cut = staged_cut(Change::Refilled);
-    let refusals: Vec<String> = (cut.old.iter())
-        .map(|row| {
-            let beside = members_with(&cut, &[], std::slice::from_ref(row));
-            let (store, media) = installing(&cut, beside);
-            match restart_over(&store, &media, false, &Start::Owner) {
-                Opened::Short { outcome, .. } => outcome,
-                opened => panic!("control: a start over {row:?} beside its refill: {opened:?}"),
-            }
-        })
-        .collect();
-    assert_eq!(
-        refusals,
-        ["Some(Unloadable(Slot))", "Some(Unloadable(Overlap))"],
-        "control: each evicted member beside the refill of its extent"
-    );
+    let refusals = ["Some(Unloadable(Slot))", "Some(Unloadable(Overlap))"];
+    for (row, refusal) in cut.old.iter().zip(refusals) {
+        let beside = members_with(&cut, &[], std::slice::from_ref(row));
+        let (store, media) = installing(&cut, beside);
+        match restart_over(&store, &media, false, &Start::Owner) {
+            Opened::Short { outcome, .. } => assert_eq!(
+                outcome, refusal,
+                "control: the evicted member {row:?} beside the refill of its extent"
+            ),
+            opened => panic!("control: a start over {row:?} beside its refill: {opened:?}"),
+        }
+    }
     let rows = canonical(members_with(&cut, &cut.new, &cut.old));
     let loaded = restarted_over(&installing(&cut, rows.clone()));
     assert_eq!(
@@ -496,7 +493,8 @@ fn control_a_load_that_keeps_an_evicted_member_beside_a_refill_is_refused_and_on
 /// comparison of `record::header::check_header` from one by a lookup that finds nothing.
 #[test]
 fn control_both_refill_keys_miss_over_restored_victim_units() {
-    let cut = staged_cut(Change::Refilled);
+    let cut = crossed(Change::Refilled, Side::Behind);
+    held(&cut);
     let (store, media) = (copied_store(&cut.volume.0), copied_media(&cut.volume.1));
     let (_, stood) = warm_volume_certified(0);
     let units: Vec<u32> = cut.old.iter().map(payload_unit).collect();
