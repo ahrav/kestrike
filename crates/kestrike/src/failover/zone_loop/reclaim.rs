@@ -69,6 +69,21 @@
 //!   reads no records of the shard keeps it, and so does one whose plan holds the end back for a loss flip.
 //!   `Reconciler::end_deposed_over` judges on the record its write replaces and refuses `Stale` a listing that
 //!   shows neither instance and is not the later of the two.
+//! - RECORD-AFTER-LISTING: `detach` asks its listing first, then reads the volume's record, and judges by that
+//!   record. Where it holds the host's own entries or pairs otherwise than the survey did, compared whole, the
+//!   plan of that host is old: the step waits `Moved`, and the next survey reads it. The entries of other hosts
+//!   are judged by that later record alone: the witness of DETACH-LISTED is read behind it, and `unrecorded` for
+//!   a fenced owner with no mark asks it, so the record that judges the listing is read no earlier than the
+//!   listing. Between that read and the detach request the step asks no further listing and waits for nothing:
+//!   it reads its witness, writes the shard record back where the entry's end is unconfirmed (`confirm_ends`)
+//!   and spends its call. The request carries no condition on the record, so it does not see a write that lands
+//!   in that span. It names the volume and the witness's instance and takes no other attachment, and the mark
+//!   and the gone mark behind it judge their own listings on their own later reads. Each other step that judges
+//!   a listing of its call holds the same order by its writer or needs none: the ends, the mark and the gone
+//!   mark write by an exact-version replace of the record that judged their listings; the loss flip's fence
+//!   compares the versions its witness read ahead of each detach and of the flip (FLIP-FENCE); and `leftovers`
+//!   asks its listing only for the instance of a witness whose facts no later write takes back, a retired
+//!   record outside both slots.
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory. A loop that starts anew holds none and starts each pair of listings again.
@@ -1138,11 +1153,41 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let peers = tick.view.directory.peers();
         let stated = stated(&tick.view.hosts);
         let last = last_stated(&tick.view.hosts);
+        let entry = waiting(&record, seq);
+        // RECORD-AFTER-LISTING: the step lists first and reads behind the listing the record that judges it. The
+        // host's own entries and pairs stand in that record as the survey read them, or the step waits.
+        let listed = effects.attachments(&volume);
+        match &listed {
+            Ok(ids) => self.saw(&mut tick.fresh, volume, ids),
+            Err(Unlisted) => self.unread(volume),
+        }
+        let held = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
+            Ok(later) => later.into_value(),
+            Err(error) => {
+                let verdict = match self.failed(error.into()) {
+                    Verdict::Wait(reason) => self.fencing(tick, fenced, entry, reason),
+                    alarm => alarm,
+                };
+                return (verdict, None);
+            }
+        };
+        let own = |of: &VolumeRecord| {
+            let events: Vec<AttachmentEvent> = (of.events.iter().copied())
+                .filter(|event| event.host == host)
+                .collect();
+            let pairs: Vec<_> = (of.pairs.iter().copied())
+                .filter(|pair| pair.host == host)
+                .collect();
+            (events, pairs)
+        };
+        if own(&held) != own(&records.active) {
+            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
+        }
         let deposed = match fenced {
             true => match self.deposed(gate, tick, &record, host, &peers, &last) {
                 Ok(witness) => Some(witness),
                 Err(Verdict::Wait(reason)) => {
-                    let verdict = self.fencing(tick, fenced, waiting(&record, seq), reason);
+                    let verdict = self.fencing(tick, fenced, entry, reason);
                     return (verdict, None);
                 }
                 Err(verdict) => return (verdict, None),
@@ -1182,15 +1227,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             _ => return (Verdict::Wait(Reason::Moved), None),
         };
         let instance = witness.instance();
-        let listed = effects.attachments(&volume);
-        if let Ok(ids) = &listed {
-            self.saw(&mut tick.fresh, volume, ids);
-        }
-        let entry = waiting(&record, seq);
         let unreadable = |ids: &[String]| ids.iter().any(|id| InstanceId::new(id).is_none());
         match listed {
             Err(Unlisted) => {
-                self.unread(volume);
                 return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
             }
             Ok(ids) if fenced && !marked && unreadable(&ids) => {
@@ -1205,13 +1244,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let sighted = seen(&tick.fresh, volume);
         let survey = listing(tick.view, volume).unwrap_or_default();
         // A foreign attachment invalidates the fence the owner's mark would certify.
-        if fenced && !marked && foreign(&records.active, &peers, sighted.chain(survey)) {
+        if fenced && !marked && foreign(&held, &peers, sighted.chain(survey)) {
             return (Verdict::Alarm(Reason::Foreign), None);
         }
         if !budget.shared_calls_left() {
             return (self.fencing(tick, fenced, entry, Reason::Budget), None);
         }
-        match self.confirm_ends(gate, shard, (&records.active, seq), tick.now_us, budget) {
+        match self.confirm_ends(gate, shard, (&held, seq), tick.now_us, budget) {
             Ok(()) => {}
             Err(Verdict::Wait(reason)) => {
                 return (self.fencing(tick, fenced, entry, reason), None);
@@ -1292,8 +1331,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The shard record's write-back ahead of a detach of an ended entry, once for the ended entries the survey
-    /// shows. A kept confirmation serves the shard whose record was written back and no other: where two shards'
+    /// The shard record's write-back ahead of a detach of an ended entry, once for the ended entries that `held`,
+    /// the record the detach step read behind its listing, shows. A kept confirmation serves the shard whose
+    /// record was written back and no other: where two shards'
     /// steps act on entries of one volume, as under the exit of HOLD-UNDER-NAMED-SHARD, each writes its own record
     /// back ahead of its own detach.
     fn confirm_ends(
