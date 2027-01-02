@@ -2186,6 +2186,30 @@ fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
         assert_eq!(judged, (2, None), "a cycle that holds {name}");
         std::fs::remove_file(&place).unwrap();
     }
+    // The start record behind the step states an instant, whose armed record is then lost, or nothing of what its start
+    // was given. The second withholds a verdict that holds and no failure.
+    let stated = |handed: &str| {
+        let handed = handed.to_owned();
+        move |text: &str| Some(text.replace("\"handed\":{},", &handed))
+    };
+    let streaming = stated("\"handed\":{\"KESTRIKE_CELL_INSTANT\":\"streaming\"},");
+    let judged = behind.changed(&[("start", 2, &streaming)], &behind.served);
+    assert_eq!(judged, (2, None), "a start that was given an instant");
+    let judged = behind.changed(&[("start", 2, &stated(""))], &behind.served);
+    assert_eq!(
+        judged,
+        (2, None),
+        "a start that states nothing it was given"
+    );
+    let mut empty = behind.served.clone();
+    empty.held.clear();
+    let failed = behind.changed(&[("start", 2, &stated(""))], &empty);
+    assert_eq!(
+        failed,
+        behind.judged(behind.word, &empty),
+        "a failure stands"
+    );
+    assert!(failed.0 == 0 && failed.1.is_some(), "{failed:?}");
     holds(&behind, "opened warm", Value::Null);
 }
 
@@ -2637,6 +2661,19 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     std::fs::write(&armed, "").unwrap();
     ended(stepped(&mut cell, idle()), 2, "a cycle with an instant");
     std::fs::remove_file(&armed).unwrap();
+    let start = record.with_file_name("cell-start.1");
+    let whole = std::fs::read_to_string(&start).unwrap();
+    for handed in ["\"handed\":{\"KESTRIKE_CELL_INSTANT\":\"streaming\"},", ""] {
+        let stated = whole.replace("\"handed\":{},", handed);
+        assert_ne!(stated, whole);
+        std::fs::write(&start, stated).unwrap();
+        ended(
+            stepped(&mut cell, idle()),
+            2,
+            "a start that states an instant or nothing",
+        );
+    }
+    std::fs::write(&start, whole).unwrap();
 
     let pristine = cell.device();
     let attempt = record.with_file_name("cell-struck.2");

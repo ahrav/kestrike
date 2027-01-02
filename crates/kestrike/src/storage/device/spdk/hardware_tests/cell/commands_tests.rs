@@ -18528,7 +18528,11 @@ fn a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnost
     let base = Exercise::read(&var).unwrap().base;
     let passed: super::exercise::Handed = streaming().passed().into_iter().collect();
     assert_eq!(passed.len(), 3, "premise: {passed:?}");
-    assert_eq!(super::exercise::handed(&state, 1, &base), Ok(passed));
+    let start = state::read(&state, &record_name("start", 1)).unwrap();
+    assert_eq!(
+        super::exercise::handed(&start.unwrap(), 1, &base),
+        Ok(passed)
+    );
 }
 
 /// What a gated start is given by the word `streaming` and two rounds.
@@ -19069,7 +19073,11 @@ struct Seams<'h> {
     resolved: Option<&'h dyn Fn() -> Option<String>>,
     release: Option<&'h dyn Fn()>,
     stated: Option<&'h str>,
+    asked: Option<&'h Asked<'h>>,
 }
+
+/// Takes the name of a question that the launch asks its binder, with the start's ordinal and the record's text.
+type Asked<'h> = dyn Fn(&'static str, u64, Option<&str>) + 'h;
 
 impl super::measure::Reads for Told<'_> {
     fn host(&self) -> &super::binding::Host {
@@ -19215,6 +19223,23 @@ impl super::commands::Owner for Told<'_> {
 
     fn waits_behind_its_bind(&self) -> bool {
         super::commands::Owner::waits_behind_its_bind(&self.0)
+    }
+
+    fn follows(&self, _: &super::inputs::Base, ordinal: u64) -> Result<(), String> {
+        self.3
+            .asked
+            .inspect(|asked| asked("follows", ordinal, None));
+        Ok(())
+    }
+
+    fn confirms(
+        &self,
+        _: &super::inputs::Base,
+        ordinal: u64,
+        record: &str,
+    ) -> Result<(), Vec<String>> {
+        (self.3.asked).inspect(|asked| asked("confirms", ordinal, Some(record)));
+        Ok(())
     }
 }
 
@@ -19606,7 +19631,9 @@ impl super::units::Runner for Spanned<'_> {
 }
 
 /// `launched` holds the lifecycle lock at every call of its units and at the release: the census, the submission and,
-/// where the unit leaves no open record, the unwind's stop. The lock is free when `launched` returns.
+/// where the unit leaves no open record, the unwind's stop. The lock is free when `launched` returns. Under the same hold
+/// it asks its binder for the starts that it follows, ahead of its start record, and behind the unit's open, and behind no
+/// unit that left none, to confirm the start that it launched, by its ordinal and the text of that record.
 #[test]
 fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() {
     use std::os::unix::fs::MetadataExt;
@@ -19629,8 +19656,16 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
             let held = taken == Err(std::io::ErrorKind::WouldBlock);
             held_at_release.borrow_mut().push(held);
         };
+        let questions = std::cell::RefCell::new(Vec::new());
+        let asked = |question, ordinal, record: Option<&str>| {
+            let held = lifecycle(state).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+            let stands = state::read(state, &record_name("start", 1)).unwrap();
+            let own = record == stands.as_deref();
+            questions.borrow_mut().push((question, ordinal, own, held));
+        };
         let seams = Seams {
             release: Some(&probe),
+            asked: Some(&asked),
             ..Seams::default()
         };
         let steps = Steps::default();
@@ -19677,6 +19712,9 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
         assert_eq!(probed, released, "opens {opens}: the lock at each release");
         assert_eq!(released_steps(&steps).len(), released.len(), "{steps:?}");
         assert!(state.join(record_name("start", 1)).is_file());
+        let asked = [("follows", 1, true, true), ("confirms", 1, true, true)];
+        let asked = &asked[..1 + usize::from(opens)];
+        assert_eq!(*questions.borrow(), asked, "opens {opens}");
         assert!(
             lifecycle_once_free(state).is_ok(),
             "opens {opens}: the lock is free"

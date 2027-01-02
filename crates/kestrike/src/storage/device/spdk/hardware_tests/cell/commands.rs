@@ -353,6 +353,18 @@ pub(crate) trait Owner: Steps {
         ahead: Ahead<'_>,
     ) -> Result<Recorded, String>;
 
+    /// `follows` is the kind's refusal of start `ordinal` by the earlier starts of its cycle. [`launched`] asks it ahead
+    /// of the start record, under the lifecycle lock that it holds to its end, so no other start opens behind the answer.
+    fn follows(&self, _base: &Base, _ordinal: u64) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// `confirms` is what the kind holds a start to behind the accepted open of the unit it launched: start `ordinal`,
+    /// whose start record it published with the text `record`. [`launched`] asks it under the same hold of the lock.
+    fn confirms(&self, _base: &Base, _ordinal: u64, _record: &str) -> Result<(), Vec<String>> {
+        Ok(())
+    }
+
     fn waits_behind_its_bind(&self) -> bool;
 }
 
@@ -2681,6 +2693,9 @@ pub(crate) fn launched(
         Err((1, reason)) => return failed(&reason),
         Err((_, reason)) => return usage(&reason),
     };
+    if let Err(reason) = binder.follows(base, ordinal) {
+        return usage(&reason);
+    }
     let clocks = ((first, booted, wall), host_time);
     let record = handing_record(base, ordinal, &boot, clocks, &binder.passed());
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
@@ -2717,6 +2732,8 @@ pub(crate) fn launched(
         units,
         &clock_us,
     );
+    let confirmed = || binder.confirms(base, ordinal, &record);
+    let unopened = unopened.and_then(|()| confirmed());
     drop(cycle);
     exit_told(unopened)
 }

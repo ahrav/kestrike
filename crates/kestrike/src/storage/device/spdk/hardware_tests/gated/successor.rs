@@ -1481,6 +1481,14 @@ impl Owner for Succeeding<'_> {
     fn waits_behind_its_bind(&self) -> bool {
         self.inner.waits_behind_its_bind()
     }
+
+    fn follows(&self, base: &Base, ordinal: u64) -> Result<(), String> {
+        self.inner.follows(base, ordinal)
+    }
+
+    fn confirms(&self, base: &Base, ordinal: u64, record: &str) -> Result<(), Vec<String>> {
+        self.inner.confirms(base, ordinal, record)
+    }
 }
 
 pub(crate) fn prepared_by(

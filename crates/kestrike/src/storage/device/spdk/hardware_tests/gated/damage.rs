@@ -1233,8 +1233,10 @@ impl Stepping<'_> {
 
 /// The damage exercise's cycles are plain ones: no event, no peer, no takeover and no start that was given an instant.
 /// A crash's instant leaves the start's armed record and a state of the write path the cycle's writes record, and other
-/// checks than this one judge what stands behind either.
-fn plain(exercise: &Exercise) -> Result<(), String> {
+/// checks than this one judge what stands behind either. The start record of an accepted start states that instant too,
+/// where the armed record is lost ([`instants::crash_stated`]). `plain` returns the refusal of such a statement that does
+/// not read: the step is not taken over it, and the check passes no cycle behind it.
+fn plain(exercise: &Exercise) -> Result<Option<String>, String> {
     let dir = exercise.base.state.as_path();
     if exercise.event != Event::Plain || exercise.peer.is_some() {
         return Err("a cycle with an event or a peer is none of the damage exercise".to_owned());
@@ -1247,10 +1249,17 @@ fn plain(exercise: &Exercise) -> Result<(), String> {
         Err(error) => return Err(format!("{WRITES}: {:?}", error.kind())),
         Ok(_) => Some(WRITES.to_owned()),
     };
-    match armed.or(held) {
-        None => Ok(()),
-        Some(name) => Err(format!(
-            "{name} stands: a cycle with an instant is none of the damage exercise"
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    let stands = armed.or(held).map(|name| format!("{name} stands"));
+    let (found, unread) = match (stands, instants::crash_stated(&exercise.base, last)) {
+        (Some(stands), _) => (Some(stands), None),
+        (None, Ok(stated)) => (stated, None),
+        (None, Err(why)) => (None, Some(why)),
+    };
+    match found {
+        None => Ok(unread),
+        Some(found) => Err(format!(
+            "{found}: a cycle with an instant is none of the damage exercise"
         )),
     }
 }
@@ -1282,7 +1291,7 @@ fn accepted(dir: &Path, base: &Base, ordinal: u64) -> Result<Opening, String> {
 /// device (OWN-CONNECT).
 fn following(exercise: &Exercise) -> Result<(u64, Option<u64>, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    plain(exercise)?;
+    plain(exercise)?.map_or(Ok(()), Err)?;
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     none_above(dir, last)?;
     let session = accepted(dir, base, last)?.session;
@@ -2365,6 +2374,9 @@ impl Judging<'_> {
     }
 }
 
+/// What [`cycled`] reads: the step's record, the starts behind it, and the refusal that [`plain`] returned.
+type Cycled = (Damaged, Vec<Account>, Option<String>);
+
 /// The step's record and the starts behind it, as they stand ahead of the check's first request.
 ///
 /// # Errors
@@ -2376,9 +2388,9 @@ impl Judging<'_> {
 /// whose open record does not read or whose gated record does not go with it, a refused open behind another tenure than
 /// the one ahead of it, a last start that leaves a tenure between it and the start ahead of the step that no judged start
 /// took, and a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
-fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
+fn cycled(exercise: &Exercise, word: Word) -> Result<Cycled, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    plain(exercise)?;
+    let unstated = plain(exercise)?;
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     let first = last.checked_sub(word.starts() - 1);
     let first = first.filter(|first| *first > 1).ok_or_else(|| {
@@ -2440,7 +2452,7 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
             "start {} opened over an untrusted reading of the clock and holds no entry of an earlier process",
             start.ordinal
         )),
-        None => Ok((record, starts)),
+        None => Ok((record, starts, unstated)),
     }
 }
 
@@ -2471,7 +2483,7 @@ pub(super) fn checking<C: Call>(
     };
     exercise.base.state = commands::pinned(&held);
     let dir = exercise.base.state.as_path();
-    let (record, starts) = match cycled(&exercise, word) {
+    let (record, starts, unstated) = match cycled(&exercise, word) {
         Ok(cycle) => cycle,
         Err(why) => return unjudged(why),
     };
@@ -2517,6 +2529,9 @@ pub(super) fn checking<C: Call>(
         Ok(judged) => judged,
         Err(why) => return unjudged(why),
     };
+    if let Some(why) = unstated.filter(|_| result["ok"] == true) {
+        return unjudged(why);
+    }
     if let Err(error) = state::publish(dir, &handed.name, format!("{report}\n").as_bytes()) {
         return failed(&format!("{}: {:?}", handed.name, error.kind()));
     }

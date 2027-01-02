@@ -45,7 +45,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::cell::commands::{Var, told};
-use super::super::cell::exercise::{DISK, handed, last_start, opening, ordinals, record_name};
+use super::super::cell::exercise::{
+    DISK, accepted_opens, handed, last_start, opening, ordinals, record_name,
+};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{FORM, Opened};
@@ -53,11 +55,11 @@ use super::super::cell::pattern::{Fate, Pattern};
 use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
+use super::super::cell::tools::sha256_of;
 use super::instant::Instant as State;
 use super::late_completion::{self, Keeping, Late};
 use super::ops::Counts;
 use super::pass::{Order, Pass, Passing, Stage};
-use super::reading::launched;
 use super::takeover::{Form, TAKEOVER};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
@@ -375,16 +377,25 @@ impl Given {
         Ok(Self { takeover, ..self })
     }
 
-    /// `handed` is the instant and the stream that start `ordinal` handed its owner's unit, as its start record states
-    /// them. An instant of the writes record is none of a crash's.
+    /// `handed` is the instant and the stream that start `ordinal` handed its owner's unit, as `text`, the text of its
+    /// start record, states them. An instant of the writes record is none of a crash's.
     ///
     /// # Errors
     ///
     /// `handed` returns the refusal of the start record's statement, and [`Given::read`]'s of what it states.
-    fn handed(dir: &Path, base: &Base, ordinal: u64) -> Result<Self, String> {
-        let handed = handed(dir, ordinal, base)?;
+    fn handed(text: &str, base: &Base, ordinal: u64) -> Result<Self, String> {
+        let handed = handed(text, ordinal, base)?;
         let var = |name: &str| handed.get(name).map(std::ffi::OsString::from);
         Self::read(&super::instant::crash_words(&var))
+    }
+
+    /// `stated` is what start `ordinal` was given, by its start record alone. No armed record is read beside it.
+    ///
+    /// # Errors
+    ///
+    /// `stated` returns [`launching`]'s error and [`Given::handed`]'s.
+    pub(super) fn stated(dir: &Path, base: &Base, ordinal: u64) -> Result<Self, String> {
+        launching(dir, base, ordinal).and_then(|(_, given)| given)
     }
 
     /// `launching` is what a `start` and its owner are given: what [`Given::read`] takes, with the timeout of
@@ -739,7 +750,7 @@ pub(crate) fn earlier(
     Ok(None)
 }
 
-/// `same_stream` holds the start that comes next in `dir` to what sized the tenure of the start it stands
+/// `same_stream` holds start `ordinal` of the cycle in `dir` to what sized the tenure of the start it stands
 /// behind. It accepts `given` where [`earlier`] finds no such start, and where `given` and that start's armed
 /// record agree in the two things that size a tenure, as [`Given::refills`] reads them: whether the instant is
 /// `late`, which holds one round of `reuse`, and the stream's rounds, which are none where that start holds the
@@ -748,13 +759,16 @@ pub(crate) fn earlier(
 ///
 /// # Errors
 ///
-/// `same_stream` returns the failure of the start history's scan, [`earlier`]'s error, [`Armed::stated`]'s refusal
-/// of the earlier start's records, whatever `given` holds, and, for another stream or where one of the two starts
-/// alone has `late`, a refusal that names the instant's and the rounds' variables, the earlier start and what each
-/// was armed with.
-pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), String> {
-    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    let Some((before, _)) = earlier(dir, base, last.saturating_add(1))? else {
+/// `same_stream` returns [`earlier`]'s error, [`Armed::stated`]'s refusal of the earlier start's records, whatever
+/// `given` holds, and, for another stream or where one of the two starts alone has `late`, a refusal that names the
+/// instant's and the rounds' variables, the earlier start and what each was armed with.
+pub(crate) fn same_stream(
+    dir: &Path,
+    base: &Base,
+    ordinal: u64,
+    given: &Given,
+) -> Result<(), String> {
+    let Some((before, _)) = earlier(dir, base, ordinal)? else {
         return Ok(());
     };
     let armed = Armed::stated(dir, base, before)?.map_or((false, 0), |armed| {
@@ -779,14 +793,22 @@ pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), 
     ))
 }
 
-/// `start_digest` is the digest of the start record that stands at `ordinal`, as [`launched`] reads it.
+/// What one reading of a start record gives: the digest of its text, which an armed record names its start by, and what
+/// the same text states that the start handed its owner's unit, or the refusal of that statement.
+type Launching = (String, Result<Given, String>);
+
+/// `launching` reads the start record of start `ordinal` once, so that the digest and the statement that a reader
+/// compares with an armed record are of one text, also where another record takes the name meanwhile.
 ///
 /// # Errors
 ///
-/// `start_digest` names the start record where none reads.
-fn start_digest(dir: &Path, ordinal: u64) -> Result<String, String> {
+/// `launching` names the start record where none reads.
+fn launching(dir: &Path, base: &Base, ordinal: u64) -> Result<Launching, String> {
     let name = record_name("start", ordinal);
-    launched(dir, ordinal).ok_or_else(|| format!("{name} is no record that reads"))
+    let text = state::read(dir, &name).ok().flatten();
+    let text = text.ok_or_else(|| format!("{name} is no record that reads"))?;
+    let given = Given::handed(&text, base, ordinal);
+    Ok((sha256_of(text.as_bytes()), given))
 }
 
 /// The form of an armed record. A record of form 1 states no start record, so no reader can tell whose it is.
@@ -827,25 +849,30 @@ impl Armed {
     }
 
     /// `standing` returns the armed record at the name of start `ordinal`, and `None` where no entry stands there. It
-    /// holds the record to the start record that stands at `ordinal`: a start behind a wipe that left the armed record
-    /// draws the same ordinal and leaves another start record.
+    /// holds the record to `start`, a reading of the start record at `ordinal`: a start behind a wipe that left the armed
+    /// record draws the same ordinal and leaves another start record.
     ///
     /// # Errors
     ///
     /// `standing` returns [`recorded_of`]'s error, for a record of form 1 among them, and an error that names the
     /// record where its start's record does not read and where it states the digest of another one.
-    fn standing(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
+    fn standing(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        start: &Result<Launching, String>,
+    ) -> Result<Option<Self>, String> {
         let bounds = (state::TEXT_LIMIT, ARMED_FORM);
         let Some(armed) = recorded_of::<Self>((dir, "armed", ordinal), base, bounds)? else {
             return Ok(None);
         };
-        let [name, start] = ["armed", "start"].map(|kind| record_name(kind, ordinal));
-        let stands = start_digest(dir, ordinal)
+        let name = record_name("armed", ordinal);
+        let (stands, _) = (start.as_ref())
             .map_err(|why| format!("{name} states its start by a digest: {why}"))?;
-        match armed.started == stands {
+        match armed.started == *stands {
             true => Ok(Some(armed)),
             false => Err(format!(
-                "{name} is another start's: it states another digest than {start} has"
+                "{name} is another start's: it states another digest than cell-start.{ordinal} has"
             )),
         }
     }
@@ -856,22 +883,26 @@ impl Armed {
     ///
     /// # Errors
     ///
-    /// `stated` returns [`Armed::read`]'s error. Where no armed record stands it returns [`handed`]'s error and
-    /// [`Given::read`]'s refusal of what the start handed on, and for a start that handed on an instant an error that
-    /// names the armed record as absent and states that instant, with a stream's rounds.
+    /// `stated` returns [`Armed::against`]'s error, and where no armed record stands [`Armed::unarmed`]'s.
     pub(crate) fn stated(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
-        let armed = Self::read(dir, base, ordinal)?;
-        if armed.is_none() {
-            Self::unarmed(dir, base, ordinal)?;
+        let start = launching(dir, base, ordinal);
+        match Self::against(dir, base, ordinal, &start)? {
+            None => Self::unarmed(ordinal, start).map(|()| None),
+            armed => Ok(armed),
         }
-        Ok(armed)
     }
 
-    /// `unarmed` holds start `ordinal`, which has no armed record, to a start record that states no instant.
-    fn unarmed(dir: &Path, base: &Base, ordinal: u64) -> Result<(), String> {
+    /// `unarmed` holds start `ordinal`, which has no armed record, to `start`, a reading of its start record that states
+    /// no instant.
+    ///
+    /// # Errors
+    ///
+    /// `unarmed` names the armed record as absent, with the refusal of the start record or of its statement, and for a
+    /// start that handed on an instant with that instant and a stream's rounds.
+    fn unarmed(ordinal: u64, start: Result<Launching, String>) -> Result<(), String> {
         let name = record_name("armed", ordinal);
         let absent = |why: String| format!("{name} is absent: {why}");
-        let given = Given::handed(dir, base, ordinal).map_err(absent)?;
+        let given = start.and_then(|(_, given)| given).map_err(absent)?;
         let Some(instant) = given.instant else {
             return Ok(());
         };
@@ -886,18 +917,24 @@ impl Armed {
         )))
     }
 
-    /// `read` returns the armed record of start `ordinal`, and `None` where no armed record stands: the start was
+    /// `against` returns the armed record of start `ordinal`, and `None` where no armed record stands: the start was
     /// given no instant, its owner's command ended ahead of the record, or the record is gone. [`Armed::stated`]
-    /// tells the first from the two others.
+    /// tells the first from the two others. Each reader takes the record from here. `start` is one reading of the start
+    /// record, so the record is held to the digest and to the statement of one text.
     ///
     /// # Errors
     ///
-    /// `read` returns [`Armed::standing`]'s error, and an error for a record that no start that [`Given::read`]
+    /// `against` returns [`Armed::standing`]'s error, and an error for a record that no start that [`Given::read`]
     /// admitted writes: `streaming` with no rounds, no pace or a stream that [`stream_admitted`] refuses, and a held
     /// instant with either. It returns an error for a record of another instant or stream than the start record states
     /// that the start handed its owner's unit, so no reader has to choose between the two.
-    pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
-        let armed = Self::standing(dir, base, ordinal)?;
+    fn against(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        start: &Result<Launching, String>,
+    ) -> Result<Option<Self>, String> {
+        let armed = Self::standing(dir, base, ordinal, start)?;
         let whole = |armed: &Self| match (armed.instant, armed.rounds, armed.pace_ms) {
             (Instant::Streaming, Some(rounds), Some(pace_ms)) => {
                 stream_admitted(rounds, pace_ms).is_ok()
@@ -905,7 +942,7 @@ impl Armed {
             (Instant::Streaming, _, _) => false,
             (_, rounds, pace_ms) => rounds.is_none() && pace_ms.is_none(),
         };
-        let Some(armed) = armed else {
+        let (Some(armed), Ok((_, given))) = (armed, start) else {
             return Ok(None);
         };
         let [name, start] = ["armed", "start"].map(|kind| record_name(kind, ordinal));
@@ -914,12 +951,17 @@ impl Armed {
                 "{name} states a stream that its instant does not hold"
             ));
         }
-        match armed.holds(&Given::handed(dir, base, ordinal)?) {
+        match armed.holds(given.as_ref().map_err(Clone::clone)?) {
             true => Ok(Some(armed)),
             false => Err(format!(
                 "{name} states another instant or stream than {start} says that its start was given"
             )),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
+        Self::against(dir, base, ordinal, &launching(dir, base, ordinal))
     }
 
     /// `told` is what the records of start `ordinal` say that it was given, with the refusal of what they say where its
@@ -930,14 +972,15 @@ impl Armed {
     ///
     /// # Errors
     ///
-    /// `told` returns [`Armed::read`]'s refusal of an entry that says nothing of its start.
+    /// `told` returns [`Armed::against`]'s refusal of an entry that says nothing of its start.
     pub(super) fn told(
         dir: &Path,
         base: &Base,
         ordinal: u64,
     ) -> Result<(Option<Self>, Option<String>), String> {
-        let why = match Self::read(dir, base, ordinal) {
-            Ok(None) => return Ok((None, Self::unarmed(dir, base, ordinal).err())),
+        let start = launching(dir, base, ordinal);
+        let why = match Self::against(dir, base, ordinal, &start) {
+            Ok(None) => return Ok((None, Self::unarmed(ordinal, start).err())),
             Ok(armed) => return Ok((armed, None)),
             Err(why) => why,
         };
@@ -962,6 +1005,31 @@ impl Armed {
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
     }
 
+    /// `owned` is the digest of the start record of start `ordinal` for its owner, ahead of its armed record, and for the
+    /// start behind its launch. Each was given `given`, which has to give the record that the start record's statement
+    /// gives: every later reader takes the start by that statement and would refuse another one.
+    ///
+    /// # Errors
+    ///
+    /// `owned` returns [`launching`]'s error, the refusal of the statement, and an error that names the start record
+    /// where it states another instant or stream than `given`.
+    pub(super) fn owned(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        given: &Given,
+    ) -> Result<String, String> {
+        let (started, stated) = launching(dir, base, ordinal)?;
+        let of = |given: &Given| Self::of((base, ordinal, &started), given);
+        match of(&stated?) == of(given) {
+            true => Ok(started),
+            false => Err(format!(
+                "{} states another instant or stream than its owner's unit was given",
+                record_name("start", ordinal)
+            )),
+        }
+    }
+
     /// `unopposed` looks at the armed record's name of start `ordinal` and writes nothing. It passes a name with no
     /// entry, and an entry that reads as the record that this start writes for `given`.
     ///
@@ -977,7 +1045,8 @@ impl Armed {
         given: &Given,
     ) -> Result<(), String> {
         let name = record_name("armed", ordinal);
-        let Some(standing) = Self::standing(dir, base, ordinal)? else {
+        let start = launching(dir, base, ordinal);
+        let Some(standing) = Self::standing(dir, base, ordinal, &start)? else {
             return Ok(());
         };
         match Self::of((base, ordinal, &standing.started), given) {
@@ -1015,10 +1084,36 @@ impl Armed {
                 "{name} is not written for a stream that no start admits: {why}"
             ));
         }
-        let started = start_digest(dir, ordinal).map_err(|why| format!("{name}: {why}"))?;
-        match Self::of((base, ordinal, &started), given) {
-            Some(armed) => lodged_by(dir, &name, &armed, || Self::standing(dir, base, ordinal)),
+        let start = launching(dir, base, ordinal).map_err(|why| format!("{name}: {why}"))?;
+        match Self::of((base, ordinal, &start.0), given) {
+            Some(armed) => lodged_by(dir, &name, &armed, || {
+                Self::standing(dir, base, ordinal, &Ok(start))
+            }),
             None => Ok(()),
+        }
+    }
+
+    /// `confirmed` is [`Armed::lodged`] for the start behind its launch, which launched start `ordinal` and published
+    /// its start record with the text `record`. Another start that took the ordinal meanwhile left another record, and
+    /// one that stands behind it has another ordinal, so neither one's armed record confirms anything here.
+    ///
+    /// # Errors
+    ///
+    /// `confirmed` returns the errors of [`Armed::owned`] and [`Armed::lodged`], and names the start record where it is
+    /// another one than `record`.
+    pub(super) fn confirmed(
+        dir: &Path,
+        base: &Base,
+        (ordinal, record): (u64, &str),
+        given: &Given,
+    ) -> Result<(), String> {
+        let started = Self::owned(dir, base, ordinal, given)?;
+        match started == sha256_of(record.as_bytes()) {
+            true => Self::lodged(dir, base, ordinal, given),
+            false => Err(format!(
+                "{} is another start's than the one that this start launched",
+                record_name("start", ordinal)
+            )),
         }
     }
 }
@@ -1060,13 +1155,46 @@ fn lodged_by<T: Serialize + PartialEq>(
 }
 
 /// The case that judges a crash exercise's cycle, which the refusal of [`crashless`] names.
-const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::check";
+pub(super) const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::check";
 
 /// The kinds of the records that a crash exercise leaves at a start's ordinal: the armed record of a start
 /// that was given a crash's instant or point, the record that an owner writes at such a hold and at the ask
 /// of a crash exercise's command, the record of a `reuse`, and that command's ask itself, which stands alone
 /// where the start was cut ahead of its owner's answer.
 const CRASH_KINDS: [&str; 4] = ["armed", "instant", "reuse", "ask"];
+
+/// `crash_stated` asks the start record of each accepted start of `base`'s cycle up to `last` for a crash's instant, and
+/// returns the lowest such start's statement, or `None` where each states that its start was given none. A check that
+/// judges no crash exercise's cycle asks it beside the names of [`CRASH_KINDS`]: an armed record can be lost, and the
+/// start record still says what its start was given.
+///
+/// # Errors
+///
+/// `crash_stated` returns [`accepted_opens`]' error and, where no start states an instant, the refusal of the first start
+/// record that does not read or does not state what its start was given. Such a cycle gives its caller no pass. A
+/// failure that the caller's own check read needs no such statement and stands.
+pub(super) fn crash_stated(base: &Base, last: u64) -> Result<Option<String>, String> {
+    let dir = base.state.as_path();
+    let mut unread = None;
+    for (start, _) in accepted_opens(dir, base, last)? {
+        match Given::stated(dir, base, start) {
+            Ok(Given { instant: None, .. }) => {}
+            Ok(Given {
+                instant: Some(instant),
+                ..
+            }) => {
+                let (name, word) = (record_name("start", start), instant.word());
+                return Ok(Some(format!(
+                    "{name} states that its start was given {word}"
+                )));
+            }
+            Err(why) => {
+                unread.get_or_insert(why);
+            }
+        }
+    }
+    unread.map_or(Ok(None), Err)
+}
 
 /// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`]. A record's name ends in a start's
 /// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a

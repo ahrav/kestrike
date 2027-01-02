@@ -52,7 +52,7 @@ use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
-use super::instants::crashless;
+use super::instants::{CRASH_CHECK, crash_stated, crashless};
 use super::reading::{self, Start, UNREAD};
 use super::takeover;
 
@@ -143,11 +143,13 @@ struct Seen {
 
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
 /// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
-/// the refusal of a cycle that a takeover arms or that holds a record of a crash exercise.
+/// the refusal of a cycle that a takeover arms or that is a crash exercise's, by a record of one or by what a start of it
+/// was given. `unstated` is the refusal of a start's statement of what it was given: behind it no verdict passes.
 #[derive(Default)]
 pub(crate) struct Witness {
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
     armed: std::cell::RefCell<Option<String>>,
+    unstated: std::cell::RefCell<Option<String>>,
 }
 
 impl Witness {
@@ -160,13 +162,25 @@ impl Witness {
     ///
     /// # Errors
     ///
-    /// The refusal of `base`, of the listing of the starts, of [`takeover::judges`] and of [`crashless`].
+    /// The refusal of `base`, of the listing of the starts, of [`takeover::judges`] and of [`crashless`], and for an
+    /// accepted start whose start record states a crash's instant ([`crash_stated`]), whose armed record is then lost.
+    /// Where such a statement does not read, the cell's check goes on and [`Witness::unstated`] keeps the refusal.
     fn unarmed(&self, base: Result<Base, String>) -> Result<(), String> {
         let judged = base.and_then(|base| {
             let start = last_start(&base.state);
             let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
             takeover::judges(&base, start, None)?;
-            crashless(&base.state)
+            crashless(&base.state)?;
+            match crash_stated(&base, start) {
+                Ok(None) => Ok(()),
+                Ok(Some(stated)) => Err(format!(
+                    "{stated}: {CRASH_CHECK} judges a crash exercise's cycle, and this check gives it no verdict"
+                )),
+                Err(why) => {
+                    *self.unstated.borrow_mut() = Some(why);
+                    Ok(())
+                }
+            }
         });
         judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
     }
@@ -218,8 +232,9 @@ impl Witness {
 /// `cell` opens and holds one all the same, its seams hold that directory to the same rule ahead of its first
 /// request, and the witness keeps the refusal.
 /// It returns 2 as well, with nothing printed,
-/// where the witness found a cycle that a takeover arms or that holds a record of a crash exercise, whatever `cell`
-/// returned. Elsewhere it returns the status of
+/// where the witness found a cycle that a takeover arms or that is a crash exercise's, whatever `cell`
+/// returned, and for a verdict that holds where an accepted start of the cycle does not state what it was given: a
+/// failure stands there, since no such statement turns it to a pass. Elsewhere it returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
 /// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
@@ -245,6 +260,10 @@ pub(crate) fn check_by(
     let seen = Witness::default();
     let exit = cell(&mut printed, &seen);
     if let Some(why) = seen.armed.take() {
+        return usage(&why);
+    }
+    let failed = || stated(&printed).is_some_and(|result| result["ok"] == false);
+    if let Some(why) = seen.unstated.take().filter(|_| exit == 0 && !failed()) {
         return usage(&why);
     }
     match exit {

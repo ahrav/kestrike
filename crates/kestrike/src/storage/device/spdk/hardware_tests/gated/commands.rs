@@ -117,7 +117,7 @@ const NO_ROOT_SLOT_LANDED: &str = "root-slot-landed is no point of the network-d
 /// control arm the case reads no instant's word and prints the cell's verdict. That rule of the word is
 /// `gated::commands::check`'s alone. A crash exercise's cycle is judged by `gated::crash::check`, which
 /// reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>`
-/// record under either arm.
+/// record under either arm, held to the start record.
 ///
 /// # Errors
 ///
@@ -380,6 +380,16 @@ impl<B: Cast> Owner for Cased<B> {
     fn waits_behind_its_bind(&self) -> bool {
         Owner::waits_behind_its_bind(&self.0)
     }
+
+    /// The stream check of [`ahead_of_launch`] over the starts that stand under the lock: a start that opened behind
+    /// that check is an earlier start here.
+    fn follows(&self, base: &Base, ordinal: u64) -> Result<(), String> {
+        instants::same_stream(&base.state, base, ordinal, &self.1)
+    }
+
+    fn confirms(&self, base: &Base, ordinal: u64, record: &str) -> Result<(), Vec<String>> {
+        armed(base, (ordinal, record), &self.1)
+    }
 }
 
 impl<B: Cast> Reads for Worded<B> {
@@ -532,6 +542,14 @@ impl<B: Cast> Owner for Worded<B> {
 
     fn waits_behind_its_bind(&self) -> bool {
         Owner::waits_behind_its_bind(&self.0)
+    }
+
+    fn follows(&self, base: &Base, ordinal: u64) -> Result<(), String> {
+        Owner::follows(&self.0, base, ordinal)
+    }
+
+    fn confirms(&self, base: &Base, ordinal: u64, record: &str) -> Result<(), Vec<String>> {
+        Owner::confirms(&self.0, base, ordinal, record)
     }
 }
 
@@ -752,9 +770,25 @@ pub(crate) fn owner_under(
         &exercise.base,
         given.0,
     ) {
-        Ok(armed) => served(exercise, given, binder, (records, &crash), armed, clock),
+        Ok(armed) => held_and_served(exercise, given, binder, (records, &crash), armed, clock),
         Err(why) => usage(&why),
     })
+}
+
+/// `held_and_served` is [`served`] for an owner whose unit was given what its start record states, and exits 2 ahead of
+/// it for every other. The owner lodges what its unit was given, and every later reader holds that to the start record.
+fn held_and_served(
+    exercise: &Exercise,
+    given: (u64, (&str, &str), &Shape),
+    binder: &dyn Owner,
+    (records, crash): (&Records<'_>, &Given),
+    armed: hold::Armed,
+    clock: Provider,
+) -> i32 {
+    match Armed::owned(&exercise.base.state, &exercise.base, given.0, crash) {
+        Ok(_) => served(exercise, given, binder, (records, crash), armed, clock),
+        Err(why) => usage(&why),
+    }
 }
 
 /// `admitted` is what the owner of the start `ordinal` arms: what the words of `var` arm beside the writes
@@ -1928,7 +1962,8 @@ pub(super) fn hosted_over<U>(
 /// start's limit, as behind a first tenure that was ended ahead of its journal's opening.
 /// Its owner object is
 /// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
-/// Behind the launch it exits as [`behind_launch`] does.
+/// The launch asks that object for the starts that it follows and behind the unit's open for the armed record
+/// ([`armed`]), both under the lifecycle lock that it launches under.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -1979,8 +2014,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
             if let Err(why) = clock::held(clock, &base.state, base, u64::MAX) {
                 return usage(&why);
             }
-            let exit = launch(exercise, held, manifest, units, binder, workload_sha256);
-            behind_launch(exit, exercise, &crash)
+            launch(exercise, held, manifest, units, binder, workload_sha256)
         },
     )
 }
@@ -2049,50 +2083,38 @@ pub(super) fn ahead_of_launch(
 ) -> Result<(), String> {
     carried(exercise, workload_sha256, crash, None)?;
     takeover::next(&exercise.base, crash.takeover)?;
-    instants::same_stream(&exercise.base.state, &exercise.base, crash)
-}
-
-/// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that
-/// returned 0, and `exit` behind every other, which writes no armed record.
-pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i32 {
-    match exit {
-        0 => armed(exercise, crash),
-        _ => exit,
-    }
-}
-
-/// `armed` lodges the armed record of the start that just launched, the state directory's last start, where
-/// `crash` names an instant, as [`Armed::lodged`] does. The owner's entry lodged the record ahead of its tenure,
-/// so the start finds it standing and counts it as written where it reads as the record this start writes. A start
-/// that was given no instant looks at no record here: its owner's entry refused one that stood.
-///
-/// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
-/// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or
-/// `kill` ends it.
-pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
-    if crash.instant.is_none() {
-        return 0;
-    }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let unread = |error: std::io::Error| (0, format!("the start history: {:?}", error.kind()));
-    let recorded = (last_start(dir).map_err(unread)).and_then(|ordinal| match ordinal {
-        0 => Err((0, "the launch left no start record".to_owned())),
-        _ => Armed::lodged(dir, base, ordinal, crash).map_err(|why| (ordinal, why)),
-    });
-    match recorded {
-        Ok(()) => 0,
-        Err((ordinal, why)) => {
-            told(format_args!("{why}"));
-            let unit = match ordinal {
-                0 => "of this start".to_owned(),
-                _ => unit_name(base, ordinal),
-            };
-            told(format_args!(
-                "the armed record of the owner's unit {unit} is not confirmed and this start did not stop the unit: it stays active with its instant until stop or kill ends it"
-            ));
-            1
-        }
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    instants::same_stream(dir, base, last.saturating_add(1), crash)
+}
+
+/// `armed` confirms the armed record of the start that launched the unit of start `ordinal` and published its start
+/// record with the text `record`, where `crash` names an instant, as [`Armed::confirmed`] does. The owner's entry
+/// lodged the record ahead of its tenure, so the start finds it standing and counts it as written where it reads as the
+/// record this start writes. A start that was given no instant looks at no record here: its owner's entry refused one
+/// that stood.
+///
+/// # Errors
+///
+/// Where the record is not confirmed `armed` gives the refusal and the line that this start did not stop the owner's
+/// unit, which stays active with its instant until `stop` or `kill` ends it.
+pub(super) fn armed(
+    base: &Base,
+    (ordinal, record): (u64, &str),
+    crash: &Given,
+) -> Result<(), Vec<String>> {
+    if crash.instant.is_none() {
+        return Ok(());
     }
+    Armed::confirmed(&base.state, base, (ordinal, record), crash).map_err(|why| {
+        let unit = unit_name(base, ordinal);
+        vec![
+            why,
+            format!(
+                "the armed record of the owner's unit {unit} is not confirmed and this start did not stop the unit: it stays active with its instant until stop or kill ends it"
+            ),
+        ]
+    })
 }
 
 /// A wipe preserves the lifecycle, owner, and node admission lock files.

@@ -2721,6 +2721,7 @@ fn interrupted(record: Option<Record>, settled: Option<(Form, u64)>) -> Interrup
         session: Some(SESSION),
         armed: Some(serde_json::from_value(armed).unwrap()),
         record,
+        refused: None,
         settled,
     }
 }
@@ -3219,6 +3220,7 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
 
     let plain = Interrupted {
         armed: None,
+        refused: None,
         settled: None,
         ..interrupted(Some(asked_record(Some(2), 0, None)), None)
     };
@@ -4110,9 +4112,8 @@ fn a_mark_of_late_on_an_earlier_start_is_read_for_a_judged_start_with_no_instant
 
 /// The readers of a start that `late` or a stream sized refuse it where its armed record is gone and where the one that
 /// stands is another launch's: the lookup of the `late` that a refused open stands behind, `settle`, and the size of the
-/// log that the zone exercise's next tenure takes. The search for a mark of `late` refuses another launch's record;
-/// ahead of it the check refuses a lost one. Read as no instant, a lost record gives the lookup no `late` and the zone
-/// exercise a log with no refill.
+/// log that the zone exercise's next tenure takes, and the search for a mark of `late`. Read as no instant, a lost record
+/// gives the lookup no `late`, the zone exercise a log with no refill and the search no mark.
 #[test]
 fn an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_settle_and_the_zone_s_log()
  {
@@ -4160,6 +4161,7 @@ fn an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_
         std::fs::remove_file(dir.join("cell-armed.1")).unwrap();
         let gone = "cell-armed.1 is absent: start 1 was given late, as cell-start.1 states";
         refused(gone);
+        assert_eq!(marked(), Err(gone.to_owned()));
         assert_eq!(
             behind_late(dir, base, 2),
             Err(gone.to_owned()),
@@ -5332,7 +5334,7 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                         ..Given::default()
                     };
                     launched(&exercise.base, (FIRST_BOOT, 1_000_000), 1, &streaming);
-                    let armed = super::commands::armed(exercise, &streaming);
+                    let armed = super::commands_tests::confirmed(exercise, &streaming);
                     assert_eq!(armed, 0, "the armed record of another instant");
                 }
                 let erring = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
@@ -6211,7 +6213,7 @@ fn second_tenure_of_the_marks_case(
         let ok = read.1.as_ref().and_then(|result| result["ok"].as_bool());
         (read.0, ok)
     };
-    let (second, (digests, earlier, (marks, foreign, refused), scans, shapes, ends)) =
+    let (second, (digests, earlier, ((marks, lost), foreign, refused), scans, shapes, ends)) =
         tenure(cycle, (&mut rig, kept), next, delay, |_| {
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
@@ -6265,14 +6267,14 @@ fn second_tenure_of_the_marks_case(
                 [false, true, true],
                 [false, false, false],
             ];
-            let marks = combinations.map(|[armed, counted, settled]| {
+            let marked = |[armed, counted, settled]: [bool; 3], unarmed: &Given| {
                 match armed {
                     true => {
                         launched(base, (FIRST_BOOT, 1_000_000), 1, given);
                         put(0, &texts[0]);
                     }
                     false => {
-                        launched(base, (FIRST_BOOT, 1_000_000), 1, &Given::default());
+                        launched(base, (FIRST_BOOT, 1_000_000), 1, unarmed);
                         cut(0);
                     }
                 }
@@ -6283,7 +6285,11 @@ fn second_tenure_of_the_marks_case(
                     false => cut(2),
                 }
                 read(check(exercise))
-            });
+            };
+            let marks = combinations.map(|marks| marked(marks, &Given::default()));
+            // The armed record alone is lost: the start record still names late.
+            let lost =
+                [[false, true, true], [false, false, false]].map(|marks| marked(marks, given));
             // Even with a matching settle digest, the reader rejects the interrupted start's owner record if
             // `owed` exceeds `acked` or `session` differs from the open record's `session`.
             launched(base, (FIRST_BOOT, 1_000_000), 1, given);
@@ -6342,7 +6348,7 @@ fn second_tenure_of_the_marks_case(
             (
                 (whole, swapped, same),
                 earlier,
-                (marks, foreign, refused),
+                ((marks, lost), foreign, refused),
                 scans,
                 (shapes, owed),
                 ends,
@@ -6405,6 +6411,10 @@ fn second_tenure_of_the_marks_case(
                  unarmed start: {read:?}"
             ),
         }
+    }
+    for read in &lost {
+        let why = "cell-armed.1 is absent: start 1 was given late";
+        assert!(no_result(read, why), "{read:?}");
     }
     let [foreign, conflicting] = foreign;
     assert!(

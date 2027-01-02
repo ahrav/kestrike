@@ -722,7 +722,8 @@ fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_t
 /// wrote the pattern, and the gated check, with the instant unset and under the control arm, runs the cell's
 /// check once and prints that check's `RESULT` and `CLOCK` lines as they stand but for the format version,
 /// which it states as text. A refusal that took a record of every cycle for a crash exercise's would end
-/// this check with 2.
+/// this check with 2. The start record alone then tells a crash exercise's cycle whose armed record is lost: the check
+/// ends with 2 where it states a stream.
 #[test]
 fn the_case_prints_the_cell_s_lines_to_the_byte_over_a_cycle_with_no_record_of_a_crash_exercise() {
     let given = Given::default();
@@ -743,10 +744,60 @@ fn the_case_prints_the_cell_s_lines_to_the_byte_over_a_cycle_with_no_record_of_a
             let var = worded(exercise, dir, given);
             (what, composed(&armed(exercise, given.0), &var, None, None))
         });
-        (sent, rows)
+        let var = worded(exercise, dir, (None, None));
+        let judged = |miss| {
+            let (exit, lines, _, runs) = composed(exercise, &var, miss, None);
+            let code = super::crash_tests::tagged(&lines, "RESULT");
+            (exit, runs, code.map(|result| result["ok"].clone()))
+        };
+        let start = record_name("start", 1);
+        let whole = state::read(dir, &start).unwrap().unwrap();
+        let put = |text: &str| state::publish(dir, &start, text.as_bytes()).unwrap();
+        // The cycle is a crash exercise's whose armed record is lost: its start record states the stream.
+        let stream = Given {
+            instant: Some(super::instants::Instant::Streaming),
+            ..given
+        };
+        super::crash_tests::launched(
+            &exercise.base,
+            (super::commands_tests::FIRST_BOOT, 1_000_000),
+            1,
+            &stream,
+        );
+        let (key, _) = filled(&super::crash_tests::cycle_ledger(exercise))[0];
+        let lost = [None, Some(key)].map(judged);
+        // A start record with no such statement leaves unsaid what its start was given.
+        put(&whole.replace("\"handed\":{},", ""));
+        let failed = printed_by(&[&cell(false, "check:1").to_string()], &["{}"]);
+        let failing = |printed: &mut Vec<u8>, seen: &Witness| {
+            let listening = listened(seen, Ok(exercise.base.clone()), |_| Ok(false));
+            assert_eq!(
+                listening(dir),
+                Ok(false),
+                "no refusal ends the cell's check"
+            );
+            printed.extend_from_slice(&failed);
+            0
+        };
+        let mut out = Vec::new();
+        let stands = check_by(&var, own_euid(), failing, &mut out);
+        let unsaid = (judged(None), (stands, out.is_empty()));
+        put(&whole);
+        (sent, rows, (lost, unsaid))
     };
-    let (first, (sent, rows), _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+    let (first, (sent, rows, (lost, unsaid)), _) =
+        tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
     assert_eq!((first.open, sent), (Opened::Cold, 0), "{first:?}");
+    assert_eq!(
+        lost,
+        [(2, 1, None), (2, 1, None)],
+        "the crash exercise's check judges the cycle"
+    );
+    assert_eq!(
+        unsaid,
+        ((2, 1, None), (0, false)),
+        "no verdict that holds stands on a statement that does not read, and a failure does"
+    );
     let stands = |kind: &str| dir.join(record_name(kind, 1)).exists();
     assert_eq!(
         ["armed", "instant", "reuse", "ask"].map(stands),

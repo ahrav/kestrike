@@ -50,7 +50,8 @@ The gated start and its owner also read:
                              exits 2 for a word of a crash's instant, since it then judges a state's reading and
                              takes no pass on such a word. A crash exercise's cycle is judged by
                              gated::crash::check, which reads no instant's word and takes each interrupted
-                             start's instant from its cell-armed.<ordinal> record under either arm
+                             start's instant from its cell-armed.<ordinal> record under either arm,
+                             held to what cell-start.<ordinal> states that the start was given
   KESTRIKE_CELL_POINT        unset or empty, or one of segment-write, segment-landed, header-write, header-landed,
                              suffix-write, suffix-landed, checkpoint-write, checkpoint-landed, invalidation-write,
                              invalidation-landed: the point of a crash exercise's kill, read under either arm.

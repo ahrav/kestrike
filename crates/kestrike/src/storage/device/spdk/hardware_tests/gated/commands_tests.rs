@@ -2803,11 +2803,26 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
                 let exit = super::commands::owner_under(&cycle.var(), caller, &kind, &records);
                 (exit, log.borrow().len())
             };
+            // The start record states what the unit is given, as the start that launches the unit writes it.
+            let stated = |cycle: &custody::Cycle| {
+                let given = super::instants::Given::read(&cycle.var()).unwrap();
+                cycle.launched(1, 1_000_000, &given);
+            };
             cycle.vars.extend([
                 named("INSTANT", "streaming"),
                 named("STREAM_ROUNDS", "1000"),
                 named("STREAM_PACE_MS", "3"),
             ]);
+            let mut unlike = custody::Cycle::new();
+            unlike.started(1);
+            unlike.vars.extend([named("INSTANT", "streaming")]);
+            assert_eq!(
+                ran(&unlike),
+                (2, 0),
+                "the start record states that the unit was given no instant"
+            );
+            assert!(!unlike.state.join("cell-armed.1").exists());
+            stated(&cycle);
             assert_eq!(
                 ran(&cycle),
                 (2, 0),
@@ -2816,6 +2831,7 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
             let unarmed = super::instants::Armed::read(&cycle.state, &cycle.base(), 1);
             assert_eq!(unarmed.map(|armed| armed.is_none()), Ok(true));
             cycle.vars.extend([named("STREAM_ROUNDS", "2")]);
+            stated(&cycle);
             assert_eq!(
                 ran(&cycle),
                 (1, 3),
@@ -2916,18 +2932,88 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 Err(HOLDS_ANOTHER.to_owned())
             );
             assert_eq!(Armed::read(&state, &base, 1).map(drop), other());
-            assert_eq!(super::commands::armed(&exercise, &crash), 1);
+            assert_eq!(confirmed(&exercise, &crash), 1);
             let stands = std::fs::read_to_string(&armed).unwrap();
             assert_eq!(stands, earlier, "the entry that stood stays");
             // The control: the record that is written for this launch is taken by each of them.
             std::fs::remove_file(&armed).unwrap();
             assert_eq!(Armed::lodged(&state, &base, 1, &crash), Ok(()));
             assert_eq!(Armed::unopposed(&state, &base, 1, &crash), Ok(()));
-            assert_eq!(super::commands::armed(&exercise, &crash), 0);
+            assert_eq!(confirmed(&exercise, &crash), 0);
             let read = Armed::read(&state, &base, 1).unwrap().unwrap();
             assert!(read.holds(&crash), "{read:?}");
+            // An owner whose unit was given another stream than its start record states, or a stream where that states
+            // none, would lodge a record that each reader refuses. Its entry asks here ahead of its custody, and refuses
+            // one that was given none beside a stated stream as well.
+            let owned = |given: &Given| Armed::owned(&state, &base, 1, given).map(drop);
+            assert_eq!(owned(&crash), Ok(()));
+            let stood = std::fs::read_to_string(&armed).unwrap();
+            std::fs::remove_file(&armed).unwrap();
+            let unlike =
+                "cell-start.1 states another instant or stream than its owner's unit was given";
+            for (stated, unit) in [
+                (stream(3), crash),
+                (Given::default(), crash),
+                (crash, Given::default()),
+            ] {
+                cycle.launched(1, 1_000_000, &stated);
+                assert_eq!(owned(&unit), Err(unlike.to_owned()), "{stated:?}, {unit:?}");
+            }
+            // The unit of start 1 has ended and start 2 was launched with the same stream before start 1 goes on. It
+            // confirms the start that it launched: its own record, which it lodges again where it is gone, and never that
+            // of start 2. Where another start took its ordinal it confirms none.
+            cycle.launched(1, 2_000_000, &crash);
+            cycle.launched(2, 1_000_000, &crash);
+            assert_eq!(Armed::lodged(&state, &base, 2, &crash), Ok(()));
+            let record = std::fs::read_to_string(state.join("cell-start.1")).unwrap();
+            let owner =
+                super::commands::Cased(Binder::new(cycle.host.clone(), state.clone()), crash);
+            use super::super::cell::commands::Owner;
+            assert_eq!(owner.confirms(&base, 1, &record), Ok(()));
+            assert_eq!(std::fs::read_to_string(&armed).unwrap(), stood);
+            std::fs::remove_file(&armed).unwrap();
+            cycle.launched(1, 3_000_000, &crash);
+            let refused = owner.confirms(&base, 1, &record).unwrap_err();
+            let another = "cell-start.1 is another start's than the one that this start launched";
+            assert_eq!(refused[0], another);
+            assert!(refused[1].contains("is not confirmed"), "{refused:?}");
+            assert!(!armed.exists(), "no record is lodged for the other start");
         },
     );
+}
+
+/// The exit of the start that launched the last start of the cycle of `exercise` and was given `given`, as `launched`
+/// takes it from the confirmation of the armed record.
+pub(super) fn confirmed(
+    exercise: &super::super::cell::exercise::Exercise,
+    given: &super::instants::Given,
+) -> i32 {
+    let base = &exercise.base;
+    let last = super::super::cell::exercise::last_start(&base.state).unwrap();
+    let name = super::super::cell::exercise::record_name("start", last);
+    let record = state::read(&base.state, &name).unwrap().unwrap();
+    let ended = super::commands::armed(base, (last, &record), given);
+    super::super::cell::commands::exit_told(ended)
+}
+
+/// The two records of start `ordinal` as `launched` leaves them, over no unit: the start record states what `binder`
+/// hands the unit, and behind an accepted open, which an `exit` of 0 stands for, `binder` confirms the start.
+fn launched_over_no_unit(
+    base: &super::super::cell::inputs::Base,
+    binder: &dyn super::super::cell::commands::Owner,
+    ordinal: u64,
+    exit: i32,
+) -> i32 {
+    use super::super::cell::exercise::{handing_record, record_name};
+    let boot = crate::bind::mappings_tests::sample(None).boot;
+    let clocks = ((1_000_000, None, None), true);
+    let start = handing_record(base, ordinal, &boot, clocks, &binder.passed());
+    let name = record_name("start", ordinal);
+    state::publish(&base.state, &name, start.as_bytes()).unwrap();
+    match exit {
+        0 => super::super::cell::commands::exit_told(binder.confirms(base, ordinal, &start)),
+        exit => exit,
+    }
 }
 
 /// The refusal of the armed record's writer beside an entry that is not the one it writes.
@@ -5701,13 +5787,7 @@ fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2
             super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
                 launched.set(launched.get() + 1);
                 *handed.borrow_mut() = binder.passed();
-                let boot = crate::bind::mappings_tests::sample(None).boot;
-                let clocks = (1_000_000, None, None);
-                let start =
-                    super::super::cell::exercise::start_record(&base, 1, &boot, clocks, true);
-                let name = super::super::cell::exercise::record_name("start", 1);
-                state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
-                0
+                launched_over_no_unit(&exercise.base, binder, 1, 0)
             });
         let armed = Armed::read(&cycle.state, &base, 1).unwrap();
         let armed = armed.map(|armed| armed.instant);
@@ -5804,14 +5884,8 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     assert!(refused.starts_with("the sizing: "), "{refused}");
     cycle.launched(1, 1_000_000, &given);
     let read = || Armed::read(&cycle.state, &exercise.base, 1).unwrap();
-    let behind = |exit: i32, crash: &Given| super::commands::behind_launch(exit, &exercise, crash);
-    assert_eq!(
-        (behind(1, &given), read()),
-        (1, None),
-        "a launch that failed"
-    );
-    assert_eq!((behind(0, &Given::default()), read()), (0, None));
-    assert_eq!(behind(0, &given), 0);
+    assert_eq!((confirmed(&exercise, &Given::default()), read()), (0, None));
+    assert_eq!(confirmed(&exercise, &given), 0);
     let armed = read().unwrap();
     assert_eq!(
         (armed.instant, armed.rounds, armed.pace_ms),
@@ -5825,7 +5899,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     };
     let written = entry();
     assert_eq!(
-        super::commands::armed(&exercise, &given),
+        confirmed(&exercise, &given),
         0,
         "the record that stands is the record this start writes"
     );
@@ -5835,7 +5909,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         "the second call leaves the entry that the first call wrote"
     );
     assert_eq!(
-        (super::commands::armed(&exercise, &many), read()),
+        (confirmed(&exercise, &many), read()),
         (1, Some(armed)),
         "a record of another stream stands and stays"
     );
@@ -5853,7 +5927,10 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         },
     ];
     for unadmitted in outside {
-        assert_eq!(super::commands::armed(&exercise, &unadmitted), 1);
+        assert_eq!(confirmed(&exercise, &unadmitted), 1);
+        let why = Armed::lodged(&state, &exercise.base, 2, &unadmitted).unwrap_err();
+        let domain = "cell-armed.2 is not written for a stream that no start admits: ";
+        assert!(why.starts_with(domain), "{why}");
         assert_eq!(
             Armed::read(&state, &exercise.base, 2),
             Ok(None),
@@ -5866,7 +5943,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         ..given
     };
     cycle.launched(2, 1_000_000, &inside);
-    assert_eq!(super::commands::armed(&exercise, &inside), 0);
+    assert_eq!(confirmed(&exercise, &inside), 0);
     let bounds = Armed::read(&state, &exercise.base, 2).unwrap().unwrap();
     assert_eq!((bounds.rounds, bounds.pace_ms), (Some(1), Some(longest)));
 }
@@ -5899,6 +5976,9 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         owner.contains("Given::launching(&instant::crash_words(var))")
             && owner.contains("(records, &crash)")
     );
+    // The owner command reaches its tenure through the comparison with its start record alone.
+    let stated = "held_and_served(exercise, given, binder, (records, &crash), armed, clock)";
+    assert!(owner.contains(stated) && !owner.contains(" served("));
     let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
@@ -5906,7 +5986,6 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "kinded(var, binder, word, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
-        "behind_launch(exit, exercise, &crash)",
     ];
     let places = steps.map(|step| start.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
@@ -5917,13 +5996,29 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (ahead, _) = ahead.split_once("\n}\n").unwrap();
     let steps = [
         "carried(exercise, workload_sha256, crash, None)?;",
-        "instants::same_stream(&exercise.base.state, &exercise.base, crash)",
+        "instants::same_stream(dir, base, last.saturating_add(1), crash)",
     ];
     let places = steps.map(|step| ahead.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
         places.is_sorted(),
         "the start sizes with the stream and holds it to the earlier start's: {places:?}"
     );
+    // The launch holds the lifecycle lock from ahead of its look at the earlier starts to behind the confirmation of the
+    // start that it launched, so no other start opens in between.
+    let (_, launched) = (include_str!("../cell/commands.rs"))
+        .split_once("pub(crate) fn launched(")
+        .unwrap();
+    let (launched, _) = launched.split_once("\n}\n").unwrap();
+    let steps = [
+        "let cycle = match lifecycle(&within(held))",
+        "binder.follows(base, ordinal)",
+        "state::publish(dir, &record_name(\"start\", ordinal), record.as_bytes())",
+        "let unopened = submit_bound(",
+        "unopened.and_then(|()| confirmed())",
+        "drop(cycle);\n    exit_told(unopened)",
+    ];
+    let places = steps.map(|step| launched.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(places.is_sorted(), "{places:?}");
 }
 
 #[test]
@@ -5953,8 +6048,19 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
         state::publish(&cycle.state, &name, text.as_bytes()).unwrap();
     };
     let exercise = |cycle: &custody::Cycle| Exercise::read(&cycle.var()).unwrap();
+    // Each start is asked twice: ahead of its launch, and by its binder under the lock that it launches under, where a
+    // start that opened meanwhile is an earlier start.
     let ahead = |cycle: &custody::Cycle, crash: &Given| {
-        super::commands::ahead_of_launch(&exercise(cycle), &digest, crash)
+        let asked = super::commands::ahead_of_launch(&exercise(cycle), &digest, crash);
+        let (base, binder) = (cycle.base(), super::super::cell::binding::Binder::new);
+        let binder = binder(cycle.host.clone(), cycle.state.clone());
+        let next = super::super::cell::exercise::last_start(&cycle.state).unwrap() + 1;
+        let follows = super::super::cell::commands::Owner::follows;
+        let locked = follows(&super::commands::Cased(binder, *crash), &base, next);
+        if !(asked.as_ref()).is_err_and(|why| why.starts_with("the sizing: ")) {
+            assert_eq!(locked, asked, "{crash:?}");
+        }
+        asked
     };
     let stream = |rounds: u64| Given {
         instant: Some(Instant::Streaming),
@@ -6011,7 +6117,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     cycle.started(3);
     cycle.launched(3, 1_000_000, &stream(2));
     opened(&cycle, 3, Opened::Cold);
-    assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
+    assert_eq!(confirmed(&exercise(&cycle), &stream(2)), 0);
     assert_eq!(
         admitted(&cycle),
         [false, false, true, false, false],
@@ -6044,7 +6150,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     cycle.started(4);
     opened(&cycle, 4, Opened::Cold);
     cycle.launched(4, 1_000_000, &held);
-    assert_eq!(super::commands::armed(&exercise(&cycle), &held), 0);
+    assert_eq!(confirmed(&exercise(&cycle), &held), 0);
     let read_back = super::instants::Armed::read(&cycle.state, &cycle.base(), 4);
     let read_back = read_back
         .unwrap()
@@ -6070,7 +6176,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     cycle.started(6);
     opened(&cycle, 6, Opened::Cold);
     cycle.launched(6, 1_000_000, &late(200_000));
-    assert_eq!(super::commands::armed(&exercise(&cycle), &late(200_000)), 0);
+    assert_eq!(confirmed(&exercise(&cycle), &late(200_000)), 0);
     let behind_late = [false, false, false, false, true];
     assert_eq!(
         admitted(&cycle),
@@ -6156,7 +6262,7 @@ fn streamed() -> custody::Cycle {
     std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
     let exercise = Exercise::read(&cycle.var()).unwrap();
     cycle.launched(1, 1_000_000, &stream_of(2));
-    assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
+    assert_eq!(confirmed(&exercise, &stream_of(2)), 0);
     cycle
 }
 
@@ -6258,7 +6364,7 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     opened_at(&cycle, 2, true);
     let exercise = Exercise::read(&cycle.var()).unwrap();
     cycle.launched(2, 1_000_000, &stream_of(2));
-    assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
+    assert_eq!(confirmed(&exercise, &stream_of(2)), 0);
     assert_eq!(
         admitted(&cycle),
         same,
@@ -6334,21 +6440,12 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
         unit: String::new(),
     };
     let started = |ordinal: u64, exit: i32| {
-        let launch = |exercise: &super::super::cell::exercise::Exercise| {
-            let boot = crate::bind::mappings_tests::sample(None).boot;
-            let clocks = (1_000_000, None, None);
-            let start =
-                super::super::cell::exercise::start_record(&base, ordinal, &boot, clocks, true);
-            let name = super::super::cell::exercise::record_name("start", ordinal);
-            state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
-            exit
-        };
         super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
             assert!(
                 binder.passed().contains(&handed),
                 "the start's binder hands the unit the word"
             );
-            launch(exercise)
+            launched_over_no_unit(&exercise.base, binder, ordinal, exit)
         })
     };
     assert_eq!(started(1, 1), 1, "a launch that failed");

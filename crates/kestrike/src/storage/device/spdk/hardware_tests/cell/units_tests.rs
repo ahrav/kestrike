@@ -719,6 +719,22 @@ fn the_pinned_record_lines_read_back() {
     let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
     let end = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
     assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
+    // Two launches that read their clocks in one microsecond leave two records, each with its own launch.
+    let launched = ["0", "1"].map(|digit| {
+        let launch = super::inputs::Launch {
+            id: digit.repeat(32),
+            state: (1, 2),
+        };
+        let launched = super::inputs::Base {
+            launch: Some(launch),
+            ..base.clone()
+        };
+        let record = start_record(&launched, 1, "boot", (5, None, None), true);
+        let id = format!("\"launch\":\"{}\",", digit.repeat(32));
+        assert_eq!(record.replace(&id, ""), start, "{record}");
+        record
+    });
+    assert_ne!(launched[0], launched[1]);
     assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
     assert_eq!(end_record(&base, 1, Ended::Failed), end);
     for (kind, line) in [("start", start), ("open", open), ("end", end)] {
@@ -726,12 +742,12 @@ fn the_pinned_record_lines_read_back() {
         std::fs::write(dir.join(record_name(kind, 1)), line).unwrap();
     }
     assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);
-    assert_eq!(handed(dir, 1, &base), Ok(Handed::new()));
+    assert_eq!(handed(start, 1, &base), Ok(Handed::new()));
     // A start record with no such member still reads as its start, and tells nothing of what the start handed on.
     std::fs::write(dir.join("cell-start.1"), unstated).unwrap();
     assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);
     let unsaid = "cell-start.1 does not state what its start handed its owner's unit";
-    assert_eq!(handed(dir, 1, &base), Err(unsaid.to_owned()));
+    assert_eq!(handed(unstated, 1, &base), Err(unsaid.to_owned()));
     assert_eq!(
         opening(dir, 1, &base).unwrap().unwrap().0.open,
         Opened::Cold

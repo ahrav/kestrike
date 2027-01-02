@@ -1167,7 +1167,9 @@ pub(crate) fn start_record(
 }
 
 /// `handing_record` is the record of start `ordinal`. Its member `handed` states each variable of the owner's kind that
-/// the start hands its owner's unit, by its name, and is empty for a start that hands none.
+/// the start hands its owner's unit, by its name, and is empty for a start that hands none. Where `base` holds the
+/// start's launch the record states its identifier as `launch`, as the open record does: two starts can read their
+/// clocks in one microsecond, and the identifier alone then tells their records, and the digests of those, apart.
 pub(crate) fn handing_record(
     base: &Base,
     ordinal: u64,
@@ -1176,7 +1178,7 @@ pub(crate) fn handing_record(
     handed: &[(String, String)],
 ) -> String {
     let handed: Handed = handed.iter().cloned().collect();
-    let value = json!({
+    let mut value = json!({
         "handed": handed,
         "form": FORM,
         "run": base.run,
@@ -1188,6 +1190,9 @@ pub(crate) fn handing_record(
         "boottime_us": boottime_us,
         "wall_us": wall_us,
     });
+    if let Some(launch) = &base.launch {
+        value["launch"] = launch.id.clone().into();
+    }
     format!("{value}\n")
 }
 
@@ -1325,11 +1330,14 @@ pub(crate) fn held(
     base: &Base,
 ) -> Result<Option<Value>, String> {
     let name = record_name(kind, ordinal);
-    let Some(text) =
-        state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?
-    else {
-        return Ok(None);
-    };
+    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    text.map(|text| held_in(&text, kind, ordinal, base))
+        .transpose()
+}
+
+/// `held_in` is [`held`] of the text `text`, which a caller read at the record's name.
+fn held_in(text: &str, kind: &str, ordinal: u64, base: &Base) -> Result<Value, String> {
+    let name = record_name(kind, ordinal);
     let value: Value = (text.strip_suffix('\n'))
         .and_then(|line| serde_json::from_str(line).ok())
         .filter(|value: &Value| format!("{value}\n") == text)
@@ -1343,7 +1351,7 @@ pub(crate) fn held(
         && value["ordinal"].as_u64() == Some(ordinal)
         && value["run"].as_str() == Some(&base.run)
         && value["cycle"].as_u64() == Some(base.cycle);
-    own.then_some(Some(value))
+    own.then_some(value)
         .ok_or(format!("{name} is of another form, run, cycle or ordinal"))
 }
 
@@ -1734,19 +1742,20 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
 /// What a start hands its owner's unit: the value of each variable of the owner's kind, by the variable's name.
 pub(crate) type Handed = std::collections::BTreeMap<String, String>;
 
-/// `handed` is what start `ordinal` handed its owner's unit, as its start record states it.
+/// `handed` is what start `ordinal` handed its owner's unit, as `text`, the text of its start record, states it.
 ///
 /// # Errors
 ///
-/// `handed` returns an error that names the record: where none of this run, cycle and ordinal stands or reads, and for
-/// one with no such statement, which leaves unsaid what its start handed on.
-pub(crate) fn handed(dir: &Path, ordinal: u64, base: &Base) -> Result<Handed, String> {
-    let name = record_name("start", ordinal);
-    let value = held(dir, "start", ordinal, base)?;
-    let value = value.ok_or_else(|| format!("{name} does not stand"))?;
+/// `handed` returns an error that names the record: for a text that is none of this run, cycle and ordinal, and for one
+/// with no such statement, which leaves unsaid what its start handed on.
+pub(crate) fn handed(text: &str, ordinal: u64, base: &Base) -> Result<Handed, String> {
+    let value = held_in(text, "start", ordinal, base)?;
     (value.get("handed"))
         .and_then(|handed| serde_json::from_value(handed.clone()).ok())
-        .ok_or_else(|| format!("{name} does not state what its start handed its owner's unit"))
+        .ok_or_else(|| {
+            let name = record_name("start", ordinal);
+            format!("{name} does not state what its start handed its owner's unit")
+        })
 }
 
 /// A span subtracts readings only when `boot` matches the start record's boot id and both `host_time` flags are `true`, placing both readings in the same boot and the host's time namespace.

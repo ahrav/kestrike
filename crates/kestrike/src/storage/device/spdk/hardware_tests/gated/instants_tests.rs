@@ -1121,7 +1121,7 @@ fn the_stream_check_of_the_next_start_is_refused_where_a_counted_record_stands_w
         Given::default(),
         given(&[("INSTANT", "streaming")]).unwrap(),
     ];
-    let checked = || streams.map(|given| same_stream(&dir, &base, &given));
+    let checked = || streams.map(|given| same_stream(&dir, &base, 2, &given));
     let [plain, streaming] = checked();
     let other = streaming.unwrap_err();
     assert_eq!(plain, Ok(()), "start 1 was armed with no stream");
@@ -1777,6 +1777,31 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
             "{other}: {refused}"
         );
     }
+    // The start record of an earlier program names no launch. It is read as its start above, and the armed record of its
+    // digest is none of a start of the same clocks that names one.
+    let launch = super::super::cell::inputs::Launch {
+        id: "0".repeat(32),
+        state: (1, 2),
+    };
+    let launched = super::super::cell::inputs::Base {
+        launch: Some(launch),
+        ..base.clone()
+    };
+    let clocks = ((1, None, None), true);
+    let named = super::super::cell::exercise::handing_record(
+        &launched,
+        1,
+        "boot",
+        clocks,
+        &stream_given.passed(),
+    );
+    assert!(named.contains("\"launch\":") && !start(1).contains("\"launch\":"));
+    publish("cell-armed.1", &whole);
+    publish("cell-start.1", &named);
+    let refused = Armed::stated(&dir, &base, 1).unwrap_err();
+    let another = "cell-armed.1 is another start's: it states another digest than cell-start.1 has";
+    assert_eq!(refused, another);
+    publish("cell-start.1", &start(1));
     // A record of form 1 holds no digest of its start's record. The refusal names that form.
     let former = whole.replace("\"form\":2", "\"form\":1");
     let former = former.replace(&format!("\"started\":\"{digest}\","), "");
