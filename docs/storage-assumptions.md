@@ -41,8 +41,10 @@ rests on. The cell of each on the stating places names the obligation record tha
 unverified, and the cell of FENCE-EXCLUSION the test devices that
 assume it, with no quotation: those places stand in the tree of the commit the other
 places were read at, and the tool `record-places` reads no word of them. One reading on a device that bears
-on FENCE-RETENTION stands in its own cell on who establishes it, and the others stand in the rows
-FENCE-EXCLUSION and REGISTRATION-END.
+on FENCE-RETENTION stands in its own cell on who establishes it. The others stand in the rows FENCE-EXCLUSION
+and REGISTRATION-END, and the newest in the paragraph behind the table that gives two readings more beside the
+row REGISTRATION-END: there, behind a forced detach and a new attachment of the lost owner's host beside a
+second attached one, both hosts' Reports listed the row, still holding.
 
 The row UNWRITTEN-BYTES states a premise of the volume that no cited place states: a block that no tenure wrote
 holds any bytes. Its cell on the stating places quotes the repository's checks that such a block meets. Its
