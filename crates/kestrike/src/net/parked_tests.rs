@@ -814,16 +814,22 @@ fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
 }
 
 /// One step below the least lookup work start admits funds no join over the
-/// fill table. The owner starts at 300 over 256 records at an index depth of
-/// one and the key's upload opens under that work, which the PUT core keeps.
-/// The test then lowers the GETs' work to 299, which start refuses: a GET of
-/// the key under upload ends `Missing`, joins nothing, and its join that ran
-/// out is counted. Behind the least miss the join pays its gate try, a visit
-/// for each record, the comparison for the key's own upload and the update
-/// of the observer count, so a join that left one of those steps unpaid
-/// would park the GET. The storage's hash keys are fixed, so the object the
-/// scene's owner starts over is never a candidate of the looked-up key's
-/// search, and the lookup pays the least miss.
+/// fill table, and the join that ran out leaves the upload joinable. The
+/// owner starts at 300 over 256 records at an index depth of one and the
+/// key's upload opens under that work, which the PUT core keeps. The test
+/// then lowers the GETs' work to 299, which start refuses: a GET of the key
+/// under upload ends `Missing`, joins nothing, and its join that ran out is
+/// counted. Behind the least miss the join pays its gate try, a visit for
+/// each record, the comparison for the key's own upload and the update of
+/// the observer count, so a join that left one of those steps unpaid would
+/// park the GET. With the work back at 300 the next GET parks behind the
+/// same open upload as its one follower and reads the published version,
+/// one join beside the one that ran out: a join that ran out at its last
+/// debit and left the upload's record closed to followers would keep that
+/// GET from parking, and one that kept a follower's place on the record
+/// would leave the upload two followers. The storage's hash keys are fixed,
+/// so the object the scene's owner starts over is never a candidate of the
+/// looked-up key's search, and each lookup pays the least miss.
 #[test]
 fn one_step_below_the_least_lookup_work_funds_no_join() {
     const LEAST: usize = TABLE + 14 + 15 * 2;
@@ -834,13 +840,37 @@ fn one_step_below_the_least_lookup_work_funds_no_join() {
         ..OWNER
     };
     super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
-        let (_put, _object) = open_upload(&mut scene);
+        let (put, object) = open_upload(&mut scene);
         scene.owner.set_lookup_work(LEAST - 1);
         let id = get(&mut scene, 1, 30_000_000);
         let (outcome, _) = collect(&mut scene, 1, id);
         assert_eq!(outcome, Some(Outcome::Missing), "one step below the least");
         let report = scene.owner.report().parked;
         assert_eq!((report.joined, report.work_exhausted), (0, 1));
+        // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
+        assert!(scene.clients[1].retire(id), "a decided GET retires");
+        scene.owner.set_lookup_work(LEAST);
+        let next = get(&mut scene, 1, 30_000_000);
+        drive(&mut scene, 10);
+        assert_eq!(
+            parked(&scene),
+            1,
+            "the join that ran out left the upload joinable"
+        );
+        let followers: Vec<u64> = (scene.owner.parked_view().entries.iter())
+            .map(|(_, _, observers)| *observers)
+            .collect();
+        assert_eq!(
+            followers,
+            [1],
+            "the upload counts the parked GET alone as its follower"
+        );
+        finish_upload(&mut scene, put, &object);
+        let (outcome, bytes) = collect(&mut scene, 1, next);
+        assert_eq!(outcome, Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+        let report = scene.owner.report().parked;
+        assert_eq!((report.joined, report.work_exhausted), (1, 1));
     });
 }
 
