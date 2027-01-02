@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-history-oracle-excuses-a-refused-load-on-recorded-journal-damage-alone-a-newer-record-of-the-cut-ends-the-window",
-  "kind": "contract-change",
-  "changed": "The invariant of the record history-oracle-excuses-a-refused-load-on-recorded-journal-damage-alone reads otherwise in one clause. On the recorded fault that still excuses: \"with no load between that restored from the cut, still excuses\" reads \"with no newer record of that cut and no load between that restored from it, still excuses\". No other word of the invariant changes.",
-  "property_action": {
-    "action": "none",
-    "reason": "The clause said more than its case compares: it left out that a newer record of the cut ends the window of an earlier fault, as a restore from the cut does. a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_fault_agree of net/takeover_history_tests/report_match.rs expects no block named for a fault between two records of the cut, and none for a fault behind a restore and ahead of a later record. No promise of the product changes, and no test, control, judgment or test outcome does."
-  }
-}

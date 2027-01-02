@@ -1042,11 +1042,18 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
     }
 }
 
-/// Binds a Unix socket at `path`, an entry whose open for reading fails with `ENXIO`. On Linux the
-/// socket is bound under the name `s` in `path`'s directory, named through a descriptor of that
-/// directory, so the bound address has the same short length wherever the directory stands, and is then
-/// renamed to `path`. On another host the address is the directory's path and `s`.
+/// Leaves a Unix socket at `path`, an entry whose open for reading fails with `ENXIO`, with no
+/// listener behind it.
 pub(crate) fn socket_at(path: &Path) {
+    drop(bound_at(path));
+}
+
+/// Binds a Unix socket at `path` and returns its listener. On Linux the socket is bound under the name
+/// `s` in `path`'s directory, named through a descriptor of that directory, so the bound address has the
+/// same short length wherever the directory stands, and is then renamed to `path`. On another host the
+/// address is the directory's path and `s`. A bind that fails panics with `path`, its length and the
+/// error's kind.
+pub(crate) fn bound_at(path: &Path) -> std::os::unix::net::UnixListener {
     let directory = path.parent().expect("the socket has a directory");
     let short = directory.join("s");
     #[cfg(target_os = "linux")]
@@ -1057,10 +1064,14 @@ pub(crate) fn socket_at(path: &Path) {
     };
     #[cfg(not(target_os = "linux"))]
     let bound = std::os::unix::net::UnixListener::bind(&short);
-    drop(bound.expect("the socket binds"));
+    let bound = bound.unwrap_or_else(|error| {
+        let (at, length, kind) = (path.display(), path.as_os_str().len(), error.kind());
+        panic!("no socket binds for {at}, {length} bytes: {kind:?}")
+    });
     fs::rename(&short, path).expect("the socket takes its name");
     let kind = fs::symlink_metadata(path).expect("the socket is looked up");
     assert!(std::os::unix::fs::FileTypeExt::is_socket(&kind.file_type()));
+    bound
 }
 
 /// The result of `work`, run on a thread of its own, or a panic once `work` has run for ten seconds:

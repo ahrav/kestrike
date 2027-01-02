@@ -103,7 +103,7 @@ use crate::storage::page_coverage::{Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
 use crate::storage::store_tests::{client as store_client, shard};
-use crate::storage::warm_sim::{block_unit, invalidation_of, object_key};
+use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, whole_block_records};
 use crate::storage::{MetadataOutcome, Operation};
 
 use super::fleet::degraded::covers;
@@ -427,15 +427,33 @@ fn reads_suffix(world: &World, lost: Tenure, n: u8) -> bool {
     }) && (world.a.entries.iter()).any(|entry| entry.key == object_key(n))
 }
 
+/// Whether any block of `lost`'s suffix on the media holds a whole record of the removal of A's captured entry of object
+/// `n`. Where [`removal`] ends at the first block that does not read whole, this reads every block that the shard record
+/// names for the suffix, each by itself, and classifies no hole. So a case that takes a `None` of [`removal`] for a media
+/// without the record asks this as well, behind [`reads_suffix`].
+fn removal_anywhere(world: &World, lost: Tenure, n: u8) -> bool {
+    assert!(reads_suffix(world, lost, n), "{lost:?}'s own suffix, last");
+    let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
+    let record = restart_tests::shard_now(&world.records);
+    let suffix = record.ancestry.as_slice().last();
+    let (captured, suffix) = captured.zip(suffix).expect("as `reads_suffix` found");
+    (suffix.start..suffix.end).any(|lsn| {
+        let block = world.unit(block_unit(lsn));
+        whole_block_records(&block, suffix.session, lsn)
+            .is_some_and(|records| records.contains(&invalidation_of(captured)))
+    })
+}
+
 /// What the INVALIDATE of object `n` that `lost`'s owner never acknowledged left of the entry A captured, behind
 /// the fence of the successor whose session is `fence`: the stored coverage page first, then the media ([`removal`]).
 ///
 /// # Panics
 ///
 /// When the page or its entries do not decode, when it holds another fence or another interval of the key than the
-/// INVALIDATE's, when it does not cover the INVALIDATE and [`reads_suffix`] does not hold, and when it covers the
-/// INVALIDATE and holds no entry of its interval: a load omits a version 0 entry for any interval of its key, and
-/// [`covers`] tests the INVALIDATE's interval on a page with entries, and gives true for a saturated page.
+/// INVALIDATE's, when it does not cover the INVALIDATE and [`reads_suffix`] does not hold or [`removal`] meets no record
+/// where one stands behind the end of its read ([`removal_anywhere`]), and when it covers the INVALIDATE and holds no entry
+/// of its interval: a load omits a version 0 entry for any interval of its key, and [`covers`] tests the INVALIDATE's
+/// interval on a page with entries, and gives true for a saturated page.
 fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
     let entry = (object_key(n), super::interval());
     let page = world.page_key(n);
@@ -462,7 +480,14 @@ fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
         reads_suffix(world, lost, n),
         "the last suffix is {lost:?}'s own, no block of it below the cut, and A captured object {n}"
     );
-    removal(world, lost, n).map_or(Left::Neither, |frozen| Left::Removed { frozen })
+    removal(world, lost, n).map_or_else(
+        || {
+            let behind = removal_anywhere(world, lost, n);
+            assert!(!behind, "no block holds the removal of object {n} whole");
+            Left::Neither
+        },
+        |frozen| Left::Removed { frozen },
+    )
 }
 
 /// What one case recorded: the observation that withdrew C, the oracle history and the ownership steps.
@@ -845,6 +870,10 @@ fn run(case: Case, ahead: Ahead) -> Ran {
                 None,
                 "{name}: a read of C's suffix up to the first block that does not read whole meets no removal record"
             );
+            assert!(
+                !removal_anywhere(world, tenure, n),
+                "{name}: no block behind the end of that read holds the removal's record"
+            );
             world.events.push(Event::Unanswered {
                 n,
                 label: super::first(n),
@@ -1215,6 +1244,11 @@ fn lost_beside(
             removal(world, c.tenure, n).is_some(),
             landed,
             "{name}: C's suffix on the media holds the removal's record or none"
+        );
+        assert_eq!(
+            removal_anywhere(world, c.tenure, n),
+            landed,
+            "{name}: some block of C's suffix holds the removal's record or none does"
         );
         world.designate_fresh();
         c.idle_device();

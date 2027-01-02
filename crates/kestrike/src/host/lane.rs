@@ -1013,6 +1013,11 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
     ///
     /// `job`, unrun, when [`DEPTH`] jobs are outstanding, a job of its kind is, or the lane thread ended.
     pub fn submit(&mut self, job: Job) -> Result<(), Box<Job>> {
+        #[cfg(test)]
+        if matches!(job, Job::Transfer { .. }) && super::duties::transfer_tests::refuses_transfer()
+        {
+            return Err(Box::new(job));
+        }
         let kind = std::mem::discriminant(&job);
         if self.outstanding.len() == DEPTH || self.outstanding.contains(&kind) {
             return Err(Box::new(job));

@@ -20,7 +20,7 @@
 //!
 //! [`WritableFill::receive`] takes the payload, metadata then body, as a stream, in pieces of any size.
 //! An object of several extents streams each extent's record in order, each extent's locator read from its sequence's block under a quiet pool gate try, a later extent's once the previous extent's header segment was accepted; a busy gate refuses `TableFull`.
-//! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of `S` bytes, the length of the volume's write command, or the length its read commands meet (READ-EDGES in the volume's `read` module) where a record of one extent leaves as lists: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
+//! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of `S` bytes, the length of the volume's write command, or the length of the fill's form (`LargeForm` in the volume's `write` module) where a record of one extent leaves as lists: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
 //! The first segment's buffer holds the header's bytes and the extent's first payload bytes and stays staged until the extent's last payload byte arrives; each later segment's buffer submits once it is full or the record is complete, so the fill holds at most two buffers outside the table.
 //! [`Owner::start`](crate::net::Owner::start) refuses a receive-write pool that the first segments of its fills can occupy whole, because a later segment takes its buffer from that pool.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
@@ -985,6 +985,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             })
     }
 
+    pub(crate) fn decided_ahead(&self) -> Option<bool> {
+        self.ahead
+    }
+
     pub(crate) fn holds_staged<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
         (self.staging.as_ref())
             .filter(|_| volume.serves(self.storage))
@@ -1075,7 +1079,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `Closed` for a fill with no write set that its publication handed back bound or ended with an `Incomplete` refusal, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
+    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked` for a fill that its publication has not ended, `Closed` for a fill with no write set that its publication handed back bound or ended with an `Incomplete` refusal, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
     ///
     /// # Panics
     ///
@@ -1558,11 +1562,17 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if !self.authority_current(volume) {
             return Err(ReceiveError::Closed);
         }
-        if fill::revoked(self.record.state.load(Ordering::Relaxed)) {
+        // The record of a spent fill can already carry a later attempt's word.
+        if !self.spent && fill::revoked(self.record.state.load(Ordering::Relaxed)) {
             return Err(ReceiveError::Revoked);
         }
         if self.refuted {
             return Err(ReceiveError::Refuted);
+        }
+        // Each fill gets one write set. Publication ends that set even when a busy gate returns the fill bound.
+        let fresh = self.staging.is_none();
+        if fresh && (self.bound != 0 || self.spent) {
+            return Err(ReceiveError::Closed);
         }
         if owed && !input.is_empty() && !stated {
             return Err(ReceiveError::Owed);
@@ -1578,12 +1588,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             && part.is_none_or(|part| part.taken == 0 && part.behind == 0)
             && !owed
             && !stated;
-        let fresh = self.staging.is_none();
         if fresh {
-            // Each fill gets one write set. Publication ends that set even when a busy gate returns the fill bound.
-            if self.bound != 0 || self.spent {
-                return Err(ReceiveError::Closed);
-            }
             let locator = self.locate(0).ok_or(ReceiveError::TableFull)?;
             let whole = self.extent.layout.record_units() as u32;
             let first = match page {
@@ -1851,7 +1856,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         // and the owner's departure write it, and a revocation landing after
         // this read still leaves one terminal for every follower to read at
         // the departure.
-        if !fill::revoked(self.record.state.load(Ordering::Relaxed)) {
+        if !self.spent && !fill::revoked(self.record.state.load(Ordering::Relaxed)) {
             self.record.row.record_failure(failure);
         }
         self.abort();

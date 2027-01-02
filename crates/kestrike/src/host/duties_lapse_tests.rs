@@ -69,7 +69,7 @@ impl Store for Outage {
 }
 
 /// A pair no record of the shard names: its own host ID and a key no attach derives.
-fn stranger() -> Pair {
+pub(super) fn stranger() -> Pair {
     Pair {
         exhid: Exhid::new([0x5e; 16]).unwrap(),
         key: ReservationKey::decode((7 << 32) | 3).unwrap(),
@@ -77,7 +77,7 @@ fn stranger() -> Pair {
 }
 
 /// Adds `pair` to the reservation table as a non-holding registrant.
-fn register(registry: &Control, pair: Pair) {
+pub(super) fn register(registry: &Control, pair: Pair) {
     registry
         .borrow_mut()
         .entries

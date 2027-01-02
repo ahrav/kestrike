@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use super::super::{Event, Left};
 use super::faults::{Action, Episode, Faults, Hostile, Kind, Trigger};
 use super::hosts::{self, HELD_RERUN_ROUNDS, Scenario};
 use super::oracles;
@@ -243,13 +244,32 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
 /// capture that overflowed tells nothing and fails too.
 ///
 /// A read that one earlier write of the attach covers whole is left out of those units, as a read-back of the taker's
-/// own capture pass, and the check holds it to that: such reads are none, or one read of each unit, whole and in
+/// own capture pass, and the check holds it to that: such reads are none, or they cover each unit once, whole and in
 /// order, of the checkpoint that the taker's tenure captured and a later version of the record names. Any further
 /// read behind a write fails, also one of a unit of that capture. On roots 1 and 2 the capture pass of the first shard's
 /// taker has read nothing back where the sweep starts, so that shard's takeover has no such read. The units are ranges,
 /// and not evidence of which pass issued them: an earlier read of the same units in the read-back's place passes.
 fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
+    let failed = failed_reads(report).into_iter().map(|(_, said)| said);
+    let failed: Vec<String> = failed.collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The checks of [`each_takeover_s_load_reads_its_named_checkpoint_alone`] on one takeover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    /// The load's reads of the checkpoint slots.
+    Load,
+    /// The reads behind a write that covers them.
+    Back,
+    /// The first shard's reads behind a write, which has none.
+    First,
+}
+
+/// Each of the checks that fails on a takeover of `report`, with its shard and what it says, in the order of the shards.
+fn failed_reads(report: &Report) -> Vec<((u32, Reads), String)> {
     use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
+    let mut failed = Vec::new();
     let units = |checkpoint: NamedCheckpoint| {
         let first = FIRST_SLOT_UNIT as u32 + checkpoint.slot * layout().slot_units;
         first..first + checkpoint.units
@@ -265,26 +285,44 @@ fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
         let own = own.expect("a later version names the taker's own capture");
         assert_eq!(row.slot_reads.len(), row.recoveries.len());
         let (load, back) = (row.slot_reads.last().cloned().flatten()).unzip();
-        assert_eq!(
-            load,
-            Some(units(named).collect()),
-            "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard {}",
-            shard.get()
-        );
+        let named = Some(units(named).collect());
+        if load != named {
+            let said = format!(
+                "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard {}: \
+                 {load:?} for {named:?}",
+                shard.get()
+            );
+            failed.push(((shard.get(), Reads::Load), said));
+        }
         let back = back.expect("a capture that holds every read");
         let whole = last.pass_bytes == back.len() as u64 * crate::storage::IO_UNIT as u64;
-        assert!(
-            whole && (back.is_empty() || back.iter().copied().eq(units(own))),
-            "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard {}: \
-             units {back:?}, {} bytes",
-            shard.get(),
-            last.pass_bytes
-        );
-        assert!(
-            at != 0 || back.is_empty(),
-            "the first shard's taker reads nothing back ahead of its sweep: units {back:?}"
-        );
+        if !(whole && (back.is_empty() || back.iter().copied().eq(units(own)))) {
+            let said = format!(
+                "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard {}: \
+                 units {back:?}, {} bytes",
+                shard.get(),
+                last.pass_bytes
+            );
+            failed.push(((shard.get(), Reads::Back), said));
+        }
+        if at == 0 && !back.is_empty() {
+            let said = format!(
+                "the first shard's taker reads nothing back ahead of its sweep: units {back:?}"
+            );
+            failed.push(((shard.get(), Reads::First), said));
+        }
     }
+    failed
+}
+
+/// Runs the check on a control's `report`, where the checks that fail are those of `due`, each with its shard, and no
+/// other.
+fn fails_by(report: &Report, due: &[(u32, Reads)]) {
+    let failed: Vec<_> = (failed_reads(report).into_iter())
+        .map(|(pair, _)| pair)
+        .collect();
+    assert_eq!(failed, due, "the control fails its own checks alone");
+    each_takeover_s_load_reads_its_named_checkpoint_alone(report);
 }
 
 /// The control of [`each_takeover_s_load_reads_its_named_checkpoint_alone`]: the host loss on root 1 in which each
@@ -304,7 +342,7 @@ fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_fails_the_check_
 /// H3's takeover of s0. The read then counts as a read-back, and the load's reads are the named checkpoint's alone.
 /// H3's capture pass of s0 has read nothing back where the sweep starts on root 1, so the one unit is no read-back of
 /// its capture, though that capture comes to hold the unit. The run keeps its credit and every other assertion of the
-/// case, and the check fails.
+/// case, and both checks of the reads behind a write fail.
 #[test]
 #[should_panic(
     expected = "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard 1: units [12]"
@@ -314,8 +352,8 @@ fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_behind_a_write_f
     a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(true);
 }
 
-/// The read-back of a part of each unit: the passing host loss on root 1, in whose report the two whole reads of
-/// s1's read-back stand replaced by what [`device_reads`](super::device_reads) tells of one read of a sector in each
+/// The read-back of a part of each unit: the passing host loss on root 1, in whose report s1's whole read-back, of two
+/// units, stands replaced by what [`device_reads`](super::device_reads) tells of one read of a sector in each
 /// of the same units. The units are alike, since a read touches the whole unit it reads a part of, and the check
 /// fails on the bytes alone.
 #[test]
@@ -334,11 +372,11 @@ fn control_a_read_back_of_one_sector_of_each_unit_fails_the_check_of_a_takeover_
     });
     *back = reads.expect("a whole capture").1;
     row.recoveries.last_mut().expect("a takeover").pass_bytes = bytes;
-    each_takeover_s_load_reads_its_named_checkpoint_alone(&report);
+    fails_by(&report, &[(2, Reads::Back)]);
 }
 
 /// The host loss on root 1 with the stray read of both controls, behind a write of the unit where `behind_write` says
-/// so, and then the case's two checks.
+/// so, and then the case's checks, of which that of s0's load fails, or both of s0's reads behind a write.
 fn a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(behind_write: bool) {
     use crate::failover::records::FIRST_SLOT_UNIT;
     let config = Config::host_loss(1);
@@ -351,7 +389,12 @@ fn a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(behind_write: b
     let report = fleet.play_script(draws).expect("a run inside the limits");
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     the_lost_host_s_shards_are_served_warm_by_their_standbys(&report);
-    each_takeover_s_load_reads_its_named_checkpoint_alone(&report);
+    let due: &[_] = if behind_write {
+        &[(1, Reads::Back), (1, Reads::First)]
+    } else {
+        &[(1, Reads::Load)]
+    };
+    fails_by(&report, due);
 }
 
 fn the_lost_host_s_shards_are_served_warm_by_their_standbys(report: &Report) {
@@ -2105,15 +2148,13 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
     fields
 }
 
-/// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
-/// arrivals, the round each episode fired at, the exempt shards by name, the store class of a held entry's
+/// The digest of a host run covers every field of its host log: the drawn boot order and arrivals, the round each episode fired at, the exempt shards by name, the store class of a held entry's
 /// recovery and the entry's volume, the stale refusals, beside each count and
 /// list the host line already held. Each field the log's `Debug` form prints has a case that edits it alone
 /// ([`printed`]), so a field the form stops printing fails its case, and a field it starts printing fails the
-/// comparison of the two sets until a case edits it. A report that lists a dropped target differs from the run's
-/// and keeps its host log's `Debug` form and its digest.
+/// comparison of the two sets until a case edits it.
 #[test]
-fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
+fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
     let edits: [(&str, Edit); 50] = [
@@ -2252,14 +2293,9 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         holding(unknown),
         "a held entry's store class"
     );
-    let mut listed = report.clone();
-    listed.hosts.dropped_targets.push((1, 1, H1, H0));
-    assert_ne!(listed, report);
-    assert_eq!(format!("{:?}", listed.hosts), format!("{:?}", report.hosts));
-    assert_eq!(listed.digest(), report.digest());
 }
 
-/// The digest covers the whole report outside the host log's dropped targets: each oracle input, a record version's
+/// The digest covers the whole report: each oracle input, a record version's
 /// checkpoint included, the drawn cycles' unserved entries and boundary records, and whether the profile's plant
 /// changed the run. A boundary's record differs by its healed flag alone.
 #[test]
@@ -9920,6 +9956,72 @@ fn a_publish_at_an_open_passes_only_where_its_load_omitted_an_entry_and_its_cut_
     );
 }
 
+/// The omitted entries of the Publish at an open of a seeded cell's takeover that captures all eight entries it
+/// restored, with an INVALIDATE that no client read an acknowledgment of between its activation and its capture where
+/// `between` holds what that one left. `None` where the cell counts the capture as one behind a change.
+fn omitted_behind(between: Option<Option<Left>>) -> Option<u32> {
+    const NEXT: Tenure = Tenure { g: 3, a: 12 };
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    let mut cell = fleet.cells.into_iter().next().expect("a cell");
+    let (seeded, source) = cell.world.cuts[0];
+    cell.world.events.push(Event::Activate {
+        tenure: NEXT,
+        cut: Some(source),
+    });
+    cell.world
+        .events
+        .extend(between.map(|left| Event::Unanswered {
+            n: 1,
+            label: first(1),
+            tenure: NEXT,
+            left,
+        }));
+    let named = crate::failover::records::NamedCheckpoint {
+        session: degraded::fence_of(NEXT),
+        ..seeded
+    };
+    let cut = cell.world.cut_of(named);
+    cell.world.record_cut(named, cut);
+    let captured = (1..=8).map(|n| Event::Captured {
+        n,
+        label: first(n),
+        units: (0, 0),
+        cut,
+        version: 0,
+    });
+    cell.world.events.extend(captured);
+    let opened = cell.opened();
+    assert!(opened.iter().all(|row| row.named == named), "{opened:?}");
+    assert!(opened.len() <= 1, "{opened:?}");
+    opened.first().map(|row| row.omitted)
+}
+
+/// An INVALIDATE that left neither an exclusion on a coverage page nor a removal record takes no entry out, so a
+/// checkpoint that replaces the restored one behind it and omits nothing fails the checkpoint rule, as it does with no
+/// INVALIDATE ahead of it. Behind one that left either, the capture follows a change, and the rule asks nothing of it.
+#[test]
+fn an_invalidate_that_left_nothing_excuses_no_publish_at_an_open() {
+    let report = passing(&Config::host_loss(1));
+    let judged = |between| {
+        let mut altered = report.clone();
+        altered.evidence.captures[0][1].1 = 8;
+        match omitted_behind(between) {
+            Some(omitted) => altered.evidence.opened[0].omitted = omitted,
+            None => drop(altered.evidence.opened.remove(0)),
+        }
+        hosts::checkpoint_outcome(&altered)
+    };
+    let replaced = Some(Verdict::Fail(hosts::CHECKPOINT, "shard 1".to_owned()));
+    assert_eq!(judged(None), replaced, "no INVALIDATE");
+    assert_eq!(judged(Some(None)), replaced, "no evidence");
+    assert_eq!(judged(Some(Some(Left::Neither))), replaced, "neither");
+    assert_eq!(judged(Some(Some(Left::Covered))), None, "a page");
+    let removed = Left::Removed { frozen: 1 };
+    assert_eq!(judged(Some(Some(removed))), None, "a removal record");
+}
+
 /// The limiter's control: under plant `IgnoredShare` (code 95) storage's limiter admits every charge, so H3's
 /// two overlapping takeover loads of the limited shape meet no share window whose limiter refused a charge, where
 /// the unplanted run's both do, and the limiter check fails by its rule. The host-share check, which sums loads
@@ -13501,7 +13603,7 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
 
 /// A wait's rerun exit queues its process's next incarnation once. s0's record comes to name its standby's host owner
 /// while the boot owner holds the cell, so the standby's next period reads the restart role and ends
-/// `Rerun(RoleChanged)`: the host log lists the role change, and the next incarnation is queued from that round with
+/// `Rerun(RoleUnsettled)`: the host log lists the role change, and the next incarnation is queued from that round with
 /// no loss before it. When the process is already queued after a loss, the period queues nothing: the entry keeps
 /// its round and its loss, and the host log lists no role change. The period runs one round after the round an
 /// earlier entry names, so a kept entry reads the round before its period's. Either way the period that ended the
@@ -13553,67 +13655,138 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
     assert_eq!((entry, start, listed), (Some((round - 1, true)), None, 0));
 }
 
-/// The host log lists a dropped target for a view period that finds both waiting processes on a shard, and for no
-/// other. s2's standby waits while the boot owner holds the cell, and H1 holds a third attach of s2's volume. Under
-/// the seeded record the standby's period runs alone. Under a record that names the waiting host owner and no
-/// standby, that process's period runs alone and reads its role change. Under a record that names the waiting host
-/// owner and H1 standby, the tick is listed with both hosts: H1's period runs in that tick and the next and takes
-/// the cell's waiting entry, the first process reads no role change and queues no next incarnation, and the next
-/// tick finds none to drop.
+/// A view period of a shard on which two processes wait steps both, each a process of its own host: the standby
+/// that the record names and the process whose host the record names owner. s2's standby waits while the boot owner
+/// holds the cell, and H1 holds a third attach of s2's volume. Under a record that names the waiting host owner, that
+/// process's period reads its role change and queues its next incarnation, with H1 named standby as with no standby
+/// named, and H1's wait then stands alone. While the waiting host's store answers nothing, both waits stand, also
+/// where one of them ends its read of an earlier record last: the first period behind the
+/// outage's end reads the role change. Each tick runs one period for each process that waits, and
+/// `Plant::TargetUnwaited` withholds the named owner's alone.
 #[test]
-fn a_view_period_lists_a_dropped_target_only_when_a_standby_and_a_named_owner_both_wait() {
-    let waited = |owner: bool, other: bool| {
-        let config = Config::attach_survivor(1);
-        let (mut fleet, _draws) = hosted(&config);
-        let at = 2;
+fn a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_beside_it() {
+    let at = 2;
+    let unplanted = Config::attach_survivor(1);
+    let planted = unplanted.hostile(Plant::TargetUnwaited, at as u32);
+    let cases = [
+        (&unplanted, false, false),
+        (&unplanted, true, false),
+        (&unplanted, true, true),
+        (&planted, true, false),
+    ];
+    for (config, other, down) in cases {
+        let (mut fleet, _draws) = hosted(config);
+        let withheld = config == &planted;
         let read = fleet.record_now(at);
         let host = read.standby.expect("s2's standby");
         let member = fleet.member_of(host).expect("the standby's member");
         let third = (fleet.cells[at].third.as_ref()).map(|(third, ..)| *third);
         let third = third.expect("s2's third attached host");
-        let h1 = fleet.topology.members[third].host;
-        assert_eq!(h1.get(), H1);
-        fleet.standby_waits();
-        assert_eq!(fleet.cells[at].waiting.map(|(of, ..)| of), Some(member));
-        assert_eq!(fleet.log.dropped_targets, []);
-        if owner {
-            let named = ShardRecord {
-                owner: host,
-                standby: other.then_some(h1),
-                attempts: read.attempts + 1,
-                ..read
-            };
+        let waits = |fleet: &Fleet<'_>| {
+            let cell = &fleet.cells[at];
+            [cell.waiting, cell.target_waits].map(|wait| wait.map(|(of, ..)| of))
+        };
+        let read_role = |fleet: &Fleet<'_>| {
+            let queued = fleet.refused.contains_key(&(at, member));
+            (fleet.log.role_changes.len(), queued)
+        };
+        let period = |fleet: &mut Fleet<'_>| {
+            let periods = fleet.cells[at].waits.len();
+            fleet.standby_waits();
+            fleet.cells[at].waits.len() - periods
+        };
+        assert_eq!(period(&mut fleet), 1);
+        assert_eq!(waits(&fleet), [Some(member), None]);
+        // The next period's role read of that process is answered here and ends behind the writes below.
+        let counts = owners::WaitCounts::default();
+        let mut client = fleet.standby_client(member, &counts);
+        let volume = crate::storage::store::Key::Volume(fleet.cells[at].placement.volume);
+        let shard = crate::storage::store::Key::Shard(read.shard);
+        (client.read::<crate::failover::records::VolumeRecord>(volume)).expect("the volume's read");
+        (client.read::<ShardRecord>(shard)).expect("the shard's read");
+        drop(client);
+        {
+            let returned = counts.returned.borrow();
+            assert!(returned.contains_key(&volume), "the volume record waits");
+            let waits = ShardRecord::decode(&returned[&shard].value);
+            assert_eq!(
+                waits.expect("a shard record"),
+                read,
+                "ahead of the transfer"
+            );
+        }
+        // The transfer's write names no standby, and a later write names H1.
+        let mut named = ShardRecord {
+            owner: host,
+            standby: None,
+            attempts: read.attempts + 1,
+            ..read
+        };
+        commit_shard(&fleet, &named);
+        if other {
+            named.standby = Some(fleet.topology.members[third].host);
             commit_shard(&fleet, &named);
         }
-        fleet.standby_waits();
+        let (standing, of_h1) = (other.then_some(third), usize::from(other));
+        if other {
+            fleet.publish_wait(at, third, crate::failover::retire::Target::of(&named));
+            assert_eq!(waits(&fleet), [Some(third), Some(member)]);
+        }
+        fleet.publish_read(at, member, &counts.returned);
+        assert!(
+            counts.returned.borrow().is_empty(),
+            "both records were taken"
+        );
+        let both = if other {
+            [Some(third), Some(member)]
+        } else {
+            [Some(member), None]
+        };
+        assert_eq!(waits(&fleet), both, "an earlier role read ends last");
+        if down {
+            let store = fleet.faults.store.clone();
+            let (began, heals) = (fleet.round, fleet.round + 2);
+            store.borrow_mut().set_now(began);
+            (store.borrow_mut()).outage(Some(member as u32), began, heals);
+            for round in began..heals {
+                fleet.round = round;
+                store.borrow_mut().set_now(round);
+                assert_eq!(period(&mut fleet), 1 + of_h1, "round {round}");
+                assert_eq!(waits(&fleet), [standing, Some(member)]);
+                assert_eq!(read_role(&fleet), (0, false));
+            }
+            fleet.round = heals;
+            store.borrow_mut().set_now(heals);
+        }
+        let of_target = usize::from(!withheld);
+        assert_eq!(period(&mut fleet), of_target + of_h1, "planted {withheld}");
+        assert_eq!(fleet.planted, withheld);
+        assert_eq!(waits(&fleet), [standing, None], "a standby named {other}");
+        let changed = (of_target, !withheld);
+        assert_eq!(read_role(&fleet), changed, "a standby named {other}");
         let round = fleet.round - fleet.host_start;
-        let shard = fleet.cells[at].placement.shard.get();
-        let dropped = (round, shard, host.get(), H1);
-        let waiting = fleet.cells[at].waiting.map(|(of, ..)| of);
-        let waiting = waiting.map(|of| fleet.topology.members[of].host);
-        let queued = fleet.refused.contains_key(&(at, member));
-        let first = (fleet.log.dropped_targets.clone(), waiting, queued);
-        fleet.standby_waits();
-        let changes = fleet.log.role_changes.len();
-        let listed = fleet.log.dropped_targets.len();
-        let periods = fleet.cells[at].waits.len();
-        (first, (host, h1), dropped, (changes, listed, periods))
-    };
-    let ((listed, waiting, queued), (standby, _), _, after) = waited(false, false);
-    assert_eq!(
-        (listed, waiting, queued, after),
-        (vec![], Some(standby), false, (0, 0, 3))
-    );
-    let ((listed, waiting, queued), _, _, after) = waited(true, false);
-    assert_eq!(
-        (listed, waiting, queued, after),
-        (vec![], None, true, (1, 0, 2))
-    );
-    let ((listed, waiting, queued), (_, h1), dropped, after) = waited(true, true);
-    assert_eq!(
-        (listed, waiting, queued, after),
-        (vec![dropped], Some(h1), false, (0, 1, 3))
-    );
+        let logged = fleet.log.role_changes.iter().map(|&(read, ..)| read);
+        assert_eq!(logged.collect::<Vec<_>>(), vec![round; of_target]);
+        assert_eq!(period(&mut fleet), of_h1);
+        assert_eq!(waits(&fleet), [standing, None]);
+        assert_eq!(read_role(&fleet), changed, "one role change, read once");
+        if other {
+            // Under a record that names another owner, a wait read from the record ahead of the transfer stands last.
+            let earlier = crate::failover::retire::Target::of(&read);
+            let elsewhere = ShardRecord {
+                owner: read.owner,
+                attempts: named.attempts + 1,
+                ..named
+            };
+            commit_shard(&fleet, &elsewhere);
+            fleet.stand_waiting(at, (member, earlier, read.active));
+            assert_eq!(
+                waits(&fleet),
+                [standing, None],
+                "the standby that the record names"
+            );
+        }
+    }
 }
 
 /// A restart's incarnation whose role read returns the standby role waits as that standby, and its wait publishes
@@ -14010,7 +14183,7 @@ fn a_rerun_exit_under_another_owners_record_queues_the_next_incarnation() {
 /// A standby's view period that ends with a rerun exit at its role read ends the process, and the host loop runs
 /// its next incarnation. s5's record is rewritten to name H1, its standby, owner at the next attempt, as a takeover
 /// whose reply H1 never read leaves it, and a witness for s5 then reaches H1's wait. The period's role read finds
-/// the restart role and ends `Rerun(RoleChanged)` with the attempt logged refused. The next round's incarnation
+/// the restart role and ends `Rerun(RoleUnsettled)` with the attempt logged refused. The next round's incarnation
 /// reads the same role and runs H1's restart of s5, which serves; in the second run H1's bump times out and the
 /// restart holds. In both runs H4's boot tenure, which still held the cell, moves to the deposed slots when H1's
 /// incarnation takes the cell: it ends `Deposed` at its next record view and counts as a withdrawal.
@@ -16608,7 +16781,7 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
 /// from s0's volume record. Two of its view periods lose their enrollment write and end `Stopped` with the host
 /// unenrolled: its supervisor for s0 started one child at the first, and the second runs under the same child.
 /// The store then commits a version of s0's record that names host 3 owner: the next period's role read reads
-/// the restart role and the period ends `Rerun(RoleChanged)`. The host's next period does not run under the
+/// the restart role and the period ends `Rerun(RoleUnsettled)`. The host's next period does not run under the
 /// child that ended: the supervisor reads that child's end there, under the label `Rerun` and with no final
 /// status, and the period takes a start of its own from the core, with a greater incarnation and that label.
 /// That period ends the same way, and the one behind it reads its child's end and starts a third.

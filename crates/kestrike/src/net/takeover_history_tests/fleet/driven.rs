@@ -1093,11 +1093,11 @@ fn a_turn_whose_duties_withdrew_the_tenure_notes_the_withdrawal_before_the_teard
 }
 
 /// The teardown of a tenure that still holds the INVALIDATE of object 2 at its close, with its authority withdrawn ahead of
-/// the close where `withdrawn` says so. Beside that hold stands one of object 3, whose INVALIDATE the tenure's log never
-/// took, so that no drain lands a record of it. Returns whether [`removal`] reads the record of object 2 behind the drain,
-/// and the seed checkpoint members that the cell does not exclude then, which the boot workload's INVALIDATE of object 1
-/// left: no other object of the shard, such as the boot workload's FILL, is asked for.
-fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
+/// the close where `withdrawn` says so. Where `unlogged` says so, a hold of object 3 stands beside it, whose INVALIDATE the
+/// tenure's log never took, so that no drain lands a record of it. Returns whether [`removal`] reads the record of object 2
+/// behind the drain, and the seed checkpoint members that the cell does not exclude then, which the boot workload's
+/// INVALIDATE of object 1 left: no other object of the shard, such as the boot workload's FILL, is asked for.
+fn torn_down_holding(withdrawn: bool, unlogged: bool) -> (bool, Vec<u8>) {
     use crate::failover::serving::{Cause, Event};
     const AT: usize = 2;
     driven(
@@ -1114,8 +1114,10 @@ fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
             assert_eq!(super::super::hold(&mut serving, n), Ok(true));
             let page = fleet.cells[AT].page_key(n);
             fleet.cells[AT].unsettled.push((n, page, tenure));
-            let unlogged = (n + 1, fleet.cells[AT].page_key(n + 1), tenure);
-            fleet.cells[AT].unsettled.push(unlogged);
+            if unlogged {
+                let beside = (n + 1, fleet.cells[AT].page_key(n + 1), tenure);
+                fleet.cells[AT].unsettled.push(beside);
+            }
             let landed = |fleet: &Fleet<'_>| removal(&fleet.cells[AT].world, tenure, n).is_some();
             assert!(!landed(fleet), "premise: no record at the close");
             if withdrawn {
@@ -1126,8 +1128,8 @@ fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
             let (cell, landed) = (&fleet.cells[AT], landed(fleet));
             assert_eq!(
                 cell.invalidated.contains(&n),
-                landed,
-                "settled by the record"
+                landed && !unlogged,
+                "settled by the records"
             );
             let retained = (1..fill).filter(|&n| !cell.excludes(tenure, n)).collect();
             (landed, retained)
@@ -1137,17 +1139,29 @@ fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
 
 /// The drain of a teardown lands the removal record of an INVALIDATE that the tenure still held at its close, and the
 /// shard's next load reads it. So `Fleet::tear_down` settles the INVALIDATE by the media behind the drain: a read at
-/// the close finds no record and leaves the object retained. The object of a hold with no record stays retained beside it.
+/// the close finds no record and leaves the object retained. With a hold beside it that has no record, neither object
+/// leaves the retained set ([`Cell::settle_removed`](super::Cell::settle_removed)).
 #[test]
 fn a_teardown_settles_a_held_invalidate_by_the_removal_record_that_its_drain_lands() {
-    assert_eq!(torn_down_holding(false), (true, vec![3, 4, 5, 6, 7, 8]));
+    assert_eq!(
+        torn_down_holding(false, false),
+        (true, vec![3, 4, 5, 6, 7, 8])
+    );
+    assert_eq!(
+        torn_down_holding(false, true),
+        (true, vec![2, 3, 4, 5, 6, 7, 8]),
+        "a hold with no record beside it"
+    );
 }
 
 /// Where the drain of a teardown lands no removal record, here behind an authority withdrawn ahead of the close, the object
 /// of the held INVALIDATE stays in the retained set.
 #[test]
 fn a_teardown_whose_drain_lands_no_removal_record_leaves_a_held_invalidate_s_object_retained() {
-    assert_eq!(torn_down_holding(true), (false, vec![2, 3, 4, 5, 6, 7, 8]));
+    assert_eq!(
+        torn_down_holding(true, false),
+        (false, vec![2, 3, 4, 5, 6, 7, 8])
+    );
 }
 
 /// A deposition's exit is judged by the records the duties met when they named it. A tenure whose exit names

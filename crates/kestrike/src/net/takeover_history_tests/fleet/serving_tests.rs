@@ -20,10 +20,12 @@ use super::volume_tests::passing;
 use super::*;
 use crate::net::takeover_history_tests::{Answer, Event, readmitted, violated};
 use crate::oracle::MAX_KEYS;
-use crate::storage::owner_fixture::{admit_by_magic, missummed, set_clock};
+use crate::storage::owner_fixture::{
+    admit_by_magic, missummed, set_clock, suffix_blocks, suffix_pad, whole_suffix_records,
+};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Sent;
-use crate::storage::warm_sim::{block_unit, checkpoint_entries};
+use crate::storage::warm_sim::{block_unit, checkpoint_entries, invalidation_of};
 use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// Each serving scenario scripts one store window, over the serving duties of every cell.
@@ -248,17 +250,27 @@ fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
     lost_behind(plant, |_, _, _| {})
 }
 
+/// [`lost_and_settled`] with nothing done to the media behind the loss.
+fn lost_behind(
+    plant: Option<DeltaReplayPlant>,
+    ahead: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &[u8]),
+) -> Lost {
+    lost_and_settled(plant, ahead, |_| {})
+}
+
 /// The store outage of [`serving_outage_on`] on root 1 with the host of cell [`LOST`] lost inside it. Each tenure's
 /// storage clock follows the round, so the removal records of the phase's INVALIDATEs become durable, and the host is
 /// lost in the first round that finds the lost tenure's suffix log with no record pending. `ahead` runs in such a round,
 /// with the two held objects, and the loss waits for the records that it leaves pending. No coverage write of the
 /// held page committed by then, and the duties acknowledged neither INVALIDATE. The outage lasts twice its rounds, past
 /// the takeover's sweep: at the heal each other owner writes the page of the INVALIDATEs it holds, which the watch of
-/// an untouched shard refuses while the loss is open. `plant` is armed from the loss to the end of the host loop, in
-/// which the successor's load is the one load.
-fn lost_behind(
+/// an untouched shard refuses while the loss is open. `behind` gets the shard's world once the loss closed the lost
+/// tenure, which settles its INVALIDATEs by the media, and ahead of the successor's load. `plant` is armed from the loss
+/// to the end of the host loop, in which the successor's load is the one load.
+fn lost_and_settled(
     plant: Option<DeltaReplayPlant>,
     ahead: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &[u8]),
+    behind: impl FnOnce(&super::super::World),
 ) -> Lost {
     let config = Config::serving_outage(1);
     let (mut fleet, draws) = hosted_unstarted(&config);
@@ -308,6 +320,7 @@ fn lost_behind(
         let list = checkpoint_entries(serving.storage, &world.a.media, (world.shard, named));
         let lost = fleet.lose_host(live, fleet.cells[LOST].holder, hosts::Up::Down)?;
         assert_eq!(lost, [LOST], "premise: the host held one shard");
+        behind(&fleet.cells[LOST].world);
         fleet.open_loss(live, lost, hosts::Ends::Hosts)?;
         let from = fleet.cells[LOST].world.events.len();
         DELTA_REPLAY_PLANT.with(|cell| cell.set(plant));
@@ -543,6 +556,111 @@ fn control_a_successor_that_applies_the_removal_records_of_a_damaged_tail_fails(
     assert_eq!(recoveries.last().expect("a takeover").sweep, Some((7, 7)));
     let served = |n: &u8| right.hits.contains(n);
     assert!(right.held.iter().all(served), "{:?}", right.hits);
+}
+
+/// What the lost tenure's journal holds behind the block with the first held object's whole removal record.
+#[derive(Debug, Clone, Copy)]
+enum Second {
+    /// A valid pad, and the second object's whole removal record in the block behind it.
+    BehindAPad,
+    /// The second object's whole removal record, in a block that ends inside another record.
+    AheadOfAPart,
+    /// No block: the second object's removal was never written.
+    Unwritten,
+}
+
+/// [`lost_and_settled`] over a journal that holds, above its certified end, the first held object's removal record whole
+/// in a block of its own, then what `second` says, and no block more. [`removal`] reads the first record and gives `None`
+/// for the second. With `stops`, the blocks behind the first are cleared once the lost tenure is settled, so the
+/// successor's replay ends where that of a reader ends that takes such a block for the journal's end.
+fn lost_over_two_removals(second: Second, stops: bool) -> Lost {
+    let cleared = std::cell::RefCell::new(Vec::new());
+    let ahead = |fleet: &mut Fleet<'_>, live: &mut Live<'_>, held: &[u8]| {
+        let tenure = live[LOST].as_ref().expect("the lost shard's tenure").tenure;
+        let cell = &fleet.cells[LOST];
+        let (world, record) = (&cell.world, cell.record_read());
+        let suffix = record.ancestry.as_slice().last();
+        let suffix = suffix.expect("the lost tenure's suffix");
+        let at = |lsn: u64| (world.shard, suffix.session, lsn);
+        let removed = |n: u8| {
+            let entry = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
+            invalidation_of(entry.expect("a captured object"))
+        };
+        let mut read = whole_suffix_records((world.shard, suffix.session));
+        let certified = (suffix.start..suffix.certified)
+            .map(|lsn| read(lsn, &world.unit(block_unit(lsn))).expect("a certified block"));
+        let seq: u64 = certified.map(|records| records.len() as u64).sum();
+        let first = suffix.certified;
+        let mut blocks = suffix_blocks(at(first), seq, &[removed(held[0])]);
+        match second {
+            Second::BehindAPad => {
+                blocks.push(suffix_pad(at(first + 1)));
+                blocks.extend(suffix_blocks(at(first + 2), seq + 1, &[removed(held[1])]));
+            }
+            Second::AheadOfAPart => {
+                // The boot workload's removed object is removed again, as often as fills the block past its end.
+                let again = std::iter::repeat_with(|| removed(BOOT_INVALIDATE)).take(100);
+                let records: Vec<_> = [removed(held[1])].into_iter().chain(again).collect();
+                let packed = suffix_blocks(at(first + 1), seq + 1, &records);
+                assert_eq!(packed.len(), 2, "premise: a record runs across the end");
+                blocks.extend(packed);
+            }
+            Second::Unwritten => {}
+        }
+        let units: Vec<u32> = (first..suffix.end).map(block_unit).collect();
+        assert!(blocks.len() <= units.len(), "premise: the suffix has room");
+        let none = Box::new([0; crate::storage::IO_UNIT]);
+        for (&unit, block) in units
+            .iter()
+            .zip(blocks.iter().chain(std::iter::repeat(&none)))
+        {
+            world.land(unit, &block[..]);
+        }
+        let read = [held[0], held[1]].map(|n| removal(world, tenure, n).is_some());
+        assert_eq!(
+            read,
+            [true, false],
+            "premise: the read meets the first alone"
+        );
+        cleared.borrow_mut().extend_from_slice(&units[1..]);
+    };
+    lost_and_settled(None, ahead, |world| {
+        for &unit in cleared.borrow().iter().filter(|_| stops) {
+            world.land(unit, &[0; crate::storage::IO_UNIT]);
+        }
+    })
+}
+
+/// Two held INVALIDATEs of which the read of the journal meets the first one's record alone settle neither: the sweep asks
+/// for both objects, and a successor that leaves out the first fails, whatever it makes of the second. So a successor
+/// that ends its replay behind the first record and serves the second object is served six of seven, where a set that
+/// asked for the second object alone would pass it with that hit.
+///
+/// The right successor fails as well, as it does where the fleet settles nothing by the media: it applies the second
+/// record behind the pad or ahead of the part, leaves both objects out and is served five of seven. Where the second
+/// removal was never written, the right successor is the one that serves the second object.
+#[test]
+fn control_a_successor_that_leaves_out_the_first_of_two_held_objects_alone_fails() {
+    let rows = [
+        (Second::BehindAPad, true, 6),
+        (Second::BehindAPad, false, 5),
+        (Second::AheadOfAPart, true, 6),
+        (Second::AheadOfAPart, false, 5),
+        (Second::Unwritten, false, 6),
+    ];
+    let judged = rows.map(|(second, stops, _)| {
+        let lost = lost_over_two_removals(second, stops);
+        let hits = [lost.held[0], lost.held[1]].map(|n| lost.hits.contains(&n));
+        (hits, lost.report.verdicts.retained)
+    });
+    let due = rows.map(|(.., served)| {
+        let short = format!("shard 6 served {served} of 7");
+        (
+            [false, served == 6],
+            Verdict::Fail(oracles::UNSERVED, short),
+        )
+    });
+    assert_eq!(judged, due, "{rows:?}");
 }
 
 /// Root 1 of [`serving_latency_on`].

@@ -1283,7 +1283,8 @@ fn check_nvme_listener(archive: &Archive, symbols: &str) -> Result<(), String> {
             (Some("nvme_driver_init"), Some("T")) => driver = true,
             (Some("spdk_pci_event_listen"), Some(_)) => {
                 return Err(format!(
-                    "{installed} holds the PCI uevent listener symbol; rebuild with crates/spdk-sys/native/install.sh",
+                    "{installed} holds the PCI uevent listener symbol; {}",
+                    metadata::ANOTHER_INSTALL
                 ));
             }
             _ => {}

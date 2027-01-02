@@ -311,7 +311,10 @@ fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> F
     (entries, damage, tails, report.installable())
 }
 
-fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<u32> {
+/// The sets of `sets` that a fold of the command's blocks, cut in two windows at `edge`, reads otherwise than the rule's
+/// words give. Each stands with whether its entries, its tails or its damage differ: where none does, the fold is wrong in
+/// whether the load is installable alone.
+fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<(u32, bool)> {
     let base = base();
     let changes = changes(&base, RUN + 1);
     let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
@@ -337,17 +340,18 @@ fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<
         }
         let suffix = suffix_of(SESSION, REGION, REGION, REGION + blocks.len() as u64);
         let (entries, damage, tails, installable) = folded(&base, suffix, &bytes, edge(*landed));
-        match by_the_rule(REGION, REGION, &blocks) {
+        let (reads, installs) = match by_the_rule(REGION, REGION, &blocks) {
             Verdict::Tail(hole) => {
                 let ahead = &changes[..(hole - REGION) as usize];
-                (damage, tails, installable) != (vec![], vec![hole], true)
-                    || entries != held(&base, ahead)
+                let tail = (damage, tails) == (vec![], vec![hole]);
+                (tail && entries == held(&base, ahead), true)
             }
-            Verdict::Damage(hole) => (damage, tails, installable) != (vec![hole], vec![], false),
+            Verdict::Damage(hole) => ((damage, tails) == (vec![hole], vec![]), false),
             Verdict::Held(unread) => panic!("the device read each block: {unread:?}"),
-        }
+        };
+        (!reads || installable != installs).then_some((*landed, !reads))
     };
-    sets.filter(misreads).collect()
+    sets.filter_map(|landed| misreads(&landed)).collect()
 }
 
 fn inside(landed: u32) -> usize {
@@ -357,7 +361,7 @@ fn inside(landed: u32) -> usize {
 #[test]
 fn each_set_of_landed_blocks_of_a_command_that_straddles_two_windows_reads_as_the_rule_s_words_give()
  {
-    let none: Vec<u32> = Vec::new();
+    let none: Vec<(u32, bool)> = Vec::new();
     assert_eq!(misread(0..1 << RUN, inside), none);
 }
 
@@ -366,11 +370,11 @@ fn control_a_fold_that_forgets_a_hole_at_a_window_s_start_misreads_straddling_co
     PLANT.set(Some(Plant::ForgetHole));
     let [one, two] = [|_| 0, inside].map(|edge: fn(u32) -> usize| misread(0..1 << 12, edge));
     PLANT.set(None);
+    let differ = two.iter().filter(|(_, differs)| *differs).count();
     assert!(
-        one.is_empty() && two.len() > 1 << 10,
-        "control: a fold that forgets a hole at a window's start misreads commands that straddle two windows and none \
-         that one window holds: {} and {}",
-        two.len(),
+        one.is_empty() && differ > 1 << 10,
+        "control: a fold that forgets a hole at a window's start misreads the entries, the tails or the damage of \
+         commands that straddle two windows, and nothing of one that one window holds: {differ} and {}",
         one.len()
     );
 }

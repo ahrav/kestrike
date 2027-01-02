@@ -72,8 +72,8 @@ use sha2::{Digest, Sha256};
 use super::super::seeded::SplitMix64;
 use super::config::SECTOR;
 use super::disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
-    SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, FOLLOWING, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
@@ -2440,7 +2440,9 @@ unsafe impl Disk for SimDisk {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
         core.named_reads += usize::from(core.lane.is_some());
-        if len > core.read_part && len <= core.long_read.max(core.config.max_transfer) {
+        let transfer = core.config.max_transfer;
+        let follows = core.lane == Some(FOLLOWING) && len <= transfer;
+        if len > core.read_part && !follows && len <= core.long_read.max(transfer) {
             return core.submit_long(Operation::Read, token, device, memory);
         }
         core.submit(Operation::Read, token, device, memory)
