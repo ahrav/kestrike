@@ -1217,8 +1217,8 @@ impl<'r> Judge<'r> {
             // A visibility end can report a removal that another row made.
             let text = if covered { COVERED_END } else { SECOND_END };
             let selects = row.kind != ActionKind::VisibilityEnded;
-            if covered && !selects {
-                state.covered.push((landing.attempt, true));
+            if !selects && covered && !state.is_covered_by(&landing, &[true]) {
+                self.mark(state, label, true);
             }
             return state.fail_by(selects.then_some((text, 2)), unit);
         }

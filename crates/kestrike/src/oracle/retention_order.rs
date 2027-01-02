@@ -628,9 +628,14 @@ impl<'r, 'l> Orders<'r, 'l> {
                     next.refused[label] = Some(bounds.unopened & !done != 0);
                 }
             }
-            // A visibility end reports a removal that an earlier row made. Where that was a
-            // cover of unknown outcome, the report shows that it took hold.
-            _ => next.loosely[label] = false,
+            // A visibility end reports a removal that an earlier row made. Behind a capture it
+            // shows that a cover of unknown outcome took out what the capture holds.
+            _ if from.loosely[label] && from.key.covers(self.labels[label]) => {
+                for (_, ended) in next.ahead(index) {
+                    *ended |= self.captures[label] & done;
+                }
+            }
+            _ => {}
         }
         if let Some(rule) = broken {
             if !all {

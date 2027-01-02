@@ -239,6 +239,7 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // So it is with an end behind a cover of unknown outcome, which ended A or reports it.
         ("A1 0<A x1? neA T<0", members(0)),
         ("A1 x1? 0<A nxA T<0", members(0)),
+        ("A1 x1? nxA 0<A T<0", unknown(4)),
         ("A1 0<A x1? T<0", unknown(2)),
         // A binding says that the unanswered invalidation left A in place. In the first two
         // B has not expired, so its end shows that the invalidation landed, over A as well.
