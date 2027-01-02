@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-binder-two-owner-record-authority-model",
+  "kind": "contract-change",
+  "changed": "binder-two-owner-record-authority-model: the invariant reads that Quint regenerates the three committed traces, where it read two. The third, boot_change, is written from a recipe of crates/kestrike-tools/src/quint_check/binder.rs as the other two are, and the case binder-replay writes each again, compares it with its fixture and replays it. The invariant's words on the 225-action campaign, on the model, on its cases and on its counts stay as they are.",
+  "property_action": {
+    "action": "none",
+    "reason": "No property, action or case of the model changes. The record counts one more trace among those the replay case regenerates, and binder-trace-correspondence states what that trace runs."
+  }
+}

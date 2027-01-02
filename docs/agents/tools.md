@@ -875,7 +875,7 @@ A recording whose header holds `again` took the rows it names over a later tree:
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
 document that holds its text. In `quint_check/join_recorded.json`, `quint_check/join_cli_recorded.json`,
-`quint_check/traces_recorded.json`,
+`quint_check/traces_recorded.json`, `quint_check/binder_cli_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
 `quint_check/standbys/writer_recorded.json`, `tests/quint_tenure_replay_recorded.json` and
 `tests/quint_check_command_recorded.json` the header's
@@ -932,6 +932,12 @@ recordings: the model's pin and the typecheck row of `join_recorded.json`, and t
 more over the text whose two joins of the prefix model keep `reuses` and `loose` in their frames, and in
 `join_recorded.json` the seven case rows of the join of prefix with saturation took the digest of their
 `case.qnt` over it.
+The binder's third replay trace, `boot_change`, was laid this way over a model that stands as it was,
+under two recordings. In `traces_recorded.json`: the trace's blob, its entry of the declaration and the
+third step count of `binder-replay`. In `binder_cli_recorded.json`: the log and the result of
+`binder-replay` and that case's six refusal rows, each of which states the count of traces and of steps,
+with the digest of that recording's refusal stimuli in `tests/quint_family_refusals.json`. Every other
+part of each row stands as recorded.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure_fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

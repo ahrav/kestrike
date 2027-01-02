@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-binder-trace-correspondence",
+  "kind": "contract-change",
+  "changed": "binder-trace-correspondence: the invariant keeps its clause on the 225-action campaign and states behind it that the campaign alone does not keep that clause for three actions (republish, reboot and depart) and for three outcomes (clear-refused, earlier-cleared and left-passed), and that the three committed traces together run every action of quint/binder.qnt and reach every outcome but a refused guard. The third trace, boot_change of 62 actions, runs two reboots, a bind over the binder's own earlier record into a rollback and to its end, the clear of an earlier record done and refused, a departure and a release that passes the device that left, each beside the other binder's record. A reboot and a departure are the replay supervisor's acts on the fixture tree. After every action the replay compares four fields more: the device that stands at each address, whether each record is of this boot, the device each record names at each address, and whether a bind stands over its binder's earlier record. It holds its tables of the 34 actions and of the 16 outcomes against the model's text, and each fixture's count of actions. No line of the binder and none of the model changes, and the two earlier traces keep their bytes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "binder-trace-correspondence",
+    "reason": "The record said of the campaign that it runs every action, and the campaign ran 31 of the model's 34 and reached 13 of its outcomes. The replay's tables held the smaller set, so a new action of the model left the replay green, and a fixture cut by its last action with that action's recipe entry passed. The record now says which trace runs what, and the replay holds the tables to the model and each fixture to its count."
+  }
+}

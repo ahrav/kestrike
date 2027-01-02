@@ -8065,10 +8065,11 @@ its first driver write.
 | `rollback-removes-earlier-record` | `RollbackKeepsEarlierRecord`: a rollback that removes its record whatever the bind ran over returns with the earlier record gone. |
 | `release-passes-standing-device` | `RecordBeforeDriverExit`: a release that passes every recorded device removes its record with a device that stands at its address off its kernel driver. |
 
-`crates/kestrike/src/bind/replay_fixtures` holds two traces, each with its
-recipe and the model's SHA-256: `campaign`, and `lock_gap_prefix`, the seven
+`crates/kestrike/src/bind/replay_fixtures` holds three traces, each with its
+recipe and the model's SHA-256: `campaign`; `lock_gap_prefix`, the seven
 actions that lead the lock-gap violation up to the second binder's device
-lock, which the instance with the lock held refuses.
+lock, which the instance with the lock held refuses; and `boot_change`, the
+62 actions of a boot's change.
 `crates/kestrike/src/bind/replay_tests.rs` runs each bind and release of a
 trace as the real `Binder` in a fresh child process over one fixture tree.
 `crates/kestrike/src/bind/checkpoint.rs` names the binder's steps, and a
@@ -8077,7 +8078,14 @@ write and every restoring network command of its fake kernel. The replay
 requires the child's next step to be the trace's next action of that binder,
 on the action's device, with each network command the next of the restore's
 four. `crash` sends `SIGKILL` to a child stopped after a step and confirms
-the signal.
+the signal. `reboot` and `depart` are the supervisor's own acts on the
+fixture tree. A reboot kills every child, names the next boot and lays a new
+function at each address on its kernel driver, with its override as the
+kernel gives it and the ENI's network as a boot brings it up. A departure
+lays such a function at its one address. The new function carries the device
+that stood at the address, or the other of the address's two where the
+action exchanges it: the controller of another volume, or the interface of
+another ENI.
 
 After every action, `init` included, the replay compares with the trace's
 state:
@@ -8088,9 +8096,14 @@ state:
 - each open group guard, by the descriptor the child reports, checked in
   `/proc/<pid>/fd`;
 - each record's presence, the devices its raw lines name and the devices
-  `Mappings::read` gives;
-- every device's driver and override, and the ENI's network files;
-- until a call ends, the devices its bind wrote an override for and the
+  `Mappings::read` gives, whether its boot is another than the tree's, and the
+  device it names at each address, by the controller's serial and the ENI's
+  ID;
+- every device's driver and override, the device that stands at each
+  address, by the serial its controller shows and the MAC its network device
+  shows, and the ENI's network files;
+- until a call ends, whether its bind passed its first checks over the
+  binder's record, the devices its bind wrote an override for and the
   devices its release wrote, from the child's journal of kernel writes, with
   the devices the release's record named, and the count, modulo four, of
   network commands its restore ran;
@@ -8100,6 +8113,15 @@ The model's step counter and request sets are its own bookkeeping and are
 not compared; the order of the children's steps stands for them. After every
 action each device on `vfio-pci` must also be named by exactly one owner's
 readable record.
+
+The schedule is the model's, and a child stops more often than the model
+steps in two places. A bind over the binder's earlier record stops at its
+read of that record and again at its first checks, and the supervisor runs
+both stops for the model's one `bindPreflight`. The clear of an earlier
+record judges its devices behind its consultation at no stop of its own, so
+behind that stop the supervisor lets the child go on inside the model's one
+`releaseConsult` and reads the refused call's result or the child's next
+stop, the record's removal.
 
 The campaign runs every action but `republish`, `reboot` and `depart`,
 reaches every outcome of a bind and of a release of a record of this boot
@@ -8113,14 +8135,32 @@ a live binder 0, at its first checks with the controller driverless and on
 releases restore the controller from driverless and from `vfio-pci` under
 its group guard.
 
+`boot_change` runs `republish`, `reboot` and `depart` and reaches the three
+outcomes of a release behind a boot's change, each beside the other binder's
+record. Both binders write a record and stand under their locks at the first
+reboot, behind which another ENI stands at its address. Binder 0 binds over
+its earlier record of the controller twice beside binder 1's earlier record:
+a refused second capture rolls the first back through `republish`, and the
+second ends `bound`. Binder 1's clear of its earlier record ends
+`earlier-cleared` beside binder 0's record of this boot. Behind the second
+reboot another controller stands at its address. Binder 1 records both
+devices beside binder 0's earlier record and is killed with the controller
+driverless, and binder 0's clear ends `clear-refused`. The ENI then leaves
+its address, and binder 1's release passes it, restores the controller and
+ends `left-passed`. The three traces together run each of the 34 actions and
+reach each outcome but a refused guard, and the replay holds its tables of
+both to the model's text.
+
 The replay refuses a fixture whose digest differs from the model's, whose
-length differs from its recipe's or whose action differs from its recipe's.
-An altered lock holder, driver, owner lock or outcome fails at the action it
-changes, a trace that asks for the consultation where the binder's next step
-is its device lock fails at that action, and a second owner's record of a
-device on `vfio-pci` fails the census. The `binder-replay` case regenerates
-the traces, requires the committed files to equal them and replays them. The
-replay shows agreement on these two schedules; it is no refinement proof.
+length differs from its recipe's, whose action differs from its recipe's or
+whose count of actions differs from the count the test holds for it. An
+altered lock holder, driver, owner lock, outcome or device at an address
+fails at the action it changes, a trace that asks for the consultation where
+the binder's next step is its device lock fails at that action, and a second
+owner's record of a device on `vfio-pci` fails the census. The
+`binder-replay` case regenerates the traces, requires the committed files to
+equal them and replays them. The replay shows agreement on these three
+schedules; it is no refinement proof.
 
 Outside the model: power loss, a third owner, a second ENI or volume beside
 the two devices that can stand at each address, the steps inside one record
@@ -8153,10 +8193,16 @@ What the model does not say of a boot's change:
 - A clear's refusals other than a device off its kernel driver, and a
   rollback or a restore that fails and keeps the record of this boot
   (`BindError::Unrestored`), have no step.
-- The replay's two schedules take no reboot, no departure and no bind over
-  an earlier record. The cases of `bind::earlier_boot_tests` and
-  `bind::attachment_change_tests` hold the binder on those roads, and no
-  trace of the model replays against it there.
+- The replay's trace of a boot's change is one schedule. It takes no
+  departure of the controller, no reboot that exchanges both devices or
+  neither, no refused bind over an earlier record and no kill between
+  `publish` and `republish`. The model's search takes each, the cases of
+  `bind::earlier_boot_tests` and `bind::attachment_change_tests` hold the
+  binder on those roads, and no trace of the model replays against it there.
+  The trace also brings no device to `vfio-pci` at an address that the other
+  binder's earlier record names for another device. The replay's census
+  counts a record by the address it names, so it would refuse that state,
+  which the model allows.
 
 The ENI's network state is one bit for each of its MTU, link state, address
 and route and one for its resolved next hops. A restore's route read between
