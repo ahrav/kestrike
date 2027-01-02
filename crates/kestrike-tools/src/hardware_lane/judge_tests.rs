@@ -6210,14 +6210,19 @@ fn unselected() -> Value {
     ended(&host)
 }
 
-/// The lane's word of a read behind a case that gave no digest is a text, so a null under the
-/// word's name is no outcome of a read. A case that names no mappings file is not held to its
+/// The lane writes the outcome of its read behind a case into the case's exit event: the one
+/// digest of both reads, or its word of a read that gave none, which is a text and stands
+/// beside no digest behind the case. A case that names no mappings file is not held to its
 /// two digests by the pass, so the reads alone hold such an entry to its exit event. The
-/// receipt of such a case credits with the digest of both reads in its exit event. With that
-/// member gone and a null `mappings_unread` in the entry and in the exit event alike, in the
-/// receipt and in the log, the judge refuses it as it refuses an exit event with no outcome. A
-/// judge that takes a member of the word's name for an outcome, whatever it holds, credits the
-/// receipt.
+/// receipt of such a case credits with the digest of both reads in its exit event, and with
+/// the lane's word in the entry and in the event and no digest behind the case. With the
+/// digest of both reads gone and, in the entry and in the exit event alike, a null, `false`,
+/// 0 or an empty array under the word's name, the judge refuses it as it refuses an exit
+/// event with no outcome; with the lane's word there and the entry's digest behind the case
+/// as it was, it refuses it by that word. A judge that takes a member of the word's name for
+/// an outcome, whatever it holds, credits all five; one that takes every member but a null
+/// credits the last four; and one that holds the word to no end of the entry credits the
+/// last.
 #[test]
 fn a_null_under_the_name_of_the_lane_s_word_is_no_outcome_of_its_read_behind_a_case() {
     let judged = |host: &Value| {
@@ -6232,25 +6237,58 @@ fn a_null_under_the_name_of_the_lane_s_word_is_no_outcome_of_its_read_behind_a_c
     };
     let whole = unselected();
     let line = "clockbound-host: credited on platform row x86_64-nitro-ebs\n";
-    assert_eq!(judged(&whole), (0, line.to_owned(), String::new()));
-    let mut null = whole.clone();
-    let Value::Object(case) = &mut cases_mut(&mut null)[0] else {
-        panic!("a recorded case is an object")
+    let credited = (0, line.to_owned(), String::new());
+    assert_eq!(judged(&whole), credited);
+    let section = object(member(object(&whole), "hardware"));
+    let id = string(member(object(&array(member(section, "cases"))[0]), "id"));
+    // The entry and the exit event with `word` under the word's name and no digest of both
+    // reads, and the entry with no digest behind the case where `read` does not hold.
+    let worded = |word: &str, read: bool| {
+        let mut told = whole.clone();
+        let Value::Object(case) = &mut cases_mut(&mut told)[0] else {
+            panic!("a recorded case is an object")
+        };
+        case.insert("mappings_unread", parsed(word));
+        if !read {
+            case.insert("mappings_after", Value::Null);
+        }
+        let end = end_mut(&mut cases_mut(&mut told)[0]);
+        assert!(
+            end.remove("mappings_unchanged").is_some(),
+            "the exit event holds the digest of both reads"
+        );
+        end.insert("mappings_unread", parsed(word));
+        told
     };
-    case.insert("mappings_unread", Value::Null);
-    let id = string(member(case, "id")).to_owned();
-    let end = end_mut(&mut cases_mut(&mut null)[0]);
-    assert!(
-        end.remove("mappings_unchanged").is_some(),
-        "the exit event holds the digest of both reads"
+    let refused = |defect: &str| {
+        let reason = format!("role host uncredited by its run's files: {id} {defect}");
+        let line = format!("clockbound-host: not credited: {reason}\n");
+        (1, line, String::new())
+    };
+    assert_eq!(
+        judged(&worded(r#""absent""#, false)),
+        credited,
+        "the lane's word in the entry and the event, and no digest behind the case"
     );
-    end.insert("mappings_unread", Value::Null);
-    let reason = format!(
-        "role host uncredited by its run's files: {id} records a mappings digest where its exit \
-         event holds no outcome of the lane's read behind the case"
+    let none = "records a mappings digest where its exit event holds no outcome of the lane's \
+                read behind the case";
+    for word in ["null", "false", "0", "[]"] {
+        for read in [true, false] {
+            assert_eq!(
+                judged(&worded(word, read)),
+                refused(none),
+                "{word} under the word's name, a digest behind the case: {read}"
+            );
+        }
+    }
+    assert_eq!(
+        judged(&worded(r#""absent""#, true)),
+        refused(
+            "records a mappings digest behind the case where its exit event holds the lane's \
+             word of a read that gave none: 'absent'"
+        ),
+        "the lane's word beside a digest behind the case"
     );
-    let refused = format!("clockbound-host: not credited: {reason}\n");
-    assert_eq!(judged(&null), (1, refused, String::new()));
 }
 
 /// The lane's kill is an event of the log like any other: the lane appends it between the

@@ -71,7 +71,10 @@
 //! two reads gave one digest: a case whose entry records a digest ahead of the case, and whose
 //! exit event holds none of the lane's three members for its read behind the case,
 //! `mappings_unchanged`, `mappings_changed` and `mappings_unread`, has a defect, since the
-//! equality of the entry's two digests would be the receipt's own word. A writer who changes
+//! equality of the entry's two digests would be the receipt's own word. The lane's word is a
+//! text, so a member of its name that holds no text is none of the three; and a read that
+//! gave no digest leaves none behind the case, so an exit event that holds the word beside an
+//! entry that records a digest behind the case has a defect as well. A writer who changes
 //! the log as well as the receipt is not
 //! refused; and the callers of the pass that read no file of a run take the entry's digests.
 //!
@@ -621,9 +624,11 @@ impl Events {
 ///    `mappings_unchanged`: the entry's `mappings.sha256` and its `mappings_after` must each
 ///    equal an event's member of that name, and the defect names the event's digest. An entry
 ///    that records a text as its `mappings.sha256` beside an event that holds none of the
-///    three members, or a null as its `mappings_unread` and neither of the other two, has a
+///    three members, or no text as its `mappings_unread` and neither of the other two, has a
 ///    defect: the lane writes one of them behind each case whose file it
-///    read ahead of the case, and its word of an unread path is a text. A truthy `killed` in
+///    read ahead of the case, and its word of an unread path is a text. So has one whose
+///    event holds that word and whose entry records a `mappings_after` that is not null: a
+///    read that gave no digest leaves none behind the case. A truthy `killed` in
 ///    the entry of a role for which the manifest declares no `kill` is a defect, since the
 ///    lane kills a case of no other role. Each event of the entry that the order judge reads,
 ///    each item of its `observed` and its `killed` and its `ready` where each is truthy, must
@@ -1401,17 +1406,26 @@ fn case_defect<'a>(
             ));
         }
         // The lane writes one of its three members into the exit event of a case whose file it
-        // read ahead of the case, so an event that holds none leaves the equality of the
-        // entry's two digests to the receipt's own word. The lane's word is a text, so a null
-        // under its name is no outcome of a read.
-        None if matches!(before, Value::String(_))
-            && logged.is_none_or(|word| matches!(word, Value::Null)) =>
-        {
-            return Some(text!(
-                name,
-                " records a mappings digest where its exit event holds no outcome of the lane's \
-                 read behind the case"
-            ));
+        // read ahead of the case. An event that holds no digest of both reads is of a read
+        // behind the case that gave none: it holds the lane's word, which is a text, and the
+        // entry records no digest behind the case. An event that holds no text there leaves
+        // the equality of the entry's two digests to the receipt's own word.
+        None if matches!(before, Value::String(_)) => {
+            let Some(word @ Value::String(_)) = logged else {
+                return Some(text!(
+                    name,
+                    " records a mappings digest where its exit event holds no outcome of the \
+                     lane's read behind the case"
+                ));
+            };
+            if !matches!(keyed(entry, "mappings_after"), Value::Null) {
+                return Some(text!(
+                    name,
+                    " records a mappings digest behind the case where its exit event holds the \
+                     lane's word of a read that gave none: ",
+                    repr(word)
+                ));
+            }
         }
         None => {}
     }

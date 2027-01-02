@@ -25,8 +25,9 @@ its case declares:
   but the recorded one, and holds each judged role's `end` event behind
   the exit event that role's receipt records last.
 - The exit event of a case that records a mappings digest holds the
-  outcome of the lane's read behind the case; a null under the name of
-  the lane's word is no outcome.
+  outcome of the lane's read behind the case; a member of the word's name
+  that holds no text is no outcome, and the lane's word stands beside no
+  digest that the entry records behind the case.
 
 This replaces four statements of the entry of 2027-01-01 that opens "The
 hardware lane's judge credits a release only to the run whose word its

@@ -273,8 +273,9 @@ const OPTIONS: [Opt; 5] = [
 /// ahead of the case; a case whose entry records, ahead of the case or behind it, another
 /// digest than its exit event's `mappings_unchanged`, the one digest that both of the lane's
 /// reads gave; a case whose entry records a digest ahead of the case and whose exit event
-/// holds none of the lane's three members for its read behind the case, a null
-/// `mappings_unread` counting as none; a case whose entry
+/// holds none of the lane's three members for its read behind the case, a
+/// `mappings_unread` that is no text counting as none, or holds that word beside a digest
+/// that the entry records behind the case; a case whose entry
 /// records a kill in a role for which the manifest declares none; a case whose entry
 /// records an event that the order judge reads, an observation, a kill or a readiness, that
 /// is of another kind than its place in the entry or names another case, or that
