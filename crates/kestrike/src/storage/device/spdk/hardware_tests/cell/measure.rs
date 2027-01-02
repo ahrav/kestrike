@@ -387,7 +387,7 @@ fn well_formed(boot: &[u8]) -> bool {
 pub(crate) const UNPROVEN: &str =
     "a driver's stop was unproven in this boot: reboot the host before the next bind";
 
-/// `judged_mark` is the custody check: `Ok` says whether a stale mark stands at the mark's own name, where no entry refuses at that name or at a name that a removal set the mark aside to. The cell's own read judges the entry at the mark's own name first, and an entry there that does not read, that holds no boot's id or that stands beside a malformed boot id refuses at once. Behind every other reading of that name, a mark of the running boot among them, an owner's admission is asked for its judgment of the directory ([`binding::unmarked_boot`]): each entry at a name aside, and then the entry at the mark's own name once more, by the admission's one rule. So an entry at a name aside that the judgment turns down refuses ahead of a mark of the running boot at the mark's own name, which refuses by the standing words where the judgment turned nothing down. A stale mark at a name aside is not turned down and stays where it stands.
+/// `judged_mark` is the custody check: `Ok` says whether a stale mark stands at the mark's own name, where no entry refuses at that name or at a name that a removal set the mark aside to. The cell's own read judges the entry at the mark's own name first, and an entry there that does not read, that holds no boot's id or that stands beside a malformed boot id refuses at once. Behind every other reading of that name, a mark of the running boot among them, an owner's admission is asked for its judgment of the directory ([`binding::unmarked_boot`]): each entry at a name aside, and then the entry at the mark's own name once more, by the admission's one rule. So an entry at a name aside that the judgment turns down refuses ahead of a mark of the running boot at the mark's own name, which refuses by the standing words where the judgment turned nothing down. A stale mark at a name aside is not turned down and stays where it stands. The start form of the binding file holds no admission to ask: its `unmarked_boot` lists the directory and refuses each entry at a name aside, a stale mark among them, with the entry unread (`aside_unjudged`).
 ///
 /// # Errors
 ///
@@ -417,6 +417,30 @@ fn judged_mark(state: &Path, boot: &str) -> Result<bool, (bool, String)> {
 
 fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
     judged_mark(state, boot).map_err(|(_, why)| why)
+}
+
+/// The words, behind the entry's path, by which the start form's check refuses an entry at a name that a removal sets the stop mark aside to.
+#[cfg(test)]
+const UNJUDGED: &str = "the entry stands at a name that a removal of the stop mark takes, and this build judges no entry there: take a new state directory and leave the entry where it is, since it is the evidence of a stop that was not proven";
+
+/// `aside_unjudged` is the start form's answer for the names that a removal sets the stop mark aside to: the start commit's crate holds no admission, so the start form of the binding file judges no entry's bytes and returns this function's answer from its `unmarked_boot`. It lists the directory at `state` and refuses an entry at such a name ([`state::set_aside`] over [`UNSTOPPED`]), whatever boot the entry names and whatever it holds, with no read of the entry. A removal that ended between its rename and its unlink leaves this boot's mark at such a name alone, so a start that read the mark's own name alone would go on beside a stop that was not proven. It passes a directory that lists and holds no such name: an entry at the removal name of another record, as `cell-open.<ordinal>.<pid>.aside`, is none. The head form asks an owner's admission in this function's place, and its build compiles the function for its cases alone.
+///
+/// # Errors
+///
+/// `false`, since the entry's bytes are not read, and the refusal's line: the entry's path, under the directory's resolved path where `state` resolves, with [`UNJUDGED`] behind it. A directory that does not open or does not list is refused by the system's error behind [`UNSTOPPED`]: a listing that was not made shows no name free of an entry.
+#[cfg(test)]
+pub(crate) fn aside_unjudged(state: &Path) -> Result<(), (bool, String)> {
+    use std::os::unix::ffi::OsStrExt;
+    let unlisted = |error: io::Error| (false, format!("{UNSTOPPED}: the state directory: {error}"));
+    for entry in fs::read_dir(state).map_err(unlisted)? {
+        let name = entry.map_err(unlisted)?.file_name();
+        if state::set_aside(name.as_bytes(), UNSTOPPED) {
+            let held = fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
+            let entry = held.join(name);
+            return Err((false, format!("{}: {UNJUDGED}", entry.display())));
+        }
+    }
+    Ok(())
 }
 
 /// `marked` preserves the stop mark. When a mark exists, at the mark's own name or at a name that a removal set it aside to, `marked` returns an error if the stored ID matches `boot` or either ID is malformed, and for an entry at a name aside that an owner's admission turns down for another cause ([`judged_mark`]).

@@ -1,6 +1,6 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and the cause of an environment that does not initialize.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold nine obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold ten obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - ASIDE-REFUSES: a start beside a mark of this boot at a name that a removal set the mark aside to, with a mark of this boot at the mark's own name or with none there, is refused ahead of the proof by the standing words behind the aside entry's path: the controller is not called, each entry stands with its bytes, and no environment starts.
@@ -11,6 +11,7 @@
 //! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 //! - NAMED-CAUSE: a start whose environment's initialization fails is refused under `environment`, and the refusal's reason and the start's one line on the error stream hold the words by which the initialization's error names its cause.
+//! - ONE-FORM: the names that the start form's check refuses as removal names of the stop mark, by `set_aside` of `cell/state.rs`, are the names at which an owner's admission judges an entry as one set aside, and no other name.
 
 use std::cell::Cell;
 use std::fs;
@@ -24,6 +25,7 @@ use super::super::measure_steps_tests::{aside_of_another, freed, made_host};
 use super::super::owner::{Refused, cpus_of};
 use super::super::owner_tests::Scratch;
 use super::super::said::{Deferred, waiting};
+use super::super::state;
 use super::proof::proved;
 use super::{Check, Host, OwnerLock, Record, Recorded, quiet, spawn_quiet};
 use crate::bind;
@@ -335,6 +337,48 @@ fn a_mark_of_this_boot_at_a_name_aside_alone_refuses_the_start_with_no_call_of_t
         "the two marks' bytes and the environments started"
     );
     assert_eq!(began, refused);
+}
+
+/// ONE-FORM: each name of the table stands alone in a directory, over bytes that are no boot's id, which an admission turns down wherever it judges them. The admission's judgment turns the entry down as one at a name aside, in the name's listed spelling, for the names that the table marks and for no other; at every other name it judges no entry but the one at the mark's own name. The cell's `set_aside` over the stop mark's name answers as the table does. The table holds the name of a process of this number, the largest number a process can have, both ASCII cases, and the names that differ from the form by a number no process has, by its spelling, by a byte more or less, or by another record's name.
+#[test]
+fn the_cell_s_form_of_a_removal_name_of_the_stop_mark_is_the_admission_s() {
+    let own = state::aside_name(UNSTOPPED);
+    let names = [
+        (aside_of_another(), true),
+        (own.as_str(), true),
+        ("cell-unstopped.1.aside", true),
+        ("CELL-UNSTOPPED.41.ASIDE", true),
+        ("Cell-Unstopped.4294967295.aSiDe", true),
+        ("cell-unstopped", false),
+        ("cell-unstopped.0.aside", false),
+        ("cell-unstopped.041.aside", false),
+        ("cell-unstopped.+41.aside", false),
+        ("cell-unstopped.4294967296.aside", false),
+        ("cell-unstopped.aside", false),
+        ("cell-unstopped..aside", false),
+        ("cell-unstopped.41.aside.tmp", false),
+        ("cell-unstopped.41.asides", false),
+        ("cell-unstopped41.aside", false),
+        ("xcell-unstopped.41.aside", false),
+        ("cell-un\u{17f}topped.41.aside", false),
+        ("cell-open.3.41.aside", false),
+        ("cell-identity.41.aside", false),
+    ];
+    for (name, aside) in names {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(name), "no boot's id").unwrap();
+        let held = bind::HeldDirectory::open(&dir).unwrap();
+        let judged = bind::judged_marks(&held, Some(OTHER)).map(drop);
+        let listed = matches!(
+            &judged,
+            Err(bind::BootMarkRefusal::Aside(listed, _)) if listed.as_os_str() == name
+        );
+        assert_eq!(listed, aside, "the admission at {name}: {judged:?}");
+        let read = state::set_aside(name.as_bytes(), UNSTOPPED);
+        assert_eq!(read, aside, "the cell's form at {name}");
+    }
 }
 
 /// REFUSED-WITH-THE-MARK: a start whose proof is refused, at the command register, at the disable's wait or at the device file, ends as marked with the proof's line, the mark stands with its bytes, and no environment starts.

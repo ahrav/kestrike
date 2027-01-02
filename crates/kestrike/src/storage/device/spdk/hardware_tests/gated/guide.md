@@ -61,6 +61,14 @@ the cache's own owner.
   earlier boot at an aside name passes this check and stays where it stands until a `wipe` removes it. It can
   still refuse a command: a removal of the custody mark by a process of the number in the entry's name takes
   the mark to that very name, and is refused beside the entry.
+  A cell built at the start commit holds no admission to ask, so its check judges no entry at an aside name:
+  it lists the state directory and refuses each entry there, whatever the entry holds, a mark of an earlier
+  boot among them, by a line that names the entry. The cell answers that refusal with a new state directory
+  and leaves the entry where it stands, as the evidence of a stop that was not proven. Beside such an entry
+  that cell refuses a release and a `stop` as well, and a cell built at the head releases a device that is
+  still bound under that directory. That check fails as
+  well where the state directory does not list, and it passes an entry at the removal name of another
+  record, as `cell-open.<ordinal>.<pid>.aside`.
   No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
   `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds

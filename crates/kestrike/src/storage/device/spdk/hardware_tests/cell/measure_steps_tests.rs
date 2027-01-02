@@ -12,12 +12,12 @@ use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
-    admitted, admitted_by, advanced, attribute_within, awaited, begun, carried, claim_kind,
-    claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
-    device_started, finished, handed_back, load_of, mark, mark_written, marked, marked_now,
-    node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed, published,
-    published_admitted, read_label, read_within, released_then, retired, reused_under, runnable,
-    sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
+    admitted, admitted_by, advanced, aside_unjudged, attribute_within, awaited, begun, carried,
+    claim_kind, claimed, cleared, closed, collides, concluded, custody_begun, custody_ended,
+    device as probed, device_started, finished, handed_back, load_of, mark, mark_written, marked,
+    marked_now, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
+    published, published_admitted, read_label, read_within, released_then, retired, reused_under,
+    runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{
     Quoted, cell_checked, clock, inputs, on_low_cpus, provenance, released, sh, shell_in,
@@ -4549,9 +4549,25 @@ pub(crate) fn aside_of_another() -> &'static str {
 const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
 /// Whether this tree is the start tree. Its crate holds no owner's admission, so its check of the stop mark
-/// reads the mark's own name alone and turns no entry at a name aside down.
+/// judges no entry at a name aside: it refuses each entry there, whatever the entry holds.
 fn start_form() -> bool {
     include_str!("binding.rs") == include_str!("binding_start.rs")
+}
+
+/// What this tree's check answers for the one entry at a name aside, `entry`, which the head form refuses by
+/// the line `head`: the line of `marked`, and a start's read. The head form carries a mark of the running
+/// boot, `current`, to the owner's read and refuses every other entry it turns down. The start form judges no
+/// entry there, so it refuses each by its own words and carries none.
+fn read_aside(
+    entry: &Path,
+    head: String,
+    current: bool,
+) -> (String, Result<Option<String>, String>) {
+    match (start_form(), current) {
+        (true, _) => (unjudged(entry), Err(unjudged(entry))),
+        (false, true) => (head.clone(), Ok(Some(head))),
+        (false, false) => (head.clone(), Err(head)),
+    }
 }
 
 /// The cell's refusal of a mark of the boot [`LATER`] at the mark's own name, read in a directory of `scratch`
@@ -4594,20 +4610,20 @@ fn turned_down(dir: &Path, opens: &str) {
 
 /// A removal that is turned down, or a process that ends between a removal's rename and its unlink, leaves the
 /// stop mark at the removing process's name with the mark's own name free. A mark of the running boot there
-/// refuses as it does at the mark's own name, which the second directory gives: `marked` by the standing words
-/// behind the entry's path, also where the check is handed the path of a descriptor of the directory; a
-/// start's read carries that line to the owner's read; `marked_now` reads the mark; and no tenure begins or
-/// installs a mark behind it.
+/// refuses each read, also where the check is handed the path of a descriptor of the directory, and no tenure
+/// begins or installs a mark behind it. The head form refuses it as it does at the mark's own name, which the
+/// second directory gives: `marked` by the standing words behind the entry's path, a start's read carries
+/// that line to the owner's read, and `marked_now` reads true, since the refusal is of a mark of this boot. The start
+/// form judges no entry there: `marked` and a start's read refuse by the start form's words behind the entry's
+/// path.
 #[test]
 fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s_own_name() {
     use std::os::fd::AsRawFd;
-    if start_form() {
-        return;
-    }
     let scratch = Scratch::new();
     let standing = standing(&scratch);
     let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, LATER).unwrap());
-    let line = format!("{}: {standing}", entry.display());
+    let head = format!("{}: {standing}", entry.display());
+    let (line, started) = read_aside(&entry, head, true);
     let held = File::open(&dir).unwrap();
     let anchored = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
     let read = (
@@ -4620,9 +4636,9 @@ fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s
     let refused = Err(Untenured::marked(line.clone()));
     let expected = (
         Err(line.clone()),
-        Err(line.clone()),
-        Ok(Some(line)),
-        true,
+        Err(line),
+        started,
+        !start_form(),
         [refused.clone(), refused],
     );
     assert_eq!(read, expected);
@@ -4634,19 +4650,17 @@ fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s
 }
 
 /// A stale mark at the mark's own name does not end the check: the directory's judgment is asked behind it, so
-/// a mark of the running boot at a name aside refuses each read as it does with the mark's own name free, by
-/// the standing words behind the aside entry's path. No tenure begins, so none unlinks the stale mark: both
-/// entries stay with their bytes.
+/// a mark of the running boot at a name aside refuses each read as it does with the mark's own name free, in
+/// the head form by the standing words behind the aside entry's path and in the start form by that form's
+/// words behind it. No tenure begins, so none unlinks the stale mark: both entries stay with their bytes.
 #[test]
 fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of_this_boot_aside() {
-    if start_form() {
-        return;
-    }
     let scratch = Scratch::new();
     let standing = standing(&scratch);
     let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, LATER).unwrap());
     std::fs::write(dir.join("cell-unstopped"), EARLIER).unwrap();
-    let line = format!("{}: {standing}", entry.display());
+    let head = format!("{}: {standing}", entry.display());
+    let (line, started) = read_aside(&entry, head, true);
     let read = (
         marked(&dir, LATER),
         carried(&dir, LATER),
@@ -4655,9 +4669,9 @@ fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of
     );
     let refused = Err(Untenured::marked(line.clone()));
     let expected = (
-        Err(line.clone()),
-        Ok(Some(line)),
-        true,
+        Err(line),
+        started,
+        !start_form(),
         [refused.clone(), refused],
     );
     assert_eq!(read, expected);
@@ -4667,45 +4681,54 @@ fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of
     assert_eq!(held, [EARLIER.as_bytes(), LATER.as_bytes()]);
 }
 
-/// Under the owner lock the judged directory is the locked one, since the caller hands the check the path of
-/// the lock's own descriptor. A mark of this boot that a removal set aside in the locked directory refuses
-/// there, by a line that names the entry where the directory stands, also once another directory, which holds
-/// no mark, has taken the lock's path. The plain path reads that other directory and passes, which is what a
-/// caller that handed it under the lock would read.
-#[test]
-fn under_the_owner_lock_the_check_judges_the_locked_directory_whatever_takes_its_path() {
-    if start_form() {
-        return;
+super::binding::head_form! {
+    /// Under the owner lock the judged directory is the locked one, since the caller hands the check the path of
+    /// the lock's own descriptor. A mark of this boot that a removal set aside in the locked directory refuses
+    /// there, by a line that names the entry where the directory stands, also once another directory, which holds
+    /// no mark, has taken the lock's path. The plain path reads that other directory and passes, which is what a
+    /// caller that handed it under the lock would read. The start form hands the check the lock's path, so this
+    /// tree alone compiles the case.
+    #[test]
+    fn under_the_owner_lock_the_check_judges_the_locked_directory_whatever_takes_its_path() {
+        let scratch = Scratch::new();
+        let (state, moved) = (scratch.path().join("state"), scratch.path().join("moved"));
+        let standing = standing(&scratch);
+        std::fs::create_dir(&state).unwrap();
+        let lock = OwnerLock::acquire(&state).unwrap();
+        std::fs::write(state.join(aside_of_another()), LATER).unwrap();
+        std::fs::rename(&state, &moved).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        let entry = std::fs::canonicalize(&moved)
+            .unwrap()
+            .join(aside_of_another());
+        let read = (
+            marked(&super::binding::held_state(&lock), LATER),
+            marked(&state, LATER),
+        );
+        let locked = Err(format!("{}: {standing}", entry.display()));
+        assert_eq!(read, (locked, Ok(())));
     }
-    let scratch = Scratch::new();
-    let (state, moved) = (scratch.path().join("state"), scratch.path().join("moved"));
-    let standing = standing(&scratch);
-    std::fs::create_dir(&state).unwrap();
-    let lock = OwnerLock::acquire(&state).unwrap();
-    std::fs::write(state.join(aside_of_another()), LATER).unwrap();
-    std::fs::rename(&state, &moved).unwrap();
-    std::fs::create_dir(&state).unwrap();
-    let entry = std::fs::canonicalize(&moved)
-        .unwrap()
-        .join(aside_of_another());
-    let read = (
-        marked(&super::binding::held_state(&lock), LATER),
-        marked(&state, LATER),
-    );
-    let locked = Err(format!("{}: {standing}", entry.display()));
-    assert_eq!(read, (locked, Ok(())));
 }
 
 /// A mark of an earlier boot at a name aside is stale as it is at the mark's own name: each read passes. The
 /// entry stays where it stands, with its bytes, behind a tenure that begins with no mark and behind an early
 /// tenure's install and removal of its own mark at the mark's own name. The entry stands at a name aside of
 /// another process than this one, since the early tenure's clean end removes its mark through this process's
-/// own name aside and is refused beside an entry there.
+/// own name aside and is refused beside an entry there. The start form reads no entry at a name aside, so it
+/// cannot tell this mark stale: it turns the entry down as it does every entry there, and the entry stays.
 #[test]
 fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_it_stands() {
     let scratch = Scratch::new();
-    let (dir, _) = set_aside(&scratch, |entry| std::fs::write(entry, EARLIER).unwrap());
+    let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, EARLIER).unwrap());
     let dir = dir.as_path();
+    if start_form() {
+        turned_down(dir, &unjudged(&entry));
+        assert_eq!(
+            std::fs::read(dir.join(aside_of_another())).unwrap(),
+            EARLIER.as_bytes()
+        );
+        return;
+    }
     let read = (
         marked(dir, LATER),
         carried(dir, LATER),
@@ -4726,28 +4749,25 @@ fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_i
 }
 
 /// Bytes at a name aside that are no boot's id show no earlier boot, so the entry is turned down as it is at
-/// the mark's own name, by a line that names the entry's path, and it stays with its bytes.
+/// the mark's own name, by a line that names the entry's path, and it stays with its bytes. The start form
+/// turns it down unread, by that form's words behind the path.
 #[test]
 fn bytes_that_are_no_boot_s_id_at_a_name_aside_are_turned_down_and_stay() {
-    if start_form() {
-        return;
-    }
     for held in [&b"no boot's id"[..], b"", &[b'6'; 36]] {
         let scratch = Scratch::new();
         let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, held).unwrap());
-        turned_down(&dir, &format!("{} holds no boot's id", entry.display()));
+        let head = format!("{} holds no boot's id", entry.display());
+        turned_down(&dir, &read_aside(&entry, head, false).0);
         assert_eq!(std::fs::read(dir.join(aside_of_another())).unwrap(), held);
     }
 }
 
 /// An entry at a name aside that is no regular file shows no boot, so it is turned down by a line that names
 /// its path and the read that failed, and it stays. The link's target holds an earlier boot's id: the entry is
-/// judged as it stands at its name.
+/// judged as it stands at its name. The start form turns it down by its name, by that form's words behind the
+/// path.
 #[test]
 fn an_entry_at_a_name_aside_that_is_no_regular_file_is_turned_down_and_stays() {
-    if start_form() {
-        return;
-    }
     let planted: [fn(&Path); 2] = [
         |entry| std::fs::create_dir(entry).unwrap(),
         |entry| {
@@ -4759,10 +4779,120 @@ fn an_entry_at_a_name_aside_that_is_no_regular_file_is_turned_down_and_stays() {
     for planted in planted {
         let scratch = Scratch::new();
         let (dir, entry) = set_aside(&scratch, planted);
-        turned_down(&dir, &format!("{}: read: ", entry.display()));
+        let head = format!("{}: read: ", entry.display());
+        turned_down(&dir, &read_aside(&entry, head, false).0);
         let standing = std::fs::symlink_metadata(dir.join(aside_of_another())).unwrap();
         assert!(!standing.is_file(), "{standing:?}");
     }
+}
+
+/// The start form's refusal of the entry at `entry`, whose name is one that a removal sets the stop mark aside to.
+fn unjudged(entry: &Path) -> String {
+    format!(
+        "{}: the entry stands at a name that a removal of the stop mark takes, and this build judges no entry there: take a new state directory and leave the entry where it is, since it is the evidence of a stop that was not proven",
+        entry.display()
+    )
+}
+
+/// The start form of the binding file holds no admission, so its check judges no entry's bytes. It refuses an
+/// entry at a name that a removal sets the stop mark aside to, whatever boot the entry names and whatever it
+/// holds, by a line that names the entry, a new state directory and the entry's stay. The name is that of a
+/// process of any number, this one's among them, read in any ASCII case. The mark's own name is free in each
+/// directory, and each entry stays as it stood.
+#[test]
+fn the_start_form_refuses_an_entry_at_a_removal_name_of_the_stop_mark_whatever_it_holds() {
+    let planted: [fn(&Path); 6] = [
+        |entry| std::fs::write(entry, LATER).unwrap(),
+        |entry| std::fs::write(entry, EARLIER).unwrap(),
+        |entry| std::fs::write(entry, "no boot's id").unwrap(),
+        |entry| std::fs::write(entry, "").unwrap(),
+        |entry| std::fs::create_dir(entry).unwrap(),
+        |entry| symlink("nowhere", entry).unwrap(),
+    ];
+    let own = format!("cell-unstopped.{}.aside", std::process::id());
+    let names = [
+        aside_of_another(),
+        &own,
+        "CELL-UNSTOPPED.41.ASIDE",
+        "Cell-Unstopped.4294967295.aSiDe",
+    ];
+    for name in names {
+        for planted in planted {
+            let scratch = Scratch::new();
+            let dir = scratch.path().join("state");
+            std::fs::create_dir(&dir).unwrap();
+            planted(&dir.join(name));
+            let entry = std::fs::canonicalize(&dir).unwrap().join(name);
+            let refused = Err((false, unjudged(&entry)));
+            assert_eq!(aside_unjudged(&dir), refused, "{name}");
+            assert_eq!(entries(&dir), [name]);
+        }
+    }
+}
+
+/// A state directory that does not list fails the start form's check: a listing that was not made shows no
+/// name free of an entry. A path that names a file does not list for any user, and a directory with no mode
+/// bit does not list for a user whom the mode binds.
+#[test]
+fn the_start_form_fails_where_the_state_directory_does_not_list() {
+    let scratch = Scratch::new();
+    let failed = |errno: i32| {
+        let error = io::Error::from_raw_os_error(errno);
+        Err((
+            false,
+            format!("cell-unstopped: the state directory: {error}"),
+        ))
+    };
+    let file = scratch.path().join("file");
+    std::fs::write(&file, LATER).unwrap();
+    assert_eq!(aside_unjudged(&file), failed(libc::ENOTDIR));
+    let closed = scratch.path().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::write(closed.join(aside_of_another()), LATER).unwrap();
+    let mode = |mode| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let bound = std::fs::read_dir(&closed).is_err();
+    let read = aside_unjudged(&closed);
+    mode(0o700).unwrap();
+    if bound {
+        assert_eq!(read, failed(libc::EACCES));
+    }
+}
+
+/// The start form's check passes a directory that opens, lists and holds no entry at a name that a removal
+/// sets the stop mark aside to: an empty one, and one whose entries stand at the mark's own name, which the
+/// cell's own read judges, at the removal names of other records, that of an open record among them, which
+/// the exercise's listing passes over, and at names that differ from the stop mark's removal name by a
+/// number no process has, by its spelling or by a byte more.
+#[test]
+fn the_start_form_passes_a_directory_that_holds_no_removal_name_of_the_stop_mark() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(aside_unjudged(&dir), Ok(()));
+    let others = [
+        "cell-unstopped",
+        "cell-open.3.41.aside",
+        "cell-identity.41.aside",
+        "cell-unstopped.tmp",
+        "cell-unstopped.aside",
+        "cell-unstopped..aside",
+        "cell-unstopped.0.aside",
+        "cell-unstopped.041.aside",
+        "cell-unstopped.+41.aside",
+        "cell-unstopped.4294967296.aside",
+        "cell-unstopped.41.aside.tmp",
+        "cell-unstopped.41.asides",
+        "cell-unstopped41.aside",
+        "xcell-unstopped.41.aside",
+    ];
+    for name in others {
+        std::fs::write(dir.join(name), LATER).unwrap();
+    }
+    assert_eq!(aside_unjudged(&dir), Ok(()));
+    let mut standing = others.map(std::ffi::OsString::from);
+    standing.sort();
+    assert_eq!(entries(&dir), standing);
 }
 
 #[test]

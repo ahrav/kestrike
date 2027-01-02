@@ -433,12 +433,36 @@ pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::
     })
 }
 
+/// `aside_of` is the name that a removal by the process `process` takes the entry `name` aside to,
+/// `<name>.<process>.aside`. The form stands here alone in the cell: [`aside_name`] gives it for this process,
+/// and `set_aside` reads it for a process of any number.
+fn aside_of(name: &str, process: u32) -> String {
+    format!("{name}.{process}.aside")
+}
+
 /// `aside_name` is the name of this process that a removal takes the entry `name` aside to,
 /// `<name>.<pid>.aside`. The removals of this module rename to it without replacing, so an entry that an
 /// earlier process of this number left there refuses each of them, and the measure's sweep ahead of a run
 /// removes the record's and the samples' through this name.
 pub(crate) fn aside_name(name: &str) -> String {
-    format!("{name}.{}.aside", std::process::id())
+    aside_of(name, std::process::id())
+}
+
+/// Whether `entry` is a name that a removal takes the entry `name` aside to, for a process of any number above
+/// 0 and in any ASCII case: [`aside_of`] for the number that `entry` spells behind `name` and a period, as a
+/// process writes its own, with no sign and no leading zero. The name alone is read, since the process that
+/// left an entry may have ended. The start form's check of the stop mark asks it of each name of the state
+/// directory. An owner's admission holds the same form for the stop mark in the crate's `bind` module, which
+/// the start commit's crate lacks, and a case of `cell/binding/quiet_tests.rs` holds the two to one answer.
+#[cfg(test)]
+pub(crate) fn set_aside(entry: &[u8], name: &str) -> bool {
+    let behind = entry.get(name.len() + 1..).unwrap_or_default();
+    let digits = behind.iter().take_while(|byte| byte.is_ascii_digit());
+    let process = std::str::from_utf8(&behind[..digits.count()]);
+    let process = process.ok().and_then(|number| number.parse::<u32>().ok());
+    process.is_some_and(|process| {
+        process != 0 && entry.eq_ignore_ascii_case(aside_of(name, process).as_bytes())
+    })
 }
 
 fn unlinked_by(

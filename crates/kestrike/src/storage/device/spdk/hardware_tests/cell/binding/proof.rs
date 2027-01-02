@@ -1,6 +1,6 @@
 //! The read of the stop mark ahead of an environment, the lift of a mark of this boot behind the proof that the volume's controller is quiet while it cannot write memory, and the judgment of an owner's admission over the stop marks of a state directory.
 //!
-//! The file stands in the head form alone: the proof and its route are the crate's `storage::device::spdk::quiet` and the admission's judgment is the crate's `bind::judged_marks`, which the start commit's crate lacks, and the start form of the binding file holds the read as the standing refusal of a mark of this boot and the judgment as one that turns no entry down.
+//! The file stands in the head form alone: the proof and its route are the crate's `storage::device::spdk::quiet` and the admission's judgment is the crate's `bind::judged_marks`, which the start commit's crate lacks, and the start form of the binding file holds the read as the standing refusal of a mark of this boot and, in the judgment's place, the refusal of each entry at a name aside, which it does not read.
 //!
 //! Invariants:
 //!

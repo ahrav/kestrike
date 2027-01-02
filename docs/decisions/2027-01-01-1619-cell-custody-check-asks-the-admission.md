@@ -24,7 +24,8 @@ own name. It turns down an entry that holds the running boot's id or no
 boot's id, and one that does not read as a regular file on the
 directory's own mount. It does not turn down a mark of an earlier boot.
 The cell words the answer and names an entry at an aside name by its
-path. It holds no form of an aside name and no rule for an entry at one.
+path. The head form holds no rule for an entry at an aside name, and it
+reads no name by the form of one: the listing is the admission's.
 
 A mark of an earlier boot at an aside name passes the check and stays
 until a `wipe` removes it. It can still refuse a command: a removal of
@@ -38,13 +39,42 @@ names, and two judgments of one entry can come apart.
 ## The start form
 
 `unmarked_boot` of `cell/binding_start.rs` stands where the head form
-asks the admission. It turns no entry down, so the start tree's check is
-the read of the mark's own name alone.
+asks the admission. The crate of the start commit holds no admission, so
+the start form judges no entry's bytes. It returns the answer of
+`aside_unjudged` of `cell/measure.rs`, which lists the state directory
+and refuses an entry at a name that a removal sets the mark aside to,
+whatever boot the entry names and whatever it holds. The refusal names
+the entry by its path and tells the reader to take a new state directory
+and to leave the entry where it is. A directory that does not open or
+does not list fails the check. A directory that lists and holds no such
+name passes.
 
-Reason: the crate of the start commit holds no such judgment. A second
-body of the rule in the start form would be a copy of it. No build of
-the start tree can be shown to compile such a copy while the row `cell`
-of `bash scripts/tool.sh start-form-overlays` is red at the base.
+The name is the custody mark's alone: `cell-unstopped.<pid>.aside` in
+any ASCII case, for a process number above 0. The removal name of
+another record, as `cell-open.<ordinal>.<pid>.aside`, refuses nothing.
+The form stands once in the cell, in `aside_of` of `cell/state.rs`. The
+cell's removals write it through `aside_name`, and the start form's
+check reads it through `set_aside`. The admission reads the same form in
+`crates/kestrike/src/bind/boot_mark.rs`, and a case of
+`cell/binding/quiet_tests.rs` holds the two readers to one answer over a
+table of names.
+
+A mark of an earlier boot at an aside name so refuses each command of a
+start-form cell on that directory, its release among them, until the
+cell takes a new directory. The head form releases a device that is
+still bound under the old one.
+
+Reason: a removal that ends between its rename and its unlink leaves
+this boot's mark at an aside name alone, and a start form that read the
+mark's own name alone started beside it. The start form cannot tell a
+stale entry from a current one, since that rule is the admission's and a
+second body of it would be a copy. So it refuses by the name, and the
+entry stays as the evidence of a stop that was not proven.
+
+Limit: `bash scripts/tool.sh start-form-overlays` is red for the row
+`cell` at the commit this change starts from, so no build compiled the
+one line that the start form holds. The look it returns is compiled and
+run in the head tree's test build.
 
 ## Which mark the proof lifts, and when
 
