@@ -268,8 +268,8 @@
 //! of the capture's refusal where a program runs past that deadline.
 //! A capture is one whole read, or one of several: a pass across which the
 //! host's count of uevents moved shows nothing of the ENI, and the capture
-//! makes the whole read again, eight passes at the most that share the time
-//! of the first pass's programs (`Host::net_state_listed`).
+//! makes the whole read again, eight passes at the most, with a check of
+//! the time ahead of each further one (`Host::net_state_listed`).
 //!
 //! Release replays `NetState` alone: the MTU, the link state, each recorded
 //! address through `addr replace` and each recorded main-table route,
@@ -477,8 +477,8 @@ const IFF_UP: u32 = 1;
 /// runs of one program a settled listing run takes
 /// ([`Kernel::start_settled_listing`]).
 pub(super) const TABLE_LISTINGS: usize = 6;
-/// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses, and whole
-/// reads of a device's network state [`Host::net_state_listed`] makes before it refuses.
+/// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses, and the most
+/// whole reads of a device's network state [`Host::net_state_listed`] makes before it refuses.
 const NAME_PASSES: u32 = 8;
 
 /// The seven counts of `proc/thread-self/net/rt6_stats`, as the kernel prints them, the IPv6 tables' nodes and
@@ -732,12 +732,12 @@ pub(crate) struct IpShows<'k> {
     ip6: Box<dyn Started + 'k>,
     rules4: Box<dyn Started + 'k>,
     device: Box<dyn Started + 'k>,
-    /// The instant behind which a network read begins no further pass, and
-    /// by which the waits on a further pass's programs end: the tool
-    /// runner's total ([`LIMITS`]) behind the kernel's clock as it read
-    /// ahead of the start of the read's first programs. `None` where the
-    /// clock cannot represent that instant: the read then makes its first
-    /// pass and no further one.
+    /// The instant that a network read compares the kernel's clock with
+    /// ahead of each further pass, and by which the waits on that pass's
+    /// programs end: the tool runner's total ([`LIMITS`]) behind the clock
+    /// as it read ahead of the start of the read's first programs. `None`
+    /// where the clock cannot represent that instant: the read then makes
+    /// its first pass and no further one.
     ends: Option<Instant>,
 }
 
@@ -1958,12 +1958,16 @@ impl Host {
     /// host, so a pass it moved across ([`net_state_from`](Self::net_state_from)
     /// answers `None`) shows neither the device's state nor a fault of it.
     /// The whole read is then made again, each pass through programs of its
-    /// own, and nothing of an earlier pass goes into the answer. The read
-    /// makes at most [`NAME_PASSES`] passes, and begins none once the time
-    /// the first pass's programs have has passed on the kernel's clock. The
-    /// programs of a further pass end by that instant as well, so all passes
-    /// together hold what the caller holds, in a bind the host's route-step
-    /// lock, no longer than one pass may. Every refusal of a pass ends the
+    /// own, and nothing of an earlier pass goes into the answer. A further
+    /// pass can succeed or meet a refusal the one before did not. The read
+    /// makes at most [`NAME_PASSES`] passes. Ahead of each further one it
+    /// checks the kernel's clock, and it begins none where that reading is at
+    /// or behind the instant its first programs gave it, [`LIMITS`]'s total
+    /// behind the clock as it read ahead of their start, nor any where the
+    /// clock cannot represent that instant. The input, output and exit waits
+    /// of a further pass's programs end by that instant as well. It bounds no
+    /// start of a program, no read of a file and no clean-up of a stopped
+    /// program, so a pass can end behind it. Every refusal of a pass ends the
     /// read at once.
     ///
     /// # Errors
@@ -2056,8 +2060,15 @@ impl Host {
     ///
     /// As [`net_state`](Self::net_state), with `Unverifiable("name")` for a
     /// counter that is unreadable or no number, and for one that moved across
-    /// a pass behind which the name does not carry the MAC `carried`: the
-    /// device then lost its name, which no event of another device explains.
+    /// a pass behind which the address under the name does not read as the MAC
+    /// `carried`. That failed check proves no rename, since an address that
+    /// cannot be read fails it too; a further pass by this name would start
+    /// from a device that nothing shows to be the ENI's. A refusal the pass
+    /// met stands ahead of each answer of its closing reading.
+    ///
+    /// A pass that refuses ahead of its listings, or whose four listings all
+    /// fail, takes no closing reading of the counter and leaves `kept`
+    /// empty: it hands out neither a state nor a listing.
     fn net_state_from(
         &self,
         shows: IpShows<'_>,
