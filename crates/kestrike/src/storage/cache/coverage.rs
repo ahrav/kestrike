@@ -127,6 +127,12 @@ pub fn page_len(entries: usize) -> usize {
 
 pub const SPREAD_ENTRIES: u16 = 426;
 
+/// The least room of the one page of a shard of one page, in entries: the reconciler creates such a shard only
+/// where its page holds `page_len(FLOOR_ENTRIES)` bytes, since one saturated page refuses every later put of the
+/// shard for its life. The number sizes no shard: the keys that a service invalidates over the shard's life size
+/// the page beyond it. It is no count of what an owner holds at once either. No open asks it.
+pub const FLOOR_ENTRIES: usize = 64;
+
 /// The store round trip, in microseconds, that [`fence_fits`] charges each store call of a fence pass.
 pub const FENCE_CALL_US: u64 = 100_000;
 

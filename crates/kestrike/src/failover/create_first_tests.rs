@@ -12,7 +12,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::page_coverage::page_len;
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Item, Key, Store, StoreError, Write};
-use crate::storage::store_tests::{record, shard};
+use crate::storage::store_tests::{client, record, shard};
 
 const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
 
@@ -346,24 +346,40 @@ fn a_page_under_20467_bytes_is_refused_ahead_of_any_request_where_the_shard_has_
         assert_eq!(shard.map(drop), Err(refusal.into()));
         assert_eq!(store.0.borrow().asked(), 0, "{pages} pages of {cap} bytes");
     }
-    for (pages, cap) in [(1, 211), (2, 20_467), (2_400, 20_467)] {
+    for (pages, cap) in [(2, 20_467), (2_400, 20_467)] {
         let record = sized(pages, cap);
         assert_eq!(act(&Shared::new(), record), Ok(record), "{pages} of {cap}");
     }
 }
 
-/// An empty page encodes to 19 bytes: a magic of 4, a version of 2, a fence of 8, a flag of 1 and a count of 4.
-#[test]
-fn a_shard_of_one_page_that_holds_no_empty_page_is_refused_ahead_of_any_request() {
-    let sized = |cap| ShardRecord {
+fn one_page(cap: u32) -> ShardRecord {
+    ShardRecord {
         page_cap: NonZeroU32::new(cap).unwrap(),
         ..paged(Reach::Shared, 1, 0)
-    };
-    let refusal = Err(StoreError::Codec(CodecError::Field).into());
-    for (cap, expected) in [(1, refusal), (18, refusal), (19, Ok(sized(19)))] {
+    }
+}
+
+fn under_the_floor(cap: u64) -> ReconcileError {
+    StoreError::Codec(CodecError::PageFloor { cap, least: 3_091 }).into()
+}
+
+/// An empty page encodes to 19 bytes: a magic of 4, a version of 2, a fence of 8, a flag of 1 and a count of 4. An
+/// entry encodes to 48 bytes, so a page of 64 entries encodes to 19 + 48 x 64 = 3,091.
+#[test]
+fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
+    let field: ReconcileError = StoreError::Codec(CodecError::Field).into();
+    let rows = [
+        (1, Err(field)),
+        (18, Err(field)),
+        (19, Err(under_the_floor(19))),
+        (211, Err(under_the_floor(211))),
+        (3_090, Err(under_the_floor(3_090))),
+        (3_091, Ok(one_page(3_091))),
+    ];
+    for (cap, expected) in rows {
         let stores = [Shared::new(), Shared::new()];
-        let first = act(&stores[0], sized(cap));
-        let shard = provisioner(stores[1].clone()).create_shard_witnessed(sized(cap));
+        let first = act(&stores[0], one_page(cap));
+        let shard = provisioner(stores[1].clone()).create_shard_witnessed(one_page(cap));
         let shard = shard.map(|read| *read.value());
         assert_eq!(
             (first, shard),
@@ -373,6 +389,26 @@ fn a_shard_of_one_page_that_holds_no_empty_page_is_refused_ahead_of_any_request(
         let asked = stores.map(|store| store.0.borrow().asked() > 0);
         assert_eq!(asked, [expected.is_ok(); 2], "one page of {cap} bytes");
     }
+    assert_eq!(
+        format!("{:?}", under_the_floor(211)),
+        "Store(Codec(PageFloor { cap: 211, least: 3091 }))"
+    );
+}
+
+/// The store client's own create asks no least of a page, so it plants the standing shard of one page of 211 bytes
+/// over which the act is repeated.
+#[test]
+fn a_repeat_over_a_standing_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_its_read() {
+    let store = Shared::new();
+    let record = one_page(211);
+    let planted = client(&store).create_shard(record);
+    let (trace, stood) = (Recorder::new(&store), held(&store));
+    let first = provisioner(trace.clone()).create_first(record, layout(), ERA, None);
+    let shard = provisioner(trace.clone()).create_shard_witnessed(record);
+    assert_eq!(planted.map(|read| *read.value()), Ok(record));
+    let refused = Err(under_the_floor(211));
+    assert_eq!((first.map(drop), shard.map(drop)), (refused, refused));
+    assert_eq!((trace.take(), held(&store)), (vec![], stood));
 }
 
 #[test]

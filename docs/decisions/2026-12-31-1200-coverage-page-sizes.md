@@ -50,7 +50,10 @@ from 16 to 2,400 pages, and fewer pages need fewer entries. One number was chose
 already asks it. A shard of one page needs no least number of entries,
 because it holds every key and no page can overflow ahead of another. Its
 page still has to hold the 19 bytes of an empty page, or no owner could open
-the shard, so the reconciler refuses to create one with a smaller page.
+the shard, so the reconciler refuses to create one with a smaller page. The
+entry
+[A shard of one coverage page is created with room for 64 entries or more](2027-01-02-0355-a-shard-of-one-page-is-created-with-64-entries.md)
+narrows this for a shard of one page, whose creation asks 3,091 bytes.
 
 The refusal comes ahead of every request of the call that makes the shard's
 record. A caller that provisions the volume first and creates the shard in a

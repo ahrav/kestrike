@@ -306,7 +306,9 @@ use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::host::gate::LabQualification;
 use crate::net::ownership::Shard;
 use crate::storage::Session;
-use crate::storage::page_coverage::{Fencing, Limits, SPREAD_ENTRIES, capacity, well_formed};
+use crate::storage::page_coverage::{
+    FLOOR_ENTRIES, Fencing, Limits, SPREAD_ENTRIES, capacity, page_len, well_formed,
+};
 use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Resends, Store, StoreError, Tally, Tracked,
     Version, WatermarkLog,
@@ -1424,6 +1426,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// if the shard has one page and its `C_page` is smaller than an encoded empty page, the reconciler returns
     /// [`CodecError::Field`] before issuing any store request, since no tenure could open the shard
     /// ([`Fencing::page_bytes`]);
+    /// if the shard has one page and its `C_page` holds an empty page and fewer than [`FLOOR_ENTRIES`] entries, the
+    /// reconciler returns [`CodecError::PageFloor`] with `C_page` and the bytes of a page of that many entries, both
+    /// in bytes, before issuing any store request;
+    /// the three page checks stand ahead of the read of the shard record, so a repeat over a standing shard whose
+    /// pages they refuse returns the refusal and not the stored record;
     /// the store client's errors; [`ReconcileError::Conflict`] for a shard record of another shard, generation,
     /// active volume, owner, `B`, `C_page`, namespace or reach, or a coverage page that is not empty at its first
     /// version while the shard record is absent.
@@ -1452,6 +1459,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
+    /// Refuses, before any request, the page sizes that [`Reconciler::create_shard`] refuses, a shard of one page
+    /// under [`FLOOR_ENTRIES`] entries with [`CodecError::PageFloor`] among them, as that function's errors state.
     pub fn create_first(
         &mut self,
         record: ShardRecord,
@@ -4999,8 +5008,14 @@ fn clean(record: &ShardRecord) -> Result<(), ReconcileError> {
 
 fn spread(record: &ShardRecord) -> Result<(), ReconcileError> {
     if record.pages.get() == 1 {
-        let empty = Fencing::page_bytes(record).map(drop);
-        return empty.map_err(|_| StoreError::Codec(CodecError::Field).into());
+        let cap = Fencing::page_bytes(record);
+        let cap = cap.map_err(|_| StoreError::Codec(CodecError::Field))?;
+        let least = page_len(FLOOR_ENTRIES);
+        if cap < least {
+            let (cap, least) = (cap as u64, least as u64);
+            return Err(StoreError::Codec(CodecError::PageFloor { cap, least }).into());
+        }
+        return Ok(());
     }
     let entries = capacity(record) / u64::from(record.pages.get());
     let entries = u16::try_from(entries).unwrap_or(u16::MAX);

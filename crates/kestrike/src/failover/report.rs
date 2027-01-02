@@ -1341,6 +1341,7 @@ impl From<CodecError> for ReportError {
             | CodecError::Checksum
             | CodecError::Coverage { .. }
             | CodecError::PageCap { .. }
+            | CodecError::PageFloor { .. }
             | CodecError::SmallPages(_) => Self::Field,
         }
     }

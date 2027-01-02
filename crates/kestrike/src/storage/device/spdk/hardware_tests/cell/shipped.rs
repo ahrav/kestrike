@@ -53,7 +53,7 @@ use crate::host::incarnation::{
 };
 use crate::host::lane::Plane;
 use crate::host::link::{Incarnation, Link};
-use crate::host::plan::{Hosted, INTERVALS, Plan as Product};
+use crate::host::plan::{Hosted, Plan as Product};
 use crate::host::recover::Role;
 use crate::host::serve::{Attachment, Endpoint};
 use crate::host::time_namespace::Source;
@@ -67,7 +67,7 @@ use crate::storage::device::connect::{
     ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
 };
-use crate::storage::page_coverage::page_len;
+use crate::storage::page_coverage::{FLOOR_ENTRIES, page_len};
 use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::store::sim::SimStore;
 use crate::storage::store::{
@@ -1390,7 +1390,7 @@ fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Re
         Err(crate::storage::store::StoreError::Absent) => {}
         Err(error) => return Err(format!("the shard record: {error:?}")),
     }
-    let page_cap = u32::try_from(page_len(INTERVALS)).ok();
+    let page_cap = u32::try_from(page_len(FLOOR_ENTRIES)).ok();
     let reach = plan.reach();
     let record = ShardRecord {
         shard,
