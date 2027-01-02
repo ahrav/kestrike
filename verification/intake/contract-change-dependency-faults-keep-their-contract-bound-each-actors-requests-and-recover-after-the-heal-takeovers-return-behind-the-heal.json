@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal-takeovers-return-behind-the-heal",
+  "kind": "contract-change",
+  "changed": "The invariant of dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal said that inside the control-plane outage an enrolled standby takes one of H0's shards over and serves, that the loop may plan the release of a census slot there, and that the takeover witness reads the outage's two readings. It says that no takeover returns its session inside the outage and that at least one does behind the heal, none on a host that crashed, that the loop plans no step inside the outage, and that the witness counts between the outage's closing reading and the run's final reading. No code, no case and no oracle changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The case a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal and the witness plane_witnesses assert the new rule already. The case holds the count of takeovers at zero at the outage's close and above it at the run's end, and no tick of its run plans a census release."
+  }
+}

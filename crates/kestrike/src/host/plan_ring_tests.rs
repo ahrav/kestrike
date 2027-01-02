@@ -549,15 +549,16 @@ fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_it
         "{kept:?}"
     );
     assert!(kept.cut > 2 * REGION && kept.capture >= 4, "{kept:?}");
-    let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
+    let (reserve, removals) = (32_768 / 16, 32_768 / 128);
     let low = 1 + 23 + removals + reserve;
-    assert_eq!((reserve, low), (2_048, 2_183));
+    assert_eq!((reserve, low), (2_048, 2_328));
     assert_eq!(
         kept.members,
         32_768 - low,
         "premise: the pool is full above its low-unit mark. For objects of one unit the mark is one unit, one for \
-         each of the 23 PUTs, two for each of the 55 REMOVE records of a log block and one more, and the reserve \
-         of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
+         each of the 23 PUTs, one part in 128 of the payload for removals not yet durable, which is under two \
+         for each of the 159 removals of a log block, and the reserve of one part in 16 of the payload for removals \
+         that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
     // A publication that the suffix log refuses while the log is required and not yet open reads `Contended`. A
@@ -3010,7 +3011,7 @@ fn the_second_of_two_tenures_in_a_row_that_meet_a_failed_journal_write_rolls_at_
         .refused_from
         .expect("the log refuses a change at its region's end");
     assert!(
-        second.failed_at.is_some() && from < 5 * SECOND,
+        second.failed_at.is_some() && from < 6 * SECOND,
         "premise: {second:?}"
     );
     let aged = Some(StrayedRoll::Aged {

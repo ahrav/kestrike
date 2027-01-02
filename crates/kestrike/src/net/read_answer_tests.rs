@@ -1765,3 +1765,54 @@ fn a_batch_that_other_peers_fill_leaves_the_owed_frame_no_token_and_the_answers_
         "each poll's frames by peer: in eight polls whose batches the other peers' fragments fill, peer 0's answers take every second token and its owed fragment none; it leaves once their transfers have ended"
     );
 }
+
+#[test]
+fn a_send_that_takes_a_refusal_alone_hands_the_next_poll_to_a_request_frame_it_left_beside_no_answer()
+ {
+    let refuse = |core: &mut Core<Chunk>, peer: u16| {
+        let from = Admitted {
+            peer: PeerId(peer),
+            ..session(4)
+        };
+        let refused = core.get(from, &get(2, 0, 5), 0);
+        assert_eq!(refused, GetOutcome::Refused(Status::InvalidRequest));
+    };
+    let offer = |core: &mut Core<Chunk>, take: usize| {
+        let mut offered = Vec::new();
+        core.poll(0, 64, |frames| {
+            offered.extend(frames.map(|out| (out.peer.0, out.header.kind)));
+            take
+        });
+        offered
+    };
+    let refusal = |peer| (peer, Kind::Error);
+    let (first, answer, second) = (refusal(0), (1, Kind::Parked), refusal(1));
+    let fragments = [(2, Kind::Data); 4];
+    for (beside, ready, next) in [
+        (None, true, [&fragments[..], &[first]]),
+        (Some(answer), true, [&[answer, first], &fragments]),
+        (Some(second), false, [&[second, first], &fragments]),
+    ] {
+        let mut core = paced_with(3, 8);
+        let id = admitted_for(&mut core, 2);
+        refuse(&mut core, 0);
+        match beside {
+            Some((peer, Kind::Parked)) => assert_eq!(answer_of(&mut core, peer), Answer::Queued),
+            Some((peer, _)) => refuse(&mut core, peer),
+            None => {}
+        }
+        if ready {
+            deliver(&mut core, id, 4, 0..4, 0);
+        }
+        let staged = [first].into_iter().chain(beside);
+        let staged: Vec<_> = staged
+            .chain(fragments.into_iter().filter(|_| ready))
+            .collect();
+        assert_eq!(offer(&mut core, 1), staged, "premise: {beside:?}");
+        refuse(&mut core, 0);
+        if !ready {
+            deliver(&mut core, id, 4, 0..4, 0);
+        }
+        assert_eq!(offer(&mut core, 0), next.concat(), "left beside {beside:?}");
+    }
+}

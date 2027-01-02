@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::poll::Fetch;
 use crate::state::JobFilter;
-use crate::state::tests::{Monitor, parsed};
+use crate::state::tests::{Monitor, four_finishes, key, parsed};
 use crate::tui::theme::{ColorDepth, Glyphs};
 use ratatui::style::Modifier;
 
@@ -536,6 +537,57 @@ fn the_trend_plots_attempt_counts_once_two_samples_exist() {
 }
 
 #[test]
+fn overview_counts_the_finishes_of_the_last_hour() {
+    for (observed_ms, line) in [
+        (7_200_000, "attempts   4 finished · 2 in the last hour"),
+        (10_800_001, "attempts   4 finished · 0 in the last hour"),
+    ] {
+        let mut app = Monitor::new();
+        app.feed(four_finishes(observed_ms), Duration::ZERO);
+        let shown = screen(&app, 120, 40);
+        assert!(shown.contains(line), "Overview lacks {line:?}:\n{shown}");
+    }
+}
+
+#[test]
+fn the_jobs_title_counts_a_focused_signals_jobs_after_a_poll_adds_one() {
+    use crate::tui::keymap::Action;
+    let (first, passing) = (job(1, "a", "unsuccessful"), job(3, "c", "pass"));
+    let mut app = app(vec![first.clone(), passing.clone()], json!({}));
+    app.update(Action::Open(Tab::Signals));
+    app.selections[Tab::Signals.index()] = app
+        .signals()
+        .iter()
+        .position(|signal| signal.detector == "outcome")
+        .unwrap();
+    app.update(Action::Drill);
+    let title = |app: &App| {
+        let shown = screen(app, 120, 40);
+        let line = shown.lines().find(|line| line.contains(" jobs · focus "));
+        line.expect("Jobs names its focus").to_owned()
+    };
+    let before = title(&app);
+    assert!(
+        before.contains("1 of 2 jobs · focus unsuccessful in 1 job(s)"),
+        "{before}"
+    );
+    let grown = json!({"jobs": [first, job(2, "b", "unsuccessful"), passing]});
+    app.feed(parsed(grown), Duration::ZERO);
+    let after = title(&app);
+    assert!(
+        after.contains("2 of 3 jobs · focus unsuccessful in 2 job(s)"),
+        "{after}"
+    );
+    let renamed = [1, 2].map(|n| job(n, "a", "engine-failure"));
+    app.feed(parsed(json!({"jobs": renamed})), Duration::ZERO);
+    let same_key = title(&app);
+    assert!(
+        same_key.contains("2 of 2 jobs · focus engine-failure in 2 job(s)"),
+        "{same_key}"
+    );
+}
+
+#[test]
 fn jobs_columns_appear_as_the_table_widens() {
     let mut app = app(vec![job(0, "get", "violation")], json!({}));
     app.tab = Tab::Jobs;
@@ -659,6 +711,76 @@ fn help_at_the_minimum_size_scrolls_to_its_last_row() {
     let bottom = screen(&app, MIN_WIDTH, MIN_HEIGHT);
     assert!(bottom.contains("queued"), "{bottom}");
     assert!(bottom.contains("? or esc closes"), "{bottom}");
+}
+
+#[test]
+fn help_grows_to_its_wrapped_rows_while_the_screen_has_room() {
+    let mut app = app(Vec::new(), json!({}));
+    app.help = true;
+    for height in [50, 80] {
+        let shown = screen(&app, MIN_WIDTH, height);
+        assert!(
+            shown.contains("· queued") && !shown.contains("help · rows"),
+            "help hides rows with room below it:\n{shown}"
+        );
+        let edge = shown
+            .lines()
+            .find_map(|line| Some(line.split_once("┌ help ·")?.0.chars().count()))
+            .unwrap_or_else(|| panic!("no help popup:\n{shown}"));
+        let mut below = shown.lines().skip_while(|line| !line.contains("· queued"));
+        assert_eq!(
+            below.nth(1).and_then(|line| line.chars().nth(edge)),
+            Some('└'),
+            "help does not end below its last row at {height} rows:\n{shown}"
+        );
+    }
+}
+
+/// A mistyped `g` command answers "? lists the keys", so help on Overview
+/// lists the `g` keys that act there and leaves out `gg`, which needs rows.
+#[test]
+fn help_on_overview_lists_the_keys_that_act_after_g() {
+    let mut app = app(Vec::new(), json!({}));
+    let type_keys = |app: &mut Monitor, text: &str| {
+        for c in text.chars() {
+            key(app, KeyCode::Char(c).into());
+        }
+    };
+    type_keys(&mut app, "gx");
+    let mistyped = screen(&app, 120, 60);
+    assert!(mistyped.contains("? lists the keys"), "{mistyped}");
+    type_keys(&mut app, "?");
+    assert_eq!(app.tab, Tab::Overview);
+    let help = screen(&app, 120, 60);
+    let after_g = help
+        .split_once("After g")
+        .and_then(|(_, rest)| rest.split_once("Severity"))
+        .map(|(section, _)| section)
+        .unwrap_or_else(|| panic!("help on Overview lacks \"After g\":\n{help}"));
+    let rows: Vec<String> = after_g
+        .lines()
+        .map(|row| row.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    for entry in ["gt next tab", "gT previous tab", "esc cancel"] {
+        assert!(
+            rows.iter().any(|row| row.contains(entry)),
+            "\"After g\" on Overview lacks {entry:?}:\n{help}"
+        );
+    }
+    assert!(!after_g.contains("gg "), "{help}");
+    type_keys(&mut app, "?g");
+    key(&mut app, KeyCode::Esc.into());
+    assert!(app.flash.is_none(), "esc after g is a key");
+    type_keys(&mut app, "t");
+    assert_eq!(app.tab, Tab::Overview, "esc cancels the pending g");
+    for (pressed, tab) in [
+        ("gt", Tab::Signals),
+        ("gT", Tab::Overview),
+        ("gT", Tab::Findings),
+    ] {
+        type_keys(&mut app, pressed);
+        assert_eq!(app.tab, tab, "{pressed}");
+    }
 }
 
 #[test]

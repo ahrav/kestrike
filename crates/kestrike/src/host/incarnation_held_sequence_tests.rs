@@ -949,16 +949,12 @@ fn a_restart_whose_local_record_is_retained_parks_silent_and_its_standby_is_nomi
     parks_silent(Local::Retained, Exit::Retire);
 }
 
-/// The cases' control that the record and the two agents serve: with no refusal the same restart bumps to attempt 5,
-/// opens warm at epoch 10 and turns its serving loop between the report of its open and its stop. It serves for 65 s
-/// while both agents sync the bumped record, and its host's agent takes a serving status past the restart grace: the
-/// host reads healthy, and C's agent nominates nobody, although the fixture would answer its probes with a failure.
-/// Behind its stop the owner is silent, and C's agent nominates C for the tenure of attempt 5, so it took that target
-/// at a sync.
-#[test]
-fn a_restart_whose_local_record_reads_serves_and_its_standby_is_not_nominated() {
+/// The restart beside its standby with no refusal, which is stopped at `serves_to_us`, or at its first serving turn where
+/// none is given: it bumps to attempt 5, opens warm at epoch 10 and turns its serving loop between the report of its open
+/// and its stop. Returns the world and the watcher, whose time stands at the end of the backoff behind the stop.
+fn serves_beside_its_standby(serves_to_us: Option<u64>) -> (World, Watcher) {
     let (world, mut sequence) = beside_its_standby(None);
-    sequence.serves_to_us = Some(65 * SECOND_US);
+    sequence.serves_to_us = serves_to_us;
     let exit = sequence.run(&world, None, 0);
     let mut end = sequence.end.take().expect("the run's end");
     let Opening::Warm(_, epoch) = end.open else {
@@ -972,7 +968,24 @@ fn a_restart_whose_local_record_reads_serves_and_its_standby_is_not_nominated() 
         commands(&world.registry)[..3],
         ["report", "preempt", "report"]
     );
-    let mut watcher = sequence.done();
+    (world, sequence.done())
+}
+
+/// The cases' control that the record and the two agents serve: with no refusal the same restart bumps to attempt 5,
+/// opens warm at epoch 10 and turns its serving loop between the report of its open and its stop. The fixture would answer
+/// the probes of C's agent with a failure in both of its runs:
+///
+/// - Stopped at its first serving turn, with C's agent still on the record of attempt 4. In the second behind the stop
+///   the host reads healthy, and C's agent nominates nobody.
+/// - Served for 65 s, while both agents sync the bumped record, and its host's agent takes a serving status past the
+///   restart grace: the host reads healthy, and C's agent nominates nobody. Behind its stop the owner is silent, and C's
+///   agent nominates C for the tenure of attempt 5, so it took that target at a sync.
+#[test]
+fn a_restart_whose_local_record_reads_serves_and_its_standby_is_not_nominated() {
+    let (_, stopped) = serves_beside_its_standby(None);
+    assert_eq!((stopped.unhealthy_at, stopped.nominated), (None, None));
+
+    let (world, mut watcher) = serves_beside_its_standby(Some(65 * SECOND_US));
     let served = |(_, phase): &&(u64, Phase)| *phase == Phase::Serving;
     let last = watcher.took.iter().rfind(served);
     assert!(
