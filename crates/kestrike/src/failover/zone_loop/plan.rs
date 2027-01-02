@@ -3389,7 +3389,10 @@ impl<'a> Zone<'a> {
     /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it. Over
     /// an active volume whose record names another shard it returns them for the shard's own candidate alone
     /// (`Zone::exits`): `Reconciler::detachable`, `Reconciler::relisted` and `Reconciler::release_attach` refuse
-    /// every other entry of such a record `ForeignVolume` (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+    /// every other entry of such a record `ForeignVolume` (HOLD-UNDER-NAMED-SHARD in `failover::flip`). A
+    /// `ReleaseAttach` goes to `Plan::mismatched` in the place of the steps while the survey's listing counts an
+    /// instance by a row that a fresh report contradicts, where `Reconciler::release_attach` asks that of its
+    /// listings: the shard's fence waits for the host, or the volume's record names another shard.
     fn unwinds(&mut self, records: &ShardRecords) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
@@ -3397,9 +3400,11 @@ impl<'a> Zone<'a> {
         let peers = &self.peers;
         let (mut steps, mut held, mut doubted) = (Vec::new(), Vec::new(), Vec::new());
         let named = foreign(volume, shard);
+        // The gate of `Reconciler::release_attach` for the same refusal: the record names another shard, or the
+        // fence of the asking shard waits for the host.
         let misstated = |host: Host, stated: &[Peer]| {
             let listing = self.view.listing(record.active);
-            reconcile::fence_waits(volume, record.owner, host)
+            (named || reconcile::fence_waits(volume, record.owner, host))
                 && listing.is_some_and(|ids| reconcile::fence_misstated(volume, peers, ids, stated))
         };
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();

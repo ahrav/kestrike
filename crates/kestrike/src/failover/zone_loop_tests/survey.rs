@@ -5591,6 +5591,58 @@ fn a_gone_mark_the_fence_waits_for_is_held_out_of_the_steps_under_a_contradictin
     let held = plan_silent_of(&scene, &restated, &bounds, &none, &[], &Moves::NONE, &[]);
     assert!(!held.steps.contains(&release), "{:?}", held.steps);
     assert!(held.mismatched.contains(&release), "{:?}", held.mismatched);
+
+    // The crossed layout. The volume's record names shard 1, whose owner stands marked, and shard 2's record
+    // names the volume active as well, under owner 14. Host 14's live entry binds no instance, so its row alone
+    // accounts for the one listed instance, and the listing omits the row of shard 1's standby 13. Over a
+    // volume whose record names another shard the writer refuses a gone mark for a contradicted row whoever
+    // owns either shard, so the plan holds shard 2's release of its candidate 12 out of its steps under host
+    // 14's statement of another instance, though shard 2's own fence does not wait beside its live owner. A
+    // plan that asks shard 2's fence alone keeps the release among its steps.
+    let mut crossed = volume_record();
+    live_attach(&mut crossed, 13, true);
+    live_attach(&mut crossed, 14, false);
+    live_attach(&mut crossed, 12, false);
+    for event in &mut crossed.events {
+        match event.host.get() {
+            13 => {}
+            14 => event.instance = None,
+            12 => event.kind = EventKind::Ended,
+            _ => (event.kind, event.instance) = (EventKind::Ended, Some(instance(OWNER))),
+        }
+    }
+    crossed.push(EventKind::Detach, host(OWNER), ERA).unwrap();
+    let named = records(1, OWNER, Some(13), crossed);
+    let shared = named.active.volume;
+    let mut asking = unattached(2, 14, None, named.active.clone());
+    asking.record.active = shared;
+    asking.active = named.active.clone();
+    asking.entries = vec![(host(14), serves(&asking.record))];
+    let slot = census_of(&[(asking.record, 12)]);
+    let mut scene = Scene::new(vec![named, asking]);
+    scene.census = slot;
+    scene.volumes = vec![listed(shared, &[14])];
+    let volume = &scene.shards[1].active;
+    assert_eq!(volume.shard, Some(shard(1)), "the record names shard 1");
+    let waits = crate::failover::reconcile::fence_waits(volume, host(14), host(12));
+    assert!(!waits, "shard 2's owner is live");
+    let release = Step::ReleaseAttach {
+        shard: shard(2),
+        host: host(12),
+    };
+    let plain = plan_silent_under(&scene, &bounds, &none, &[]);
+    assert!(plain.steps.contains(&release), "{:?}", plain.steps);
+    assert_eq!(plain.mismatched, []);
+    let mut restated = scene.observation();
+    let view = restated.zone.as_mut().ok().unwrap();
+    let owner = view
+        .hosts
+        .iter_mut()
+        .find(|view| view.entry.host == host(14));
+    owner.unwrap().stated = Some(instance(99));
+    let held = plan_silent_of(&scene, &restated, &bounds, &none, &[], &Moves::NONE, &[]);
+    assert!(!held.steps.contains(&release), "{:?}", held.steps);
+    assert!(held.mismatched.contains(&release), "{:?}", held.mismatched);
 }
 
 #[test]
