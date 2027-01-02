@@ -6171,3 +6171,28 @@ fn a_lookup_of_a_job_with_no_runner_reads_no_runner_s_input() {
     let fault = judge.runner_text(&test, "quint").unwrap_err();
     assert_eq!(fault.class(), "Crash", "{fault}");
 }
+
+/// A cited case of a checker's job is one that the checker's declaration lists. A record
+/// of the `tlc` job that cites a case of its profile and a name that the profile lacks is
+/// refused for the second as for a test outside the inventory, and the declared case
+/// beside it draws no refusal. The fixture's workflow holds no job `tlc`, so the record
+/// draws that refusal as well.
+#[test]
+fn a_cited_case_that_its_checker_s_declaration_lacks_is_refused() {
+    let declared = (
+        "verification/tlc/expected.json",
+        r#"{"profiles": {"pr": ["NoConflict"]}}"#,
+    );
+    let control = r#"[{"test": "NoConflict", "violation": "Invariant NoConflict is violated"}]"#;
+    let record = record("a", "tlc", r#"["NoConflict", "Undeclared"]"#, control, "r")
+        .replace(r#""job": "tlc""#, r#""job": "tlc", "module": "pr""#);
+    let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
+    let refused = of_record_a(judged_with(INVENTORY, SOURCE, Some(declared), &catalog));
+    assert_eq!(
+        refused,
+        [
+            "missing-job: job 'tlc' is not a workflow job",
+            "nonexistent-test: Undeclared is not in the inventory for job tlc",
+        ]
+    );
+}

@@ -513,9 +513,58 @@ fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_sourc
     }
 }
 
+/// The kind of place that the checkout's declaration gives `test`, a citation of a record
+/// of `job` whose members are `fields`, or why the citation stands nowhere: the assertion
+/// that the checkout's case makes for each citation of its catalog. A name that nothing
+/// places is a case for a record of a checker's job, and it stands only where that job's
+/// declaration lists it. The declaration of the `kani` checker is its tool's print, which
+/// no case of the library starts, so a case of that one job is held to its checker alone.
+fn placed_kind(
+    required: &crate::verify_receipts::placement::Required<'_>,
+    catalog: &mut crate::verify_receipts::catalog::Catalog<'_>,
+    (job, fields): (&Text, &json::Object),
+    test: &Text,
+    builds: crate::verify_receipts::catalog::Builds,
+) -> Result<&'static str, String> {
+    use crate::verify_receipts::checker::Checker;
+    use crate::verify_receipts::placement::Resolved;
+
+    let word = job.to_str().unwrap();
+    let module = module_of(fields);
+    let kind = match required.resolved(test, job, module) {
+        Resolved::Unplaced
+        | Resolved::Shared(..)
+        | Resolved::Foreign(_)
+        | Resolved::NoLibrary(_) => return Err(format!("{word}: {test:?} has no one place")),
+        Resolved::Case => {
+            if Checker::of(word).is_none() {
+                return Err(format!("{word}: {test:?} is a case of no checker"));
+            }
+            let declared = word == "kani" || {
+                let listed = catalog.citable(test, job, module);
+                listed.map_err(|fault| fault.to_string())?
+            };
+            if !declared {
+                let undeclared = "is no case of its checker's declaration";
+                return Err(format!("{word}: {test:?} {undeclared}"));
+            }
+            "case"
+        }
+        Resolved::Holder(_) => "holder",
+        Resolved::Library(_) => "library",
+        Resolved::Target(_) => "target",
+        Resolved::Lane(_) => "lane",
+    };
+    let resolved = required.resolved(test, job, module);
+    match catalog.unresolved(test, resolved, builds) {
+        Ok(None) => Ok(kind),
+        unresolved => Err(format!("{word}: {test:?}: {unresolved:?}")),
+    }
+}
+
 /// No citation of the checkout's catalog is left to a search: each is placed in one target, by
 /// a holder, by a committed list, by the library of the lane that runs one crate's library or
-/// by the entry of its own lane, or it is a case of a checker's declaration. The library
+/// by the entry of its own lane, or it is a case that its checker's declaration lists. The library
 /// holder's citations are test functions of the library file its crate's manifest selects, and
 /// the citations that the entry of a lane places are held by that entry's target under the
 /// lane's own build: the `loom`, `asan` and `qemu` lanes and each qualified lane that names a
@@ -525,8 +574,7 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
     use std::collections::BTreeMap;
 
     use crate::selector::cited_tests;
-    use crate::verify_receipts::checker::Checker;
-    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required};
 
     let top = checkout();
     let read = Checkout::read(&top).unwrap();
@@ -546,29 +594,64 @@ fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case(
         let word = job.to_str().unwrap();
         let builds = catalog.builds_of(word, runner(word));
         for test in cited_tests(record) {
-            let kind = match required.resolved(&test, job, module_of(fields)) {
-                Resolved::Unplaced
-                | Resolved::Shared(..)
-                | Resolved::Foreign(_)
-                | Resolved::NoLibrary(_) => panic!("{word}: {test:?}"),
-                Resolved::Case => {
-                    assert!(Checker::of(word).is_some(), "{word}: {test:?}");
-                    "case"
-                }
-                Resolved::Holder(_) => "holder",
-                Resolved::Library(_) => "library",
-                Resolved::Target(_) => "target",
-                Resolved::Lane(_) => "lane",
-            };
-            let resolved = required.resolved(&test, job, module_of(fields));
-            let unresolved = catalog.unresolved(&test, resolved, builds);
-            assert_eq!(unresolved, Ok(None), "{word}: {test:?}");
+            let kind = placed_kind(&required, &mut catalog, (job, fields), &test, builds);
+            let kind = kind.unwrap_or_else(|why| panic!("{why}"));
             *placed.entry(kind).or_default() += 1;
         }
     }
     for kind in ["case", "holder", "library", "target", "lane"] {
         assert!(placed.contains_key(kind), "{kind}: {placed:?}");
     }
+}
+
+/// The checkout's assertion on a citation fails for a case that its checker's declaration
+/// lacks. For each record of a checker's job in the checkout's catalog whose first
+/// citation is a case, that case passes the assertion, and a name that no declaration
+/// lists, cited by the same record, fails it with the job and the name. The `kani` job's
+/// records are passed over, as the assertion reads no declaration for them.
+#[test]
+fn a_cited_case_that_its_checker_s_declaration_lacks_fails_the_checkout_s_assertion() {
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::checker::Checker;
+    use crate::verify_receipts::placement::{LIBRARY_CRATE, Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required =
+        Required::read(&read.inventory, &read.catalog, &read.fuzz, LIBRARY_CRATE).unwrap();
+    let mut catalog = read.catalog();
+    let jobs = read.jobs().unwrap();
+    let undeclared = Text::from("a-case-that-no-declaration-lists");
+    let mut asked = std::collections::BTreeSet::new();
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        let word = job.to_str().unwrap();
+        let Some(declared) = cited_tests(record).into_iter().next() else {
+            continue;
+        };
+        let module = module_of(fields);
+        let case = matches!(required.resolved(&declared, job, module), Resolved::Case);
+        if Checker::of(word).is_none() || word == "kani" || !case {
+            continue;
+        }
+        let builds = catalog.builds_of(word, runner_of(&jobs, word));
+        let cited = (job, fields);
+        let kind = placed_kind(&required, &mut catalog, cited, &declared, builds);
+        assert_eq!(kind, Ok("case"), "{word}: {declared:?}");
+        let kind = placed_kind(&required, &mut catalog, cited, &undeclared, builds);
+        let refused = format!("{word}: {undeclared:?} is no case of its checker's declaration");
+        assert_eq!(kind, Err(refused));
+        asked.insert(word.to_owned());
+    }
+    assert!(
+        !asked.is_empty(),
+        "the checkout's catalog cites a checker's case"
+    );
 }
 
 /// A stand-in for the `evidence-quint` upload step up to its path list: the name and the
