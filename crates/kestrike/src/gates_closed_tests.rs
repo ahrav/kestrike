@@ -184,7 +184,11 @@
 //! file, the line and the construct, and the rule then returns the forms' findings alone
 //! ([`form_findings`]); the walk's rows end the read with such a finding, which names the entry. Rows R3 and
 //! R4 are readings: the text they count is a construction, which clause 1 or clause 2 finds by its function.
-//! Rows R5, for a gate type, and S4 are the comparisons clauses 1 and 4 make. A declaring file is one of the
+//! Rows R5, for a gate type, and S4 are the comparisons clauses 1 and 4 make, and row T1 is the comparison
+//! clause 4 makes for the cfg's name and clause 6 for the marker's, whose finding is the clause's own. The
+//! planted case holds T1 by five rows: a line with no row, for each of the two names; a row's line taken
+//! out; a row's line a second time; and a row's line with a comment behind it on the same line, which is a
+//! line with no row, so a row's line is compared whole and not as a part. A declaring file is one of the
 //! three that declare a subject.
 //!
 //! | Row | Kind of text | Closed form |
@@ -213,16 +217,23 @@
 //! | W1 | Walk | No entry of a directory the rule reads has a name that is no UTF-8 text. |
 //! | W2 | Walk | No merge meets a key twice. |
 //! | W3 | Walk | No root is written with a `/` at its end, and each component between the checkout and a root is checked: none is a link. |
+//! | T1 | Test [`TEXT_CASES`] lists | Each line that holds the lab cfg's name or the marker's is, whole, a line the list states for that name, and each line the list states stands as many times as the list has rows of it. |
 //!
-//! The forms have limits, which stand as they are. The rows give the closed form of what clauses 1 to 5 read;
+//! The forms have limits, which stand as they are. The rows give the closed form of what clauses 1 to 5 read,
+//! and row T1 that of a listed test for clause 6 as well; beyond it
 //! clauses 6 and 7 read by the spellings their own text above lists. The workflows, hooks, scripts and unit
 //! files are read by the letters of the cfg's name and of the marker's alone, so a file that spells one
 //! through an escape of its own format is outside every row. The fuzz package's manifest is read by those
 //! letters as well, and so is a test of `crates/sim-host`, of `crates/kestrike-tools` or of `crates/kestrike-c`:
 //! a name that its text
-//! assembles, or takes from another file, is outside every row. A test [`TEXT_CASES`] lists is read by the
-//! lines the list states, which hold the two names, so a build that one of its cases starts with a name that
-//! a line of the test takes from a listed line and does not spell is not found. Of the
+//! assembles, or takes from another file, is outside every row. A test [`TEXT_CASES`] lists is read by its
+//! lines (row T1): the rule holds which lines of the test hold the two names and how often, and neither where
+//! a line stands or runs nor what a case does with a value that a listed line gives it. A listed line counts
+//! wherever it stands whole: inside a block comment or a string whose ends stand on other lines, under a
+//! `cfg` that no build meets and in a function that no case calls, as in a case that runs, so a row does not
+//! show that its comparison is made. The closure `named` of the listed test gives both names on to what
+//! calls it, so a build that one of its cases starts with a name that it got there, or from another listed
+//! line, and does not spell is not found. Of the
 //! tools crate the rule reads the sources, the manifest and the Rust files under its tests: its build script,
 //! which writes the list of the tests' modules, and a test target that its manifest places outside `tests` are
 //! not read. Of `crates/kestrike-c` the rule reads the same three, and neither its build script nor a file
@@ -2275,7 +2286,8 @@ fn text_case(path: &str) -> bool {
     TEXT_CASES.iter().any(|(listed, _)| *listed == path)
 }
 
-/// The findings of `clause` over the tests [`TEXT_CASES`] lists, for the name `name`: a line of a listed test
+/// The findings of `clause` over the tests [`TEXT_CASES`] lists, for the name `name` (row T1 of the module's
+/// table): a line of a listed test
 /// that holds the name and has no row, and a row's line that the test holds another count of times than the
 /// list has rows of it for the name, 0 among them. A line is compared whole, and a listed test that `files`
 /// lacks holds none.
@@ -3288,7 +3300,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 173] = [
+    let plants: [(&str, &str, &str, &str); 174] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -4209,6 +4221,12 @@ fn each_planted_opening_fails_its_own_clause() {
             "clause 4: crates/kestrike-tools/tests/rust_lane_text.rs holds 0 times a line TEXT_CASES lists 1 times for kestrike_lab:     assert_eq!(script.matches(\"kestrike_lab\").count(), 1);",
         ),
         (
+            LANE_CASES,
+            "    assert_eq!(script.matches(\"kestrike_lab\").count(), 1);\n",
+            "    assert_eq!(script.matches(\"kestrike_lab\").count(), 1);\n    assert_eq!(script.matches(\"kestrike_lab\").count(), 1); // once\n",
+            "clause 4: crates/kestrike-tools/tests/rust_lane_text.rs holds kestrike_lab in a line TEXT_CASES does not list:     assert_eq!(script.matches(\"kestrike_lab\").count(), 1); // once",
+        ),
+        (
             GATE,
             "",
             "impl super::Opened {\n    pub fn opened() -> Self {\n        Self { 0: () }\n    }\n}\n\n",
@@ -4327,8 +4345,9 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
     ];
     // The rows of clause 6, the lab guard's: a Cargo configuration file that sets the marker for every build, a
-    // source that names it, a test of the tools crate that starts a build with it, a build script that sets a
-    // variable under a name it does not spell, a second setting
+    // source that names it, a test of the tools crate with a line that sets it in a command that is built, the
+    // listed test with such a line, which has no row, and with a row's line a second time, a build script that
+    // sets a variable under a name it does not spell, a second setting
     // in the lane script and the step's one setting moved out of its assignment, the gate's file with the guard
     // removed, and the guard's own text under a second attribute, inside a comment, inside a module and inside a
     // comment beside an item of the guard's tokens that reads another variable.
@@ -4956,26 +4975,33 @@ fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_
     assert_eq!(findings(tree()), [""; 0]);
 }
 
-/// A test [`TEXT_CASES`] lists that holds neither name fails clause 4 once for each row of the cfg's name and
-/// clause 6 once for each row of the marker's, since the test holds no row's line, so a row stays on the list
-/// only while its test holds the line the list states.
+/// A test [`TEXT_CASES`] lists that holds neither name fails clause 4 once for each distinct line the list
+/// states for the cfg's name and clause 6 once for each of the marker's, with the count of rows the list has
+/// of that line, since the test holds no row's line, so a row stays on the list only while its test holds the
+/// line the list states. A line with two rows draws one finding, whose count of rows is 2.
 #[test]
 fn a_listed_text_case_that_holds_no_name_fails_each_clause_that_passes_it() {
     let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let [(listed, rows)] = TEXT_CASES;
     let bare = |text: &str| text.replace(LAB, "lab").replace(MARKER, "SETTER");
     let files = edited(tree().clone(), listed, bare);
-    let gone = |clause: u8, name: &'static str| {
-        let lines = rows.iter().filter(move |(of, _)| *of == name);
-        lines.map(move |(_, line)| {
-            format!("clause {clause}: {listed} holds 0 times a line TEXT_CASES lists 1 times for {name}: {line}")
-        })
+    let gone = |clause: u8, name: &str| {
+        let lines = rows.iter().filter(|(of, _)| *of == name);
+        let lines: Vec<&str> = lines.map(|(_, line)| *line).collect();
+        let first = |at: &usize| !lines[..*at].contains(&lines[*at]);
+        let finding = |at: usize| {
+            let line = lines[at];
+            let lists = lines.iter().filter(|one| **one == line).count();
+            format!(
+                "clause {clause}: {listed} holds 0 times a line TEXT_CASES lists {lists} times for {name}: {line}"
+            )
+        };
+        let distinct = (0..lines.len()).filter(first);
+        distinct.map(finding).collect::<Vec<String>>()
     };
-    assert_eq!((gone(4, LAB).count(), gone(6, MARKER).count()), (8, 3));
-    assert_eq!(
-        findings(&files),
-        gone(4, LAB).chain(gone(6, MARKER)).collect::<Vec<String>>()
-    );
+    let (cfg, marker) = (gone(4, LAB), gone(6, MARKER));
+    assert_eq!((cfg.len(), marker.len()), (8, 3));
+    assert_eq!(findings(&files), [cfg, marker].concat());
 }
 
 /// Each admitted form replaces one text of one file of the tree and leaves the rule without a finding: a
