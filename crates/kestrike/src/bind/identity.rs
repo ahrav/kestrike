@@ -43,6 +43,7 @@ use super::host::{
 };
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
+use super::rings::Kernel;
 use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS, Unanswered, slept, traces_every_process};
 use crate::failover::identity::Split;
@@ -1216,8 +1217,12 @@ impl Host {
                 }
                 found
             };
+            // The kernel's facts stand for its life: one read of them serves
+            // both ring readings.
+            let kernel = Kernel::read(self);
             let rings = || {
                 let read = self.registered_through(
+                    kernel,
                     |name| {
                         kept(
                             devices.iter().any(|device| device == name)
@@ -2757,7 +2762,11 @@ impl Host {
     ///
     /// `held` takes the entry's [way](Host::way) first: every object that the lookup passes below the
     /// base, each held. It then reads the calling thread's mount table, judges the entry by name as
-    /// [`shown`](Self::shown) does, and [holds](Accepted::holds) the way to what that judgment accepted.
+    /// [`shown`](Self::shown) does, and holds the way to that table by two rules, each of which refuses
+    /// alone. The way is the one that judgment [accepted](Accepted::holds): the held base is the directory
+    /// the rule walked from, on the mount it accepted, and every object held below it stands on the mount
+    /// that answers for the entry. And the table [lists](Self::stands) the mount of the object the walk
+    /// ended at for the entry's base, at or above the place the walk ended at.
     /// The order closes two windows. A mount placed between the verdict and the read changes nothing of
     /// what is read, since the object is held by then. A mount that stood while the way was taken and
     /// is gone from the table stands under a held object, whose mount ID is then none the table accepts.
@@ -2765,17 +2774,19 @@ impl Host {
     /// A link on the way is the kernel's own where the link itself stands on the accepted mount: a
     /// function's link in `bus/pci/devices` and a device's in `class/net` are objects of the `sysfs`
     /// mount, while a link that another mount supplies stands on that mount, as the directory it is
-    /// looked up in does. Spelling plays no part: where the table names the base's mount under another
-    /// spelling, the mount IDs decide as they do under the base's own name.
+    /// looked up in does. Where the table prints the base's mount under another spelling than the base's
+    /// canonical name, the second rule finds no record above the entry and the entry is refused, though
+    /// its objects are the kernel's own: such a host reads none of these entries.
     ///
     /// # Errors
     ///
     /// `NotFound` only where a name of the entry's own path is absent from the held directory above it
-    /// and every object held down to that directory passes the comparison, so a caller reads the
+    /// and that directory, with every object held down to it, passes both rules, so a caller reads the
     /// kernel's own absence. Otherwise an error of another kind: that of
     /// [`mount_table`](Self::mount_table) and of [`Mounts::of`], that of [`shown`](Self::shown) for an
     /// entry that counts as covered, that of [`way`](Host::way), `Other` where an object of the way
-    /// stands on another mount than the accepted one, and `Other` where a link on the way ends at no
+    /// stands on another mount than the accepted one or the table lists the mount of the walk's end
+    /// nowhere above it, and `Other` where a link on the way ends at no
     /// object.
     pub(super) fn held(&self, entry: &Path) -> io::Result<File> {
         let way = (self.based(entry)).and_then(|(base, own)| {
@@ -2786,7 +2797,7 @@ impl Host {
         let mounts = Mounts::of(&table, self)?;
         let accepted = self.accepted(&mounts, entry)?;
         let way = way?;
-        if !accepted.holds(&way) {
+        if !accepted.holds(&way) || !self.stands(&mounts, entry, &way) {
             return Err(io::Error::other("a mount covers the entry"));
         }
         match way.end() {
@@ -2849,6 +2860,26 @@ impl Host {
 
     pub(super) fn kernel_target(&self, link: &Path) -> io::Result<PathBuf> {
         self.shown_target(&Mounts::of(&self.mount_table()?, self)?, link)
+    }
+
+    /// Whether `mounts` lists, for the entry's base, the mount of the object that `way` ended at: a record
+    /// that carries that mount's ID, is a mount of the base's kind, is one that path lookup reaches, and
+    /// whose decoded mount point stands at or above the place the held walk ended at, taken from the
+    /// canonical name of the base. The comparison is one of spellings, so it turns down an entry whose
+    /// base's mount the table prints under another spelling than that name. An entry below the debugfs
+    /// directory is held to the `sysfs` kind, which a debugfs mount is not. An object of a test's fixture
+    /// that its case states no mount for passes unread, since a fixture makes no mount.
+    fn stands(&self, mounts: &Mounts<'_>, entry: &Path, way: &Way) -> bool {
+        let own = match entry.starts_with(&self.proc) {
+            true => "proc",
+            false => "sysfs",
+        };
+        let named = (self.based(entry).ok()).and_then(|(base, _)| self.placed(mounts, &base));
+        let Some((_, named)) = named else {
+            return false;
+        };
+        let (mount, below) = way.stood_at();
+        mount.is_none_or(|mount| mounts.lists(mount, own, &named.join(below)))
     }
 
     /// The `config` and `reset` attributes of the PCI function at `bdf`, in
@@ -4707,6 +4738,17 @@ impl<'a> Mounts<'a> {
             .collect::<Vec<_>>();
         let hidden = self.hidden(&on_path);
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+    }
+
+    pub(super) fn lists(&self, id: u64, own: &str, entry: &Path) -> bool {
+        let above = |mount: &Mount<'_>| {
+            let point = mount.point();
+            entry.starts_with(point.strip_prefix("/").unwrap_or(&point))
+        };
+        let table = self.table.iter().enumerate();
+        table
+            .filter(|(_, mount)| mount.id == id && mount.kind == own && above(mount))
+            .any(|(index, _)| self.reachable(index))
     }
 
     /// Whether the one mount an entry's lookup reaches below a base is the

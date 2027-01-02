@@ -6293,7 +6293,18 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
     assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 
-/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Nine rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule; under a guest IOMMU or with VFIO's mode off it leaves the roads unread and calls the start once. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
+/// The host `made` under the canonical name of its root. A case that roots its host through the scratch directory's held descriptor writes and removes through `made` and starts over the host this returns: the bind's held reads open a base through no link of `proc` that leads to a held place, which a descriptor's path is, so they read nothing of `made` itself.
+fn named(made: &Host) -> Host {
+    let root = std::fs::canonicalize(&made.0.root).unwrap();
+    let mut host = Host(made.0.clone());
+    host.0.sys = root.join("sys");
+    host.0.proc = root.join("proc");
+    host.0.dev = root.join("dev");
+    host.0.root = root;
+    host
+}
+
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory. The case writes and removes the host's files through that directory's held descriptor, and the start reads the same host [under the canonical name of its root](named). Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Nine rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule; under a guest IOMMU or with VFIO's mode off it leaves the roads unread and calls the start once. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
 #[test]
 fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
     use std::io::ErrorKind::NotFound;
@@ -6330,28 +6341,29 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
     let scratch = Scratch::new();
     let mappings = Record::sample();
     let (instance, boot) = mappings.pair();
-    let host = made_host(&scratch.anchored().join("now"), instance, boot);
-    host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    let made = made_host(&scratch.anchored().join("now"), instance, boot);
+    made.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    let host = named(&made);
     let (held, _) = mappings.standing(Check::Current).unwrap();
     // The head form's `pooled` claims the recorded function ahead of its checks, so the host shows that function with the record's PCI pair.
     super::binding::head_form! {
-        let function = host.0.pci(held.bdf());
+        let function = made.0.pci(held.bdf());
         std::fs::create_dir_all(&function).unwrap();
         std::fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
         std::fs::write(function.join("device"), "0x8061\n").unwrap();
     }
     let aside = scratch.anchored().join("aside");
     std::fs::create_dir(&aside).unwrap();
-    let module = host.sys().join("module");
+    let module = made.sys().join("module");
     let parameters = module.join("vfio/parameters");
     std::fs::create_dir_all(&parameters).unwrap();
     let mode = parameters.join("enable_unsafe_noiommu_mode");
-    let (meminfo, vm) = (host.proc().join("meminfo"), host.proc().join("sys/vm"));
+    let (meminfo, vm) = (made.proc().join("meminfo"), made.proc().join("sys/vm"));
     let (switch, recovery) = (
         vm.join("enable_soft_offline"),
         vm.join("memory_failure_recovery"),
     );
-    let iommu = host.sys().join("class/iommu");
+    let iommu = made.sys().join("class/iommu");
     let text =
         |areas: &str| format!("MemTotal:       259244576 kB\n{areas}Hugepagesize:       2048 kB\n");
     let unlisted = text("");
@@ -6651,7 +6663,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         kernel.is_dir() && neither,
         "premise: {kernel:?} holds neither switch file"
     );
-    let kept = host.proc().join("sys/vm-kept");
+    let kept = made.proc().join("sys/vm-kept");
     std::fs::rename(&vm, &kept).unwrap();
     let unread = "vm.enable_soft_offline gives no reading";
     for (stood, linked) in [
@@ -6698,21 +6710,21 @@ fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
         let scratch = Scratch::new();
         let mappings = Record::sample();
         let (instance, boot) = mappings.pair();
-        let host = made_host(&scratch.anchored().join("now"), instance, boot);
-        host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
-        let host = std::sync::Arc::new(host);
+        let made = made_host(&scratch.anchored().join("now"), instance, boot);
+        made.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        let host = std::sync::Arc::new(named(&made));
         let (held, _) = mappings.standing(Check::Current).unwrap();
         // The head form's `pooled` claims the recorded function ahead of its checks, so the host shows that function with the record's PCI pair.
         super::binding::head_form! {
-            let function = host.0.pci(held.bdf());
+            let function = made.0.pci(held.bdf());
             std::fs::create_dir_all(&function).unwrap();
             std::fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
             std::fs::write(function.join("device"), "0x8061\n").unwrap();
         }
-        let parameters = host.sys().join("module/vfio/parameters");
+        let parameters = made.sys().join("module/vfio/parameters");
         std::fs::create_dir_all(&parameters).unwrap();
         let mode = parameters.join("enable_unsafe_noiommu_mode");
-        let (meminfo, vm) = (host.proc().join("meminfo"), host.proc().join("sys/vm"));
+        let (meminfo, vm) = (made.proc().join("meminfo"), made.proc().join("sys/vm"));
         let (switch, recovery) = (
             vm.join("enable_soft_offline"),
             vm.join("memory_failure_recovery"),

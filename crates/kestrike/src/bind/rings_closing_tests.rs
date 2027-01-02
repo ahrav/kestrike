@@ -75,7 +75,11 @@ fn changed_behind_the_rounds(
         .map(|_| Step::at(&stat, &started, || ()))
         .collect();
     steps.push(Step::at(&stat, &started, change));
-    let (answer, made) = played(steps, || fixture.host.registered_through(|_| true, true));
+    let (answer, made) = played(steps, || {
+        fixture
+            .host
+            .registered_through(Kernel::read(&fixture.host), |_| true, true)
+    });
     assert_eq!(
         made, ROUND_LISTINGS,
         "premise: the rounds listed the process table four times, and the host made its \
@@ -141,10 +145,14 @@ fn a_ring_pass_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_
     );
     fs::remove_file(fixture.host.proc.join("stat")).unwrap();
     assert_eq!(fixture.host.registered(|_| true), None);
-    let refused = fixture.host.registered_through(|_| true, true);
+    let refused = fixture
+        .host
+        .registered_through(Kernel::read(&fixture.host), |_| true, true);
     assert_eq!(refused, Err(Unanswered::Unread));
     assert_eq!(
-        fixture.host.registered_through(|_| true, false),
+        fixture
+            .host
+            .registered_through(Kernel::read(&fixture.host), |_| true, false),
         Ok(Vec::new()),
         "a pass without closing passes reads no count"
     );
@@ -186,7 +194,9 @@ fn a_ring_pass_spends_its_windows_while_the_host_enters_a_task_in_each() {
     fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
     hold_ring(&fixture, &HOLDER.to_string(), 5, &ring_info(&["file"]));
     assert_eq!(
-        fixture.host.registered_through(|_| true, true),
+        fixture
+            .host
+            .registered_through(Kernel::read(&fixture.host), |_| true, true),
         Ok(vec!["file".to_owned()]),
         "premise: the pass answers while the count of entered tasks stands"
     );
@@ -196,7 +206,9 @@ fn a_ring_pass_spends_its_windows_while_the_host_enters_a_task_in_each() {
         fixture.file("proc/stat", &format!("processes {count}\n"));
         true
     };
-    let refused = fixture.host.registered_through(entering, true);
+    let refused = fixture
+        .host
+        .registered_through(Kernel::read(&fixture.host), entering, true);
     assert_eq!(
         refused,
         Err(Unanswered::Moving),

@@ -651,7 +651,8 @@ impl Host {
     /// - `Kernel`: the release is unreadable or differs from the manifest's,
     ///   a mount of the mount table [covers](Self::procfs_answering) the
     ///   release or an object on the way to it stands on another mount than
-    ///   the one that table accepts, or the mount table
+    ///   the one that table accepts, the table lists the release's mount
+    ///   nowhere above it, or the mount table
     ///   cannot be read or fails its check, or the configuration file is
     ///   unreadable or its digest differs.
     /// - `Interface` with the symbol: the configuration assigns

@@ -262,7 +262,8 @@
 //!   unreadable; their writes under `sys` name their paths directly. A
 //!   read that goes through `Host::held` holds each object on the entry's
 //!   way ahead of the mount table's read, refuses an object that stands on
-//!   another mount than the one `Host::shown` accepted, and reads through
+//!   another mount than the one `Host::shown` accepted and an entry whose
+//!   held object's mount the table lists nowhere above it, and reads through
 //!   the descriptor it holds; it opens the entry's base through `openat2`. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged

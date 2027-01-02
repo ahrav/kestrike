@@ -150,33 +150,61 @@ fn a_link_that_a_mount_supplied_while_the_tag_was_held_gives_no_instance_id() {
     }
 }
 
-/// The table names each base's mount under another spelling than the base's
-/// canonical name, and the mount IDs decide: the pair reads where every held object stands on the mount that
-/// the second judgment accepted, with the whole mounts alone and under the admitted bind, whose objects below
-/// `proc/sys` stand on the bind and not on the mount of the base. The rows that refuse stay: a cover that is
-/// gone from the table, under the tag and under the boot ID, an ID that no record of the table carries, and
-/// the ID of a record of another kind.
+/// The table prints each base's mount under another spelling than the base's canonical name, as under a
+/// directory that folds case: the mount at `/views/SysFS` for a base whose canonical name is `views/sysfs`.
+/// The cover rule shows such an entry by the mount's ID, and every held object is the kernel's own, on the
+/// mount that answers. The held road turns the entry down all the same: it requires the table to list the
+/// mount of the held object at or above the entry, by the spelling of the base's canonical name, and no
+/// record stands there. So a healthy entry is refused on such a host, with the whole mounts alone and under
+/// the admitted bind, and the binder reads no instance ID and no boot ID there.
+///
+/// Under each base's own spelling the same objects read, and the rows that refuse stay: a cover that is gone
+/// from the table, under the tag and under the boot ID, an ID that no record of the table carries, the ID of a
+/// record of another kind, and the whole `proc` under a table that answers for the entry by the bind.
 #[test]
-fn a_base_whose_mount_the_table_spells_otherwise_reads_by_the_ids_of_its_held_objects() {
+fn a_base_whose_mount_the_table_spells_otherwise_is_turned_down_with_its_held_objects_the_kernel_s_own()
+ {
+    let layouts = |bind: &'static str| {
+        [
+            ("", 22, "the whole mounts"),
+            (bind, 23, "the admitted bind"),
+        ]
+    };
     let fixture = respelled();
     let host = &fixture.host;
-    let table = |rows: &str| {
+    let (tag, boot) = (host.sys.join(TAG), host.proc.join(BOOT_ID));
+    for (rows, below_sys, layout) in layouts("23 22 0:24 /sys /host/proc/sys ro - proc proc rw\n") {
         let records = format!("{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}");
         tabled(&fixture, &records);
-    };
-    let bind = "23 22 0:24 /sys /host/proc/sys ro - proc proc rw\n";
-    let pair = Some((INSTANCE.to_owned(), BOOT.to_owned()));
+        let _own = kernels_own(host, below_sys, Vec::new());
+        assert!(
+            host.kernel(&tag).is_ok() && host.kernel(&boot).is_ok(),
+            "premise: the cover rule shows the tag and the boot ID under {layout}, by the ID of each base's mount"
+        );
+        assert_eq!(
+            (refused(host, &tag), refused(host, &boot)),
+            (Some(io::ErrorKind::Other), Some(io::ErrorKind::Other)),
+            "the tag and the boot ID under {layout}: each held object stands on the mount that answers, and the \
+             table prints that mount under another spelling than the base's canonical name, so it lists the \
+             mount nowhere above the entry"
+        );
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            None,
+            "the pair under {layout}, each base's mount printed under another spelling"
+        );
+    }
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
     let (tag, boot) = (host.sys.join(TAG), host.proc.join(BOOT_ID));
-    for (rows, below_sys, layout) in [
-        ("", 22, "the whole mounts"),
-        (bind, 23, "the admitted bind"),
-    ] {
-        table(rows);
+    let pair = Some((INSTANCE.to_owned(), BOOT.to_owned()));
+    for (rows, below_sys, layout) in layouts(BIND) {
+        tabled(&fixture, &format!("{WHOLE}{rows}"));
         let _own = kernels_own(host, below_sys, Vec::new());
         assert_eq!(
             host.shown_instance_and_boot(),
             pair,
-            "the pair under {layout}, each base's mount named under another spelling"
+            "the pair under {layout}, each base's mount printed at the base"
         );
         assert_eq!(
             (refused(host, &tag), refused(host, &boot)),
@@ -184,7 +212,7 @@ fn a_base_whose_mount_the_table_spells_otherwise_reads_by_the_ids_of_its_held_ob
             "the tag and the boot ID under {layout}"
         );
     }
-    table("");
+    tabled(&fixture, WHOLE);
     for (entry, mount, cause) in [
         (&tag, 24, "the tag on a cover that is gone from the table"),
         (
@@ -205,7 +233,7 @@ fn a_base_whose_mount_the_table_spells_otherwise_reads_by_the_ids_of_its_held_ob
             "the pair with {cause}"
         );
     }
-    table(bind);
+    tabled(&fixture, &format!("{WHOLE}{BIND}"));
     let _stated = kernels_own(host, 22, Vec::new());
     assert_eq!(
         refused(host, &boot),

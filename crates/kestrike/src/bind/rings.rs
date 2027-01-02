@@ -254,9 +254,11 @@ impl Host {
     /// registered that `matches` accepts, once each, in ascending order:
     /// the last path component of each slot `fdinfo` lists, an empty slot's
     /// placeholder included where the kernel prints one. The list can hold
-    /// more than the names, as [`Scan`] states. The pass reads
-    /// the kernel release from `sys/kernel/osrelease` once, for
-    /// [`Scan`], through a file it [holds](Host::held) ahead of the mount
+    /// more than the names, as [`Scan`] states. The pass is given `kernel`,
+    /// the facts of the host's kernel as [`Kernel::read`] reads them, which
+    /// stand for the kernel's life: a check reads them once for its passes.
+    /// The release among them comes from `sys/kernel/osrelease`, for
+    /// [`Scan`], through a file [held](Host::held) ahead of the mount
     /// table's read, so the release is the kernel's own text; an unreadable
     /// or unparsable release, one a mount covers, and a release of
     /// Linux 6.15 whose patch level does not read as above 0 or that names
@@ -335,10 +337,10 @@ impl Host {
     /// has finished, or of a thread that read start ticks for a listing.
     pub(crate) fn registered_through(
         &self,
+        kernel: Kernel,
         matches: impl Fn(&str) -> bool + Sync,
         closing: bool,
     ) -> Result<Vec<String>, Unanswered> {
-        let kernel = Kernel::read(self);
         let mut names = BTreeSet::new();
         self.ring_runs(kernel, &matches, &mut names)?;
         if closing {
@@ -353,7 +355,8 @@ impl Host {
     /// passes, and `None` where it has no answer.
     #[cfg(test)]
     pub(crate) fn registered(&self, matches: impl Fn(&str) -> bool + Sync) -> Option<Vec<String>> {
-        self.registered_through(matches, true).ok()
+        self.registered_through(Kernel::read(self), matches, true)
+            .ok()
     }
 
     /// The runs of a ring pass, without its closing passes: [`LISTINGS`]
@@ -845,10 +848,11 @@ struct Pass {
     moved: bool,
 }
 
-/// The kernel facts [`Host::registered_through`] reads on entry, which every
+/// The kernel facts that a caller of [`Host::registered_through`] reads and
+/// hands to it, which every
 /// [`Reader`] of its rounds shares.
 #[derive(Clone, Copy)]
-pub(super) struct Kernel {
+pub(crate) struct Kernel {
     /// Whether [`numbers_tasks_as_kcmp`] holds for the host's `proc`.
     kcmp: bool,
     /// Whether the release `sys/kernel/osrelease` names reads as one that

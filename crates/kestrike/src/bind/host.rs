@@ -1690,7 +1690,8 @@ impl Host {
     /// that table's read, on the mount the table's judgment accepted.
     /// `None` where either file cannot be read, exceeds
     /// `ID_BYTES` bytes or stands under a mount, where an object on the way
-    /// to it stands on another mount than the accepted one, and where the
+    /// to it stands on another mount than the accepted one or the table
+    /// lists the file's mount nowhere above it, and where the
     /// mount table cannot be read or fails its check.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.read_instance_and_boot().ok()

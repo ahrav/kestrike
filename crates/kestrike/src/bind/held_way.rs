@@ -48,6 +48,9 @@ pub(super) struct Way {
     below: Vec<Kept>,
     /// The index in `below` of the object the walk stood at when it ended, and `None` for the base.
     at: Option<usize>,
+    /// The names that lead from the base to the object the walk stood at when it ended, each link on the way
+    /// taken by its text.
+    place: PathBuf,
     end: End,
 }
 
@@ -64,6 +67,14 @@ impl Way {
 
     pub(super) fn end(&self) -> End {
         self.end
+    }
+
+    /// The object the walk stood at when it ended, as the ID of the mount it stands on and the names that lead
+    /// to it from the base, each link on the way taken by its text. For a way that ended at an
+    /// [absent name](End::Absent) that object is the held directory that lacks the name.
+    pub(super) fn stood_at(&self) -> (Option<u64>, &Path) {
+        let mount = self.at.map_or(self.base.mount, |at| self.below[at].mount);
+        (mount, &self.place)
     }
 
     /// The object the walk stood at when it ended: the object the entry names, for a way that ended at
@@ -132,11 +143,12 @@ impl Host {
             directory: (found.dev(), found.ino()),
             below: Vec::new(),
             at: None,
+            place: PathBuf::new(),
             end: End::Object,
         };
-        // The held directories the walk stands below, as indices of `way.below` from the base down, and the
-        // names that lead to the one it stands in.
-        let (mut above, mut names) = (Vec::new(), PathBuf::new());
+        // The held directories the walk stands below, as indices of `way.below` from the base down. `way.place`
+        // holds the names that lead to the one it stands in.
+        let mut above = Vec::new();
         // Whether the walk stands at an object that is no directory.
         let mut ended = false;
         let (mut pending, mut links) = (Vec::new(), 0);
@@ -151,7 +163,7 @@ impl Host {
                     if above.pop().is_none() {
                         return Err(left());
                     }
-                    names.pop();
+                    way.place.pop();
                     way.at = above.last().copied();
                     continue;
                 }
@@ -166,12 +178,12 @@ impl Host {
                 }
                 Err(unread) => return Err(unread),
             };
-            names.push(&name);
+            way.place.push(&name);
             let kind = pin.metadata()?.file_type();
             #[cfg(not(test))]
             let mount = stood(&pin)?;
             #[cfg(test)]
-            let mount = self.kept(&base.join(&names), &pin)?;
+            let mount = self.kept(&base.join(&way.place), &pin)?;
             way.below.push(Kept { object: pin, mount });
             let kept = way.below.len() - 1;
             if kind.is_dir() {
@@ -183,7 +195,7 @@ impl Host {
                 (way.at, ended) = (Some(kept), true);
                 continue;
             }
-            if tasks && place_link(&names) {
+            if tasks && place_link(&way.place) {
                 return Err(left());
             }
             links += 1;
@@ -192,7 +204,7 @@ impl Host {
             }
             let text = link_target(&way.below[kept].object)?;
             // The link's names start in the directory the link stands in.
-            names.pop();
+            way.place.pop();
             if text.as_os_str().is_empty() {
                 way.end = End::Dangling;
                 return Ok(way);
@@ -206,7 +218,7 @@ impl Host {
                 let from_base: Option<PathBuf> = None;
                 let from_base = from_base.ok_or_else(left)?;
                 above.clear();
-                names.clear();
+                way.place.clear();
                 way.at = None;
                 ahead(&mut pending, &from_base, false);
             } else {
