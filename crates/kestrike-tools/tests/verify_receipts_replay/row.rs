@@ -1093,6 +1093,7 @@ case "$step:$id" in
   28:unit::one)
     printf '\nrunning 1 test\ntest %s ... FAILED\n\n' "$id"
     printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$id" "$PWD" >&2
+    printf 'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n' >&2
     printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
     exit 101 ;;
   29:unit::one) failed "the counter moved by 2 after $(date +%s%N) ns" ;;

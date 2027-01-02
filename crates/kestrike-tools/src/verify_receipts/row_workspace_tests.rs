@@ -619,7 +619,9 @@ fn searched(
 
 /// `panicked` is the panic of the test `unit::one` with `message`, as the hook prints it.
 fn panicked(message: &str) -> String {
-    format!("thread 'unit::one' (1) panicked at src/lib.rs:6:5:\n{message}\n")
+    format!(
+        "thread 'unit::one' (1) panicked at src/lib.rs:6:5:\n{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    )
 }
 
 /// `failure` is the output of the test harness for `test`, failed with `message`.
@@ -750,7 +752,11 @@ fn the_row_s_text_counts_only_in_the_message_that_ended_the_test() {
     let joined = hook("'<unnamed>' (8)", text) + note + &hook("'main'", other);
     let behind = hook(own, other) + note + text;
     let progress = format!("{text}{}", hook(own, other));
-    let named = hook("'main'", text);
+    let named = hook("'main'", text) + note;
+    let first = hook(own, "an input refused") + note;
+    let later = hook(own, "another input refused");
+    let returned = format!("{first}{later}{text}\nError: {other:?}");
+    let beside = format!("{first}{}{text}\n", hook(own, other));
     let rows = [
         (
             "a comparison's third line",
@@ -785,6 +791,20 @@ fn the_row_s_text_counts_only_in_the_message_that_ended_the_test() {
             "a joined thread's panic",
             library,
             output("", &joined),
+            "",
+            None,
+        ),
+        (
+            "a line behind a second caught panic, ahead of a returned error",
+            library,
+            output("", &returned),
+            "",
+            None,
+        ),
+        (
+            "another thread's line behind a second panic",
+            library,
+            output("", &beside),
             "",
             None,
         ),

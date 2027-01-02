@@ -693,15 +693,16 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 /// `message` is `output`, the lines of the failed test `selected` in one stream, with every line
 /// emptied but those of the failure's own message, and but the header of the test's captured output, by
 /// which [`unframed`] tells the harness's lines. The message stands behind the last line by which
-/// the panic hook opens a panic, up to one of [`ENDS`] or the end of `output`: the panic that ends a
+/// the panic hook opens a panic, up to one of [`ENDS`]: the panic that ends a
 /// test is the last one in its output, so neither what the test printed on its way nor a panic that it
 /// caught counts. In a target of [`REASONED`] the message stands behind the header. `None` where no
 /// such line stands in `output`.
 ///
-/// A panic that the test hands on from another thread has its message ahead of the last one, and a
-/// test that ends by an error it returned prints no such line. Neither message is found. What is
-/// printed while the stack unwinds is taken for the message where the hook prints no line of [`ENDS`]
-/// behind it, as it does for each panic of a process but the first.
+/// The message is empty where no end stands behind that line. The hook prints its note behind the
+/// first panic of a process alone, and nothing tells where the message of a later one stops: the
+/// test can have caught it and printed more. A panic that the test hands on from another thread has
+/// its message ahead of the last one, and a test that ends by an error it returned prints no such
+/// line. Neither message is found.
 fn message(output: &str, selected: Rerun<'_>) -> Option<String> {
     let lines: Vec<&str> = output.split('\n').collect();
     let headed = |line: &&str| heads(line.as_bytes(), selected.test.as_bytes());
@@ -716,7 +717,7 @@ fn message(output: &str, selected: Rerun<'_>) -> Option<String> {
         false => ENDS.iter().any(|end| line.starts_with(end)),
     };
     let length = lines[from..].iter().position(ends);
-    let message = from..length.map_or(lines.len(), |length| from + length);
+    let message = from..from + length.unwrap_or(0);
     let kept = |(at, line): (usize, &&str)| match message.contains(&at) || headed(line) {
         true => line.to_string(),
         false => String::new(),
