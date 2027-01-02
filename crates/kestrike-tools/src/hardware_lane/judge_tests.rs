@@ -5777,6 +5777,89 @@ fn a_case_that_records_a_mappings_digest_needs_the_outcome_of_the_lane_s_read_in
     assert_eq!(judged_over(&head, [&owner, &client]), refused);
 }
 
+/// The receipt of a role of the profile `clockbound-host`, whose one case names no mappings
+/// file: the stopped owner's first case under that profile's role and case, with no inputs and
+/// one line of each declared witness, and with the events [`ended`] gives it. The entry keeps
+/// the stopped owner's two digests of a mappings file, and its exit event holds the digest of
+/// both reads, as [`unchanged`] writes it.
+fn unselected() -> Value {
+    const CASE: &str = "storage::portable::segment_v2_tests::the_host_daemon_segment_reads_trusted_within_its_bound";
+    let text = |text: &str| Value::String(Text::from(text));
+    let mut host = receipt("stopped-owner").clone();
+    cases_mut(&mut host).truncate(1);
+    let Value::Object(case) = &mut cases_mut(&mut host)[0] else {
+        panic!("a recorded case is an object")
+    };
+    let Some(Value::Array(command)) = case.get_mut("command") else {
+        panic!("the case records its command")
+    };
+    command[2] = text(CASE);
+    let mut counts = Object::new();
+    let passed = format!("test {CASE} ... ok");
+    for witness in [
+        passed.as_str(),
+        "clockbound: trusted width ",
+        "clockbound: realtime within the bound",
+    ] {
+        counts.insert(witness, Value::Integer(1_u64.into()));
+    }
+    case.insert("id", text(CASE));
+    case.insert("inputs", Value::Object(Object::new()));
+    case.insert("witness_counts", Value::Object(counts));
+    let Value::Object(top) = &mut host else {
+        panic!("the receipt is an object")
+    };
+    let Some(Value::Object(section)) = top.get_mut("hardware") else {
+        panic!("the receipt holds its section")
+    };
+    section.insert("profile", text("clockbound-host"));
+    section.insert("role", text("host"));
+    ended(&host)
+}
+
+/// The lane's word of a read behind a case that gave no digest is a text, so a null under the
+/// word's name is no outcome of a read. A case that names no mappings file is not held to its
+/// two digests by the pass, so the reads alone hold such an entry to its exit event. The
+/// receipt of such a case credits with the digest of both reads in its exit event. With that
+/// member gone and a null `mappings_unread` in the entry and in the exit event alike, in the
+/// receipt and in the log, the judge refuses it as it refuses an exit event with no outcome. A
+/// judge that takes a member of the word's name for an outcome, whatever it holds, credits the
+/// receipt.
+#[test]
+fn a_null_under_the_name_of_the_lane_s_word_is_no_outcome_of_its_read_behind_a_case() {
+    let judged = |host: &Value| {
+        let mut written = Written::new();
+        let words = ["--profile", "clockbound-host"];
+        let words = words.into_iter().chain(["--manifest", "@manifest:plain"]);
+        let words = words.chain(["--revision", revision_of("stopped-owner")]);
+        let mut args: Vec<OsString> = words.map(|token| written.token(token)).collect();
+        args.push(written_receipt(&written, "host.json", &json::text(host)));
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
+    let whole = unselected();
+    let line = "clockbound-host: credited on platform row x86_64-nitro-ebs\n";
+    assert_eq!(judged(&whole), (0, line.to_owned(), String::new()));
+    let mut null = whole.clone();
+    let Value::Object(case) = &mut cases_mut(&mut null)[0] else {
+        panic!("a recorded case is an object")
+    };
+    case.insert("mappings_unread", Value::Null);
+    let id = string(member(case, "id")).to_owned();
+    let end = end_mut(&mut cases_mut(&mut null)[0]);
+    assert!(
+        end.remove("mappings_unchanged").is_some(),
+        "the exit event holds the digest of both reads"
+    );
+    end.insert("mappings_unread", Value::Null);
+    let reason = format!(
+        "role host uncredited by its run's files: {id} records a mappings digest where its exit \
+         event holds no outcome of the lane's read behind the case"
+    );
+    let refused = format!("clockbound-host: not credited: {reason}\n");
+    assert_eq!(judged(&null), (1, refused, String::new()));
+}
+
 /// The lane's kill is an event of the log like any other: the lane appends it between the
 /// killed case's start event and its exit event and writes it whole into the case's entry as
 /// `killed`. The killed set credits beside its run's files. With the `case` of the first

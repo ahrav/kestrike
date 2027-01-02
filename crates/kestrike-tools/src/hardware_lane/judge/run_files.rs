@@ -596,8 +596,9 @@ impl Events {
 ///    `mappings_unchanged`: the entry's `mappings.sha256` and its `mappings_after` must each
 ///    equal an event's member of that name, and the defect names the event's digest. An entry
 ///    that records a text as its `mappings.sha256` beside an event that holds none of the
-///    three members has a defect: the lane writes one of them behind each case whose file it
-///    read ahead of the case. Each event of the entry that the order judge reads, each item of
+///    three members, or a null as its `mappings_unread` and neither of the other two, has a
+///    defect: the lane writes one of them behind each case whose file it
+///    read ahead of the case, and its word of an unread path is a text. Each event of the entry that the order judge reads, each item of
 ///    its `observed` and its `killed` and its `ready` where each is truthy, must equal, in
 ///    every member, an event of the log under the section's episode and profile that stands
 ///    ahead of that exit event and, where the log holds the case's `start`, behind it, and the
@@ -1367,8 +1368,11 @@ fn case_defect<'a>(
         }
         // The lane writes one of its three members into the exit event of a case whose file it
         // read ahead of the case, so an event that holds none leaves the equality of the
-        // entry's two digests to the receipt's own word.
-        None if matches!(before, Value::String(_)) && logged.is_none() => {
+        // entry's two digests to the receipt's own word. The lane's word is a text, so a null
+        // under its name is no outcome of a read.
+        None if matches!(before, Value::String(_))
+            && logged.is_none_or(|word| matches!(word, Value::Null)) =>
+        {
             return Some(text!(
                 name,
                 " records a mappings digest where its exit event holds no outcome of the lane's \
