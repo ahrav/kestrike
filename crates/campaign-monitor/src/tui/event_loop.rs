@@ -9,8 +9,9 @@
 //! bounded channel. The loop blocks on it, handles at most
 //! [`CHANNEL_CAPACITY`] queued messages, then draws once if anything
 //! changed: at once after input, and at most one frame per [`MIN_FRAME`]
-//! for snapshots. Its one timer is the age tick, a draw when the shown
-//! snapshot age next changes.
+//! for snapshots. A fetched snapshot reaches the app with the frame that
+//! shows it, so a key acts on the snapshot that its reader saw. The loop's one
+//! timer is the age tick, a draw when the shown snapshot age next changes.
 //!
 //! The handles of those three threads are kept in the late list of
 //! [`crate::source`], which joins a thread once it has finished. None is
@@ -245,6 +246,22 @@ fn start(
 
 pub const PANIC_PROBE: &str = "CAMPAIGN_MONITOR_PANIC";
 
+/// What the loop asks of the terminal: a frame, and a copy.
+trait Screen {
+    fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> io::Result<()>;
+    fn copy(&mut self, text: &str) -> io::Result<()>;
+}
+
+impl Screen for Session {
+    fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> io::Result<()> {
+        self.draw(render)
+    }
+
+    fn copy(&mut self, text: &str) -> io::Result<()> {
+        self.copy(text)
+    }
+}
+
 /// What the loop draws with and dispatches keys through, and whether
 /// [`PANIC_PROBE`] was set at startup.
 struct Ui {
@@ -257,21 +274,25 @@ struct Ui {
 enum Handled {
     /// Whether the state changed, and whether input changed it.
     Changed { changed: bool, input: bool },
+    /// Input showed the snapshot that a pause held, so the messages behind it
+    /// wait for its frame.
+    Resumed,
     /// The loop ends, with the signal that ended it, if one did.
     Quit(Option<i32>),
 }
 
 fn event_loop(
-    session: &mut Session,
+    screen: &mut impl Screen,
     app: &mut App,
     ui: &Ui,
     rx: &Receiver<Msg>,
     refresh: &SyncSender<Instant>,
 ) -> io::Result<Option<i32>> {
-    let mut drawn = draw(session, app, ui)?;
+    let mut freeing = Freeing::default();
+    let mut arrived = Vec::new();
+    let mut drawn = draw(screen, app, ui, &mut arrived, &mut freeing)?;
     let mut dirty = false;
     let mut pending: Option<Instant> = None;
-    let mut freeing = Freeing::default();
     loop {
         let wake = earliest(drawn.tick, pending);
         let first = match wake {
@@ -282,7 +303,7 @@ fn event_loop(
             Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(msg) => msg,
                 Err(RecvTimeoutError::Timeout) => {
-                    drawn = draw(session, app, ui)?;
+                    drawn = draw(screen, app, ui, &mut arrived, &mut freeing)?;
                     (dirty, pending) = (false, None);
                     continue;
                 }
@@ -293,8 +314,20 @@ fn event_loop(
         for msg in batch(first, rx) {
             let key = matches!(msg, Msg::Input(Event::Key(_)));
             assert!(!(ui.panic_probe && key), "{PANIC_PROBE} is set");
-            match handle(session, app, &ui.keymap, msg, refresh, &mut freeing)? {
+            match handle(
+                screen,
+                app,
+                &ui.keymap,
+                msg,
+                refresh,
+                &mut arrived,
+                &mut freeing,
+            )? {
                 Handled::Quit(signal) => return Ok(signal),
+                Handled::Resumed => {
+                    (dirty, urgent) = (true, true);
+                    break;
+                }
                 Handled::Changed { changed, input } => {
                     dirty |= changed;
                     urgent |= changed && input;
@@ -303,7 +336,7 @@ fn event_loop(
         }
         match schedule(dirty, urgent, wake, drawn.at, Instant::now()) {
             Frame::Now => {
-                drawn = draw(session, app, ui)?;
+                drawn = draw(screen, app, ui, &mut arrived, &mut freeing)?;
                 (dirty, pending) = (false, None);
             }
             Frame::At(at) => pending = Some(at),
@@ -318,8 +351,21 @@ struct Drawn {
     tick: Option<Instant>,
 }
 
-fn draw(session: &mut Session, app: &App, ui: &Ui) -> io::Result<Drawn> {
-    session.draw(|frame| view::draw(frame, app, &ui.theme, &ui.keymap))?;
+/// Applies the fetches that `arrived` since the last frame, oldest first, and
+/// draws the frame that shows them.
+fn draw(
+    screen: &mut impl Screen,
+    app: &mut App,
+    ui: &Ui,
+    arrived: &mut Vec<Fetch>,
+    freeing: &mut Freeing,
+) -> io::Result<Drawn> {
+    for fetch in arrived.drain(..) {
+        if let Some(replaced) = app.apply(fetch) {
+            freeing.free(replaced);
+        }
+    }
+    screen.draw(|frame| view::draw(frame, app, &ui.theme, &ui.keymap))?;
     let at = Instant::now();
     Ok(Drawn {
         at,
@@ -421,11 +467,12 @@ impl Drop for Freeing {
 }
 
 fn handle(
-    session: &mut Session,
+    screen: &mut impl Screen,
     app: &mut App,
     keymap: &Keymap,
     msg: Msg,
     refresh: &SyncSender<Instant>,
+    arrived: &mut Vec<Fetch>,
     freeing: &mut Freeing,
 ) -> io::Result<Handled> {
     let changed = |input| Handled::Changed {
@@ -436,9 +483,7 @@ fn handle(
         Msg::InputError(error) => return Err(error),
         Msg::Terminate(signal) => Handled::Quit(Some(signal)),
         Msg::Fetched(fetch) => {
-            if let Some(replaced) = app.apply(fetch) {
-                freeing.free(replaced);
-            }
+            arrived.push(fetch);
             changed(false)
         }
         Msg::Input(Event::Resize(..)) => changed(true),
@@ -447,9 +492,13 @@ fn handle(
             changed(true)
         }
         Msg::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+            let paused = app.paused;
             let effect = press(app, keymap, key);
             if let Some(replaced) = app.take_resumed() {
                 freeing.free(replaced);
+            }
+            if paused && !app.paused {
+                return Ok(Handled::Resumed);
             }
             match effect {
                 Effect::Quit => Handled::Quit(None),
@@ -458,7 +507,7 @@ fn handle(
                     changed(true)
                 }
                 Effect::Yank(text) => {
-                    if let Err(error) = session.copy(&text) {
+                    if let Err(error) = screen.copy(&text) {
                         app.notify(Level::Error, format!("copy failed: {error}"));
                     }
                     changed(true)

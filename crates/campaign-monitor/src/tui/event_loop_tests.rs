@@ -1,14 +1,21 @@
 //! Run-loop tests: signal delivery under a full queue, the end of the
 //! thread that delivers a signal, batch bounds, the frame schedule for
-//! input against snapshots, paste sanitizing, and the ends of the threads
-//! that free replaced snapshots.
+//! input against snapshots, what a key copies beside a snapshot that no frame
+//! has shown, paste sanitizing, and the ends of the threads that free replaced
+//! snapshots.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::ThreadId;
 
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
+
 use super::*;
+use crate::state::tests::{Monitor, parsed};
 
 /// With the queue full, the listener returns at once so it can act on
 /// a repeat signal, and the first signal still reaches the loop once
@@ -145,6 +152,120 @@ fn input_draws_at_once_and_snapshots_wait_for_the_frame_budget() {
         Frame::At(later)
     );
     assert_eq!(schedule(false, false, None, last, now), Frame::Idle);
+}
+
+/// A screen in memory. Each frame notes the job that the Jobs pane shows and
+/// queues the next messages of `script` for the loop; the frame behind the last
+/// of them drops the sender, which ends the loop.
+struct Scripted {
+    terminal: Terminal<TestBackend>,
+    script: VecDeque<Vec<Msg>>,
+    tx: Option<SyncSender<Msg>>,
+    shown: String,
+    /// Each copied text behind the job that the last frame ahead of it showed.
+    copied: Vec<(String, String)>,
+}
+
+impl Screen for Scripted {
+    fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> io::Result<()> {
+        self.terminal.draw(render).unwrap();
+        let cells = self.terminal.backend().buffer().content();
+        let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+        let (_, job) = text.split_once("│job ").expect("the pane names its job");
+        self.shown = job.split(' ').next().unwrap().to_owned();
+        match (self.script.pop_front(), &self.tx) {
+            (Some(messages), Some(tx)) => {
+                for message in messages {
+                    tx.try_send(message).expect("the queue has room");
+                }
+            }
+            _ => self.tx = None,
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self, text: &str) -> io::Result<()> {
+        self.copied.push((self.shown.clone(), text.to_owned()));
+        Ok(())
+    }
+}
+
+/// `settling` is the one job that is not settled, so Jobs lists it alone under
+/// that filter. The next snapshot settles it and queues `queued`, and a `y` is
+/// pressed while the frame still shows the former: in the batch that brings the
+/// snapshot, in the one behind it, whose frame waits for its time, and behind
+/// the `p` that ends a pause. Rejects a `y` that copies the job that took its
+/// place and that no frame has shown, and one that stays with the old job once
+/// a frame shows the new one.
+#[test]
+fn y_copies_the_job_that_the_last_frame_showed() {
+    let press = |c: char| Msg::Input(Event::Key(KeyEvent::from(KeyCode::Char(c))));
+    let row = |id: &str, state: &str| {
+        json!({"id": id, "profile": "get", "campaign": "c", "run": 0, "variant": "v",
+               "state": state, "attempts_allowed": 1})
+    };
+    let mut settled = row("settling", "settled");
+    settled["result"] = json!({"attempt": 1, "class": "pass"});
+    settled["attempts"] = json!([{"number": 1, "attempt": "settling-0001", "intent_ms": 1,
+                                  "finished_ms": 2, "finished": {"class": "pass"}}]);
+    let later = json!({"observed_ms": 10_015_000, "jobs": [settled, row("queued", "queued")]});
+    let quiet = || (1..CHANNEL_CAPACITY).map(|_| Msg::Input(Event::FocusGained));
+    for route in ["batch", "frame", "resume"] {
+        let mut app = Monitor::new();
+        app.feed(
+            parsed(json!({"jobs": [row("settling", "queued")]})),
+            Duration::ZERO,
+        );
+        let keymap = Keymap::default_map();
+        for c in ['4', 'f', 'f'] {
+            super::press(&mut app, &keymap, KeyEvent::from(KeyCode::Char(c)));
+        }
+        let fetched = Msg::Fetched(Fetch::now(
+            Ok(app.derive(parsed(later.clone()))),
+            Duration::ZERO,
+        ));
+        let script = match route {
+            "batch" => vec![vec![fetched, press('y')], vec![press('y')]],
+            "frame" => vec![
+                std::iter::once(fetched)
+                    .chain(quiet())
+                    .chain([press('y')])
+                    .collect(),
+                vec![press('y')],
+            ],
+            _ => vec![
+                vec![press('p')],
+                vec![fetched],
+                vec![press('y')],
+                vec![press('p'), press('y')],
+            ],
+        };
+        let (tx, rx) = mpsc::sync_channel(2 * CHANNEL_CAPACITY);
+        let mut screen = Scripted {
+            terminal: Terminal::new(TestBackend::new(120, 40)).unwrap(),
+            script: script.into(),
+            tx: Some(tx),
+            shown: String::new(),
+            copied: Vec::new(),
+        };
+        let ui = Ui {
+            theme: Theme::resolve(ColorDepth::None, Glyphs::Unicode),
+            keymap,
+            panic_probe: false,
+        };
+        let (refresh, _requested) = mpsc::sync_channel(1);
+        let ended = event_loop(&mut screen, &mut app, &ui, &rx, &refresh);
+        assert!(matches!(ended, Ok(None)), "{route}");
+        assert_eq!(screen.copied.len(), 2, "{route}");
+        for (shown, copied) in &screen.copied {
+            assert_eq!(copied, shown, "{route}: {:?}", screen.copied);
+        }
+        assert_eq!(screen.copied[1].1, "queued", "{route}");
+        assert!(
+            route == "frame" || screen.copied[0].1 == "settling",
+            "{route}"
+        );
+    }
 }
 
 #[test]
