@@ -1,4 +1,4 @@
-# 2027-01-02. The C interface's `abi` target reads the build that ships: on AArch64 the release build asserts the committed layout, and a test process reads one copy of the library
+# 2027-01-02. The C interface's `abi` target reads the build that ships: on AArch64 the release build asserts the committed layout, and a test process reads the library where its build left it
 
 The library that ships is the release build of `crates/kestrike-c` alone.
 Its test target `abi` (`crates/kestrike-c/tests/abi.rs`) measures the
@@ -55,10 +55,14 @@ gives its line.
 exchanges `busy` and `late_results` of the counters' record in a build
 without debug assertions alone. Its case makes three private copies of
 what the build needs and runs one command on each, into a directory of the
-case's own, with the release profile's debug assertions stated by the case
-and not taken from its caller. The release build of a copy under the plant
-stops, with the row of `busy` up to its type as the failed assertion's
-message in the compiler's error. The release build of a copy without the
+case's own, with the compiler's flags stated by the case and not taken
+from its caller or from a configuration file. The case holds the patch's
+text to the exchange of those two members and nothing else; their
+committed rows stand directly behind each other at one width, so the
+plant changes those two rows. The release build of a copy under the plant
+stops, and the compiler names one row, found by the error's code: the row
+of `busy` up to its type, the first of the two, at which the record's
+block ends. The release build of a copy without the
 plant builds. A check of a copy under the plant with debug assertions on
 passes, so a patch that exchanged the members in each build fails the
 case. With no assertion in the cache crate the planted copy builds as
@@ -66,7 +70,8 @@ well, so the case fails where the block is taken out. A copy is the
 workspace's manifest and lock, a link for each crate, and the cache crate
 mirrored by links down to the one file the plant changes, which is copied.
 On another architecture the case makes no build, asks nothing and prints
-one line that says so; it holds its condition to the one at the head of
+one line that says so, and its pass there is no evidence about the release
+rows; it holds its condition to the one at the head of
 the file of rows on each architecture, so neither changes alone. The
 layout pin asks for the shipped library ahead of its own readings, so a
 run of that case alone starts the release build that stops at a wrong row.
@@ -104,74 +109,68 @@ C caller links is the release build. An assertion that the release build
 evaluates is the one reading of the layout that cannot be of another
 build.
 
-## One copy of the library for the readings of a test process
+## The library is read where its build left it, under one lock
 
 Every test target of the crate takes the library through
-`crates/kestrike-c/tests/shipped/mod.rs`, which builds it into a directory
-that the runs of one checkout share. The helper composed the library's
-path below that directory and handed out the path. A test process so read
-a file that the next run's build could replace: it could report the digest
-of one build and the version call's answer of another, and the `abi`
-target linked its table against that path behind the copy it had made for
-its four other readings. A build under a named target triple, whose file
-stands below a directory of the triple's name, was reported as one that
-left no library, and so was a path that JSON escapes.
+`crates/kestrike-c/tests/shipped/`, which builds it into a directory that
+the runs of one checkout share, where the next run's build can replace it.
 
-**The decision.** The library's path is the one the build's own artifact
-message names. The helper reads each line of the build's messages whole as
-JSON, with a reader of its own and no dependency, and takes the messages
-of the crate's own `cdylib` target, by their manifest; no path is
-composed. The one file those messages name is `libkestrike_c.so`, and it
-records that name as its own, or the helper fails ahead of any copy: a
-copy under the right name would repair a wrong one and hide it. The build
-and the copy are one act: the helper holds one lock on a file of the
-shared directory from ahead of the build to behind the copy, and each test
-process reads a copy in a snapshot of its own, the `abi` target's table
-among its readers. A program that the helper links against the copy is
-held to it ahead of its run, by the name it needs and by the device and
-number of the file its loader maps: a run path does not say which file
-answers a call.
+**The decision.** The helper takes one lock on a file of that directory:
+exclusively from ahead of its Cargo invocation to behind it, and shared
+from there until the test process ends. The process reads the file at the
+path that the build's own artifact message names, in its place: the
+loader's map of both load probes, `readelf`'s dynamic listing and `nm`'s
+symbol listing of the `load` target, and each linked probe and listing of
+the other targets. No copy stands in for that file. A run that needs to
+build waits until each process that reads has ended. The change from the
+exclusive lock to the shared one is not one act, and another run can build
+in between: the helper holds the named file's device, number, length and
+time of change across it and starts again from the exclusive lock where
+they differ, three times at most; then it fails and says so.
 
-**The lock holds two runs of one checkout apart.** A run that waits for
-the lock builds behind the run that holds it. The file a run copies is
-therefore the one its own Cargo invocation named, as that invocation built
-it or found it fresh, and no other run that takes the lock writes there
-between that build and that copy. Behind the copy a later build changes no
-reading. A process takes a lock on its copy before the build's lock is let
-go. A later run removes, under the build's lock, each snapshot that no
-process holds: a directory under a name of the helper's own form that
-carries the helper's mark, of which it removes the library, the mark and
-then the directory. What else stands below the directory of copies stays,
-a file that something else left in a snapshot among it, and so does a
-snapshot of which one reading fails. The sweep follows no link and waits
-on no file: the directory of copies is a directory of its own, and the
-lock's file and a snapshot's library are opened as regular files, with no
-link followed.
+**What the helper takes from a build.** It reads the messages as strict
+UTF-8 and each line whole as JSON, with a reader of its own and no
+dependency, and takes the one file of the crate's own `cdylib` target, by
+the manifest. That file is `libkestrike_c.so`, lies inside the build's own
+directory as an absolute path, in `release` or in `release` below a target
+triple's directory, is a regular file, and records that name as its own,
+under a tag read in its own column. A program that the helper links
+against the library is held to it ahead of its run, by the name it needs
+and by the device and number of the file its loader maps.
 
-**The two C programs stand in a bundle of their own.** The `c_client`
-target placed the service and the reload host in its process's snapshot,
-where the next run's sweep took them, or their library, away. It now
-leaves them with that copy of the library, under a second name of the
-one file, in the directory `bundle` of the shared directory, beside the
-directory of copies, which is the one place the sweep looks below. The
-bundle so stands behind the run for an operator, and the next run of that
-target puts its own three files in the place of the three, each by one
-rename. Two runs of the target in one checkout at the same time are not
-held apart there: a program the earlier one starts behind the later one's
-renames is the later one's file, with the later one's library beside it.
+**The `abi` target's copy is its own.** The symbol pin's digest, its two
+listings and the C host's two loads read one copy that the target makes,
+as before this change, credited as no reading of the file where the build
+left it.
 
-**What the lock shows, and what it does not.** The lock orders the runs
-that take it: of two, one builds and copies ahead of the other's build,
-and two checkouts build into two directories and take two locks. It
-proves nothing about a build's inputs. Cargo finds a build fresh by its
-own record of its inputs, so where a run changes an input that the record
-does not hold, as a variable that a build script reads and Cargo does not
-key, the run's copy is of the earlier build. The copy is of the library
-alone: the header and the sources that a test process reads beside it are
-the checkout's at each reading. And the lock proves nothing about a writer
-that takes no lock, as a Cargo started in the shared directory by hand: a
-copy taken while such a writer writes can be of its file.
+**The two C programs stand in a finished directory.** The `c_client`
+target makes a copy of the library and the two programs in a directory of
+its call's own, and one rename gives that directory its final name, made
+of the digests of the three files; an equal build finds it there and uses
+it where its three files are that build's. Each case starts the programs
+by that directory's path, and one rename of a link then puts `bundle` to
+it, for an operator. Nothing is renamed into a finished directory and
+nothing removes one: two builds that finish at one time leave two whole
+sets, a run that ends early leaves `bundle` at the set it named, and the
+directories stay until the target directory is cleaned.
 
-Reason: a digest, a symbol listing, a load and a link are evidence about
-one library only where all four read one file, and a path into a
-directory that another run builds into names no one file.
+**What went out.** The helper makes no copy, so the directory of copies,
+its mark, its sweep and the two flags of its opens are gone with their
+cases: the sweep's refusals stood for a sweep, and where nothing is
+removed nothing needs them.
+
+**What the lock does not show.** It proves nothing about a build's inputs:
+Cargo finds a build fresh by its own record of them, so where a run
+changes an input that the record does not hold, the file is of the earlier
+build. And it proves nothing about a writer that takes no lock, as a Cargo
+started in the shared directory by hand.
+
+**Three limits.** An exported item's type is held by no build that ships:
+the `abi` target types the items in its own build. The map that a linked
+probe's preflight shows is of a run of the loader ahead of the credited
+one, and the `dlopen` probe is given its path and not held to it. A path
+that holds a line feed is not read by the readers of a map, as before.
+
+Reason: a load is evidence about the library that ships only where it is
+of the file that the build left, in that file's place, with no other build
+there meanwhile.
