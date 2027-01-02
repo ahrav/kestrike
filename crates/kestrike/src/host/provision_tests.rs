@@ -19,7 +19,8 @@ use crate::bind::fixture::{acquired_once_free, once_free, would_block};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
-    DeviceKind, HeldDirectory, Host, Mappings, NvmeBinding, OwnerLock, PROCFS_USER, identity_reach,
+    DeviceKind, HeldDirectory, Host, KeptStaging, Mappings, NvmeBinding, OwnerLock, PROCFS_USER,
+    identity_reach,
 };
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -796,7 +797,8 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     fs::write(&record, notes).unwrap();
     fs::write(&open, line).unwrap();
     let refused = "supervisor's records: the entry \"supervisor\" of the state directory is no file of a \
-                   supervisor by its first line, and a reset empties records alone; nothing is removed";
+                   supervisor by its first line, and a reset empties records alone; nothing of the store \
+                   is removed and neither file is emptied";
     assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
     assert_eq!(
         fs::read(store.join("watermark")).ok().as_deref(),
@@ -834,6 +836,49 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
                    file, and a reset empties records alone; nothing is removed";
     assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
     assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+}
+
+/// The line of a reset that turns back over a first line that is no record's says what it covers
+/// (RECORD-TOLD of `bind::supervise::record`): nothing of the store is removed and neither of the
+/// supervisor's two files is emptied. The case takes the command's own order. The owner lock is taken
+/// first, and its sweep removes an entry at the staging name of the mappings, as its report states. The
+/// reset under that lock then turns back over an operator's text under the record's name: the store's
+/// entry, the text and the open file stand with their bytes, and the staging entry is gone. A line that
+/// read `nothing is removed` would deny the removal that the same command made ahead of it.
+#[test]
+fn a_reset_that_turns_back_behind_its_lock_s_sweep_says_that_nothing_of_the_store_is_removed() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let store = rig.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    let (record, open) = (rig.state.path("supervisor"), rig.state.path("open"));
+    let (notes, line) = (
+        b"the operator's notes on this host\n",
+        b"open volume=vol-0a\n",
+    );
+    fs::write(&record, notes).unwrap();
+    fs::write(&open, line).unwrap();
+    let staged = rig.state.file("mappings.tmp", b"", 0o600);
+
+    let mut lock = rig.lock();
+    let swept = lock.take_kept();
+    let removed: Vec<bool> = swept.iter().map(KeptStaging::removed).collect();
+    assert_eq!(removed, [true], "the lock's sweep: {swept:?}");
+    assert!(!fs::exists(&staged).unwrap(), "the staging entry is gone");
+    let before = rig.entries();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory is no file of a \
+                   supervisor by its first line, and a reset empties records alone; nothing of the store \
+                   is removed and neither file is emptied";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(
+        rig.entries(),
+        before,
+        "the reset removes and empties nothing"
+    );
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+    assert_eq!(fs::read(&record).unwrap(), notes, "the other file's bytes");
+    assert_eq!(fs::read(&open).unwrap(), line, "the open file's bytes");
 }
 
 /// A reset refuses where the configuration no longer stands at its path. The loader read it there ahead of

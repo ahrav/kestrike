@@ -2116,7 +2116,8 @@ fn a_reset_over_a_file_under_either_name_that_is_no_file_of_a_supervisor_turns_b
         );
         let refused = format!(
             "supervisor's records: the entry {name:?} of the state directory is no file of a supervisor \
-             by its first line, and a reset empties records alone; nothing is removed"
+             by its first line, and a reset empties records alone; nothing of the store is removed and \
+             neither file is emptied"
         );
         assert_eq!(ended, Err(refused));
     }
@@ -2155,7 +2156,8 @@ fn a_start_and_a_reset_turn_back(name: &str, other: &[u8]) {
     let emptied = reset_files(&state, &[]).and_then(emptied_in_place);
     let refused = format!(
         "supervisor's records: the entry {name:?} of the state directory is no file of a supervisor \
-         by its first line, and a reset empties records alone; nothing is removed"
+         by its first line, and a reset empties records alone; nothing of the store is removed and \
+         neither file is emptied"
     );
     assert_eq!(
         (ended, emptied),

@@ -721,9 +721,12 @@ fn appending(file: &File) -> io::Result<()> {
 /// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
 /// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
 /// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
-/// which is the file [`emptied_in_place`] empties, and the first bytes that tell a supervisor's file from
-/// another are read through the same descriptor (RECORD-TOLD). Both names are judged ahead of the
-/// return, so a reset that is refused over one of them has emptied neither.
+/// which is the file [`emptied_in_place`] empties, and the first bytes that hold a file to its form
+/// are read through the same descriptor (RECORD-TOLD). Both names are judged ahead of the
+/// return, so a reset that is refused over one of them has emptied neither. The caller's command took
+/// the owner lock ahead of this look, and that lock's sweep can have removed a staging entry of the
+/// state directory, so the refusal of a first line says of the store that nothing of it is removed,
+/// and of the two files that neither is emptied.
 ///
 /// A reset takes and reads no lock of a supervisor: that lock is the state directory's (ONE-SUPERVISOR),
 /// and a reset runs under the owner lock, which an owner holds for its whole run. So a reset runs with no
@@ -737,7 +740,7 @@ fn appending(file: &File) -> io::Result<()> {
 /// As text for the caller's operator, with no file emptied: an entry under one of the two names that cannot
 /// be read or opened, that is no regular file, that is a file of `kept` under another name, that has
 /// more than one link, since a second name of a file that is emptied in place would lose its bytes, or
-/// that is no file of a supervisor by its first line, since a reset empties records alone.
+/// that this build does not recognize by its first line, since a reset empties records alone.
 pub(crate) fn reset_files(
     state: &HeldDirectory,
     kept: &[((u64, u64), &str)],
@@ -784,7 +787,8 @@ pub(crate) fn reset_files(
         if !told(&file).map_err(unread)? {
             return Err(format!(
                 "supervisor's records: the entry {name:?} of the state directory is no file of a supervisor \
-                 by its first line, and a reset empties records alone; nothing is removed"
+                 by its first line, and a reset empties records alone; nothing of the store is removed and \
+                 neither file is emptied"
             ));
         }
         records.push((name, file));
