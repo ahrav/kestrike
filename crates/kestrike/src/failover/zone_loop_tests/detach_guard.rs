@@ -11,7 +11,11 @@
 //!   and then `,` or `)` in its signature, and the reclaim step's `fn detach` is `pub(super)`, visible to the zone
 //!   loop module and its descendants.
 //! - Outside `failover/zone_loop/`, the rule flags a source that holds a detach call and the name `Attacher`,
-//!   `Witness` or a type that a non-test source implements `Attacher` for, `VolumeActions` among them.
+//!   `Witness` or a type that a non-test source implements `Attacher` for, `VolumeActions` among them. One source
+//!   is admitted ([`FORWARD`]): the acting start of the reconciler service's lab build, whose effects are an
+//!   `Attacher` that the start hands to the gated actuation. It holds one detach call, in the `detach` of that
+//!   implementation, which hands its own attacher the witness the actuation gave it. A second call in that
+//!   source, and the one call in another function of it, are flagged as every other source's.
 //! - A file that a binary takes from outside the `src` trees by a followed `path` attribute
 //!   (`clients_closed_tests::reached`) is read as a source outside `failover/zone_loop/`.
 //!
@@ -63,6 +67,15 @@ const SITES: [Site; 4] = [
 
 const ZONE_LOOP: &str = "crates/kestrike/src/failover/zone_loop/";
 
+/// The one detach call the rule admits outside `failover/zone_loop/`: the forwarding call of the effects that
+/// the reconciler service's acting start hands the gated actuation, in their own `Attacher::detach`.
+const FORWARD: Site = Site {
+    path: "crates/kestrike-reconciler/src/act/lab.rs",
+    receiver: "attacher",
+    within: "detach",
+    gated: false,
+};
+
 const RECLAIM: &str = "crates/kestrike/src/failover/zone_loop/reclaim.rs";
 
 /// A judged source: its path relative to the workspace root and its tokens.
@@ -107,7 +120,16 @@ fn findings(sources: &[Source<'_>]) -> Vec<String> {
         let calls = (1..tokens.len())
             .filter(|&at| tokens[at] == "detach" && matches!(tokens[at - 1], "." | "::"));
         if !path.starts_with(ZONE_LOOP) {
-            if calls.count() > 0 && tokens.iter().any(|token| names.contains(token)) {
+            let calls: Vec<usize> = calls.collect();
+            let forwards = |call: usize| {
+                let within = tokens[..call].iter().rposition(|&token| token == "fn");
+                tokens[call - 1] == "."
+                    && call >= 2
+                    && tokens[call - 2] == FORWARD.receiver
+                    && within.is_some_and(|at| tokens.get(at + 1) == Some(&FORWARD.within))
+            };
+            let admitted = *path == FORWARD.path && matches!(calls[..], [call] if forwards(call));
+            if !calls.is_empty() && !admitted && tokens.iter().any(|token| names.contains(token)) {
                 found.push(format!(
                     "{path} calls detach beside an Attacher name outside the gated actuation"
                 ));
@@ -205,7 +227,8 @@ fn only_the_gated_actuation_calls_attacher_detach() {
     assert_eq!(checked(reached()), Vec::<String>::new());
 }
 
-/// The test requires a distinct finding for each planted violation: a detach call in another crate's source, a
+/// The test requires a distinct finding for each planted violation: a second detach call in the admitted source
+/// of the reconciler service and its one call under another function's name, a detach call in another crate's source, a
 /// detach call in a file that a binary takes from outside the `src` trees, which a rule that reads those trees
 /// alone passes, a second call in the reclaim file, a `pub` reclaim step, a removed reclaim call, and an actuation
 /// step whose gate parameter is `&()`, is `Option<StandbyGate>`, or is a generic type bounded by
@@ -215,7 +238,25 @@ fn each_planted_detach_outside_the_gated_actuation_fails_the_rule() {
     const ROGUE: &str = "crates/kestrike-aws/src/ec2/rogue.rs";
     const ACTUATE: &str = "crates/kestrike/src/failover/zone_loop/actuate.rs";
     const REPLACE: &str = "crates/kestrike/src/failover/zone_loop/replace.rs";
+    const FORWARDS: &str = "        self.asked(witness.loss_fence(), pair, |attacher| {";
+    let forward = FORWARD.path;
     let cases = [
+        (
+            edited(
+                forward,
+                FORWARDS,
+                "        let _ = self.attacher.detach(witness);\n        self.asked(witness.loss_fence(), pair, |attacher| {",
+            ),
+            format!("{forward} calls detach beside an Attacher name outside the gated actuation"),
+        ),
+        (
+            edited(
+                forward,
+                "    fn detach(&mut self, witness: Witness<'_>) -> DetachReply {",
+                "    fn detached(&mut self, witness: Witness<'_>) -> DetachReply {",
+            ),
+            format!("{forward} calls detach beside an Attacher name outside the gated actuation"),
+        ),
         (
             planted(
                 ROGUE,
