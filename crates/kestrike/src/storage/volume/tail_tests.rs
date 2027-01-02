@@ -20,11 +20,12 @@ use super::super::publication::{CUT, Cut, Kept};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
-use super::super::recovery::CaptureEntry;
-use super::super::recovery::delta::{self, Assembler, Block, Cause, Record, Removed, identity_of};
+use super::super::recovery::delta::{
+    self, Assembler, Block, Cause, Change, Record, Removed, identity_of,
+};
 use super::super::recovery::delta_tests::fed;
-use super::super::recovery::session_at;
-use super::super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixShort};
+use super::super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixShort, widest_span};
+use super::super::recovery::{CaptureEntry, LSN_LIMIT, session_at};
 use super::super::remove::RemoveError;
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
@@ -1225,6 +1226,12 @@ fn found(storage: &Storage<TestPlatform>, n: u8) -> Option<AllocationId> {
     lookup(&mut reader, &key(n), 4).ok().map(|lease| lease.id())
 }
 
+/// [`found`] with the refusal of a lookup that gives no lease, so an absent key reads apart from a busy one.
+fn looked(storage: &Storage<TestPlatform>, n: u8) -> Result<AllocationId, LookupError> {
+    let mut reader = storage.register().unwrap();
+    lookup(&mut reader, &key(n), 4).map(|lease| lease.id())
+}
+
 #[test]
 fn a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
@@ -1558,6 +1565,9 @@ const LEAVES: [(&str, Cause); 5] = [
 /// The cache version of an object whose removal a case compares whole, so a record that leaves the version out differs.
 const VERSION: u64 = 7;
 
+/// The length that a fill of [`no_row`] asks for and has to receive.
+const WHOLE_LEN: usize = 3_000;
+
 /// The body of a fill of `key(n)` whose record fits its own unit and takes no row of a page. Its bytes are not those of
 /// [`body`].
 fn no_row(n: u8) -> Vec<u8> {
@@ -1580,9 +1590,9 @@ fn filled<'s, 'a>(
         return fill;
     }
     let body = no_row(n);
-    let mut fill = reserve(storage, &key(n), 0, body.len()).unwrap();
+    let mut fill = reserve(storage, &key(n), 0, WHOLE_LEN).unwrap();
     let taken = fill.receive(&mut dev.volume, &body, &mut ample_io());
-    assert_eq!(taken, Ok(body.len()));
+    assert_eq!(taken, Ok(WHOLE_LEN));
     dev.volume.flush_writes();
     drive(&mut dev.volume, &dev.control);
     fill
@@ -1639,6 +1649,10 @@ fn leaves<'s, 'a>(
 fn durable_records(dev: &Device<'_, '_>) -> Vec<Record> {
     let session = dev.volume.session();
     let durable = dev.volume.journal_words.prefix.load(Ordering::Acquire);
+    assert!(
+        durable <= LSN_LIMIT + 1,
+        "the durable prefix {durable} runs past the last LSN"
+    );
     let media = dev.control.shared_media();
     let (crc, write) = (Crc32c::detect(), block_write());
     let (mut assembler, mut records, mut whole) = (Assembler::default(), Vec::new(), true);
@@ -1848,6 +1862,21 @@ fn a_log_that_never_opened_refuses_a_waiting_object_s_removal_where_it_is_requir
         assert_eq!(short, names.then_some(SuffixShort::Unopened), "{case}");
         assert_eq!(pends(), required, "{case}: its INSERT waits on");
         assert_eq!(found(&storage, 1) == Some(id), required, "{case}: a hit");
+        // A fill names the object that took the key. Its row's page is still to come, or it has no row and is a member
+        // at once, under a log that takes no record of it.
+        let next = left.ok().flatten();
+        let holds = if required {
+            Ok(id)
+        } else {
+            next.ok_or(LookupError::Missing)
+        };
+        assert_eq!(looked(&storage, 1), holds, "{case}: the key's object");
+        let waits = way == "replaced";
+        if let Some(next) = next {
+            let pends = storage.pool().tail_places().pends(next.slot_index());
+            let joined = (pends, is_member(&storage, next));
+            assert_eq!(joined, (waits, !waits), "{case}: (waits, a member)");
+        }
         assert_eq!(records(&storage), 0, "{case}");
         assert!(open(&storage), "{case}: premise: the log opens");
         end_pages(&mut dev);
@@ -1857,7 +1886,32 @@ fn a_log_that_never_opened_refuses_a_waiting_object_s_removal_where_it_is_requir
         );
         let insert = if required { vec![None] } else { vec![] };
         assert_eq!(journaled(&dev, id), insert, "{case}: the log that opened");
+        if let Some(next) = next {
+            let insert = if waits { vec![None] } else { vec![] };
+            assert_eq!(journaled(&dev, next), insert, "{case}: the new object");
+            assert!(is_member(&storage, next), "{case}: the new object");
+            assert_eq!(looked(&storage, 1), Ok(next), "{case}: behind its page");
+        }
     }
+}
+
+/// Runs the removal step of an eviction, or of an expiry where `evicts` is false, over the object `id`, which no walk
+/// selects while its page is still to come. Returns the number of fills in flight that the step read beside its victim,
+/// and what its commit did.
+fn stepped(
+    storage: &Storage<TestPlatform>,
+    id: AllocationId,
+    evicts: bool,
+) -> (usize, Option<Commit>) {
+    let live = storage.live_pool().unwrap();
+    let sample = storage.platform.now_ticks();
+    let step = (evicts, sample.filter(|_| !evicts));
+    let (mut granted, budget) = (0, &mut WorkBudget::new(1 << 20));
+    let framed = storage.framed_step(live, step, budget, |tables, _| {
+        granted = tables.state.ledger.filling;
+        Some(Victim::read(live, id.slot_index(), id.incarnation()))
+    });
+    (granted, framed.unwrap().commit)
 }
 
 /// The step that removes a victim hands the commit the identity that it read and the number of the fills in flight. No
@@ -1874,16 +1928,8 @@ fn a_removal_step_over_an_object_whose_insert_waits_records_the_identity_that_th
         let before = records(&storage);
         let id = answered_versioned(&storage, &mut dev);
         let filling = reserve(&storage, &key(3), 0, BODY).expect("a fill in flight");
-        let live = storage.live_pool().unwrap();
-        let sample = storage.platform.now_ticks();
-        let step = (refuse_replacing, sample.filter(|_| !refuse_replacing));
-        let (mut granted, budget) = (0, &mut WorkBudget::new(1 << 20));
-        let framed = storage.framed_step(live, step, budget, |tables, _| {
-            granted = tables.state.ledger.filling;
-            Some(Victim::read(live, id.slot_index(), id.incarnation()))
-        });
+        let (granted, left) = stepped(&storage, id, refuse_replacing);
         assert_eq!(granted, 1, "{way}: premise: the grant is real");
-        let left = framed.unwrap().commit;
         assert!(
             matches!(left, Some(Commit::Evicted { victim, .. }) if victim == id),
             "{way}: {left:?}"
@@ -1902,8 +1948,75 @@ fn a_removal_step_over_an_object_whose_insert_waits_records_the_identity_that_th
     }
 }
 
+/// A fill in flight may still ask the log for its widest record. A removal that fits the log alone and not beside that
+/// record is refused, also where the object's own INSERT waits. The log here ends one block behind what the fill may ask.
+#[test]
+fn a_removal_step_over_an_object_whose_insert_waits_leaves_the_room_that_a_fill_in_flight_may_ask()
+{
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for (way, evicts, cause) in [
+        ("evicted", true, Cause::Evict),
+        ("expired", false, Cause::Expire),
+    ] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, widest_span() + 1);
+        let id = answered_versioned(&storage, &mut dev);
+        let pends = || storage.pool().tail_places().pends(id.slot_index());
+        let state = || (records(&storage), looked(&storage, 1), pends());
+        let before = state();
+        assert_eq!(before, (0, Ok(id), true), "{way}: premise: it waits");
+        let filling = reserve(&storage, &key(3), 0, BODY).expect("a fill in flight");
+        let refused = (1, Some(Commit::History));
+        assert_eq!(stepped(&storage, id, evicts), refused, "{way}: one grant");
+        assert_eq!(state(), before, "{way}: nothing moved");
+        drop(filling);
+        serve(&storage);
+        let (granted, left) = stepped(&storage, id, evicts);
+        assert_eq!(granted, 0, "{way}: premise: the grant is gone");
+        assert!(
+            matches!(left, Some(Commit::Evicted { victim, .. }) if victim == id),
+            "{way}: {left:?}"
+        );
+        let gone = (1, Err(LookupError::Missing), false);
+        assert_eq!(state(), gone, "{way}: the log has the room");
+        end_pages(&mut dev);
+        assert!(settle(&storage, &mut dev), "{way}: premise: all is durable");
+        assert_eq!(
+            removals(&dev),
+            [(gone_by(&dev, id, false), cause, None)],
+            "{way}: its whole identity"
+        );
+        assert_eq!(judged(&storage), Ok(()), "{way}");
+    }
+}
+
+/// Fills the log's open block with removals of an object that the tenure never held, so the next record lies across two
+/// blocks: each takes 57 bytes behind a part's header of 16, and 54 of them leave 28 of a block's 3,970.
+fn crowd(storage: &Storage<TestPlatform>) {
+    let old = RecordIdentity {
+        key: key(9),
+        allocation: 1,
+        session: 1,
+        version: 0,
+    };
+    let change = Change {
+        removed: Some((&old, Cause::Evict)),
+        inserted: None,
+        place: None,
+    };
+    let now = storage.platform.now_ticks().unwrap();
+    for _ in 0..54 {
+        let recorded = storage.with_suffix(|log| {
+            let frame = log.frame(change)?;
+            log.record(now, change, frame)
+        });
+        assert!(recorded.unwrap().is_ok(), "premise: the log has room");
+    }
+}
+
 /// A block that is durable and not certified past can still fall to a start, so the slot waits for both behind the last
-/// right that names it.
+/// right that names it. The removal's record lies across two blocks, behind a block that is durable and certified past
+/// from the start, and the slot waits for the later of the two.
 #[test]
 fn the_slot_of_a_waiting_object_that_left_waits_for_its_page_its_reader_and_the_certified_block_of_its_removal()
  {
@@ -1912,19 +2025,41 @@ fn the_slot_of_a_waiting_object_that_left_waits_for_its_page_its_reader_and_the_
         let (storage, arena) = (answering(64), buffers());
         let mut dev = cold(&storage, &arena);
         assert!(open(&storage), "{way}: premise: the log opens");
+        answered(&storage, &mut dev, 2).unwrap();
+        end_pages(&mut dev);
+        assert!(settle(&storage, &mut dev), "{way}: premise: a block ahead");
+        let first = head(&storage);
+        assert!(first > 0, "{way}: premise: a block ahead");
+        dev.volume.certify_to(first);
+        dev.volume.page_waits(true);
         let id = answered(&storage, &mut dev, 1).unwrap();
         let mut reader = storage.register().unwrap();
         let lease = lookup(&mut reader, &key(1), 4).expect("a hit finds it");
-        let lsn = head(&storage);
-        let left = leaves(&storage, &mut dev, (1, id), way);
+        let fill = (way.starts_with("replaced")).then(|| filled(&storage, &mut dev, 1, way));
+        crowd(&storage);
+        assert_eq!(head(&storage), first, "{way}: premise: one open block");
+        let left = match fill {
+            Some(fill) => replaces(&mut dev, fill),
+            None => leaves(&storage, &mut dev, (1, id), way),
+        };
         assert_eq!(left.map(drop), Ok(()), "{way}");
+        let lsn = head(&storage);
+        assert_eq!(
+            lsn,
+            first + 1,
+            "{way}: premise: its record crosses a border"
+        );
         dev.control.clear_capture();
         poll(&mut dev);
-        let block = block_unit(lsn) as usize * UNIT;
-        let sent = writes(&dev.control);
-        let journal = sent.iter().find(|write| write.1 == block);
-        let journal = journal.expect("premise: the record's block is at the device");
-        dev.control.hold(journal.0);
+        let command = |dev: &Device<'_, '_>, lsn: u64| {
+            let (block, sent) = (block_unit(lsn) as usize * UNIT, writes(&dev.control));
+            let journal = sent.iter().find(|write| write.1 == block);
+            let journal = journal.expect("premise: the record's block is at the device");
+            assert_eq!(journal.2, 1, "{way}: premise: a command for each block");
+            journal.0
+        };
+        let ahead = command(&dev, first);
+        dev.control.hold(ahead);
         assert_eq!(refs(&storage, id), 3, "{way}: its page and its reader");
         dev.volume.page_waits(false);
         for _ in 0..4 {
@@ -1941,14 +2076,23 @@ fn the_slot_of_a_waiting_object_that_left_waits_for_its_page_its_reader_and_the_
             (durable, past, storage.identity_is_current(id))
         };
         let withheld = served(&dev);
-        dev.control.release(journal.0);
-        assert!(settle(&storage, &mut dev), "{way}: premise: it is durable");
+        dev.control.release(ahead);
+        end(&mut dev, ahead);
+        poll(&mut dev);
+        let journal = command(&dev, lsn);
+        dev.control.hold(journal);
+        let prefix = dev.volume.journal_words.prefix.load(Ordering::Acquire);
+        assert_eq!(prefix, lsn, "{way}: premise: its first block is durable");
         dev.volume.certify_to(lsn);
+        let halfway = served(&dev);
+        dev.control.release(journal);
+        assert!(settle(&storage, &mut dev), "{way}: premise: it is durable");
         let uncertified = served(&dev);
         dev.volume.certify_to(lsn + 1);
         assert_eq!(
-            [withheld, uncertified, served(&dev)],
+            [withheld, halfway, uncertified, served(&dev)],
             [
+                (false, false, true),
                 (false, false, true),
                 (true, false, true),
                 (true, true, false)
@@ -1959,8 +2103,8 @@ fn the_slot_of_a_waiting_object_that_left_waits_for_its_page_its_reader_and_the_
 }
 
 /// Key 2 waits and leaves, key 3 was recorded ahead of it on a page of its own and key 4 waits beside key 2 on one
-/// page. A cut takes key 4 with its row in both histories. The start reads the INSERT of key 3, and behind the
-/// durable REMOVE that record as well.
+/// page. A cut takes key 4 with its row in both histories. The writer's durable prefix holds the INSERT of key 3, and
+/// behind the durable REMOVE that record as well. What the start installs from it, the start's own hits show.
 #[test]
 fn a_start_ahead_of_or_behind_the_durable_removal_of_a_waiting_object_misses_it_and_reads_its_neighbors()
  {
@@ -2002,7 +2146,11 @@ fn a_start_beside_a_waiting_object_s_removal(short: bool) {
             (suffix, read, left.unwrap())
         };
         let removal = if durable { vec![Some(cause)] } else { vec![] };
-        assert_eq!(read, [vec![None], removal], "{case}: what the start reads");
+        assert_eq!(
+            read,
+            [vec![None], removal],
+            "{case}: decoded from the writer's durable prefix"
+        );
         // The fill with no row is recorded in the removal's own record, so a start behind it finds key 2 again.
         let again = durable && way == "replaced by a fill with no row";
         let keys: &[u8] = if again { &[3, 4] } else { &[3, 4, 2] };
@@ -2014,14 +2162,85 @@ fn a_start_beside_a_waiting_object_s_removal(short: bool) {
         );
         if again {
             let next = next.expect("premise: the fill that took the key");
-            reads_with_no_row(&a, suffix, (2, next), &case);
+            reads_its_own(&a, suffix, (2, next, None), &no_row(2), &case);
         }
     }
 }
 
-/// A start over `a`'s media and `suffix` finds `key(n)` as the object `id` of the fill of [`no_row`] and reads its own
-/// bytes.
-fn reads_with_no_row(a: &TenureA, suffix: Suffix, (n, id): (u8, AllocationId), case: &str) {
+/// The page of the later fill ends ahead of its publication, while the page of the object that waits is still at the
+/// device. So one record installs the new object with its place and names the old one. The start takes the place from
+/// that record alone.
+#[test]
+fn a_fill_whose_page_ended_replaces_a_waiting_object_in_one_record_and_a_start_reads_the_fill() {
+    let a = first_tenure();
+    let (suffix, next, page) = {
+        let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let before = records(&storage);
+        let sends_page = |dev: &mut Device<'_, '_>| {
+            dev.control.clear_capture();
+            dev.volume.page_waits(false);
+            dev.volume.flush_writes();
+            dev.volume.page_waits(true);
+            writes(&dev.control)[0].0
+        };
+        let id = answered(&storage, &mut dev, 2).unwrap();
+        let held = sends_page(&mut dev);
+        dev.control.hold(held);
+        dev.control.clear_capture();
+        let fill = sent_as(&storage, &mut dev, &key(2), &body(99));
+        let first = writes(&dev.control)[0].0;
+        end(&mut dev, first);
+        let (next, page) = (fill.id(), place(&storage, &fill));
+        let own = sends_page(&mut dev);
+        end(&mut dev, own);
+        let places = storage.pool().tail_places();
+        let (old, new) = (id.slot_index(), next.slot_index());
+        assert_ne!(places.get(old), Some(page), "premise: two pages");
+        assert_eq!(
+            (places.pends(old), places.is_answering(new)),
+            (true, false),
+            "premise: the first waits, and the page of the second ended"
+        );
+        assert_eq!(replaces(&mut dev, fill), Ok(Some(next)));
+        assert_eq!(records(&storage), before + 1, "one record");
+        assert!(is_member(&storage, next), "it waits for nothing");
+        dev.control.release(held);
+        end(&mut dev, held);
+        poll(&mut dev);
+        assert!(settle(&storage, &mut dev), "premise: all is durable");
+        let session = dev.volume.session();
+        let named = |id: AllocationId| RecordIdentity {
+            key: key(2),
+            allocation: id.record_tag(),
+            session,
+            version: 0,
+        };
+        assert_eq!(
+            removals(&dev),
+            [(named(id).into(), Cause::Evict, Some(named(next)))],
+            "one REPLACE, with the old identity in it"
+        );
+        assert_eq!(journaled(&dev, id), [Some(Cause::Evict)], "no INSERT");
+        assert_eq!(judged(&storage), Ok(()));
+        let suffix = recorded(&storage);
+        dev.control.cut(0);
+        (suffix, next, page)
+    };
+    let case = "a start behind the record";
+    reads_its_own(&a, suffix, (2, next, Some(page)), &body(99), case);
+}
+
+/// A start over `a`'s media and `suffix` finds `key(n)` as the object `id` with its row at `row`, or with none, and
+/// reads `body` from it.
+fn reads_its_own(
+    a: &TenureA,
+    suffix: Suffix,
+    (n, id, row): (u8, AllocationId, Option<TailPlace>),
+    body: &[u8],
+    case: &str,
+) {
     let (storage, arena) = (sharing(0), buffers());
     let named = ShardRecord {
         checkpoint: Some(a.named),
@@ -2032,11 +2251,11 @@ fn reads_with_no_row(a: &TenureA, suffix: Suffix, (n, id): (u8, AllocationId), c
     let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
     let mut reader = storage.register().unwrap();
     let lease = lookup(&mut reader, &key(n), 4).expect("the record installs the fill");
-    let row = storage.pool().tail_places().get(lease.id().slot_index());
-    assert_eq!((lease.id(), row), (id, None), "{case}: the fill itself");
+    let place = storage.pool().tail_places().get(lease.id().slot_index());
+    assert_eq!((lease.id(), place), (id, row), "{case}: the fill itself");
     let read = read_back(&mut dev.volume, &dev.control, &lease);
     assert_eq!(read.status, ReadStatus::Complete, "{case}");
-    assert!(read.bytes == no_row(n), "{case}: its own bytes");
+    assert!(read.bytes == body, "{case}: its own bytes");
 }
 
 #[test]
@@ -2456,6 +2675,22 @@ fn land_with(dev: &mut Device<'_, '_>, now: u64) {
     let _ = dev.volume.poll_storage(now, &mut out);
 }
 
+/// Sends each page and polls at `now` until no page, no command and no journal block is left, and returns whether that
+/// came. A host's clock goes forward alone, so a case that polled at a later time than [`poll`]'s ends by this.
+fn settle_at(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>, now: u64) -> bool {
+    dev.volume.page_waits(false);
+    for _ in 0..256 {
+        let idle = storage.pool().capture_lock().unwrap().suffix.idle();
+        let written = idle && dev.volume.metadata.delta.is_none();
+        if written && !dev.volume.pages_stand() && dev.control.outstanding() == 0 {
+            return true;
+        }
+        dev.control.tick(64);
+        land_with(dev, now);
+    }
+    false
+}
+
 #[test]
 fn each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back() {
     let ways = [
@@ -2573,7 +2808,7 @@ fn an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound()
             assert!(pass.is_ok(), "a pass behind the give-up: {pass:?}");
         }
         storage.with_suffix(|log| log.extend(8)).unwrap();
-        poll(&mut dev);
+        land_with(&mut dev, 50_000);
         assert_eq!(records(&storage), before, "no INSERT and no REMOVE");
     }
 }
@@ -2614,11 +2849,13 @@ fn a_removal_between_two_tries_of_a_give_up_writes_its_record_and_the_give_up_ta
         };
         let next = left.expect("the log has room");
         assert_eq!(records(&storage), 2, "{way}: its record");
-        poll(&mut dev);
+        land_with(&mut dev, 50_000);
         assert_eq!(found(&storage, n), next, "{way}: behind the next try");
         assert_eq!(refs(&storage, id), 1, "{way}: the give-up's right ended");
-        end_pages(&mut dev);
-        assert!(settle(&storage, &mut dev), "{way}: premise: all is durable");
+        assert!(
+            settle_at(&storage, &mut dev, 50_000),
+            "{way}: premise: all is durable"
+        );
         assert_eq!(journaled(&dev, id), [Some(cause)], "{way}: no INSERT");
         assert_eq!(found(&storage, n), next, "{way}: behind each page's end");
         if let Some(next) = next {
@@ -2627,6 +2864,67 @@ fn a_removal_between_two_tries_of_a_give_up_writes_its_record_and_the_give_up_ta
         }
         assert!(!dev.volume.pages_stand(), "{way}");
         assert_eq!(judged(&storage), Ok(()), "{way}");
+    }
+}
+
+/// An eviction stands back for a fill of its key that is at work, and a give-up does not. Where the fill publishes ahead
+/// of the give-up's next try, its record names the old object, and the try leaves the new one. Where the try comes
+/// first, the old object is gone with no record, and the fill can still publish. The capture's mutex is busy through the
+/// turn of the deadline, so each try of that turn is lost.
+#[test]
+fn a_give_up_beside_a_fill_of_its_key_takes_the_old_object_alone_whichever_comes_first() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for (way, fill_first) in ["replaced", "replaced by a fill with no row"]
+        .into_iter()
+        .flat_map(|way| [(way, true), (way, false)])
+    {
+        let case = format!("{way}, the fill first: {fill_first}");
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 1);
+        answered(&storage, &mut dev, 2).unwrap();
+        end_pages(&mut dev);
+        assert!(settle(&storage, &mut dev), "{case}: premise: the one block");
+        dev.volume.page_waits(true);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        end_pages(&mut dev);
+        dev.volume.page_waits(true);
+        let fill = filled(&storage, &mut dev, 1, way);
+        let state = || (records(&storage), looked(&storage, 1), refs(&storage, id));
+        let before = state();
+        assert_eq!(before, (1, Ok(id), 2), "{case}: premise: it landed");
+        let busy = storage.pool().capture_lock().unwrap();
+        land_with(&mut dev, 50_000);
+        drop(busy);
+        assert_eq!(state(), before, "{case}: the give-up waits on");
+        storage.with_suffix(|log| log.extend(8)).unwrap();
+        let next = if fill_first {
+            let next = replaces(&mut dev, fill).expect("the log has room");
+            assert_eq!(records(&storage), 2, "{case}: its record");
+            land_with(&mut dev, 50_001);
+            next
+        } else {
+            land_with(&mut dev, 50_001);
+            let gone = (1, Err(LookupError::Missing), 1);
+            assert_eq!(state(), gone, "{case}: gone, and no record");
+            replaces(&mut dev, fill).expect("the fill can still publish")
+        };
+        let next = next.expect("premise: the fill that took the key");
+        assert_eq!(looked(&storage, 1), Ok(next), "{case}: behind both");
+        assert_eq!(refs(&storage, id), 1, "{case}: the give-up's right ended");
+        assert!(
+            settle_at(&storage, &mut dev, 50_001),
+            "{case}: premise: all is durable"
+        );
+        let old = if fill_first {
+            vec![Some(Cause::Evict)]
+        } else {
+            vec![]
+        };
+        assert_eq!(journaled(&dev, id), old, "{case}: the old object");
+        assert_eq!(journaled(&dev, next), [None], "{case}: one INSERT");
+        assert_eq!(looked(&storage, 1), Ok(next), "{case}: behind its page");
+        assert!(is_member(&storage, next), "{case}");
+        assert_eq!(judged(&storage), Ok(()), "{case}");
     }
 }
 

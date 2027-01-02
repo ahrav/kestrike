@@ -869,7 +869,7 @@ fn settle<P: Platform>(guard: GateGuard<'_>, ended: &Result<Ended<'_, P>, Ending
     }
 }
 
-/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry, or a required suffix an identity that the step does not carry; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended at a sample of `now` inside the bracket, after every check and before any store, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK). An object whose own INSERT still waits gets that record as well, and its INSERT is then never appended.
+/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry, or a required suffix an identity that the step does not carry; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended, where the step has a cause, at a sample of `now` inside the bracket, after every check and before any store of the binding or the membership, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK). The sequence's odd or terminal store stands ahead of the append, and a refused append still revokes the attempt that an invalidation found. An object whose own INSERT still waits gets that record as well, and its INSERT is then never appended.
 #[inline(always)]
 fn clear_member(
     (pool, now): (&Pool, impl FnOnce() -> Option<u64>),

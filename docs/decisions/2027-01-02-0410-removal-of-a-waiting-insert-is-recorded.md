@@ -26,16 +26,19 @@ What follows from the record:
 - Beside the rights of its page and of its readers, the object's slot also waits
   for the recorded position while the volume admits work: the REMOVE's block, or
   that of a later removal, has to be durable and certified past.
-- A start that reads the REMOVE finds no entry that it names, counts it among
-  the removals and goes on.
+- A start that meets a whole REMOVE in the part of the log that it follows finds
+  no entry that it names, counts it among the removals and goes on. The cases in
+  `crates/kestrike/src/storage/volume/tail_tests.rs` decode the REMOVE from the
+  writer's durable prefix, and show of the start what it installed.
 
-One way out keeps no record. Where a page fails, or the log takes no INSERT
-inside the time that the guarantees give it, the volume stops trying the INSERT
-and tries the exact removal with no record, by a step of its own
-(`Step::GivenUp`, which `leave_index` in
-`crates/kestrike/src/storage/volume/tail.rs` asks for). No INSERT waits any more
-then, and a log that refused the REMOVE as well would hold the object in the
-index.
+One way out keeps no record. Where a page fails, the volume tries the exact
+removal with no record, by a step of its own (`Step::GivenUp`, which
+`leave_index` in `crates/kestrike/src/storage/volume/tail.rs` asks for). Where
+the log has not taken the INSERT, the volume tries it once more in the turn at
+or behind its deadline. Where that fails too, the volume gives the INSERT up and
+tries the same removal. A busy gate can put that try off, by more than one turn.
+No INSERT waits any more then, and a log that refused the REMOVE as well would
+hold the object in the index.
 
 `quint/tail.qnt` and `quint/tails.qnt` keep the step in which a waiting object
 leaves with no record. `quint/README.md` says beside each such step what the
@@ -49,9 +52,10 @@ that has it, a log of such removals has to stay inside the replay's memory bound
 (`Bound` in `crates/kestrike/src/storage/recovery/held.rs`).
 
 The replay keeps the name of each REMOVE that meets no INSERT of the log, and
-the bound charges one such name for each entry of the checkpoint. Until now each
-REMOVE named a row of the checkpoint or an INSERT of the log. A REMOVE of a
-waiting object names neither, and one upload over a waiting version writes one.
+the bound charges one such name for each entry of the checkpoint. In the log of
+an owner of this build each REMOVE names a row of the checkpoint or an INSERT of
+the log. A REMOVE of a waiting object names neither, and one upload over a
+waiting version writes one.
 
 The case
 `the_fold_reports_a_log_of_removals_that_name_no_entry_past_the_bound_and_not_installable`
@@ -84,10 +88,7 @@ Four forms were weighed for that change, and none is built here:
    the next Publish.
 3. The bound charges each of them. A full region then costs a multiple of
    today's charge, which every start on that kind of device would pay.
-4. Past its bound, the table drops each name of a slot but the first. It rests
-   on a premise that is not shown for each level, hole and cut that a replay can
-   meet: that the first name of a slot behind the cut is the only one that can
-   name a row of the checkpoint. A later name could do so only where a
-   checkpoint holds the row of an object whose INSERT stands at or behind its
-   cut, which `begin_capture` in `crates/kestrike/src/storage/capture.rs`
-   forbids, as `docs/durability-guarantees.md` says.
+4. Past its bound, the table drops each name of a slot but the first. Its
+   premise, that the first name of a slot behind the cut is the only one that can
+   name a row of the checkpoint, is not shown for each level, hole and cut that a
+   replay can meet.
