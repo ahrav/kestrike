@@ -34,11 +34,12 @@ pub(super) struct Claim<'r> {
     /// The activation, by its place in the log.
     pub(super) activation: usize,
     pub(super) entry: &'r Row,
-    /// Whether the activated tenure restored the entry from the cut, and whether
-    /// its recorded removal, where the tenure left it out, or recorded damage
-    /// beside every capture of the cut accounts for its loss.
+    /// Whether the activated tenure restored the entry from the cut; whether recorded
+    /// damage beside every capture of the cut accounts for its loss; and whether an
+    /// exclusion that is evidence of the load says that a page holds its cover.
     pub(super) restored: bool,
     pub(super) excused: bool,
+    pub(super) paged: bool,
 }
 
 /// A drop of `cut` by the tenure that had activated from it.
@@ -121,10 +122,14 @@ struct Order {
     /// that the tenure held by no row.
     resident: [bool; LABELS],
     assumed: u8,
-    /// The labels whose omission an invalidation accounts for in the tenure: those that
-    /// stood covered ahead of it, and those that an attempt covers in it that can account
+    /// The labels whose omission an invalidation that holds their version by its number
+    /// accounts for in the tenure: those that
+    /// stood covered so ahead of it, and those that an attempt covers so in it that can account
     /// for one ([`Orders::accounts`]).
     accounted: [bool; LABELS],
+    /// The labels that an unanswered attempt covers in the tenure which cannot account for
+    /// an omission. It excuses no loss. Where damage does, such an entry counts as no member.
+    late: [bool; LABELS],
     /// For each activation entered so far, the captures whose entry its retained
     /// set holds.
     members: Vec<u128>,
@@ -272,6 +277,13 @@ struct Bounds<'r> {
     /// key's entry from its cut, and those that stand ahead of each such restore.
     opened: u128,
     unopened: u128,
+    /// When the activated tenure first answered that it does not hold the key.
+    missed: Option<Ordinal>,
+    /// Whether an acknowledged invalidation of an interval that does not hold 0 can have
+    /// covered an entry at version 0 ahead of the load: one of a lower tenure, also where its
+    /// row stands behind the activation, but for one that was sent behind a miss of the key
+    /// there, or one of this tenure that was sent ahead of its activation.
+    interval: bool,
 }
 
 /// One key's operations and captures with what each activation reads of them.
@@ -297,6 +309,10 @@ pub(super) struct Orders<'r, 'l> {
     /// them where it is one.
     passed: Vec<u128>,
     bounds: Vec<Bounds<'r>>,
+    /// Whether an interval that covers version 0 by its key alone accounts for an omission.
+    /// The rows do not say whether it did, so a key where it matters is read both ways
+    /// ([`Orders::both`]).
+    by_key: bool,
     /// The misses that no bound reads.
     idle: u128,
 }
@@ -403,10 +419,11 @@ impl<'r, 'l> Orders<'r, 'l> {
         let mut next = from.clone();
         if row.kind == ActionKind::Invalidate {
             let mut landed = next.clone();
-            if self.accounts(row, index) {
-                for label in 0..self.labels.len() {
-                    landed.accounted[label] |= self.names(from, row, label);
-                }
+            let accounts = self.accounts(row, index);
+            for label in 0..self.labels.len() {
+                let named = self.names(from, row, label);
+                landed.accounted[label] |= named && accounts;
+                landed.late[label] |= named && !accounts && row.pending_effect();
             }
             if let Some(spared) = self.spared.filter(|of| of.settled & (1 << i) != 0) {
                 return Some(self.spare(from, (next, landed), i, key, spared));
@@ -614,9 +631,10 @@ impl<'r, 'l> Orders<'r, 'l> {
         state.refused = [None; LABELS];
         state.supplied = [false; LABELS];
         state.resident = [false; LABELS];
-        let covers = |&label: &Label| state.key.covers(label);
+        let covers = |&label: &Label| state.key.names(label);
         let covered = |at| self.labels.get(at).is_some_and(covers);
         state.accounted = std::array::from_fn(covered);
+        state.late = [false; LABELS];
         let ended = std::mem::take(&mut state.ended[index]);
         state.passed = 0;
         let both = state.landed.iter().all(Option::is_some);
@@ -645,7 +663,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         let claims = self.bounds[index].claims.iter().filter(move |of| {
             held & (1 << of.capture) != 0
                 && !of.claim.restored
-                && !self.taken(state, of)
+                && !self.taken(state, index, of)
                 && !self.excused(index, of, held)
         });
         claims.map(move |of| {
@@ -658,7 +676,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         })
     }
 
-    /// Whether a recorded removal or damage accounts for the loss of a claim in an order
+    /// Whether recorded damage accounts for the loss of a claim in an order
     /// that holds its activation to the captures `held`.
     fn excused(&self, index: usize, of: &Placed<'_>, held: u128) -> bool {
         let claims = self.bounds[index].claims.iter();
@@ -675,21 +693,67 @@ impl<'r, 'l> Orders<'r, 'l> {
     /// `index` restored nowhere. One that the tenure acknowledged can where it was sent
     /// ahead of the tenure's activation: the load had ended by then, so one that was sent
     /// behind it took nothing from what the load left out. Where it was answered says
-    /// nothing. An attempt that nobody answered can wherever it was sent.
+    /// nothing. One that nobody answered can wherever it was sent, but behind a miss of the
+    /// key that the tenure answered: the entry was gone by then, so the attempt explains
+    /// nothing of it.
     fn accounts(&self, row: &Row, index: usize) -> bool {
-        row.pending_effect() || row.interval().0 < self.log.activations()[index].at.0
+        let sent = row.interval().0;
+        if row.pending_effect() {
+            return self.bounds[index]
+                .missed
+                .is_none_or(|missed| sent < missed.0);
+        }
+        sent < self.log.activations()[index].at.0
     }
 
     /// Whether the invalidation `row` names the entry that `label` landed.
     fn names(&self, state: &Order, row: &Row, label: usize) -> bool {
         let landed = state.landed[label].map(|op| self.ops[usize::from(op)].version);
-        landed.is_some_and(|of| row.covers.unwrap_or(Cover::All).contains(of))
+        landed.is_some_and(|of| row.covers.unwrap_or(Cover::All).names(of))
     }
 
     /// Whether an invalidation accounts for the omission of a claim whose tenure restored
     /// it nowhere: one of a lower tenure, or an attempt that [`accounts`](Self::accounts).
-    fn taken(&self, state: &Order, of: &Placed<'_>) -> bool {
-        state.accounted[of.label] && !self.hollow(state, of)
+    /// One that covers version 0 by its key alone does in the one reading of the key, and
+    /// in both where a page is known to hold the cover.
+    fn taken(&self, state: &Order, index: usize, of: &Placed<'_>) -> bool {
+        let landed = state.landed[of.label].map(|op| self.ops[usize::from(op)].version);
+        let covered = self.bounds[index].interval && landed == Some(Some(0));
+        let by_key = covered && (self.by_key || of.claim.paged);
+        (state.accounted[of.label] || by_key) && !self.hollow(state, of)
+    }
+
+    /// The capture of the first entry whose omission rests on a cover of version 0 that the
+    /// rows do not show, where damage does not excuse it, or where it excuses each of them.
+    fn unshown(&self) -> Option<OpId> {
+        let at_zero = |label: Option<Label>| {
+            self.ops.iter().any(|row| {
+                matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+                    && (row.label, row.version) == (label, Some(0))
+            })
+        };
+        let bounds = self.bounds.iter().filter(|of| of.interval);
+        let claims = bounds.flat_map(|of| &of.claims).map(|of| &of.claim);
+        let mut open = claims.filter(|of| !of.restored && !of.paged && at_zero(of.entry.label));
+        let first = open.clone().find(|of| !of.excused).or(open.next());
+        first.map(|of| of.entry.op)
+    }
+
+    /// What `read` says of the key where a cover of version 0 that the rows do not show
+    /// accounts for no omission, and, where a claim rests on one, what it says where such a
+    /// cover accounts for it, with the capture of the claim.
+    fn both<T>(
+        &mut self,
+        mut read: impl FnMut(&Self) -> Result<T, Inconclusive>,
+    ) -> Result<(T, Option<(OpId, T)>), Inconclusive> {
+        let plain = read(self)?;
+        let Some(op) = self.unshown() else {
+            return Ok((plain, None));
+        };
+        self.by_key = true;
+        let by_key = read(self);
+        self.by_key = false;
+        Ok((plain, Some((op, by_key?))))
     }
 
     fn leave(&self, state: &mut Order, index: usize, all: bool) -> Option<()> {
@@ -707,7 +771,8 @@ impl<'r, 'l> Orders<'r, 'l> {
             state.lost[of.label] = state.lost[of.label].or(Some(lost));
         }
         for of in &self.bounds[index].claims {
-            if !of.claim.restored && self.taken(state, of) {
+            let late = state.late[of.label] && !self.hollow(state, of);
+            if !of.claim.restored && (late || self.taken(state, index, of)) {
                 state.members[index] &= !(1 << of.capture);
             }
         }
@@ -773,20 +838,20 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// The first failure of an order that the key model refuses with `failure`
     /// behind `from`. A loss counts where no invalidation is left that could account for
-    /// it: an attempt that the tenure acknowledged and that [`accounts`](Self::accounts), or
-    /// one that nobody answered and that can still land there. One that an earlier tenure
+    /// it: one that [`accounts`](Self::accounts), which the tenure acknowledged or which
+    /// nobody answered and which can still land there. One that an earlier tenure
     /// has still to take covers the entry ahead of the activation, whenever it was sent.
     fn refusal(&self, from: &Order, step: Step, failure: Violation) -> Refusal {
         let owed = |state: &Order, index: usize| {
             let tenure = self.log.activations()[index].tenure;
             let lands = |op: usize, row: &Row, at: Tenure| {
-                if row.pending_effect() {
+                let takes_hold = if row.pending_effect() {
                     let behind = (&from.key, step.done);
-                    return can_land(op, at, behind, &self.ops, &self.constraints);
-                }
-                row.outcome == Some(Outcome::Acknowledged)
-                    && self.log.tag(row) == at
-                    && (at < tenure || self.accounts(row, index))
+                    can_land(op, at, behind, &self.ops, &self.constraints)
+                } else {
+                    row.outcome == Some(Outcome::Acknowledged) && self.log.tag(row) == at
+                };
+                takes_hold && (at < tenure || self.accounts(row, index))
             };
             let covers = |of: &Placed<'_>| {
                 let mut left = self.ops.iter().enumerate().filter(|&(op, row)| {
@@ -893,13 +958,29 @@ impl<'r, 'l> Orders<'r, 'l> {
     ///
     /// A failure with the ordinal of its row: of the order that gets furthest where
     /// each one breaks a rule, or the loss of an entry under a landing that lets no
-    /// order bear the key out.
+    /// order bear the key out. `UnknownExclusion` where the key stands only if an interval
+    /// that covers version 0 by its key alone accounts for an omission.
     pub(super) fn judge(
-        &self,
+        &mut self,
         budget: &mut SearchBudget,
         account: bool,
     ) -> Result<Result<Kept, Failure>, Inconclusive> {
         self.bounded(budget.limit())?;
+        let (plain, by_key) = self.both(|orders| orders.read(budget, account))?;
+        match (plain, by_key) {
+            (plain, None) => Ok(plain),
+            (Err(_), Some((op, Ok(_)))) => Err(Inconclusive::UnknownExclusion { op }),
+            (Ok(plain), Some((_, Ok(by_key)))) => Ok(Ok(plain.beside(&by_key))),
+            (_, Some((_, by_key))) => Ok(by_key),
+        }
+    }
+
+    /// What the orders of the key say in one reading of a cover of version 0.
+    fn read(
+        &self,
+        budget: &mut SearchBudget,
+        account: bool,
+    ) -> Result<Result<Kept, Failure>, Inconclusive> {
         // One order gives every claim's membership where each order gives the same.
         let early = !account || self.settled();
         let found = if early { self.first(budget)? } else { None };
@@ -994,12 +1075,18 @@ impl<'r, 'l> Orders<'r, 'l> {
         let picked = self.ops.iter().enumerate().filter(|(_, row)| settled(row));
         let settled = picked.fold(0_u128, |picked, (op, _)| picked | 1 << op);
         self.spared = label.map(|label| Spared { label, settled });
-        let word = self.word(&mut SearchBudget::per_key())?;
-        let members = word.members.iter().filter(|(hollow, ..)| !hollow);
-        let claims = members.flat_map(|(_, always, ever)| self.members(always, ever));
-        Ok(Ok(Kept {
-            members: 0,
-            claims: claims.collect(),
+        let (plain, by_key) = self.both(|orders| {
+            let word = orders.word(&mut SearchBudget::per_key())?;
+            let members = word.members.iter().filter(|(hollow, ..)| !hollow);
+            let claims = members.flat_map(|(_, always, ever)| orders.members(always, ever));
+            Ok(Kept {
+                members: 0,
+                claims: claims.collect(),
+            })
+        })?;
+        Ok(Ok(match by_key {
+            Some((_, by_key)) => plain.beside(&by_key),
+            None => plain,
         }))
     }
 
@@ -1223,10 +1310,26 @@ pub(super) fn orders<'r, 'l>(
         if !others.is_empty() {
             idle &= !(opened | unopened);
         }
+        let of_key = |row: &&&Row| !row.evidence.is_recovery() && row.key() == Some(key);
+        let misses = rows.iter().filter(of_key).filter(|row| {
+            row.kind == ActionKind::Lookup && row.outcome == Some(Outcome::Missing) && here(row)
+        });
+        let missed = misses.filter_map(|row| row.responded).min();
+        let by_key = |cover: Cover| cover.contains(Some(0)) && !cover.names(Some(0));
+        let interval = ops.iter().any(|row| {
+            let sent = row.interval().0;
+            row.kind == ActionKind::Invalidate
+                && row.outcome == Some(Outcome::Acknowledged)
+                && row.covers.is_some_and(by_key)
+                && ((log.tag(row) < activation.tenure && missed.is_none_or(|of| sent < of.0))
+                    || (here(row) && sent < activation.at.0))
+        });
         Bounds {
             claims: claims.collect(),
             opened,
             unopened,
+            missed,
+            interval,
         }
     });
     let bounds = bounds.collect();
@@ -1243,6 +1346,7 @@ pub(super) fn orders<'r, 'l>(
         read_ahead,
         passed,
         bounds,
+        by_key: false,
         idle,
     }
 }

@@ -26,6 +26,13 @@
 //! - An interval of versions covers version 0 of its key as well, whatever numbers it
 //!   holds: no interval spares a publication of version 0. One of no version is no such
 //!   publication, and no interval covers it.
+//! - Whether an acknowledged interval without the number 0 had a load leave out an entry at
+//!   version 0, no row says: the load can have lost it. Where the history stands only if one
+//!   did, the word is [`NOT_KNOWN`]. Such an interval counts where it went to a tenure below,
+//!   and not behind this one's first miss of the key,
+//!   or to this one ahead of its activation. An unanswered one counts for no omission of
+//!   version 0. An exclusion that names no frozen identity says that a page holds the cover,
+//!   and then the omission is right.
 //! - A capture row alone fails no history. So the pass of
 //!   `A1 B2w? 0<B T<0 B3? 1<B T<1`, in the [notation](super::retention_notation),
 //!   is of the second takeover's omission alone and says nothing in the first
@@ -39,7 +46,8 @@
 //!   of the key's other label behind it, below that tenure; an end of the label
 //!   behind the capture and ahead of the activation that no later restore undid;
 //!   a cover of it below that tenure; or a cover of it in that tenure by an
-//!   invalidation that nobody answered, or by one that the tenure acknowledged and
+//!   invalidation that nobody answered and that went out ahead of the tenure's first miss
+//!   of the key, or by one that the tenure acknowledged and
 //!   that went out ahead of the activation. The activation is recorded behind the end
 //!   of the tenure's load. So an acknowledged one that went out behind it took away
 //!   nothing that the load had left out, and its answer, wherever it stands, says
@@ -117,10 +125,12 @@
 //! which captures an activation has to restore.
 //!
 //! Outside this judge: a delivery, so it knows no damage that a whole read retires; a
-//! fact row, a close, a slot's release and rows of several clients.
+//! fact row but for that one exclusion, each of which it takes as evidence of the load; a
+//! close, a slot's release and rows of several clients.
 
 use super::action::ActionKind;
 use super::coverage::Cover;
+use super::evidence::DurableFact;
 use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
@@ -154,6 +164,9 @@ pub(super) const LATE_PUBLICATION: &str = "a publication at or past its deadline
 pub(super) const REVIVED: &str = "a recovery-safe exclusion was revived after restart";
 pub(super) const UNRECORDED_CUT: &str = "host loss activated a cut no capture recorded";
 pub(super) const COLD_START: &str = "host loss replaced a retained cut with a cold start";
+/// No rule: nobody can tell whether the history loses the captured entry that the fault
+/// names ([`State::open`]).
+pub(super) const NOT_KNOWN: &str = "not known";
 /// No order places every row: the rows order themselves in a circle, as where a
 /// lookup that answered ahead of another read a later second of one clock.
 pub(super) const NO_ORDER: &str = "no legal order of the key's operations";
@@ -265,10 +278,15 @@ struct State {
     restored: Vec<Label>,
     resumed: bool,
     refused: Vec<Label>,
-    /// The labels that this tenure may leave out: those that stood covered at its start,
-    /// and those that an invalidation covered since which it acknowledged to a request of
-    /// before its activation, or which nobody answered.
+    /// The labels that this tenure may leave out: those that an invalidation which holds
+    /// their version by its number had covered at its start,
+    /// and those that such a one covered since which it acknowledged to a request of
+    /// before its activation, or which nobody answered and which went out ahead of the
+    /// tenure's first miss of the key.
     accounted: Vec<Label>,
+    /// The labels that an unanswered invalidation covered which went out behind that miss. It
+    /// excuses no loss, and where damage does, the entry is no member in this order.
+    late: Vec<Label>,
     /// What this tenure has to restore: a held capture and its landing.
     owed: Vec<(usize, Option<usize>)>,
     /// The labels that a landing or a restore gave this tenure since their last end.
@@ -289,6 +307,10 @@ struct State {
     /// The held captures whose entry their activation's retained set holds.
     members: Vec<usize>,
     faults: Vec<Fault>,
+    /// The members and the losses that stand only where no interval which covers version 0
+    /// by its key alone took the entry out. No row says whether one did.
+    open_members: Vec<usize>,
+    open: Vec<Fault>,
 }
 
 impl State {
@@ -297,8 +319,12 @@ impl State {
     }
 
     fn is_covered(&self, landing: &Landing) -> bool {
+        self.is_covered_by(landing, covers)
+    }
+
+    fn is_covered_by(&self, landing: &Landing, by: fn(Cover, Option<u64>) -> bool) -> bool {
         self.covered.contains(&landing.label)
-            || (self.covers.iter()).any(|&cover| names(cover, landing.version))
+            || (self.covers.iter()).any(|&cover| by(cover, landing.version))
     }
 
     /// Breaks the rule `broken`, where there is one, at `unit`.
@@ -314,11 +340,17 @@ impl State {
     }
 }
 
-/// Whether `cover` names `version`. A publication of no version is named by no
-/// interval, and one of version 0 by each.
+/// Whether `cover` takes out a publication of `version`. Each interval of a key takes out
+/// one of version 0, whatever numbers it holds.
+fn covers(cover: Cover, version: Option<u64>) -> bool {
+    version == Some(0) || names(cover, version)
+}
+
+/// Whether `cover` names `version` by its number. A publication of no version is named by no
+/// interval.
 fn names(cover: Cover, version: Option<u64>) -> bool {
     match (cover, version) {
-        (Cover::All, _) | (Cover::Range { .. }, Some(0)) => true,
+        (Cover::All, _) => true,
         (Cover::Range { .. }, None) => false,
         (Cover::Range { lo, hi }, Some(version)) => (lo..=hi).contains(&version),
     }
@@ -341,6 +373,7 @@ fn unanswered(row: &Row) -> bool {
 
 struct Judge<'r> {
     rows: &'r [Row],
+    key: KeyId,
     started: Vec<Started>,
     given_up: Vec<GivenUp>,
     /// An entry with the unanswered invalidations that a fact row says did not cover it.
@@ -381,6 +414,7 @@ impl<'r> Judge<'r> {
         let captures = recorded(ActionKind::Captured);
         let mut judge = Self {
             rows,
+            key,
             started,
             given_up: Vec::new(),
             spared: None,
@@ -580,6 +614,19 @@ impl<'r> Judge<'r> {
         })
     }
 
+    /// The instant at which tenure `by` first answered a lookup of the key with a miss. What
+    /// was sent behind it explains nothing that it had missed.
+    fn first_miss(&self, by: usize) -> Option<u32> {
+        let missed = self.rows.iter().filter(|row| {
+            row.kind == ActionKind::Lookup
+                && !row.evidence.is_recovery()
+                && row.key() == Some(self.key)
+                && row.outcome == Some(Outcome::Missing)
+                && self.tag(row) == by
+        });
+        missed.filter_map(|row| Some(row.responded?.0)).min()
+    }
+
     /// The instant at which tenure `by` first answered a lookup, whatever the reply said.
     fn first_reply(&self, by: usize) -> Option<u32> {
         let answered = self.rows.iter().filter(|row| {
@@ -752,7 +799,7 @@ impl<'r> Judge<'r> {
         })
     }
 
-    fn place(&self, placed: &mut Vec<Option<usize>>, state: &State, tally: &mut Tally) {
+    fn place(&self, placed: &mut Vec<Option<usize>>, state: &State, tally: &mut Readings) {
         if placed.iter().all(Option::is_some) {
             let mut last = state.clone();
             self.enter(&mut last, self.started.len());
@@ -797,8 +844,10 @@ impl<'r> Judge<'r> {
         state.restored.clear();
         state.refused.clear();
         state.resumed = false;
-        let covered = state.landings.iter().filter(|of| state.is_covered(of));
+        let covered = state.landings.iter();
+        let covered = covered.filter(|of| state.is_covered_by(of, names));
         state.accounted = covered.map(|landing| landing.label).collect();
+        state.late.clear();
         state.owed.clear();
         state.obtained.clear();
         state.kept.clear();
@@ -824,10 +873,24 @@ impl<'r> Judge<'r> {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
             let taken = landing.is_some_and(|landing| state.accounted.contains(&landing.label));
-            if state.restored.contains(&held.label) || !taken {
-                state.members.push(number);
+            let restored = state.restored.contains(&held.label);
+            let open = !taken
+                && !restored
+                && landing.is_some_and(|landing| landing.version == Some(0))
+                && self.is_zero_covered(state.tenure);
+            if open && self.is_paged(held) {
+                continue;
             }
-            if state.restored.contains(&held.label) || taken || self.is_excused(number, &owed) {
+            let late = landing.is_some_and(|landing| state.late.contains(&landing.label));
+            if restored || !(taken || late) {
+                let members = if open {
+                    &mut state.open_members
+                } else {
+                    &mut state.members
+                };
+                members.push(number);
+            }
+            if restored || taken || self.is_excused(number, &owed) {
                 continue;
             }
             let refused = state.refused.contains(&held.label);
@@ -843,8 +906,46 @@ impl<'r> Judge<'r> {
                 ),
                 lost: Some((held.label, landing.map(|landing| landing.attempt))),
             };
-            state.faults.push(fault);
+            let faults = if open {
+                &mut state.open
+            } else {
+                &mut state.faults
+            };
+            faults.push(fault);
         }
+    }
+
+    /// Whether an acknowledged invalidation of an interval without the number 0 can have
+    /// covered version 0 of the key ahead of the load of tenure `by`: one that went to a tenure
+    /// below, whenever its answer was recorded, but for one that went out behind the first miss
+    /// of the key in `by`, or one that went out to this tenure ahead of its activation.
+    fn is_zero_covered(&self, by: usize) -> bool {
+        let missed = self.first_miss(by);
+        self.units.iter().any(|unit| {
+            let of = unit.tenures.1;
+            let without = |cover: Cover| !names(cover, Some(0));
+            let ahead = missed.is_none_or(|missed| unit.from < missed);
+            unit.what == What::Invalidation
+                && !unanswered(unit.row)
+                && unit.row.covers.is_some_and(without)
+                && ((of < by && ahead) || (of == by && unit.from < self.started[by].at))
+        })
+    }
+
+    /// Whether a fact row ahead of the activation says that a page holds the cover of the
+    /// entry of `held`: an exclusion that names no frozen identity. Each is taken as evidence
+    /// of the load.
+    fn is_paged(&self, held: &Held) -> bool {
+        self.rows.iter().any(|row| {
+            row.kind == ActionKind::Persistence
+                && row.records_event()
+                && row.fact == Some(DurableFact::RecoveryExclusion)
+                && row.frozen.is_none()
+                && (row.key(), row.label) == (Some(self.key), Some(held.label))
+                && row
+                    .responded
+                    .is_some_and(|at| at.0 < self.started[held.by].at)
+        })
     }
 
     /// The states that `unit` may leave where it takes effect next.
@@ -857,10 +958,19 @@ impl<'r> Judge<'r> {
             (What::Publication, Some(label)) => return self.publish(unit, label, state),
             (What::Invalidation, _) => {
                 let mut covered = state.clone();
-                if unanswered(row) || unit.from < self.started[state.tenure].at {
-                    let cover = row.covers.unwrap_or(Cover::All);
-                    let named = (state.landings.iter()).filter(|of| names(cover, of.version));
-                    covered.accounted.extend(named.map(|landing| landing.label));
+                let explains = if unanswered(row) {
+                    self.first_miss(state.tenure)
+                        .is_none_or(|missed| unit.from < missed)
+                } else {
+                    unit.from < self.started[state.tenure].at
+                };
+                let cover = row.covers.unwrap_or(Cover::All);
+                let named = (state.landings.iter()).filter(|of| names(cover, of.version));
+                let named = named.map(|landing| landing.label);
+                if explains {
+                    covered.accounted.extend(named);
+                } else if unanswered(row) {
+                    covered.late.extend(named);
                 }
                 let present = covered.landings.iter().map(|landing| landing.label);
                 match row.covers {
@@ -923,7 +1033,7 @@ impl<'r> Judge<'r> {
         let fill = (state.fills.iter()).position(|fill| (fill.0, fill.1) == (row.op, label));
         let fill = fill.map(|fill| state.fills.remove(fill));
         let revoked = (fill.iter())
-            .any(|(_, _, revoked)| revoked.iter().any(|&cover| names(cover, row.version)));
+            .any(|(_, _, revoked)| revoked.iter().any(|&cover| covers(cover, row.version)));
         let refusal = if row.clock == Some(ClockSample::Unavailable) {
             Some(UNSAMPLED)
         } else if revoked {
@@ -946,7 +1056,12 @@ impl<'r> Judge<'r> {
             return vec![state];
         }
         let of_it = self.spared.as_ref().is_some_and(|of| of.0 == label);
-        if of_it && state.settled.iter().any(|&cover| names(cover, row.version)) {
+        if of_it
+            && state
+                .settled
+                .iter()
+                .any(|&cover| covers(cover, row.version))
+        {
             return if answered { Vec::new() } else { vec![state] };
         }
         let mut landed = state.clone();
@@ -1108,6 +1223,39 @@ impl<'r> Judge<'r> {
     }
 }
 
+/// What the orders gave in the two readings of a cover of version 0 that no row shows: as
+/// one that took nothing out, and as one that took out what it can have.
+#[derive(Default)]
+struct Readings {
+    none: Tally,
+    all: Tally,
+}
+
+impl Readings {
+    fn count(&mut self, mut order: State) {
+        self.all.count(order.clone());
+        order.faults.append(&mut order.open);
+        order.members.append(&mut order.open_members);
+        self.none.count(order);
+    }
+
+    /// The fault of both readings, or the capture of an entry of which nobody can tell
+    /// whether it was lost, where the history stands in the second reading alone.
+    fn answer(self, first: (OpId, ActionKind)) -> Option<Fault> {
+        let open = self.all.open;
+        let none = self.none.answer(first)?;
+        let text = NOT_KNOWN;
+        let (kind, lost) = (ActionKind::Captured, None);
+        let unknown = Fault {
+            text,
+            kind,
+            lost,
+            ..open.unwrap_or(none)
+        };
+        Some(self.all.answer(first).unwrap_or(unknown))
+    }
+}
+
 /// What the orders gave so far.
 #[derive(Default)]
 struct Tally {
@@ -1126,6 +1274,8 @@ struct Tally {
     borne: Vec<(Label, Option<usize>)>,
     /// The lost entries of the orders that lose entries and break no other rule.
     doubts: Vec<Fault>,
+    /// The first open loss of an order that breaks no rule.
+    open: Option<Fault>,
 }
 
 impl Tally {
@@ -1167,6 +1317,8 @@ impl Tally {
         }
         if order.faults.is_empty() {
             self.passes = true;
+            let open = self.open.into_iter().chain(order.open.iter().copied());
+            self.open = open.min_by_key(at);
             let landings = order.landings.iter();
             (self.borne).extend(landings.map(|landing| (landing.label, Some(landing.attempt))));
         } else if order.faults.iter().all(|fault| fault.lost.is_some()) {
@@ -1220,16 +1372,18 @@ pub(super) fn memberships(
     let mut judge = Judge::of(rows, key);
     let binds = spared.is_some();
     judge.spared = spared;
-    let mut tally = Tally::default();
+    let mut tally = Readings::default();
     let mut placed = vec![None; judge.units.len()];
     judge.place(&mut placed, &State::default(), &mut tally);
-    let (_, always, ever) = tally.members.filter(|(hollow, ..)| !(binds && *hollow))?;
+    let stands = |tally: Tally| tally.members.filter(|(hollow, ..)| !(binds && *hollow));
+    let (_, always, ever) = stands(tally.all)?;
+    let (_, none_always, none_ever) = stands(tally.none)?;
     let held = judge.held.iter().enumerate();
     let members = held.map(|(number, held)| Membership {
         by: held.by,
         at: held.at,
-        always: always.contains(&number),
-        ever: ever.contains(&number),
+        always: always.contains(&number) && none_always.contains(&number),
+        ever: ever.contains(&number) || none_ever.contains(&number),
     });
     Some(members.collect())
 }
@@ -1258,19 +1412,22 @@ pub(super) fn given_up(rows: &[Row]) -> Vec<(usize, usize)> {
 /// The first of the failures that stand in the history: that of an activation that it
 /// forbids, or that of the first of `keys` whose orders do not bear it out. Of the two the
 /// one that shows first counts, and the activation where both show at one ordinal. A start is
-/// judged where no key is as well.
+/// judged where no key is as well. Where none stands, the first key that is not known does.
 pub(super) fn judged(rows: &[Row], keys: &[KeyId]) -> Option<Fault> {
     let start = Judge::of(rows, KeyId(0)).forbidden_start();
-    let key = keys.iter().find_map(|&key| definition(rows, key));
-    let faults = start.into_iter().chain(key);
-    faults.min_by_key(|fault| fault.at.0)
+    let keys = keys.iter().filter_map(|&key| definition(rows, key));
+    let (open, broken): (Vec<Fault>, Vec<Fault>) = keys.partition(|of| of.text == NOT_KNOWN);
+    let faults = start.into_iter().chain(broken.first().copied());
+    let first = faults.min_by_key(|fault| fault.at.0);
+    first.or(open.first().copied())
 }
 
 /// The rule that the legal orders of `key`'s operations among `rows` break, with
-/// the row that breaks it, or `None` where they bear the history out.
+/// the row that breaks it, or `None` where they bear the history out. [`NOT_KNOWN`] stands in
+/// the place of a rule where that rests on what no row says.
 pub(super) fn definition(rows: &[Row], key: KeyId) -> Option<Fault> {
     let judge = Judge::of(rows, key);
-    let mut tally = Tally::default();
+    let mut tally = Readings::default();
     let mut placed = vec![None; judge.units.len()];
     judge.place(&mut placed, &State::default(), &mut tally);
     let first = rows.first().map(|row| (row.op, row.kind));

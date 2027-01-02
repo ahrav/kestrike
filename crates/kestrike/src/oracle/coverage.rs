@@ -26,8 +26,14 @@ pub(crate) enum Cover {
 
 impl Cover {
     pub(crate) fn contains(self, version: Option<u64>) -> bool {
+        version == Some(0) || self.names(version)
+    }
+
+    /// Whether the cover holds `version` by its number. An interval that covers version 0
+    /// by its key alone does not.
+    pub(super) fn names(self, version: Option<u64>) -> bool {
         match self {
-            Self::Range { lo, hi } => version.is_some_and(|v| v == 0 || (lo <= v && v <= hi)),
+            Self::Range { lo, hi } => version.is_some_and(|v| lo <= v && v <= hi),
             Self::All => true,
         }
     }
@@ -69,12 +75,19 @@ impl Coverage {
 
     /// Whether an invalidation already covered `label` at `version`.
     pub(crate) fn covers(&self, label: Label, version: Option<u64>) -> bool {
+        self.holds(label, |cover| cover.contains(version))
+    }
+
+    /// The same, by an invalidation that holds the version by its number ([`Cover::names`]).
+    pub(super) fn names(&self, label: Label, version: Option<u64>) -> bool {
+        self.holds(label, |cover| cover.names(version))
+    }
+
+    fn holds(&self, label: Label, by: impl Fn(Cover) -> bool) -> bool {
+        let mut intervals = self.intervals.iter();
         self.all
             || self.labels.contains(&label)
-            || self
-                .intervals
-                .iter()
-                .any(|&(lo, hi)| Cover::Range { lo, hi }.contains(version))
+            || intervals.any(|&(lo, hi)| by(Cover::Range { lo, hi }))
     }
 }
 

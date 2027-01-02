@@ -30,16 +30,27 @@
 //!   effect took it out: a landing of the key's other label behind it, below that
 //!   tenure; an expiry, an eviction or a visibility end of any cause behind the
 //!   capture and ahead of the activation that no later restore undid; or a cover of
-//!   it, below that tenure, or in it where the tenure does not restore the entry. One
+//!   it, below that tenure, or in it where the tenure does not restore the entry, by an
+//!   invalidation that holds the entry's version. One
 //!   that the tenure acknowledged accounts for the omission only where it was sent ahead
 //!   of the tenure's activation, which is recorded behind the end of the tenure's load:
 //!   one that was sent behind it gives no excuse, since it took nothing from what the
 //!   load had left out, wherever its answer stands. Each attempt is asked by itself. One
 //!   that nobody answered can account for the omission wherever it was sent, in an order
-//!   where it lands. Each that lands covers the entry for every later operation and
-//!   every later activation all the same. A
+//!   where it lands, unless it was first sent behind a miss of the key that the tenure
+//!   answered: the entry was gone by then. Each that lands covers the entry for every later
+//!   operation and every later activation all the same. A
 //!   visibility end of an entry that an earlier row took out reports that removal
 //!   and makes none.
+//! - The store excludes version 0 of a key by any interval of the key. So each interval
+//!   covers version 0 for a later operation, which fails a restore and a hit of it. An
+//!   omission of version 0 that only such an interval of an acknowledged invalidation
+//!   accounts for is the one that the store makes and the one of a load that lost the
+//!   entry, and no row tells them apart. The key is read both ways, and where the two part
+//!   it gives no verdict. The tenure's own counts here where it was sent ahead of the
+//!   activation, and one of a lower tenure unless it was sent behind a miss of the key that
+//!   the tenure answered. An exclusion that is evidence of the load and says that a page
+//!   holds the cover settles it: the omission is right.
 //! - Each capture row of the cut is a member of its own. An end behind one takes
 //!   nothing from a later one, and a cover takes the entry out for each.
 //! - A capture is bound to the landing at its place, and an acknowledgment behind it
@@ -47,22 +58,13 @@
 //!   no order explains the entry. It is a member as well, since the cut holds it, and
 //!   no effect takes it out.
 //! - The tenure restores each member from the cut, unless recorded damage accounts
-//!   for its loss ([`damages`]), or the rows record ahead of the activation that the
-//!   entry was removed ([`removed`]) and the tenure left it out. A live lookup of the
-//!   tenure that finds the entry, a hit or an expired one, shows that the tenure held
-//!   it, as an end of the entry there does. A miss shows nothing, whatever label it
-//!   names. Such a removal is no damage, and the capture keeps its place in the order.
+//!   for its loss ([`damages`]). Such damage takes nothing out of the cut, and the capture
+//!   keeps its place in the order.
 //!   A member that the tenure evicts ahead of its first restore from the cut is a stale
 //!   refusal standing in for a recorded eviction.
-//! - So an invalidation can account for one omission in two ways, and one of the two has
-//!   to do it alone. The recorded removal answers first: the rows decide it ahead of
-//!   the search, and it holds in every order. It asks for an exclusion that is evidence
-//!   of the judged load and for an attempt that nobody answered and that was sent ahead
-//!   of the activation, whatever versions that attempt names. A cover answers behind it,
-//!   in each order by its own place and its own versions, and asks for no fact. An
-//!   exclusion lends nothing to an acknowledged attempt that was sent behind the
-//!   activation or that spares the entry's version, and such an attempt makes no
-//!   exclusion a removal.
+//! - No recorded removal stands in for an invalidation that holds the entry's version: an
+//!   exclusion beside a request for another version leaves a loss, wherever each was
+//!   recorded and whoever answered.
 //! - An entry whose landing carries the witness is live-only: its provider read
 //!   untrusted, so the publication stored no portable expiry and no load can honor
 //!   its deadline. The tenure leaves it out. A restore, a hit, an expired lookup or
@@ -121,12 +123,10 @@
 //!
 //! So a right omission can fail as a loss. An owner removes an entry below the interval
 //! of an invalidation as well, and a saturated coverage page excludes each key that lies
-//! on it, whatever versions its invalidations named. The key model covers an entry by
-//! the interval alone. A recorder that reads such a page behind the successor's fence, or
-//! a removal that the load applied, records an exclusion of the entry ahead of the
-//! activation and under its evidence, and the invalidation of the entry's own key that
-//! nobody answered. With both rows the omission passes ([`removed`]). Without one of them
-//! an entry whose version no interval holds is a loss here where it is otherwise owed and
+//! on it, whatever versions its invalidations named. The check asks for an invalidation that
+//! holds the version, also where a recorder read such a page or such a removal and recorded
+//! the exclusion. So an entry whose version no interval holds is a loss here where it is
+//! otherwise owed and
 //! no damage accounts for it, though the cache left it out rightly.
 //!
 //! # Starts, drops and damage
@@ -190,7 +190,7 @@ use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome};
-use super::preservation::removed;
+use super::preservation::paged;
 use super::retention_order::{Claim, Dropped, Failure, Kept, Member, Orders, orders};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -680,10 +680,17 @@ impl Joined {
 
     /// Whether an order that breaks no rule bears `key` out. It is a legal order of
     /// the key's operations as well, so the key search has one. Where two readings of a
-    /// sample part, one of them has such an order, and the sample stays the reason.
+    /// sample or of a cover of version 0 part, one of them has such an order, and the
+    /// reason stays.
     pub(super) fn bears_out(&self, key: KeyId) -> bool {
         let stands = |judged: &Judged| {
-            matches!(judged, Ok(Ok(_)) | Err(Inconclusive::UnplacedSample { .. }))
+            matches!(
+                judged,
+                Ok(Ok(_))
+                    | Err(
+                        Inconclusive::UnplacedSample { .. } | Inconclusive::UnknownExclusion { .. }
+                    )
+            )
         };
         (self.keys.iter()).any(|(of, judged)| *of == key && stands(judged))
     }
@@ -866,7 +873,7 @@ fn each_key(
         answered
     });
     let restarts: Vec<Row> = restarts.collect();
-    let claims = claims(rows, counted, &live, log, drops);
+    let claims = claims(rows, counted, log, drops);
     let drops = drops.iter().filter_map(|&(activation, at)| {
         Some(Dropped {
             tenure: activation.tenure,
@@ -927,7 +934,6 @@ fn each_key(
 fn claims<'r>(
     rows: &[&'r Row],
     counted: &[&Row],
-    live: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
 ) -> Vec<Claim<'r>> {
@@ -948,25 +954,12 @@ fn claims<'r>(
             let restored = rows.iter().any(|row| {
                 row.kind == ActionKind::Restore && row.cut == Some(cut) && in_tenure(row)
             });
-            // A removal accounts for an entry that the tenure left out. A live lookup that
-            // found the entry, or an end of it, shows that the tenure held it. A miss shows
-            // nothing, also where it names the entry's label.
-            let held = live.iter().any(|row| {
-                let shows = match row.kind {
-                    ActionKind::Lookup => {
-                        matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
-                    }
-                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded => true,
-                    _ => false,
-                };
-                shows && in_tenure(row)
-            });
             claims.push(Claim {
                 activation: index,
                 entry,
                 restored,
-                excused: (!held && removed(rows, counted, live, log, activation, entry))
-                    || excused(rows, log, activation, entry, &captured),
+                excused: excused(rows, log, activation, entry, &captured),
+                paged: paged(rows, counted, activation, entry),
             });
         }
     }

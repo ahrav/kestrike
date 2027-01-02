@@ -15,7 +15,10 @@
 //! sent ahead of its activation. One that this tenure acknowledged and that was sent
 //! behind its activation gives no excuse, also where it was acknowledged ahead of the
 //! first lookup of the key. One that nobody answered can have taken the entry out
-//! wherever it was sent. So an entry that the tenure restored nowhere is unknown where
+//! wherever it was sent, but for one that was first sent behind a miss of the key which
+//! this tenure answered: the entry was gone by then. Such a request excuses no loss, and
+//! where damage does, the entry is unknown beside it. So an entry that the tenure restored
+//! nowhere is unknown where
 //! such an attempt names it, `check` passes, some orders keep the entry at this
 //! activation and others take it out, and no fact row settles it. Two losses
 //! pass both judgments. An invalidation that the tenure acknowledged and that was sent
@@ -24,6 +27,15 @@
 //! ordered below the activation, also where it was sent behind it, so it hides such a
 //! loss as well: its cover can have been committed ahead of the fence, and the rows do
 //! not say when. No row tells either of them from a right omission.
+//!
+//! An invalidation takes an entry out of a load by a version that it holds. The store
+//! excludes version 0 of a key by any interval of the key as well. Where only such an
+//! interval of an acknowledged invalidation can have taken out an entry at version 0, the
+//! same rows are those of a load that lost it, so `check` gives no verdict and neither does
+//! the account. Another entry that is lost or never served fails all the same. An exclusion
+//! that is evidence of the load and says that a page holds the cover ([`paged`]) settles it:
+//! the entry is no member.
+//!
 //! No effect of the activated tenure behind the entry's restore removes it: a
 //! member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an
@@ -41,19 +53,18 @@
 //! Under a live cancelled or timed-out invalidation of the entry's key
 //! invoked ahead of the activation, a fact row of that key and the entry's
 //! label recorded ahead of the activation can decide whether the entry is a
-//! member; a row with no such invalidation decides nothing here. A row decides
+//! member; a row with no such invalidation decides nothing here. An exclusion decides
 //! only as evidence of the load that is judged: the recovery ledger counted it
 //! ([`judge_ledger`]), and the entry's capture and the activation's row stand
-//! in its scope, its hypothesis or its qualified profile under one identity.
-//! Of such rows the latest of each fact is read, with the fence that it was
-//! read behind, the one of the first tenure activated behind the row. An exclusion
+//! in its scope, its hypothesis or its qualified profile under one identity. One
 //! that names a frozen identity was read from the media, and it speaks of the first
-//! load behind it alone ([`observed`]). A
+//! load behind it alone ([`excluded`]). A
 //! `RecoveryExclusion` row, on either side of the invalidation, states that a
 //! committed coverage page covers the entry or that the load applies a whole
-//! record of its removal: the entry is no member, also where its version lies
-//! outside each interval, and [`check`](super::checker::check) asks a tenure
-//! that left it out for no restore of it ([`removed`]). An exclusion row that the
+//! record of its removal: the entry is no member. [`check`](super::checker::check) speaks
+//! ahead of it and asks the omission for an invalidation that holds the entry's version, so
+//! an entry that no interval holds is lost there, whatever exclusion stands beside it, unless
+//! damage excuses it. An exclusion row that the
 //! ledger did not count is evidence for nobody and certifies no omission. Yet beside
 //! such an invalidation each exclusion row of the entry recorded ahead of the
 //! activation, counted or not, forbids it: in the activated
@@ -66,17 +77,18 @@
 //! restored nowhere, and that a lookup or an end of the tenure shows it held, fails
 //! there, as lost or as a stale refusal, unless damage accounts for it. A `Binding`
 //! row states that neither holds for the invalidations invoked
-//! ahead of the row: with no exclusion beside it, an entry is a member where the
-//! retained set holds it in each order in which none of those of them that can take
-//! hold below its fence alone covers it. Such an
-//! invalidation may have landed for another version of the key. Where the key's
-//! other rows admit no such order, they contradict the binding, and an entry that
-//! not every order keeps is an unknown exclusion, also where none keeps it. A
+//! ahead of the row. The last one is read, by its key, its label and its place alone, with
+//! the fence of the first tenure activated behind it. With no exclusion beside it, an
+//! entry that the retained set holds once those of them that can take hold below that
+//! fence alone are left out is a member ([`bound`]). Where the rows that are left do not show
+//! it and the key's rows admit no order in which none of those invalidations covers the
+//! entry, an entry that not every order keeps is an unknown exclusion, also where none keeps
+//! it. A
 //! binding that speaks of an unanswered invalidation disputes the exclusion,
 //! whichever of the two was read first, and an entry that
 //! at least one order keeps, or that nothing but an unanswered effect can have taken
 //! out, is then
-//! unknown, also where no interval holds its version. An
+//! unknown. An
 //! entry that
 //! unknown outcomes alone remove stays inconclusive with no row that decides,
 //! with a binding that leaves an unknown removal of it standing, and with an
@@ -201,15 +213,17 @@ pub(crate) struct Preserved {
 /// naming the first member of a retained set that was neither served nor
 /// excused, in any activation; then `UnknownExclusion` naming the first
 /// captured entry that is a member in some orders of its key alone and that no
-/// fact row settles ([`observed`]), or that none keeps and nothing but an effect that
+/// fact row settles ([`excluded`], [`bound`]), or that none keeps and nothing but an effect that
 /// nobody answered can have taken out, or that is either of these where a
 /// binding that speaks of the unanswered invalidation
 /// disputes its exclusion, or that not every order keeps
-/// where a binding counts for it, no exclusion does, and either no legal order
+/// where a binding counts for it, no exclusion does, the rows that it leaves do not show a
+/// member, and either no legal order
 /// bears the binding out or the search for one stopped at its bound. The last
 /// holds also where no order keeps the entry.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
-/// an unserved member. Where the search of a key's orders stopped at its bound, an entry
+/// an unserved member. Where the search of a key's orders stopped at its bound, or where a
+/// key rests on a cover of version 0 that no row shows, an entry
 /// that nothing can have taken out by the rows of its key is a member all the same, so the
 /// one that is neither served nor excused fails ahead of that reason.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
@@ -217,8 +231,14 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let spent = Inconclusive::SearchBound {
         limit: SEARCH_BOUND,
     };
-    let stopped = verdict == Verdict::Inconclusive(spent);
-    let (true, Some(joined)) = (stopped || matches!(verdict, Verdict::Pass(_)), joined) else {
+    // The check left a key open: its search stopped, or a cover of version 0 that the rows do
+    // not show decides it. Another entry can fail all the same.
+    let open = match verdict {
+        Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. }) => true,
+        Verdict::Inconclusive(reason) => reason == spent,
+        _ => false,
+    };
+    let (true, Some(joined)) = (open || matches!(verdict, Verdict::Pass(_)), joined) else {
         return Err(verdict);
     };
     let all = in_order(history.rows().iter());
@@ -239,15 +259,15 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         let dropped = dropped_count(&rows, &log, activation);
         let captured = captured_in(&rows, activation, cut).into_iter();
         for entry in captured.filter(|_| dropped == 0) {
-            let observed = |fact| observed(&rows, &counted, &log, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
-            let bound_by = observed(DurableFact::Binding);
-            let removed_by = removed(&rows, &counted, &live, &log, activation, entry);
+            let bound_by = binding(&rows, &log, activation, entry);
+            let removed_by =
+                speaks(activation.at) && excluded(&rows, &counted, &log, activation, entry);
             let mut forbids = facts(&rows, activation, entry, DurableFact::RecoveryExclusion);
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.retained_set().find(named);
             let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
-            let removal = removal_by_rows(&live, entry, activation.at);
+            let removal = removal_by_rows(&live, &log, activation, entry, None);
             let doubt = (ever || removal == Removal::Unanswered).then_some(entry.op);
             if forbids.next().is_some()
                 && speaks(activation.at)
@@ -263,10 +283,11 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 if bound_by.is_some_and(|bound| speaks(bound.at)) {
                     unknown = unknown.or(doubt);
                 }
-            } else if always || (stopped && removal == Removal::None) {
+            } else if always || (open && removal == Removal::None) {
                 members.push(entry);
             } else {
-                match bound_by.map(|read| bound(&rows, &live, &log, index, entry, read)) {
+                let at = (index, activation);
+                match bound_by.map(|read| bound(&rows, &live, &log, at, entry, read)) {
                     Some(Bound::Member) => members.push(entry),
                     Some(Bound::NoOrder) => unknown = unknown.or(Some(entry.op)),
                     Some(Bound::Left) | None => unknown = unknown.or(doubt),
@@ -309,7 +330,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         judged.push(account);
     }
     match unknown {
-        _ if stopped => Err(verdict),
+        _ if open => Err(verdict),
         Some(op) => Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })),
         None => Ok(judged),
     }
@@ -317,6 +338,10 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
 
 fn among(set: &[&Row], row: &Row) -> bool {
     set.iter().any(|of| std::ptr::eq(*of, row))
+}
+
+fn publishes(row: &Row) -> bool {
+    matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
 }
 
 /// What the rows of a captured entry's key say, with no order of them read, of the effects that can have taken the
@@ -328,23 +353,35 @@ enum Removal {
     /// Nothing can have but an invalidation, a publication or a replacement that nobody answered, or an end of the
     /// entry that is open across the activation.
     Unanswered,
-    /// An end of the entry or an acknowledged effect ahead of the activation can have, or its landing can be live-only.
+    /// An end of the entry or an acknowledged effect can have, or its landing can be live-only.
     Answered,
 }
 
-/// The [`Removal`] of captured `entry` ahead of the load of the activation at `at`, by the `live` rows of its key: an
-/// end of its label behind the capture, an invalidation that names a version of one of its publications, or a
+/// The [`Removal`] of captured `entry` ahead of `activation`'s load, by the `live` rows of its key,
+/// where `upload` landed it, or any publication of its label where that is `None`: an
+/// end of its label behind the capture, an invalidation that covers a version of one of those publications, or a
 /// publication of another label
-/// that can stand behind its first one. An end counts as answered where it was answered ahead of the activation, and an
-/// acknowledged invalidation where it was sent ahead of it. An invalidation that nobody answered counts wherever it was
-/// sent. A refused effect counts for nothing.
-fn removal_by_rows(live: &[&Row], entry: &Row, at: Ordinal) -> Removal {
+/// that can stand behind the first of them. An end counts as answered where it was answered ahead of the activation, and an
+/// acknowledged invalidation where it was sent ahead of it or a lower tenure took it. An invalidation that nobody
+/// answered counts wherever it was
+/// sent, and for a version that it holds by its number alone. A refused effect counts for nothing.
+fn removal_by_rows(
+    live: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+    upload: Option<&Row>,
+) -> Removal {
+    let at = activation.at;
     let of_key = || live.iter().copied().filter(|row| row.key() == entry.key());
-    let publishes = |row: &Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
-    let own = || of_key().filter(|row| publishes(row) && row.label == entry.label);
+    let own = || {
+        let own = of_key().filter(|row| publishes(row) && row.label == entry.label);
+        own.filter(|row| upload.is_none_or(|upload| std::ptr::eq(upload, *row)))
+    };
     let first = own().map(|row| row.interval().0).min();
-    let names =
-        |cover: Option<Cover>| own().any(|of| cover.is_none_or(|cover| cover.contains(of.version)));
+    let covers = |cover: Option<Cover>, by: fn(Cover, Option<u64>) -> bool| {
+        own().any(|of| cover.is_none_or(|cover| by(cover, of.version)))
+    };
     let ahead = |row: &Row| row.interval().0 < at.0;
     let ends = |row: &Row| {
         let end = matches!(
@@ -357,20 +394,27 @@ fn removal_by_rows(live: &[&Row], entry: &Row, at: Ordinal) -> Removal {
     let answered = of_key().any(|row| match row.kind {
         _ if ends(row) => row.interval().1 < at.0,
         _ if row.outcome != Some(Outcome::Acknowledged) => false,
-        ActionKind::Invalidate => names(row.covers) && ahead(row),
+        ActionKind::Invalidate => covers(row.covers, Cover::contains) && ahead(row),
         _ => publishes(row) && row.label != entry.label && Some(row.interval().1) > first,
     });
     let unanswered = of_key().any(|row| match row.kind {
         _ if !row.pending_effect() => ends(row),
-        ActionKind::Invalidate => names(row.covers),
-        _ => row.label != entry.label,
+        ActionKind::Invalidate => covers(row.covers, Cover::names),
+        _ => row.label != entry.label && (upload.is_none() || Some(row.interval().1) > first),
     });
     let witnessed = |row: &Row| row.provider.is_some();
+    // The orders put one of a lower tenure below the load, also where its row stands behind it.
+    let late = |row: &Row| {
+        row.kind == ActionKind::Invalidate
+            && row.outcome == Some(Outcome::Acknowledged)
+            && log.tag(row) < activation.tenure
+            && covers(row.covers, Cover::contains)
+    };
     if answered || own().all(witnessed) {
         Removal::Answered
     } else if unanswered {
         Removal::Unanswered
-    } else if own().any(witnessed) {
+    } else if own().any(witnessed) || of_key().any(late) {
         Removal::Answered
     } else {
         Removal::None
@@ -395,43 +439,57 @@ fn facts<'r>(
     })
 }
 
-/// A fact that the store and the media showed of an entry, by the place of its row
-/// and the fence that it was read behind, which is the first tenure activated behind
-/// the row.
+/// A binding of an entry, by the place of its row and the fence that it was read behind,
+/// which is the first tenure activated behind the row.
 #[derive(Debug, Clone, Copy)]
 struct Observed {
     at: Ordinal,
     fence: Tenure,
 }
 
-/// The observation that captured `entry` was removed ahead of `activation`: an
-/// exclusion of it that is evidence of the activation's load ([`observed`]), where an
-/// unanswered invalidation of the key was invoked ahead of the activation too. Such an
-/// entry is no member of the account, and the retention check asks a tenure that left
-/// it out for no restore of it, whatever versions the invalidation names: an owner
-/// removes an entry below the interval as well.
-///
-/// The record speaks of the one upload that its label names. It says nothing about the
-/// cover of another label of the key, also where the recorder read it from a page that
-/// covers that label too. And a later capture of the entry by the tenure that left it out
-/// is not weighed against a record that names no frozen identity. One that names one speaks
-/// of no later load ([`observed`]), so a load of that capture owes the entry.
-pub(super) fn removed(
+/// The last binding of captured `entry`'s key and label ahead of `activation`. The row is
+/// taken by its key, its label and its place: this holds neither its hypothesis and device
+/// profile nor whether the recovery ledger would count it. It says of the invalidations
+/// invoked ahead of its own row alone that they left the entry in place.
+fn binding(
     rows: &[&Row],
-    counted: &[&Row],
-    live: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
-) -> bool {
-    let fact = DurableFact::RecoveryExclusion;
-    observed(rows, counted, log, activation, entry, fact).is_some()
-        && !unanswered(live, entry, activation.at).is_empty()
+) -> Option<Observed> {
+    let read = facts(rows, activation, entry, DurableFact::Binding);
+    let at = read.filter_map(|row| row.responded).max()?;
+    let fence = log.activations().iter().find(|later| later.at > at)?;
+    Some(Observed {
+        at,
+        fence: fence.tenure,
+    })
 }
 
-/// The latest observation of `fact` on captured `entry` that is evidence of
-/// `activation`'s load: one of the rows that the recovery ledger `counted`, in the
-/// scope of the entry's capture and of the activation's row.
+/// The exclusions of captured `entry` that are evidence of `activation`'s load: the rows
+/// that the recovery ledger `counted`, in the scope of the entry's capture and of the
+/// activation's row.
+fn exclusions<'r>(
+    rows: &[&Row],
+    counted: &[&'r Row],
+    activation: &Activation,
+    entry: &Row,
+) -> Vec<&'r Row> {
+    let activated =
+        |row: &&&Row| row.kind == ActionKind::Restart && row.responded == Some(activation.at);
+    let Some(scope) = rows.iter().find(activated).map(|row| row.evidence.scope()) else {
+        return Vec::new();
+    };
+    let read = facts(counted, activation, entry, DurableFact::RecoveryExclusion);
+    let of_load = read.filter(|row| [entry.evidence.scope(), scope] == [row.evidence.scope(); 2]);
+    of_load.collect()
+}
+
+/// Whether an exclusion that is evidence of `activation`'s load says that captured `entry`
+/// was removed ahead of it. Beside an unanswered invalidation of the key that was invoked
+/// ahead of the activation too, such an entry is no member of the account. The retention
+/// check reads no such row: it asks an omission for an invalidation that holds the entry's
+/// version.
 ///
 /// An exclusion stays true once it is true, whatever other effect was open and on
 /// whichever side of the invalidation it was read: a committed page that covers the
@@ -440,34 +498,33 @@ pub(super) fn removed(
 /// identity was read from the media, and a later load applies that removal only where it
 /// reads it again: it counts for the first activation behind it alone. One with none is the
 /// reading of a committed page, whose cover stays, and it counts at each later activation of
-/// the cut as well, also beside a later row that names an identity and counts no more. A
-/// binding says of those invoked ahead of its own row
-/// alone that they left the entry in place.
-fn observed(
+/// the cut as well, also beside a later row that names an identity and counts no more.
+///
+/// The record speaks of the one upload that its label names. It says nothing about the
+/// cover of another label of the key, also where the recorder read it from a page that
+/// covers that label too. And a later capture of the entry by the tenure that left it out
+/// is not weighed against a record that names no frozen identity. One that names one speaks
+/// of no later load, so a load of that capture owes the entry.
+fn excluded(
     rows: &[&Row],
     counted: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
-    fact: DurableFact,
-) -> Option<Observed> {
-    let activated =
-        |row: &&&Row| row.kind == ActionKind::Restart && row.responded == Some(activation.at);
-    let scope = rows.iter().find(activated)?.evidence.scope();
-    // Whether `row` can speak of the judged load: a removal read from the media speaks of the next load alone.
-    let speaks = |row: &&Row| {
-        let between = |of: &Activation| row.responded < Some(of.at) && of.at < activation.at;
-        row.frozen.is_none() || !log.activations().iter().any(between)
-    };
-    let of_load = facts(counted, activation, entry, fact)
-        .filter(|row| [entry.evidence.scope(), scope] == [row.evidence.scope(); 2])
-        .filter(speaks);
-    let at = of_load.filter_map(|row| row.responded).max()?;
-    let fence = log.activations().iter().find(|later| later.at > at)?;
-    Some(Observed {
-        at,
-        fence: fence.tenure,
-    })
+) -> bool {
+    exclusions(rows, counted, activation, entry)
+        .iter()
+        .any(|row| {
+            let between = |of: &Activation| row.responded < Some(of.at) && of.at < activation.at;
+            row.frozen.is_none() || !log.activations().iter().any(between)
+        })
+}
+
+/// Whether an exclusion that is evidence of `activation`'s load says that a page holds the
+/// cover of captured `entry`: one with no frozen identity.
+pub(super) fn paged(rows: &[&Row], counted: &[&Row], activation: &Activation, entry: &Row) -> bool {
+    let mut read = exclusions(rows, counted, activation, entry).into_iter();
+    read.any(|row| row.frozen.is_none())
 }
 
 /// The cancelled and timed-out invalidations of captured `entry`'s key among
@@ -480,11 +537,27 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
     of_key.filter(|row| row.invoked < Some(at)).collect()
 }
 
-/// What a binding of a captured entry says of it at an activation.
+/// The publications that can have landed captured `entry`, each with its tenure: the
+/// acknowledged one of its label, which has every other refused, and with none each one that
+/// nobody answered and that can land.
+fn uploads<'r>(live: &[&'r Row], log: &ActivationLog, entry: &Row) -> Vec<(&'r Row, Tenure)> {
+    let own = live
+        .iter()
+        .copied()
+        .filter(|row| publishes(row) && row.key() == entry.key() && row.label == entry.label);
+    let acknowledged = |row: &&Row| row.outcome == Some(Outcome::Acknowledged);
+    if let Some(row) = own.clone().find(acknowledged) {
+        return vec![(row, log.tag(row))];
+    }
+    own.filter_map(|row| Some((row, *landings(live, row, log).first()?)))
+        .collect()
+}
+
+/// What a binding of a captured entry makes of it at an activation.
 enum Bound {
-    /// The retained set holds the entry in each order that leaves it alone.
+    /// The entry is a member.
     Member,
-    /// It does not in some such order, or the binding settles nothing.
+    /// The binding settles nothing, or some order takes the entry out all the same.
     Left,
     /// The key's other rows admit no order that leaves the entry alone, so they
     /// contradict the binding, which no recorder's rows do, or the search of those
@@ -493,18 +566,23 @@ enum Bound {
 }
 
 /// Whether the binding `read` of captured `entry` makes it a
-/// member at `activation`: the retained set holds the entry in each order in
-/// which none of the invalidations that the binding settles covers it. It
+/// member at `activation`: the retained set holds the entry once the
+/// invalidations that the binding settles are left out. It
 /// settles those invoked ahead of it that can take hold only below its fence. One
 /// that may take hold there or above may have removed the entry behind the
-/// read, so its row stays. A publication of another label whose own clock
-/// sample cannot fit the clock of its fill's tenure lands in no order, so it
+/// read, so its row stays. The rows that are left show it by themselves where one of the
+/// [`uploads`] of the entry stands that none of them can have taken out: one with no witness,
+/// and one of a lower tenure where an upload below the activation has the witness. The orders
+/// of the key show it
+/// where each one in which none of the settled invalidations covers the entry holds it: a
+/// publication of another label whose own clock
+/// sample cannot fit the clock of its fill's tenure lands in none, so it
 /// removed nothing and the entry stays owed.
 fn bound(
     rows: &[&Row],
     live: &[&Row],
     log: &ActivationLog,
-    index: usize,
+    (index, activation): (usize, &Activation),
     entry: &Row,
     read: Observed,
 ) -> Bound {
@@ -512,6 +590,21 @@ fn bound(
     settled.retain(|row| landings(live, row, log).last().copied() < Some(read.fence));
     if settled.is_empty() {
         return Bound::Left;
+    }
+    let others = live.iter().copied().filter(|row| !among(&settled, row));
+    let others: Vec<&Row> = others.collect();
+    let uploads = uploads(live, log, entry);
+    let below = |of: &&(&Row, Tenure)| of.1 < activation.tenure;
+    let witnessed = uploads
+        .iter()
+        .filter(below)
+        .any(|of| of.0.provider.is_some());
+    let stands = |of: &(&Row, Tenure)| {
+        let removal = removal_by_rows(&others, log, activation, entry, Some(of.0));
+        (!witnessed || below(&of)) && removal == Removal::None
+    };
+    if uploads.iter().any(stands) {
+        return Bound::Member;
     }
     let known = sparing(rows, log, entry, &|row| among(&settled, row));
     let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);

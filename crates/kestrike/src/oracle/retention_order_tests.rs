@@ -15,14 +15,15 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, VisibilityCause};
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention_definition::{
-    COVERED_HIT, COVERED_RESTORE, LIVE_ONLY, LOST, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT,
-    definition, judged,
+    COVERED_HIT, COVERED_RESTORE, LIVE_ONLY, LOST, NOT_KNOWN, REVOKED, STALE, UNCAPTURED,
+    UNRECORDED_CUT, definition, judged,
 };
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
 
-/// The rule and the row by which `check` fails `steps`, or `None` where it passes.
+/// The rule and the row by which `check` fails `steps`, or `None` where it passes, with
+/// [`NOT_KNOWN`] and the capture in their place where it says so of an entry.
 /// The history is judged as recorded and with its rows backward, and both give one
 /// verdict.
 fn failure(steps: &[Step]) -> Result<Option<(&'static str, OpId)>, Inconclusive> {
@@ -31,6 +32,7 @@ fn failure(steps: &[Step]) -> Result<Option<(&'static str, OpId)>, Inconclusive>
     let said = judged.map(|verdict| match verdict {
         Verdict::Pass(_) => Ok(None),
         Verdict::Violation(violation) => Ok(Some((violation.rule.text(), violation.op))),
+        Verdict::Inconclusive(Inconclusive::UnknownExclusion { op }) => Ok(Some((NOT_KNOWN, op))),
         Verdict::Inconclusive(reason) => Err(reason),
     });
     assert_eq!(said[0], said[1]);
@@ -107,11 +109,15 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
     }
 }
 
+/// A rule, or [`NOT_KNOWN`] in its place, with the number of the step that it names, and none
+/// where a history passes.
+type Said = Option<(&'static str, usize)>;
+
 /// What the check and the definition say of `history`, as one: the rule and the step at
 /// which the operation that breaks it opened.
-fn said(history: &str) -> Option<(&'static str, usize)> {
+fn said(history: &str) -> Said {
     let steps = steps(history);
-    let defined = definition(&rows(&steps).expect(history), K);
+    let defined = judged(&rows(&steps).expect(history), &[K, J]);
     let defined = defined.map(|fault| (fault.text, step_of(&steps, fault.op)));
     let said = failure(&steps).map(|said| said.map(|(text, op)| (text, step_of(&steps, op))));
     assert_eq!(said, Ok(defined), "{history}");
@@ -120,13 +126,14 @@ fn said(history: &str) -> Option<(&'static str, usize)> {
 
 /// The store judges version 0 by its key: each interval of the key excludes it. So an
 /// invalidation of version 7 takes version 0 out, with its restore, its hit and a fill
-/// that it meets, and leaves version 8. A publication of no version is no version 0.
+/// that it meets, and leaves version 8. Whether a load that left the entry out did so by that
+/// interval no row says. A publication of no version is no version 0.
 #[test]
 fn each_interval_of_a_key_covers_version_0_and_spares_another_version_outside_it() {
     for (history, due) in [
         ("A0 0<A x7 T<0 rA hA", Some((COVERED_RESTORE, 5))),
         ("A0 0<A x7 uA T<0 hA", Some((COVERED_HIT, 6))),
-        ("A0 0<A x7 T<0 m", None),
+        ("A0 0<A x7 T<0 m", Some((NOT_KNOWN, 2))),
         ("x7 A0 hA", Some((COVERED_HIT, 3))),
         // The publication has the number of its fill's operation.
         ("fA x7 pA0", Some((REVOKED, 1))),
@@ -151,7 +158,7 @@ fn each_interval_of_a_key_covers_version_0_and_spares_another_version_outside_it
 /// end of its load. An INVALIDATE that the tenure acknowledged accounts for an entry that
 /// it never restored only where the attempt was sent ahead of that row, wherever it was
 /// answered. An attempt that nobody answered, one of a lower tenure and the cover of a
-/// later activation keep their rules.
+/// later activation have rules of their own.
 #[test]
 fn an_acknowledged_invalidation_accounts_for_an_omission_only_where_it_was_sent_ahead_of_the_activation()
  {
@@ -178,15 +185,15 @@ fn an_acknowledged_invalidation_accounts_for_an_omission_only_where_it_was_sent_
         ("A1 0<A (11'x1 T<0 m x1 )1", None),
         ("A1 0<A x1? T<0 m x1", None),
         ("A8 0<A (11'x7 T<0 x8 )1", Some((LOST, 2))),
-        ("A0 0<A (11'x7 T<0 )1", None),
-        // Nobody answered the attempt, wherever it was sent.
+        ("A0 0<A (11'x7 T<0 )1", Some((NOT_KNOWN, 2))),
+        // Nobody answered the attempt, and it was sent ahead of the miss.
         ("A1 0<A T<0 x1? m x1", None),
-        ("A1 0<A T<0 m x1?", None),
+        ("A1 0<A T<0 m x1?", Some((LOST, 2))),
         // The lower tenure acknowledged it behind the activation, and the order of the tenures
         // puts it below. So it hides a loss, though no request had been sent when the load
-        // ended. At version 0 each interval of the key does the same.
+        // ended. At version 0 another interval of the key leaves the omission not known.
         ("A1 0<A T<0 0'x1 m", None),
-        ("A0 0<A T<0 0'x7 m", None),
+        ("A0 0<A T<0 0'x7 m", Some((NOT_KNOWN, 2))),
         // The restore answers what the cut owes.
         ("A1 0<A T<0 rA hA x1 m", None),
         ("A1 0<A T<0 rA hA (1x1 m )1", None),
@@ -266,13 +273,147 @@ fn a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation()
 
 /// What the preservation account says of a history in which no delivery serves an
 /// entry: a count of members, each excused by damage, the capture of a member that
-/// nothing served, or the capture of an unknown exclusion. A capture is named by
-/// the number of its step.
+/// nothing served, the capture of an unknown exclusion, or the capture that the check fails
+/// at as lost. A capture is named by the number of its step.
 #[derive(Debug, PartialEq, Eq)]
 enum Account {
     Members(u32),
     Unserved(usize),
     Unknown(usize),
+    Lost(usize),
+}
+
+/// The account of `history`, one in both storage orders.
+fn account(history: &str) -> Account {
+    let steps = steps(history);
+    let rows = rows(&steps).expect(history);
+    let said = [stored(&rows), stored(rows.iter().rev())].map(|rows| match preserved(&rows) {
+        Ok(accounts) => {
+            assert!(accounts.iter().all(|of| of.served == 0), "{history}");
+            Account::Members(accounts.iter().map(|of| of.members).sum())
+        }
+        Err(Verdict::Violation(failed)) => {
+            let step = step_of(&steps, failed.op);
+            match failed.rule.text() {
+                NEVER_SERVED => Account::Unserved(step),
+                LOST => Account::Lost(step),
+                rule => panic!("{history}: {rule}"),
+            }
+        }
+        Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })) => {
+            Account::Unknown(step_of(&steps, op))
+        }
+        Err(verdict) => panic!("{history}: {verdict:?}"),
+    });
+    let [said, backward] = said;
+    assert_eq!(said, backward, "{history}");
+    said
+}
+
+/// Holds the check, with the definition beside it, and the account to their words on each
+/// history.
+fn hold_both(cases: &[(&str, Said, Account)]) {
+    for (history, check, told) in cases {
+        assert_eq!(said(history), *check, "{history}");
+        assert_eq!(account(history), *told, "the account of {history}");
+    }
+}
+
+/// The store excludes version 0 of a key by any interval of the key. Beside an acknowledged
+/// INVALIDATE of another version the rows are those of a right omission and of a load that
+/// lost the entry, so neither part gives a verdict. Neither does where the lower
+/// tenure's row of it stands behind the start, since its page can have been written ahead of
+/// the fence, unless that row shows that the request was sent behind a miss. The omission passes
+/// where an exclusion says that a page holds the cover. It is a
+/// loss where the recovering tenure took the request behind its load, where nobody answered
+/// the request, and at each other version.
+#[test]
+fn an_omission_of_version_0_beside_an_acknowledged_interval_of_another_version_is_not_known() {
+    use super::retention_order_tests::Account::{Lost, Members, Unknown, Unserved};
+    let (open, lost) = (|at| Some((NOT_KNOWN, at)), |at| Some((LOST, at)));
+    hold_both(&[
+        ("A0 0<A x7 T<0 m", open(2), Unknown(2)),
+        ("x7 A0 0<A T<0 m", open(3), Unknown(3)),
+        ("A3 0<A x7 T<0 m", lost(2), Lost(2)),
+        ("A0 0<A T<0 m", lost(2), Lost(2)),
+        ("A0 0<A x0 T<0 m", None, Members(0)),
+        // The acknowledgment stands behind the start.
+        ("A0 0<A T<0 0'x7 m", open(2), Unknown(2)),
+        ("A0 0<A T<0 (10'x7 m )1", open(2), Unknown(2)),
+        ("A0 0<A (11'x7 T<0 )1", open(2), Unknown(2)),
+        ("A1 0<A T<0 0'x1 m", None, Members(0)),
+        // The request was sent behind the load: behind the miss, or to the tenure itself.
+        ("A0 0<A T<0 m 0'x7", lost(2), Lost(2)),
+        ("A0 0<A T<0 x7 m", lost(2), Lost(2)),
+        ("A0 0<A T<0 (1x7 m )1", lost(2), Lost(2)),
+        // Nobody answered it.
+        ("A0 0<A x7? T<0 m", lost(2), Lost(2)),
+        // A page holds the cover.
+        ("A0 0<A x7 XA T<0 m", None, Members(0)),
+        ("A3 0<A x7 XA T<0 m", lost(2), Lost(2)),
+        ("A0 0<A XA T<0 0'x7 m", None, Members(0)),
+        ("A0 0<A T<0 XA 0'x7 m", open(2), Unknown(2)),
+        ("A0 0<A XA T<0 x7 m", lost(2), Lost(2)),
+        // The omission has to be right for each landing that the cut may hold.
+        ("A0? A7? 0<A x7 T<0 m", open(3), Unknown(3)),
+        ("A0? A3? 0<A x7 T<0 m", lost(3), Lost(3)),
+        // Damage excuses the loss. Whether the entry was a member stays open.
+        ("A0 0<A x7 uA T<0 m", None, Unknown(2)),
+        // The other key fails all the same: its entry is lost, or restored and never served.
+        ("A0 C1 0<A 0<C x7 T<0 m", lost(4), Lost(4)),
+        ("A0 C1 0<A 0<C x7 T<0 rC", open(3), Unserved(4)),
+    ]);
+}
+
+/// A miss shows that the tenure does not hold the entry. An INVALIDATE that was first sent
+/// behind it took nothing from what the miss had shown, whether it was answered or not, so
+/// the load lost the entry. One that was sent ahead of the miss, or that it overlaps, can have
+/// taken it out. So can one of a lower tenure, and one whose row names no tenure, since it can
+/// be of a lower one. A lookup that was refused shows nothing.
+#[test]
+fn an_invalidation_first_sent_behind_a_miss_explains_no_omission_that_the_miss_shows() {
+    use super::retention_order_tests::Account::{Lost, Unknown};
+    let lost = Some((LOST, 2));
+    hold_both(&[
+        ("A0 0<A T<0 m B7<5 x7? nxB", lost, Lost(2)),
+        ("A0 0<A T<0 m x7?", lost, Lost(2)),
+        ("A1? 0<A T<0 A2? m x1?", lost, Lost(2)),
+        ("A1? 0<A T<0 m A2? x1?", lost, Lost(2)),
+        ("A1? 0<A A2? T<0 m x1?", lost, Lost(2)),
+        ("A3? 0<A T<0 A7? m x3?", lost, Lost(2)),
+        ("A1 0<A T<0 m x1", lost, Lost(2)),
+        ("A1 0<A T<0 m x1?", lost, Lost(2)),
+        ("A1 0<A T<0 m x*?", lost, Lost(2)),
+        // The entry was lost at the first load, also where a later one is asked again.
+        ("A1 0<A T<0 m x1? T<0 m", lost, Lost(2)),
+        ("A1 0<A T<0 x1? m", None, Unknown(2)),
+        ("A1 0<A T<0 (1m x1? )1", None, Unknown(2)),
+        ("A1 0<A T<0 x1? m x1?", None, Unknown(2)),
+        ("A1 0<A T<0 m! x1?", None, Unknown(2)),
+        ("A1 0<A T<0 m 0'x1?", None, Unknown(2)),
+        ("A1 0<A T<0 m x1?~", None, Unknown(2)),
+        // Damage excuses the loss. Whether the entry was a member stays open, as beside each
+        // request that nobody answered.
+        ("A1 0<A uA T<0 m x1?", None, Unknown(2)),
+    ]);
+}
+
+/// The check asks an omission for an INVALIDATE that holds the entry's version and reads no
+/// exclusion in its place, so a recorded removal beside a request for another version leaves a
+/// loss, behind each load and beside a binding too. Where damage excuses the loss, or the request
+/// names the version, the account reads the facts.
+#[test]
+fn an_exclusion_excuses_no_omission_at_a_version_that_no_invalidation_names() {
+    use super::retention_order_tests::Account::{Lost, Members, Unknown};
+    let lost = Some((LOST, 2));
+    hold_both(&[
+        ("A3 0<A x7? XA T<0 m", lost, Lost(2)),
+        ("A3 0<A x7? XA T<0 m T<0 m", lost, Lost(2)),
+        ("A3 0<A x7? bA XA T<0 m", lost, Lost(2)),
+        ("A3 0<A x7? XA uA T<0 m", None, Members(0)),
+        ("A3 0<A x3? XA T<0 m", None, Members(0)),
+        ("A3 0<A x3? bA XA T<0 m", None, Unknown(2)),
+    ]);
 }
 
 #[test]
@@ -311,13 +452,13 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A (1x1 T<0 m )1", members(0)),
         ("A1 0<A (11'x1 T<0 m )1", members(0)),
         ("A1 0<A (11'x1 T<0 m x1 )1", members(0)),
-        ("A0 0<A (11'x7 T<0 )1", members(0)),
+        ("A0 0<A (11'x7 T<0 )1", unknown(2)),
         // So does one that the lower tenure acknowledged behind the activation. It hides a loss.
-        ("A0 0<A T<0 0'x7 m", members(0)),
+        ("A0 0<A T<0 0'x7 m", unknown(2)),
         // Nobody knows whether the unanswered attempt took hold, and the one that the tenure
         // acknowledged was sent behind its activation.
         ("A1 0<A T<0 x1? m x1", unknown(2)),
-        ("A1 0<A T<0 m x1?", unknown(2)),
+        ("A1 0<A T<0 m x1?", Account::Lost(2)),
         ("A1 0<A x1? T<0 m x1", unknown(2)),
         ("A1 0<A x1? T<0 x1 m", unknown(2)),
         // A was superseded where B at version 9 landed, and is owed where B at 8 did.
@@ -328,9 +469,15 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A B2? hB T<0", unknown(2)),
         ("A1 0<A B2? T<0", unknown(2)),
         ("A1 0<A B2? hB x1 T<0", members(0)),
-        // A's first attempt landed, since the cut captured A ahead of the second one, and the
-        // acknowledged invalidation names it. The binding speaks of the other one alone.
-        ("A1? 0<A x1 A2? x2? bA T<0 m", members(0)),
+        // The binding speaks of the unanswered invalidation alone, and the other one names no
+        // version of A's second attempt. So that attempt stands by the rows that are left, and A
+        // is a member, also where the cut captured it ahead of that attempt, where the first one
+        // is live-only and where B's end contradicts the binding.
+        ("A1? 0<A x1 A2? x2? bA T<0 m", unserved(2)),
+        ("A1? x1 A2? 0<A x2? bA T<0 m", unserved(4)),
+        ("A1w? A2? 0<A x2? bA T<0 m", unserved(3)),
+        ("B1<5 A2 0<A x*? nxB bA T<0 m", unserved(3)),
+        ("A1 0<A x1 x1? bA T<0 m", members(0)),
         ("B8? A1? 0<A B9 T<0", members(0)),
         // Two acknowledged publications that overlap: either may have superseded.
         ("(1A1 (2B2 )1 )2 0<A T<0", unknown(5)),
@@ -342,25 +489,7 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // A later activation reads the restore of the one ahead of it.
         ("A3? 0<A eA A5? T<0 rA T<0 rA", unserved(2)),
     ] {
-        let steps = steps(history);
-        let rows = rows(&steps).expect(history);
-        for rows in [stored(&rows), stored(rows.iter().rev())] {
-            let said = match preserved(&rows) {
-                Ok(accounts) => {
-                    assert!(accounts.iter().all(|of| of.served == 0), "{history}");
-                    members(accounts.iter().map(|of| of.members).sum())
-                }
-                Err(Verdict::Violation(failed)) => {
-                    assert_eq!(failed.rule.text(), NEVER_SERVED, "{history}");
-                    unserved(step_of(&steps, failed.op))
-                }
-                Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })) => {
-                    unknown(step_of(&steps, op))
-                }
-                Err(verdict) => panic!("{history}: {verdict:?}"),
-            };
-            assert_eq!(said, due, "{history}");
-        }
+        assert_eq!(account(history), due, "{history}");
     }
 }
 

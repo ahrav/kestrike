@@ -17,20 +17,21 @@ use super::checker::{check, check_keeping, in_order};
 use super::golden::{A, B, J, K};
 use super::history::History;
 use super::ids::{KeyId, Label, OpId, Tenure};
+use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention::sparing;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
     COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LATE_PUBLICATION,
-    LIVE_ONLY, LOST, Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE, UNCAPTURED,
-    UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, given_up, judged, memberships,
+    LIVE_ONLY, LOST, Membership, NO_ORDER, NOT_KNOWN, REMOVED_HIT, REVIVED, REVOKED, STALE,
+    UNCAPTURED, UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, given_up, judged, memberships,
 };
 use super::retention_notation::{Act, Step, line, rows, steps, stored};
 use super::retention_order::Member;
 use super::row::Row;
 use super::tenure::ActivationLog;
-use super::verdict::{Inconclusive, Verdict, Violation};
+use super::verdict::{Inconclusive, RuleText, Verdict, Violation};
 use std::collections::HashSet;
 use std::panic::catch_unwind;
 
@@ -39,10 +40,17 @@ fn defined(rows: &[Row]) -> Option<Fault> {
     judged(rows, &[K, J])
 }
 
+/// What `check` fails `history` by, with [`NOT_KNOWN`] in the place of a rule where it says so
+/// of a captured entry.
 fn violation(history: &History) -> Option<Violation> {
     match check(history) {
         Verdict::Pass(_) => None,
         Verdict::Violation(violation) => Some(violation),
+        Verdict::Inconclusive(Inconclusive::UnknownExclusion { op }) => Some(Violation {
+            obligation: Obligation::Restart,
+            op,
+            rule: RuleText::unlisted(NOT_KNOWN),
+        }),
         Verdict::Inconclusive(reason) => panic!("the check stopped: {reason:?}"),
     }
 }
@@ -72,7 +80,7 @@ struct Counts {
 
 /// The rules of a retained set and of a tenure's start. Any other rule that the check names
 /// is one of the key model, also where its search of the retained sets names it.
-const OF_A_RETAINED_SET: [&str; 7] = [
+const OF_A_RETAINED_SET: [&str; 8] = [
     LOST,
     STALE,
     LIVE_ONLY,
@@ -80,6 +88,7 @@ const OF_A_RETAINED_SET: [&str; 7] = [
     REVIVED,
     UNRECORDED_CUT,
     COLD_START,
+    NOT_KNOWN,
 ];
 
 impl Counts {
@@ -259,14 +268,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_616,
+        histories: 6_757,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
         // 12 of these enter by the rule that an acknowledged invalidation which was sent
         // behind the activation excuses no omission: the check names the key model's row.
-        other_key_rule: 237,
+        other_key_rule: 241,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -484,6 +493,19 @@ const NAMED: &[Named] = &[
     ("A3? C1 0<A 0<C x3 A5? T<0 fB (1eA rC pB6! )1", COVERED_END, 9),
     ("A3? C1 0<A 0<C x3 A5w? T<0 rC eA", COVERED_END, 9),
     ("A3? C1 0<A 0<C x3 A5w? T<0 (1eA rC )1", COVERED_END, 8),
+    // Version 0 beside an acknowledged interval of the key that does not hold 0: no row says
+    // whether the store left the entry out by it. Where the other attempt at the label landed,
+    // the omission is right or a loss.
+    ("A0 0<A x7 T<0 m", NOT_KNOWN, 2),
+    ("A0 0<A T<0 0'x7 m", NOT_KNOWN, 2),
+    ("A0 0<A (11'x7 T<0 )1", NOT_KNOWN, 2),
+    ("A0? A7? 0<A x7 T<0", NOT_KNOWN, 3),
+    ("A0? A3? 0<A x7 T<0", LOST, 3),
+    // An invalidation that was first sent behind a miss explains nothing that the miss shows.
+    ("A1 0<A T<0 m x1?", LOST, 2),
+    ("A1? 0<A T<0 A2? m x1?", LOST, 2),
+    ("A3? 0<A T<0 A7? m x3?", LOST, 2),
+    ("A0 0<A T<0 m B7<5 x7? nxB", LOST, 2),
     // Two takeovers, and one, whose rows need one joint order.
     ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B T<1 nxB", LOST, 9),
     ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B T<1", LOST, 9),
@@ -804,57 +826,113 @@ impl Accounts {
 }
 
 /// Whether an effect that nobody answered is all that can have taken out the entry of `label`
-/// that the row at `of.at` captured, ahead of the load of activation `of.by`: each row of the
-/// key that threatens the entry got no answer, and there is one. An end of the label threatens it
-/// between the capture and the activation, and one that is open across the activation got no answer
-/// ahead of it. An invalidation of a version that an attempt of the label
-/// carried threatens it where it was sent ahead of the activation or got no answer, and a publication of the other
-/// label unless it ended ahead of the first attempt. An entry whose every attempt has the witness is
+/// that the row at `of.at` captured, ahead of the load of activation `of.by`: each of its
+/// [`threats`] got no answer, and there is one. An end that is open across the activation got no answer
+/// ahead of it. An entry whose every attempt has the witness is
 /// live-only, and no row takes it out.
 fn left_unanswered(rows: &[Row], (key, label): (KeyId, Label), of: &Membership) -> bool {
-    let of_key = || rows.iter().filter(|row| row.key() == Some(key));
-    let is_attempt = |row: &&Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
-    let attempts = || {
-        of_key()
-            .filter(is_attempt)
-            .filter(|row| row.label == Some(label))
-    };
+    let attempts = attempts(rows, (key, label));
+    let started = started(rows, of);
+    let threats = threats(rows, &attempts, (key, label), of);
+    attempts.iter().any(|row| row.provider.is_none())
+        && !threats.is_empty()
+        && (threats.iter())
+            .all(|row| row.pending_effect() || (is_end(row) && row.interval().1 >= started))
+}
+
+/// Whether the rows but those of `settled` leave one attempt of the label with no threat and no
+/// witness: then a binding that settles those rows makes the entry a member. An acknowledged
+/// attempt has each other one refused. An attempt of the activated tenure counts only where none
+/// that was sent ahead of it has the witness.
+fn stands_without(rows: &[Row], settled: &[OpId], named: (KeyId, Label), of: &Membership) -> bool {
+    let left: Vec<Row> = (rows.iter())
+        .filter(|row| !settled.contains(&row.op))
+        .cloned()
+        .collect();
+    let mut attempts = attempts(&left, named);
+    let answered = |row: &&&Row| row.outcome == Some(Outcome::Acknowledged);
+    if let Some(&one) = attempts.iter().find(answered) {
+        attempts = vec![one];
+    }
+    let below = |row: &&Row| row.interval().0 < started(rows, of);
+    if attempts
+        .iter()
+        .filter(|row| below(row))
+        .any(|row| row.provider.is_some())
+    {
+        attempts.retain(below);
+    }
+    // A publication of the other label that had ended ahead of the attempt took nothing out.
+    let ahead =
+        |row: &Row, attempt: &Row| is_attempt(row) && row.interval().1 < attempt.interval().0;
+    attempts.iter().any(|&attempt| {
+        let can_land = answered(&&attempt) || attempt.pending_effect();
+        attempt.provider.is_none()
+            && can_land
+            && (threats(&left, &[attempt], named, of).iter()).all(|row| ahead(row, attempt))
+    })
+}
+
+fn is_attempt(row: &Row) -> bool {
+    matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+}
+
+fn is_end(row: &Row) -> bool {
+    let ends = [
+        ActionKind::Evict,
+        ActionKind::Expire,
+        ActionKind::VisibilityEnded,
+    ];
+    ends.contains(&row.kind)
+}
+
+fn attempts(rows: &[Row], (key, label): (KeyId, Label)) -> Vec<&Row> {
+    let of_it = |row: &&Row| (row.key(), row.label) == (Some(key), Some(label));
+    (rows.iter().filter(of_it))
+        .filter(|row| is_attempt(row))
+        .collect()
+}
+
+/// When activation `of.by` was recorded.
+fn started(rows: &[Row], of: &Membership) -> u32 {
     let mut starts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let started = of.by.checked_sub(1).and_then(|by| starts.nth(by));
-    let started = started.and_then(|row| row.responded).map_or(0, |at| at.0);
-    let is_end = |row: &Row| {
-        let ends = [
-            ActionKind::Evict,
-            ActionKind::Expire,
-            ActionKind::VisibilityEnded,
-        ];
-        ends.contains(&row.kind)
-    };
+    started.and_then(|row| row.responded).map_or(0, |at| at.0)
+}
+
+/// The rows of the key that can have taken out an entry which one of `attempts` landed, ahead of
+/// the load. An end of the label does
+/// between the capture and the activation. An invalidation of a version that an attempt
+/// carried does where it was sent ahead of the activation or got no answer, and a publication of the other
+/// label unless it ended ahead of the first attempt.
+fn threats<'r>(
+    rows: &'r [Row],
+    attempts: &[&Row],
+    (key, label): (KeyId, Label),
+    of: &Membership,
+) -> Vec<&'r Row> {
+    let started = started(rows, of);
     let refused = |row: &Row| {
-        let effect = is_attempt(&row) || row.kind == ActionKind::Invalidate;
+        let effect = is_attempt(row) || row.kind == ActionKind::Invalidate;
         effect && !row.pending_effect() && row.outcome != Some(Outcome::Acknowledged)
     };
-    let threats: Vec<&Row> = of_key()
-        .filter(|row| !refused(row))
+    let of_key = rows.iter().filter(|row| row.key() == Some(key));
+    (of_key.filter(|row| !refused(row)))
         .filter(|row| match row.kind {
             ActionKind::Publish | ActionKind::Replace => {
-                let first = attempts().map(|row| row.interval().0).min();
+                let first = attempts.iter().map(|row| row.interval().0).min();
                 row.label != Some(label) && (row.pending_effect() || Some(row.interval().1) > first)
             }
             ActionKind::Invalidate => {
-                let named = |of: &Row| row.covers.is_none_or(|covers| covers.contains(of.version));
-                attempts().any(named) && (row.pending_effect() || row.interval().0 < started)
+                let named = |of: &&Row| row.covers.is_none_or(|covers| covers.contains(of.version));
+                attempts.iter().any(named) && (row.pending_effect() || row.interval().0 < started)
             }
             _ if is_end(row) => {
                 row.label == Some(label) && row.interval().1 > of.at && row.interval().0 < started
             }
             _ => false,
         })
-        .collect();
-    attempts().any(|row| row.provider.is_none())
-        && !threats.is_empty()
-        && (threats.iter())
-            .all(|row| row.pending_effect() || (is_end(row) && row.interval().1 >= started))
+        .collect()
 }
 
 /// Whether the account of `rows` tells what the definition does, where a binding of `bound`
@@ -873,7 +951,10 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     };
     let settled: Vec<OpId> = rows.iter().filter(ahead).map(|row| row.op).collect();
     let spared = bound.filter(|_| !settled.is_empty());
-    let spared = spared.map(|label| (label, memberships(rows, K, Some((label, settled)))));
+    let spared = spared.map(|label| {
+        let named = Some((label, settled.clone()));
+        (label, memberships(rows, K, named))
+    });
     let (mut members, mut unknown) = (HashSet::new(), false);
     for key in [K, J] {
         for of in memberships(rows, key, None).unwrap_or_default() {
@@ -885,6 +966,9 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
             };
             let (member, doubt) = match &spared {
                 Some((bound, _)) if of.always || Some(*bound) != label => (of.always, doubt),
+                Some((bound, _)) if stands_without(rows, &settled, (key, *bound), &of) => {
+                    (true, false)
+                }
                 Some((_, None)) => (false, true),
                 Some((_, Some(left))) => {
                     let held = left
@@ -941,12 +1025,13 @@ fn the_account_against_the_definition_over_every_history_of_four_operations() {
         accounts.take(steps, &rows(steps).expect("a script"));
     });
     let registered = Accounts {
-        // By the rule on an invalidation sent behind the activation 715 more fail the check.
-        histories: 42_857,
+        // By the rule on an invalidation sent behind the activation 715 more fail the check, and
+        // by the one on an invalidation sent behind a miss another 16.
+        histories: 42_841,
         parted: 0,
-        bound: 8_920,
+        bound: 8_904,
         bound_parted: 0,
-        told: 66_777,
+        told: 66_745,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
@@ -967,11 +1052,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
     }
     let registered = Accounts {
         // By the rule on an invalidation sent behind the activation 40 more fail the check.
-        histories: 2_021,
+        histories: 2_048,
         parted: 0,
-        bound: 516,
+        bound: 534,
         bound_parted: 0,
-        told: 5_103,
+        told: 5_168,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);

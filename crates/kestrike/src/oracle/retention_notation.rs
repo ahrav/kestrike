@@ -17,6 +17,7 @@
 //! | `rA` | the tenure restores A from its cut |
 //! | `uA`, `qA`, `J` | damage of A's payload unit, of its row unit, of that journal block's unit |
 //! | `bA` | a fact row that binds A: no invalidation ahead of it took A out |
+//! | `XA` | a fact row that excludes A and names no frozen identity: a page holds A's cover |
 //!
 //! Behind an operation stand its marks:
 //!
@@ -76,6 +77,7 @@ pub(super) enum Act {
     RowDamage,
     JournalDamage,
     Bind,
+    Exclude,
 }
 
 impl Act {
@@ -93,6 +95,7 @@ impl Act {
                 | Self::RowDamage
                 | Self::JournalDamage
                 | Self::Bind
+                | Self::Exclude
         )
     }
 }
@@ -244,6 +247,7 @@ fn head(rest: &mut Rest<'_>) -> Op {
         ('u', Act::PayloadDamage),
         ('q', Act::RowDamage),
         ('b', Act::Bind),
+        ('X', Act::Exclude),
     ];
     if rest.take('T') {
         op.act = Act::ColdStart;
@@ -384,6 +388,7 @@ fn shown(op: &Op) -> String {
         Act::PayloadDamage => format!("u{label}"),
         Act::RowDamage => format!("q{label}"),
         Act::Bind => format!("b{label}"),
+        Act::Exclude => format!("X{label}"),
     };
     let tenure = op
         .tenure
@@ -465,6 +470,7 @@ impl Recording {
             Act::RowDamage => s.damaged(RECOVERED, Some(units(op).0)),
             Act::PayloadDamage => s.damaged(RECOVERED, Some(units(op).1)),
             Act::Bind => s.fact(RECOVERED, key, label, DurableFact::Binding),
+            Act::Exclude => s.fact(RECOVERED, key, label, DurableFact::RecoveryExclusion),
             _ => return false,
         }
         true

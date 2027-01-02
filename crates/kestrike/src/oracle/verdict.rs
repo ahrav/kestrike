@@ -175,14 +175,16 @@ pub(crate) enum Inconclusive {
         op: OpId,
     },
     /// `op` is a captured entry of which it is unknown whether the successor had to serve
-    /// it, in one of three ways. Some legal orders of its key keep the entry in an
+    /// it, in one of four ways. Some legal orders of its key keep the entry in an
     /// activation's retained set and others take it out, or none keeps it and nothing but an
     /// effect that nobody answered can have taken it out, and no fact row settles it. Or it
     /// is such an entry, and a binding that speaks of the unanswered invalidation
     /// disputes its exclusion. Or a
     /// binding counts for it and no exclusion does, not every order keeps it, and either no
     /// legal order bears the binding out or the search for one stopped at its bound. The
-    /// third holds also where no order keeps the entry.
+    /// third holds also where no order keeps the entry. Or it landed at version 0 and was not
+    /// restored, and only an acknowledged invalidation of an interval that does not hold 0 can
+    /// have taken it out. The check gives this one, and the account of preservation each.
     UnknownExclusion {
         op: OpId,
     },

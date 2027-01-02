@@ -227,6 +227,12 @@ impl KeyState {
             .is_some_and(|entry| self.is_covered(entry))
     }
 
+    /// The same, by an invalidation that holds the version of `label` by its number.
+    pub(super) fn names(&self, label: Label) -> bool {
+        self.entry(label)
+            .is_some_and(|entry| self.covered.names(entry.label, entry.version))
+    }
+
     /// Whether `label` stands uncovered in tenure `at`, and no recorded end took
     /// it out there.
     pub(super) fn stands(&self, label: Option<Label>, at: Tenure) -> bool {
