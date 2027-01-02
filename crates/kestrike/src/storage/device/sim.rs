@@ -927,9 +927,15 @@ fn write_seed(seed: u64, ordinal: u64) -> u64 {
     SplitMix64::new(seed ^ ordinal.wrapping_mul(0xD1B5_4A32_D192_ED03)).next_u64()
 }
 
-fn garble(sector: &mut [u8], choice: &mut SplitMix64) {
-    for word in sector.as_chunks_mut::<8>().0 {
+/// `garble` fills `bytes` with the words of `choice`. One to seven bytes behind the last whole word take the first
+/// bytes of one more word, which no other length draws.
+fn garble(bytes: &mut [u8], choice: &mut SplitMix64) {
+    let (words, rest) = bytes.as_chunks_mut::<8>();
+    for word in words {
         *word = choice.next_u64().to_le_bytes();
+    }
+    if !rest.is_empty() {
+        rest.copy_from_slice(&choice.next_u64().to_le_bytes()[..rest.len()]);
     }
 }
 
