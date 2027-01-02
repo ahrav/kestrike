@@ -5601,6 +5601,88 @@ unexpired, and sends no request if it finds them expired. A run and a tick
 of the service can therefore differ with no change at the provider between
 them.
 
+## The hosts' report record
+
+One record of the zone's store holds one sealed report of one host, under
+the item key `report#` and the host's number in decimal (`Key::Report` in
+`crates/kestrike/src/storage/store/contract.rs`). Its bytes are the report
+as the host's agent sealed it. The service does not read the record: its
+report source answers `Unreachable` for every host
+([The reports a tick reads](#the-reports-a-tick-reads)), and no build of
+the service holds a reader of these records. This section says what the
+record is, for the change that puts it to use; the decision of 2027-01-02
+(`docs/decisions/2027-01-02-0525-host-report-record-of-the-zones-store.md`)
+names what that change owes ahead of itself.
+
+The store opens no seal and holds no report key. No record codec of the
+store client reads the bytes, and a typed read of the key is turned down
+ahead of any request. The record takes no watermark entry.
+`kestrike-record` refuses the key, so the procedure of
+[reading a store record](../runbooks/failover/README.md#reading-a-store-record)
+reads no such item, and no runbook step reads one.
+
+A host's writer keeps the record
+(`crates/kestrike/src/host/report_writer.rs`). It stands behind a place
+for one seal, which the agent's caller fills through the agent's report
+seam: a delivery replaces the seal that waited there and returns with no
+store request, so a store that is slow or out of reach leaves the agent's
+caller, the owner process and the report file as they stand. The writer
+sends one request at a time and each write on the version it last knew, a
+create where it knows the record absent. Ahead of each write it takes the
+seal the place holds, and it keeps no queue. A write whose outcome it does
+not know, unknown or throttled, is settled by a read of the record ahead
+of the next write. With the record's version the writer keeps the boot and
+the sequence of the seal it last read or wrote there: a seal of that boot
+whose sequence is not above them is dropped and counted. A record of
+another boot is one the writer sets out to replace on its version; each
+such change of boot is counted and said once, on the stream its caller
+gives it, and the line says what the writer read and what it sets out to
+do. Behind each attempt a writer that runs rests one pace (`PACE_US`, the
+period at which the supervisor's agent seals, which a `const` assertion
+holds below the floor of `report_period_us`). The pace asks this of the
+table: from each host's writer at most one write of the report's whole
+size in each pace, on the table that also holds the shard records. When
+the agent's caller drops its end of the place, the run ends and drops the
+seal in the place and the seal in its hand. No program of this tree starts
+the writer.
+
+A read of the record returns the seal of the writer's last commit. The
+host may have followed that seal by newer ones, for a time that nothing
+bounds, also while each read of the record shows an advance over the read
+before: a seal waits for the write that is out, for the rest, for a
+settling read and for the write that carries it, and a write can end with
+no answer and commit nothing (WRITER-LAG in the writer's file). So a read
+of the record is not a read of the newest report its host has sealed.
+
+The reader of records (`StoredRecords` in
+`crates/kestrike/src/failover/store_reports.rs`) answers each host it is
+asked for at that host's place: the record's bytes as the store holds
+them at the call's read, no record, or why that host's read gave no
+answer. It is no report source: it does not implement `ReportSource`, and
+no function of the tree hands it to a loop. Its reads go out through a
+store exchange, at most 16 to a call (`AT_ONCE`), each under the
+exchange's deadline. Where the exchange sends one read at a time, a read
+that unwinds costs its own host alone. Where it takes more reads at once,
+a call that unwinds, or that answers another count of reads than it was
+asked, is lost whole for the hosts of that call and for no other; an
+exchange that states more than one read and sends them one behind the
+other loses its whole call to one read that unwinds. A record longer than
+a report's longest length (`MAX_LEN`) is answered by a fresh copy of its
+first bytes, one byte past that length, and the record's own buffer is
+freed. The reader keeps nothing between two calls.
+
+The rights, in words. An owner host's role reads one item and puts one
+item under a condition on the zone's table, each for the item whose key is
+`report#` and its own host number, and for no other host's. A role that
+can put another host's item cannot forge its seal, and it can put an older
+sealed report of that host in the place of a newer one. No role deletes a
+report item. This tree writes no policy file and no role for it.
+
+The soak's local store holds the record in a file named `report-` and the
+host's number. Its open keeps every staging entry under such a name, and
+a create of that host's record over such an entry ends with no known
+outcome; the decision names both as open.
+
 ## Credential read
 
 A call reads the instance role's credentials when its client holds none,
