@@ -105,8 +105,8 @@ pub(super) struct Table {
     /// The count of made turns at which a closing snapshot ended the span that the last
     /// opening snapshot began, and `None` while that span stands open or none was opened.
     pub(super) ended: Option<usize>,
-    /// The length of one turn that each snapshot counts and returns ahead of its own read, by
-    /// the snapshot's place among the snapshots.
+    /// The length of one turn that the polling thread makes and returns ahead of each
+    /// snapshot's own read, by the snapshot's place among the snapshots.
     pub(super) turn_us: Option<fn(u64) -> u64>,
     /// The place of one snapshot among the snapshots, and the length with which the last made
     /// turn returns ahead of that snapshot's read.

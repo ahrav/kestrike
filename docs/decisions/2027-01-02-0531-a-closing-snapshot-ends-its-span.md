@@ -82,9 +82,11 @@ count of refused reports.
 
 Limits. Nothing was run on a host for this entry: no turn was timed
 ahead of the new member or behind it, and the entry states no measured
-figure. At the largest count the runtime's counter stands still, so two
-turns there are one turn to the span: a span that ends at that count is
-read as one that stands open, and a turn counted behind its end is
-folded into it. The span is the runtime's, in its end as in its
-opening: where two callers close one span, each states the count at
-which the first of their calls ended it.
+figure. No case holds the two lines of `hosted.rs` that map the seam's
+two reads onto the handle's two calls, and a `closing()` that maps onto
+the plain call builds and passes. At the largest count the runtime's
+counter stands still, so two turns there are one turn to the span: a
+span that ends at that count is read as one that stands open, and a
+turn counted behind its end is folded into it. The span is the
+runtime's, in its end as in its opening: where two callers close one
+span, each states the count at which the first of their calls ended it.

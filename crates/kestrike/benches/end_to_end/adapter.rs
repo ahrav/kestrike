@@ -555,7 +555,8 @@ impl<H: Hosted> Client for Adapter<H> {
     /// snapshot: the bound's first, or, where that one counts a turn above the opening
     /// answer's count and states no longest turn, since the last turn it counts has not
     /// returned, the first within the same wait whose last counted turn has. The turns that
-    /// later snapshots of the bound count, which wait for the port alone, are in no phase.
+    /// the polling thread makes behind the bound's first snapshot, while the bound waits for
+    /// the port alone, are in no phase.
     /// Where the wait ends ahead of the turn's return, the answer states the last snapshot's
     /// count and no longest turn.
     ///

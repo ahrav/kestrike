@@ -804,13 +804,14 @@ fn port_read(count: u64, read_us: u64) -> Snapshot {
 }
 
 /// NO BOUND'S WAIT IS IN A PHASE, at a closing bound: the bound waits through three snapshots
-/// whose read of the port is stale and takes the port's counts from the fourth, and each
-/// snapshot counts one more turn of the polling thread, ten microseconds longer than the one
+/// whose read of the port is stale and takes the port's counts from the fourth, and the
+/// polling thread makes one more turn at each snapshot, ten microseconds longer than the one
 /// ahead of it. The answer states the thread's CPU time as read ahead of the bound's first
 /// snapshot, and the count and the longest turn of that first snapshot: four turns, of which
-/// three stand in the phase, and a longest turn of 10. An adapter that took the three from
-/// the bound's last snapshot and read the clock behind it states seven turns, a longest turn
-/// of 40 and a CPU time of 5,007, all of the wait for the port.
+/// three stand in the phase, and a longest turn of 10. An adapter that read the clock behind
+/// the bound's last snapshot states a CPU time of 5,007, of the wait for the port; the seven
+/// turns and the longest turn of 40 that the thread has made by then stand in no snapshot of
+/// the bound.
 #[test]
 fn a_closing_bound_states_the_thread_s_readings_from_ahead_of_its_wait_for_the_port() {
     let (mut adapter, double) = waited(&[Some(20)]);
