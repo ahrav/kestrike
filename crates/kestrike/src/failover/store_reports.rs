@@ -1,88 +1,111 @@
-//! The report source over the zone's store: it reads each host's report record (`Key::Report`), which the
-//! host's writer keeps at the host's newest seal (`host::report_writer`), and answers by the contract of
-//! [`ReportSource::latest`]. It opens no seal and holds no report key.
+//! The reader of the hosts' report records of the zone's store: it answers each host's record (`Key::Report`)
+//! as the store holds it at this call's read. The record is the seal of its host writer's last commit
+//! (`host::report_writer`), which the host may have followed by newer seals for a time that nothing bounds
+//! (WRITER-LAG there). The reader is therefore no report source of the zone loop: it does not implement
+//! `ReportSource`, whose answer is the newest report a host has sealed, and no function of the tree hands it to
+//! a loop. It opens no seal and holds no report key.
 //!
 //! Invariants:
 //!
-//! - ANSWER-PER-HOST: a call gives one answer for each host it was asked for, at that host's place: the
-//!   record's bytes as the store holds them, cut at `MAX_LEN + 1` bytes, `None` where the host has no record,
-//!   and `Unreachable` where that host's read failed, and for no other host. The reads go out through the
-//!   exchange the source was given, in calls of at most [`AT_ONCE`] reads, each read under the exchange's own
-//!   deadline. A call of the exchange that panics, or that answers another count of reads than it was asked,
-//!   reads `Unreachable` for each host of that call and for none of another. Each call and each failed read
-//!   is told to the source's holder ([`Noting`]).
-//! - RECORD-AS-READ: the source keeps nothing between two calls, so an answer is the record as this call's
+//! - RECORD-PER-HOST: a call gives one answer for each host it was asked for, at that host's place, as it was
+//!   asked: the record's bytes as the store holds them, `None` where the host has no record, and the cause
+//!   where that host's read gave no answer ([`Unread`]), for no other host. A record longer than a report's
+//!   longest length (`MAX_LEN`) is answered by a fresh copy of its first `MAX_LEN + 1` bytes and the buffer that
+//!   held it is freed, so an answer keeps at most that many bytes of such a record, one byte more than any
+//!   report has. The buffers of one call of the exchange stand until that call's answers are taken.
+//! - LOST-BY-CALL: the reads go out through the exchange in the hosts' order, at most [`AT_ONCE`] to a call,
+//!   each read under the exchange's own deadline and the whole call of the reader under none. Where the
+//!   exchange sends one read at a time (`Exchange::at_once` reads 1), each read is a call of `Exchange::get` of
+//!   its own, and a read that unwinds is that host's [`Unread::Unwound`] alone. Where the exchange takes more
+//!   reads at once, a group is one call of `Exchange::get_all`, and a call that unwinds, or that answers
+//!   another count of reads than it was asked, is lost whole: each host of that call reads
+//!   [`Unread::Unwound`] or [`Unread::Miscounted`], and no host of another call. That holds also for an
+//!   exchange whose `get_all` sends its reads one behind the other. `Exchange::get_all` owes its results in
+//!   the order of its keys, which the reader does not check, and `Exchange::at_once` is read outside every
+//!   catch.
+//! - RECORD-AS-READ: the reader keeps nothing between two calls, so an answer is the record as this call's
 //!   read found it and a failed read is never answered from an earlier one. The exchange's read is strongly
-//!   consistent (`Exchange::get`), so a host's answers follow the order of its record's versions, the order
-//!   in which the host's writer committed its seals, and the store adds no lag of its own behind a commit.
+//!   consistent (`Exchange::get`), so an answer is the record's last commit at the read, and a host that is
+//!   named twice in one call has two reads with no order between them.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::failover::records::Host;
 use crate::failover::report::MAX_LEN;
-use crate::failover::zone_loop::sources::{ReportSource, Unreachable};
 use crate::storage::store::dynamo::{Exchange, Fault, text};
 use crate::storage::store::{AT_ONCE, Item, Key};
 
-/// What the source tells its holder of its reads (ANSWER-PER-HOST).
-pub trait Noting {
-    /// One call of the exchange returned, which sent `reads` reads.
-    fn called(&mut self, reads: u64);
-
-    /// The read of the record under the item key `key` failed with `fault`.
-    fn failed(&mut self, key: &str, fault: &Fault);
+/// Why the read of one host's record gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// The exchange answered the read with this fault.
+    Fault(Fault),
+    /// The read unwound, or the call of the exchange that carried it did.
+    Unwound,
+    /// The call of the exchange that carried the read answered another count of reads than it was asked.
+    Miscounted,
 }
 
-/// The fault code a holder is told for each read of a call of the exchange that panicked.
-pub const PANICKED: &str = "Panicked";
+/// One host's record as stored, `None` where the host has none, or why its read gave no answer.
+pub type Stored = Result<Option<Vec<u8>>, Unread>;
 
-/// The report source that reads each host's report record through `exchange` and tells `noting` of its
-/// calls.
-pub struct StoreReports<X, R> {
+/// The reader of the hosts' report records through `exchange` (RECORD-PER-HOST).
+pub struct StoredRecords<X> {
     exchange: X,
-    noting: R,
 }
 
-impl<X, R> StoreReports<X, R> {
-    pub fn new(exchange: X, noting: R) -> Self {
-        Self { exchange, noting }
+impl<X: Exchange> StoredRecords<X> {
+    pub fn new(exchange: X) -> Self {
+        Self { exchange }
     }
-}
 
-impl<X: Exchange, R: Noting> ReportSource for StoreReports<X, R> {
-    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+    /// Each host's record as the store holds it at this call's read, at the host's place in `hosts`.
+    pub fn read(&mut self, hosts: &[Host]) -> Vec<Stored> {
         let at_once = self.exchange.at_once().clamp(1, AT_ONCE);
         let mut answers = Vec::with_capacity(hosts.len());
         for group in hosts.chunks(at_once) {
             let keys: Vec<String> = (group.iter())
                 .map(|host| text(&Key::Report(*host)))
                 .collect();
-            // A panic of the call is the failure of each of its reads: it leaves every other call's answers
-            // and the caller's tick as they stand.
-            let call = catch_unwind(AssertUnwindSafe(|| self.exchange.get_all(&keys)));
-            (self.noting).called(u64::try_from(keys.len()).unwrap_or(u64::MAX));
-            let items = match call {
-                Ok(items) if items.len() == keys.len() => items,
-                Ok(_) => keys.iter().map(|_| Err(Fault::Transport)).collect(),
-                Err(_) => (keys.iter())
-                    .map(|_| Err(Fault::Error(PANICKED.to_owned())))
-                    .collect(),
+            let items = match at_once {
+                1 => keys.iter().map(|key| self.one(key)).collect(),
+                _ => self.all(&keys),
             };
-            for (key, item) in keys.iter().zip(items) {
-                answers.push(match item {
-                    Ok(item) => Ok(item.map(|Item { mut value, .. }| {
-                        value.truncate(MAX_LEN + 1);
-                        value
-                    })),
-                    Err(fault) => {
-                        self.noting.failed(key, &fault);
-                        Err(Unreachable)
-                    }
-                });
-            }
+            answers.extend(items.into_iter().map(|item| item.map(stored)));
         }
         answers
     }
+
+    /// One read as a call of its own: an unwind of it is this read's alone (LOST-BY-CALL).
+    fn one(&mut self, key: &str) -> Result<Option<Item>, Unread> {
+        let read = catch_unwind(AssertUnwindSafe(|| self.exchange.get(key)));
+        read.map_or(Err(Unread::Unwound), |item| item.map_err(Unread::Fault))
+    }
+
+    /// The reads of `keys` as one call of the exchange, which is lost whole where it unwinds or answers another
+    /// count of reads (LOST-BY-CALL).
+    fn all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Unread>> {
+        let lost = |cause: Unread| keys.iter().map(|_| Err(cause.clone())).collect();
+        match catch_unwind(AssertUnwindSafe(|| self.exchange.get_all(keys))) {
+            Ok(items) if items.len() == keys.len() => {
+                let items = items.into_iter();
+                items.map(|item| item.map_err(Unread::Fault)).collect()
+            }
+            Ok(_) => lost(Unread::Miscounted),
+            Err(_) => lost(Unread::Unwound),
+        }
+    }
+}
+
+/// The bytes of `item` as the reader answers them: the record where it is no longer than a report's longest
+/// length, and otherwise a fresh copy of its first `MAX_LEN + 1` bytes, with the record's own buffer freed here
+/// (RECORD-PER-HOST).
+fn stored(item: Option<Item>) -> Option<Vec<u8>> {
+    let Item { value, .. } = item?;
+    Some(match value.len() > MAX_LEN {
+        true => value[..=MAX_LEN].to_vec(),
+        false => value,
+    })
 }
 
 #[cfg(test)]

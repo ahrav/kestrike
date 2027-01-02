@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use super::{Counts, Failure, Named, PACE_US, Place, Sink, Writer, place};
@@ -65,7 +65,10 @@ enum Fault {
     UnknownLost,
     /// The write's reply is lost now and the write reaches the store at [`Table::land`].
     UnknownLate,
+    /// The store answers the write as over its rate limit and does not commit it.
     Throttled,
+    /// The store commits the write and answers it as over its rate limit.
+    ThrottledCommitted,
     Unsent,
     Rejected,
     Denied,
@@ -198,6 +201,10 @@ impl Store for Table {
                 Outcome::Unknown
             }
             Some(Fault::Throttled) => Outcome::Throttled,
+            Some(Fault::ThrottledCommitted) => {
+                mem.commit(write);
+                Outcome::Throttled
+            }
             Some(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
             Some(Fault::Rejected) => Outcome::NotCommitted(Refusal::Rejected),
             Some(Fault::Denied) => Outcome::NotCommitted(Refusal::Denied),
@@ -324,6 +331,7 @@ fn a_write_of_unknown_outcome_is_settled_by_a_read_ahead_of_the_next_write() {
         (Fault::UnknownCommitted, Failure::Unknown),
         (Fault::UnknownLost, Failure::Unknown),
         (Fault::Throttled, Failure::Throttled),
+        (Fault::ThrottledCommitted, Failure::Throttled),
     ];
     for (fault, failure) in faults {
         let (table, mut writer, mut sink, place) = world();
@@ -340,16 +348,20 @@ fn a_write_of_unknown_outcome_is_settled_by_a_read_ahead_of_the_next_write() {
         let calls = table.calls();
         assert_eq!(calls[sent.len()], Call::Read, "{fault:?}");
         match fault {
-            Fault::UnknownCommitted => assert_eq!(calls.len(), sent.len() + 1),
+            Fault::UnknownCommitted | Fault::ThrottledCommitted => {
+                assert_eq!(calls.len(), sent.len() + 1, "{fault:?}");
+                assert_eq!(writer.counts().passed, 1, "{fault:?}");
+            }
             _ => assert_eq!(calls[sent.len() + 1..], [exact(1, &second)], "{fault:?}"),
         }
         assert_eq!(table.stands(), (second, 2), "{fault:?}");
     }
 }
 
-/// WRITER-LAG, its first half: three writes in a row end unknown and never reach the store, each with a
-/// newer seal. While none commits the record keeps its version and its bytes. The commit that follows carries
-/// the seal that is the newest at its write, one version above, so no older seal was committed between.
+/// WRITER-LAG: three writes in a row end unknown and never reach the store, each with a newer seal. While none
+/// commits the record keeps its version and its bytes. The commit that follows carries the seal that the writer
+/// took last, one version above, so no older seal was committed between. The whole trace stands: a read
+/// ahead of each write but the first of the run, also behind a second and a third unknown outcome.
 #[test]
 fn behind_a_run_of_unknown_outcomes_the_next_commit_carries_the_newest_seal_and_no_older_one() {
     let (table, mut writer, mut sink, place) = world();
@@ -357,7 +369,7 @@ fn behind_a_run_of_unknown_outcomes_the_next_commit_carries_the_newest_seal_and_
     let first = boot.seal();
     sink.deliver(&first);
     assert_eq!(writer.attempt(&place), []);
-    let mut carried = Vec::new();
+    let mut trace = vec![Call::Read, create(&first)];
     for round in 0..3 {
         let seal = boot.seal();
         sink.deliver(&seal);
@@ -370,19 +382,17 @@ fn behind_a_run_of_unknown_outcomes_the_next_commit_carries_the_newest_seal_and_
         };
         assert_eq!(named, once, "round {round}");
         assert_eq!(table.stands(), (first.clone(), 1), "round {round}");
-        carried.push(exact(1, &seal));
+        if round > 0 {
+            trace.push(Call::Read);
+        }
+        trace.push(exact(1, &seal));
     }
     let newest = boot.seal();
     sink.deliver(&newest);
     assert_eq!(writer.attempt(&place), []);
     assert_eq!(table.stands(), (newest.clone(), 2));
-    carried.push(exact(1, &newest));
-    // Each write that went out carried the newest seal of its moment, and a read stood ahead of each but the
-    // first.
-    let writes: Vec<Call> = (table.calls().into_iter().skip(2))
-        .filter(|call| *call != Call::Read)
-        .collect();
-    assert_eq!(writes, carried);
+    trace.extend([Call::Read, exact(1, &newest)]);
+    assert_eq!(table.calls(), trace);
     assert_eq!(writer.counts().unknown, 3);
     assert_eq!(writer.counts().written, 2);
 }
@@ -405,9 +415,10 @@ fn a_seal_that_lands_while_the_settling_read_is_out_is_the_one_the_write_carries
     assert_eq!(table.calls(), [Call::Read, create(&landed)]);
 }
 
-/// WRITER-LAG, its form: a seal lands as a write of an older seal begins, and that write ends unknown. The
-/// attempt behind it, one rest later, reads the record and commits the seal that landed: three requests from
-/// the seal's landing to its commit, the write that was out, the settling read and the write that carries it.
+/// NEWEST-SEAL, the take as the moment of choice: a seal lands as a write of an older seal begins, behind that
+/// attempt's last take, and that write ends unknown. The seal waits for the attempt behind it, which reads the
+/// record and commits it: three requests from the seal's landing to its commit, the write that was out, the
+/// settling read and the write that carries it.
 #[test]
 fn a_seal_that_lands_as_a_write_begins_is_committed_by_the_attempt_behind_one_unknown_write() {
     let (table, mut writer, mut sink, place) = world();
@@ -486,12 +497,13 @@ fn an_ended_writer_s_late_write_takes_the_place_of_no_newer_seal() {
             assert_eq!(table.stands(), (seal.clone(), 2));
         }
         assert_eq!(running.counts().boots, 1, "{lands_first}");
-        assert_eq!(running.counts().rivals, 0, "{lands_first}");
+        assert_eq!(running.counts().displaced, 0, "{lands_first}");
     }
 }
 
 /// LATE-WRITE-LOSES: where the record moved and holds a seal of the writer's own boot with a higher sequence
-/// than the held one, the held seal is done: the writer sends no write of it and writes on from that version.
+/// than the held one, the held seal is dropped and counted: the writer sends no write of it and writes on from
+/// that version.
 #[test]
 fn a_record_of_the_writer_s_own_boot_with_a_higher_sequence_ends_the_held_seal() {
     let (table, mut writer, mut sink, place) = world();
@@ -509,14 +521,17 @@ fn a_record_of_the_writer_s_own_boot_with_a_higher_sequence_ends_the_held_seal()
     assert_eq!(writer.attempt(&place), []);
     assert_eq!(table.calls()[2..], [exact(1, &two), Call::Read]);
     assert_eq!(table.stands(), (three, 2));
+    assert_eq!(writer.counts().passed, 1);
     sink.deliver(&four);
     assert_eq!(writer.attempt(&place), []);
     assert_eq!(table.calls().last(), Some(&exact(2, &four)));
     assert_eq!(writer.counts().boots, 0);
 }
 
-/// LATE-WRITE-LOSES: two writers run at once for one host number. Each finds the other's record behind its
-/// own commit, names the second writer once for that change of boot, replaces the record and goes on.
+/// LATE-WRITE-LOSES: two writers run at once for one host number. Each reads the other's record where it last
+/// wrote its own, says so once for that change of boot, replaces the record and goes on. The line says what
+/// the read found and what the writer sets out to do, and of a second writer only that it or another hand put
+/// the record.
 #[test]
 fn two_writers_that_run_at_once_are_named_once_for_each_change_of_boot_and_neither_stops() {
     let table = Table::default();
@@ -544,30 +559,35 @@ fn two_writers_that_run_at_once_are_named_once_for_each_change_of_boot_and_neith
             sink.deliver(&seal);
             // The write on the version this writer knew is refused, and nothing is said of it yet.
             assert_eq!(writer.attempt(place), [], "round {round}, writer {at}");
-            let rival = Named::Rival {
+            let displaced = Named::Displaced {
                 host: host(),
                 other: Some([other; 16]),
                 changes: round + at as u64,
             };
-            assert_eq!(writer.attempt(place), [rival], "round {round}, writer {at}");
+            assert_eq!(
+                writer.attempt(place),
+                [displaced],
+                "round {round}, writer {at}"
+            );
             stands += 1;
             assert_eq!(table.stands(), (seal, stands), "round {round}, writer {at}");
         }
     }
     let counts = writers.map(|(writer, ..)| writer.counts());
-    assert_eq!(counts.map(|counts| counts.rivals), [3, 3]);
+    assert_eq!(counts.map(|counts| counts.displaced), [3, 3]);
     assert_eq!(counts.map(|counts| counts.boots), [3, 4]);
     assert_eq!(counts.map(|counts| counts.written), [4, 4]);
-    let line = Named::Rival {
+    let line = Named::Displaced {
         host: host(),
         other: Some([2; 16]),
         changes: 1,
     };
     assert_eq!(
         line.to_string(),
-        "report writer of host 7: a second writer runs at once for this host's number: the record held a report \
-         of boot 02020202020202020202020202020202 behind this writer's own commit and was replaced on its \
-         version, and neither writer stops; change of boot 1"
+        "report writer of host 7: a read found that the record holds a report of boot \
+         02020202020202020202020202020202 where this writer last read or wrote a report of its own boot, so a \
+         second writer for this host's number or another hand put it; the writer sets out to replace it on its \
+         version and does not stop; change of boot 1"
     );
 }
 
@@ -606,7 +626,8 @@ fn each_failure_is_counted_and_its_kind_named_once_behind_the_start_and_behind_e
     assert_eq!(writer.attempt(&place), [failed(Failure::Unsent)]);
     assert_eq!(
         failed(Failure::Unsent).to_string(),
-        "report writer of host 7: a write's call ended ahead of its first request byte"
+        "report writer of host 7: a write's call ended ahead of its first request byte; the writer keeps the \
+         seal for its next attempt"
     );
 }
 
@@ -692,23 +713,400 @@ fn a_delivery_returns_while_a_store_request_holds_the_writer() {
     assert_eq!(table.calls(), [Call::Read, create(&first), exact(1, &last)]);
 }
 
-/// PACED: the store fails the writer's first read. No second attempt comes inside a quarter of the pace, and
-/// one pace later the writer reads again and writes the seal it held, with no new delivery.
+/// The wait that the pace's case steps in the place of the place's own: a rest ends where the case has stepped
+/// the clock to its end or has ended the run, and at nothing else.
+#[derive(Default)]
+struct Stepped {
+    steps: Mutex<Steps>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Steps {
+    now_us: u64,
+    /// The length of each rest the writer asked for.
+    asked: Vec<u64>,
+    /// The end of the rest the writer stands in.
+    resting: Option<u64>,
+    over: bool,
+}
+
+impl Stepped {
+    /// The writer's side: a rest of `us` from the clock's time, which returns whether the run goes on.
+    fn rest(&self, us: u64) -> bool {
+        let mut steps = self.steps.lock().unwrap();
+        steps.asked.push(us);
+        let end_us = steps.now_us + us;
+        steps.resting = Some(end_us);
+        self.changed.notify_all();
+        let resting = |steps: &mut Steps| steps.now_us < end_us && !steps.over;
+        let mut steps = self.changed.wait_while(steps, resting).unwrap();
+        steps.resting = None;
+        !steps.over
+    }
+
+    /// Waits until the writer stands in its rest of the number `rest`, counted from 1, and returns that rest's
+    /// end. Every request of the attempt ahead of that rest is sent by then.
+    #[track_caller]
+    fn resting(&self, rest: usize) -> u64 {
+        let ahead = |steps: &mut Steps| steps.asked.len() < rest || steps.resting.is_none();
+        let steps = self.steps.lock().unwrap();
+        let limit = Duration::from_secs(10);
+        let (steps, timed) = (self.changed.wait_timeout_while(steps, limit, ahead)).unwrap();
+        assert!(
+            !timed.timed_out(),
+            "the writer stands in no rest {rest} within ten seconds"
+        );
+        assert_eq!(steps.asked.len(), rest, "the rests the writer asked for");
+        steps.resting.unwrap()
+    }
+
+    fn step(&self, to_us: u64) {
+        self.steps.lock().unwrap().now_us = to_us;
+        self.changed.notify_all();
+    }
+
+    fn end(&self) {
+        self.steps.lock().unwrap().over = true;
+        self.changed.notify_all();
+    }
+}
+
+/// PACED: the run asks its wait for one rest of `PACE_US` behind each attempt and makes no attempt while that
+/// rest stands. The store fails the writer's first read. With the clock one microsecond below the rest's end the
+/// writer has sent nothing more, also once a newer seal has landed inside the rest; with the clock at the end it
+/// reads again, writes the seal that landed, and asks for its next rest. A run that asks for a part of the
+/// pace, or for no rest while it holds a seal, fails the length asked or sends its second read below the end.
+/// The wait is the case's: the place's own wait, which `run` hands to the same loop, ends at the sink's end
+/// and at its time alone (`Place::rest`).
 #[test]
-fn a_failed_attempt_is_not_tried_again_ahead_of_the_next_pace() {
+fn the_rest_is_asked_of_the_wait_once_behind_each_attempt_and_no_attempt_comes_below_its_end() {
     let table = Table::default();
     table.fault([Fault::Unread]);
     let (mut sink, place) = place();
     let writer = Writer::new(table.clone(), host());
-    let run = std::thread::spawn(move || writer.run(&place, |_| ()));
-    let seal = Boot::new(1).seal();
-    sink.deliver(&seal);
-    until(|| !table.calls().is_empty());
-    std::thread::sleep(Duration::from_micros(PACE_US / 4));
+    let wait = Arc::new(Stepped::default());
+    let rests = Arc::clone(&wait);
+    let run = std::thread::spawn(move || writer.paced(&place, |_, us| rests.rest(us), |_| ()));
+    let mut boot = Boot::new(1);
+    let (first, landed) = (boot.seal(), boot.seal());
+    sink.deliver(&first);
+    let end_us = wait.resting(1);
+    assert_eq!(end_us, PACE_US);
     assert_eq!(table.calls(), [Call::Read]);
-    until(|| table.record().is_some());
-    assert_eq!(table.calls(), [Call::Read, Call::Read, create(&seal)]);
-    drop(sink);
+    wait.step(end_us - 1);
+    sink.deliver(&landed);
+    assert_eq!(wait.resting(1), end_us);
+    assert_eq!(table.calls(), [Call::Read]);
+    wait.step(end_us);
+    assert_eq!(wait.resting(2), end_us + PACE_US);
+    assert_eq!(table.calls(), [Call::Read, Call::Read, create(&landed)]);
+    wait.end();
     let counts = run.join().unwrap();
     assert_eq!((counts.unread, counts.written), (1, 1));
+}
+
+/// BESIDE-THE-LOOP: when the sink is gone the run ends and drops the seal in the place and the seal in the
+/// writer's hand. A sink that is gone ahead of the run leaves a seal in the place, and the run sends nothing. A
+/// sink that goes while a write is out, behind a newer delivery, leaves one seal in the writer's hand, the one
+/// whose write the store did not take, and one in the place: the run ends behind that write with no further
+/// request. A run that sends what it still holds at its end sends a create behind the sink's end in both.
+#[test]
+fn at_the_sink_s_end_the_seal_in_the_place_and_the_seal_in_the_writer_s_hand_are_dropped() {
+    let mut boot = Boot::new(1);
+    let (first, second) = (boot.seal(), boot.seal());
+    let (table, writer, mut sink, place) = world();
+    sink.deliver(&first);
+    drop(sink);
+    assert_eq!(writer.run(&place, |_| ()), Counts::default());
+    assert_eq!(table.calls(), []);
+
+    let (table, writer, mut sink, place) = world();
+    sink.deliver(&first);
+    table.fault([Fault::Unsent]);
+    let mut ends = Some(sink);
+    table.mem().hook = Some(Box::new(move |call| {
+        if *call != Call::Read
+            && let Some(mut sink) = ends.take()
+        {
+            // The newer seal lands, and the sink is dropped here.
+            sink.deliver(&second);
+        }
+    }));
+    let mut said = Vec::new();
+    let counts = writer.run(&place, |named| said.push(named));
+    assert_eq!(said, [failed(Failure::Unsent)]);
+    assert_eq!(table.calls(), [Call::Read, create(&first)]);
+    assert_eq!(table.record(), None);
+    let counted = Counts {
+        unsent: 1,
+        ..Counts::default()
+    };
+    assert_eq!(counts, counted);
+}
+
+/// A writer behind one commit of its own and one of another hand: the record holds the fourth seal of the
+/// writer's boot at version 2, the writer knew version 1, and its write of the second seal on that version was
+/// refused, so its next attempt reads the record. The five seals are the boot's first five.
+fn behind_a_higher_sequence() -> (Table, Writer<Table>, Sink, Place, [Vec<u8>; 5]) {
+    let (table, mut writer, mut sink, place) = world();
+    let mut boot = Boot::new(1);
+    let seals = [(); 5].map(|()| boot.seal());
+    sink.deliver(&seals[0]);
+    assert_eq!(writer.attempt(&place), []);
+    let ahead = Write::Exact {
+        expect: version(&table),
+        value: seals[3].clone(),
+    };
+    table.mem().commit(&ahead);
+    sink.deliver(&seals[1]);
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(table.calls()[2..], [exact(1, &seals[1])]);
+    (table, writer, sink, place, seals)
+}
+
+/// LATE-WRITE-LOSES, on the near side of the settling read: the read finds the fourth seal of the writer's boot,
+/// and the third seal lands while that read is out, so it is the attempt's last take. It is not above the
+/// record's sequence: the writer drops it, counts it and sends no write. A writer that compares only the seal
+/// it held ahead of the read writes the third seal over the fourth.
+#[test]
+fn a_seal_that_lands_in_the_settling_read_at_or_below_the_sequence_it_found_is_dropped_and_counted()
+{
+    let (table, mut writer, sink, place, seals) = behind_a_higher_sequence();
+    let sink = Arc::new(Mutex::new(sink));
+    let (lands, third, mut landed) = (Arc::clone(&sink), seals[2].clone(), false);
+    table.mem().hook = Some(Box::new(move |call| {
+        if *call == Call::Read && !std::mem::replace(&mut landed, true) {
+            lands.lock().unwrap().deliver(&third);
+        }
+    }));
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(table.calls()[3..], [Call::Read]);
+    assert_eq!(table.stands(), (seals[3].clone(), 2));
+    assert_eq!(writer.counts().passed, 1);
+    sink.lock().unwrap().deliver(&seals[4]);
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(table.calls()[4..], [exact(2, &seals[4])]);
+    assert_eq!(table.stands(), (seals[4].clone(), 3));
+}
+
+/// LATE-WRITE-LOSES, on the far side of the settling read: the read finds the fourth seal of the writer's boot
+/// and the held second seal is dropped. The third seal lands behind that attempt, and then the fourth once
+/// more. The writer keeps the record's boot and sequence from its read, so each is dropped and counted with no
+/// request. A writer that keeps the version alone writes the third seal over the fourth on that version.
+#[test]
+fn a_seal_that_lands_behind_an_attempt_at_or_below_the_record_s_sequence_is_dropped_and_counted() {
+    let (table, mut writer, mut sink, place, seals) = behind_a_higher_sequence();
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(writer.counts().passed, 1);
+    for (seal, passed) in [(&seals[2], 2), (&seals[3], 3)] {
+        sink.deliver(seal);
+        assert_eq!(writer.attempt(&place), []);
+        assert_eq!(writer.counts().passed, passed);
+    }
+    assert_eq!(table.calls()[3..], [Call::Read]);
+    assert_eq!(table.stands(), (seals[3].clone(), 2));
+    sink.deliver(&seals[4]);
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(table.calls()[4..], [exact(2, &seals[4])]);
+}
+
+/// LATE-WRITE-LOSES: the writer commits three seals in their order. The second is then handed over once more,
+/// as an output of an earlier turn that is delivered again, and then the third. The writer keeps the boot and
+/// the sequence of its last answered commit, so each is dropped and counted and no request goes out. A writer
+/// that orders seals by their delivery alone writes the second seal over the third.
+#[test]
+fn an_older_seal_delivered_again_behind_a_commit_is_dropped_and_no_write_goes_out() {
+    let (table, mut writer, mut sink, place) = world();
+    let mut boot = Boot::new(1);
+    let seals = [boot.seal(), boot.seal(), boot.seal()];
+    for seal in &seals {
+        sink.deliver(seal);
+        assert_eq!(writer.attempt(&place), []);
+    }
+    let sent = table.calls();
+    assert_eq!(sent.len(), 4);
+    for (seal, passed) in [(&seals[1], 1), (&seals[2], 2)] {
+        sink.deliver(seal);
+        assert_eq!(writer.attempt(&place), []);
+        assert_eq!(writer.counts().passed, passed);
+    }
+    assert_eq!(table.calls(), sent);
+    assert_eq!(table.stands(), (seals[2].clone(), 3));
+}
+
+/// Another hand's write of a seal of the boot `boot` in the record's place, on the version that stands.
+fn put(table: &Table, boot: u8) -> Vec<u8> {
+    let seal = Boot::new(boot).seal();
+    let write = match table.record() {
+        None => Write::Create(seal.clone()),
+        Some(item) => Write::Exact {
+            expect: item.version,
+            value: seal.clone(),
+        },
+    };
+    let committed = table.mem().commit(&write);
+    assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+    seal
+}
+
+/// LATE-WRITE-LOSES: a change of boot is counted and said once for each boot that the writer reads in the
+/// record's place, a second one ahead of a commit of the writer's own as well. The record holds a seal of boot 2
+/// and the store denies the writer's write; another hand then puts a seal of boot 3 there. The writer's next
+/// read says the second change. A writer that keeps one flag for a record of another boot says nothing of
+/// boot 3.
+#[test]
+fn a_second_change_of_boot_ahead_of_an_own_commit_is_counted_and_told() {
+    let (table, mut writer, mut sink, place) = world();
+    put(&table, 2);
+    let seal = Boot::new(1).seal();
+    sink.deliver(&seal);
+    table.fault([Fault::Denied]);
+    let change = |other: u8, changes| Named::Boot {
+        host: host(),
+        other: Some([other; 16]),
+        changes,
+    };
+    let named = writer.attempt(&place);
+    assert_eq!(named, [change(2, 1), failed(Failure::Denied)]);
+    put(&table, 3);
+    // The write on the version of boot 2's record is refused, and the read behind it finds boot 3.
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(writer.attempt(&place), [change(3, 2)]);
+    assert_eq!(table.stands(), (seal, 3));
+    let counts = writer.counts();
+    assert_eq!((counts.boots, counts.displaced, counts.moved), (2, 0, 1));
+}
+
+/// BESIDE-THE-LOOP: a line says what the writer read or was answered and what it sets out to do, and none says
+/// that a write committed. The record holds an ended boot's seal and the store denies the writer's write of its
+/// own: the attempt's two lines are the read's finding with the writer's intent, and the denial. The record
+/// stands as the read found it. A line that says the record "was replaced" at that read states a write that
+/// the store never took.
+#[test]
+fn a_line_says_what_the_read_saw_and_what_the_writer_sets_out_to_do_and_a_denied_write_changes_no_line()
+ {
+    let (table, mut writer, mut sink, place) = world();
+    let left = put(&table, 2);
+    sink.deliver(&Boot::new(1).seal());
+    table.fault([Fault::Denied, Fault::Denied]);
+    let named = writer.attempt(&place);
+    let lines: Vec<String> = named.iter().map(ToString::to_string).collect();
+    let said = [
+        "report writer of host 7: a read found that the record holds a report of boot \
+         02020202020202020202020202020202; the writer sets out to replace it on its version; change of boot 1",
+        "report writer of host 7: the store denied a write to this host's principal; the writer keeps the seal \
+         for its next attempt",
+    ];
+    assert_eq!(lines, said);
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(table.stands(), (left, 1));
+    assert_eq!(writer.counts().written, 0);
+    assert_eq!(writer.counts().denied, 2);
+}
+
+/// `Counts::written` counts the store's answers that a write committed. The store commits the writer's second
+/// write and loses its reply: the settling read finds that seal as the record, the seal counts as passed and no
+/// second write of it goes out, and `written` stays at the one answer. A kind of failure is said again only
+/// behind a commit that the store answered: the unknown outcome behind the unanswered commit is not said, and
+/// the one behind the next answered commit is.
+#[test]
+fn written_counts_the_store_s_answers_and_a_commit_that_no_answer_told_is_not_among_them() {
+    let (table, mut writer, mut sink, place) = world();
+    let mut boot = Boot::new(1);
+    let (first, second, third) = (boot.seal(), boot.seal(), boot.seal());
+    sink.deliver(&first);
+    assert_eq!(writer.attempt(&place), []);
+    table.fault([Fault::UnknownCommitted]);
+    sink.deliver(&second);
+    assert_eq!(writer.attempt(&place), [failed(Failure::Unknown)]);
+    assert_eq!(table.stands(), (second, 2));
+    assert_eq!(writer.attempt(&place), []);
+    let counted = Counts {
+        written: 1,
+        unknown: 1,
+        passed: 1,
+        ..Counts::default()
+    };
+    assert_eq!(writer.counts(), counted);
+    table.fault([Fault::UnknownLost]);
+    sink.deliver(&third);
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(writer.attempt(&place), []);
+    assert_eq!(table.stands(), (third, 3));
+    table.fault([Fault::UnknownLost]);
+    sink.deliver(&boot.seal());
+    assert_eq!(writer.attempt(&place), [failed(Failure::Unknown)]);
+}
+
+/// LATE-WRITE-LOSES: a record whose bytes state no writer of this host, as bytes that are no report and a seal
+/// of another host's are, is one the writer sets out to replace on its version, and says so with no boot.
+#[test]
+fn a_record_that_states_no_writer_of_this_host_is_replaced_on_its_version() {
+    let foreign = Boot::of(Host::new(HOST + 1).unwrap(), 1).seal();
+    for value in [b"no report".to_vec(), foreign] {
+        let (table, mut writer, mut sink, place) = world();
+        table.mem().commit(&Write::Create(value));
+        let seal = Boot::new(1).seal();
+        sink.deliver(&seal);
+        let found = Named::Boot {
+            host: host(),
+            other: None,
+            changes: 1,
+        };
+        assert_eq!(writer.attempt(&place), [found]);
+        assert_eq!(table.calls(), [Call::Read, exact(1, &seal)]);
+        assert_eq!(table.stands(), (seal, 2));
+        assert_eq!(
+            found.to_string(),
+            "report writer of host 7: a read found that the record holds no report of this host; the writer \
+             sets out to replace it on its version; change of boot 1"
+        );
+    }
+}
+
+/// LATE-WRITE-LOSES for a create: a writer ends with its first write, a create, in flight. Where that create
+/// reaches the store behind the running writer's create, the store refuses it, since a record stands. Where it
+/// reaches the store between the running writer's read, which found no record, and its create, the running
+/// writer's create is refused; it reads the ended boot's record and replaces it on its version. In both orders
+/// the record ends as the running writer's seal.
+#[test]
+fn a_late_create_of_an_ended_writer_takes_the_place_of_no_record_that_stands() {
+    for lands_first in [false, true] {
+        let table = Table::default();
+        let (mut old_sink, old_place) = place();
+        let mut ended = Writer::new(table.clone(), host());
+        old_sink.deliver(&Boot::new(1).seal());
+        table.fault([Fault::UnknownLate]);
+        assert_eq!(ended.attempt(&old_place), [failed(Failure::Unknown)]);
+        drop((ended, old_sink, old_place));
+        assert_eq!(table.record(), None);
+
+        let (mut sink, place) = place();
+        let mut running = Writer::new(table.clone(), host());
+        let seal = Boot::new(2).seal();
+        sink.deliver(&seal);
+        if lands_first {
+            let (store, mut landed) = (table.clone(), false);
+            table.mem().hook = Some(Box::new(move |call| {
+                if *call != Call::Read && !std::mem::replace(&mut landed, true) {
+                    assert_eq!(store.land(), [Outcome::Committed(Version::FIRST)]);
+                }
+            }));
+            assert_eq!(running.attempt(&place), []);
+            let left = Named::Boot {
+                host: host(),
+                other: Some([1; 16]),
+                changes: 1,
+            };
+            assert_eq!(running.attempt(&place), [left]);
+            assert_eq!(table.stands(), (seal, 2));
+            assert_eq!(running.counts().moved, 1);
+        } else {
+            assert_eq!(running.attempt(&place), []);
+            let refused = Outcome::NotCommitted(Refusal::Condition);
+            assert_eq!(table.land(), [refused]);
+            assert_eq!(table.stands(), (seal, 1));
+        }
+    }
 }
