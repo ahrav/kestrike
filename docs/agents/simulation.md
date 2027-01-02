@@ -215,7 +215,9 @@ premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
 generator version 5 and the default counts; about one in a hundred, 3 of
 those roots, at generator version 4), so give its run count and
 report none caught as a candidate minor bug in the harness only from
-about 1,000 finished runs at the default counts, a working value. Count
+about 1,000 finished runs at the default counts, a working value. NOT
+KEPT at generator version 7: that frequency was read at version 5, and
+no run of those roots at the default counts was made under version 7. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs
 stopped at a `turns`, `same_time` or `no_progress` limit, and check the
 sweep's count overrides first. A no-effect run of such a control shows neither

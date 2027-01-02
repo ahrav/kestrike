@@ -189,10 +189,37 @@ pub(super) enum Plant {
     RestedUndrained,
     /// The rekey asks and commits each client ahead of the next one's check.
     ClientByClient,
+    /// An engine's terminal of a get that reads `Incomplete` reads `Failed` under the same status where the get's step reads it, ahead of the driver's note of it and of the driver's own terminal: an engine that reports a failure behind a fragment it handed out.
+    FailedBehind,
 }
 
 thread_local! {
     static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+    /// The terminals [`failed_behind`] changed on this thread since [`fail_behind`] planted its defect.
+    static FAILED_BEHIND: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `decided`, the terminal an engine gave a get, as the get's step reads it: under [`Plant::FailedBehind`] an `Incomplete` reads `Failed` with its status, and the change is counted; every other terminal stands as the engine gave it.
+pub(super) fn failed_behind(mut decided: super::fetch::Terminal) -> super::fetch::Terminal {
+    if let super::fetch::Outcome::Incomplete(status) = decided.outcome
+        && planted(Plant::FailedBehind)
+    {
+        decided.outcome = super::fetch::Outcome::Failed(status);
+        FAILED_BEHIND.set(FAILED_BEHIND.get() + 1);
+    }
+    decided
+}
+
+/// Plants [`Plant::FailedBehind`] on this thread until the returned guard drops, with its count of changed terminals at zero.
+#[must_use = "the plant stands while the guard lives"]
+pub(super) fn fail_behind() -> Planted {
+    FAILED_BEHIND.set(0);
+    plant(Plant::FailedBehind)
+}
+
+/// The terminals that [`Plant::FailedBehind`] changed on this thread since [`fail_behind`] planted it.
+pub(super) fn failed_behind_count() -> u64 {
+    FAILED_BEHIND.get()
 }
 
 /// Whether `plant` stands on this thread.
@@ -201,7 +228,7 @@ pub(super) fn planted(plant: Plant) -> bool {
 }
 
 /// A planted defect, taken out again when the guard drops.
-struct Planted;
+pub(super) struct Planted;
 
 impl Drop for Planted {
     fn drop(&mut self) {
@@ -214,6 +241,12 @@ impl Drop for Planted {
 fn plant(plant: Plant) -> Planted {
     PLANT.set(Some(plant));
     Planted
+}
+
+/// Plants [`Plant::ZeroAllocation`] on this thread until the returned guard drops, for a case of the cluster world: each fragment's manifest reads allocation zero where a get's step takes it, so the driver fails the get that its engine completed.
+#[must_use = "the plant stands while the guard lives"]
+pub(super) fn name_allocation_zero() -> Planted {
+    plant(Plant::ZeroAllocation)
 }
 
 /// THE ROWS' WORD, held behind a turn of `driver`: takes the word and reads the rows, and where the word read false holds the rows equal to `kept`, the rows behind the turn before; it then keeps this turn's rows there and returns the word. Each scene's round calls it behind its driver's turn, so a case that drives a path in a turn whose word reads false rejects a driver that writes a member of a row on that path and sets no word.
@@ -4501,6 +4534,55 @@ fn a_get_s_two_limits_are_inclusive_and_the_owner_refuses_an_object_above_either
             scene.drain();
         });
     }
+}
+
+/// The outcome an engine gave a get stands with that get, whatever buffer it holds. Under limits of (0, 0) a get's buffer holds no byte, and buffers that hold none share one address. The wrong form is a record of the engines' outcomes that names a get by the place of its buffer. Two gets stand with their terminals untaken: one of a key the volume does not hold, which its engine ended `Missing`, and one of an object of one byte, which its engine failed for size. Read the later one first, each holds its own engine's outcome, by its operation's id, ahead of the take of its terminal. The outcome lasts as long as the operation's entry of the table: the take of each of these two releases its entry, and the outcome reads none behind it, while a get whose engine request still waits to retire keeps its entry, and the outcome with it, behind the take. Under a record by the buffer's place the second get's note takes the first's, and the first get reads none.
+#[test]
+fn two_gets_with_empty_buffers_each_hold_the_outcome_their_engine_gave() {
+    use super::fetch::Outcome as Fetched;
+    let object = payload(1, 1);
+    let published = [(key(2), 0, object.as_slice())];
+    let limits = Limits {
+        metadata_cap: 0,
+        body_cap: 0,
+    };
+    let sizes = Sizes { limits, ..SIZES };
+    scene_sized(0x3258, slot_zero, &published, sizes, |mut scene| {
+        scene.open(1);
+        let absent = scene.submit(key(3), Request::Get, &[], 40_000);
+        let refused = scene.submit(key(2), Request::Get, &[], 40_000);
+        for _ in 0..200 {
+            if scene.driver.ended(absent) && scene.driver.ended(refused) {
+                break;
+            }
+            scene.round();
+        }
+        assert!(
+            scene.driver.ended(absent) && scene.driver.ended(refused),
+            "the premise: both gets stand with their terminals untaken"
+        );
+        let given = [refused, absent].map(|id| scene.driver.engine_outcome(id));
+        assert_eq!(
+            given,
+            [
+                Some(Fetched::Failed(Status::TooLarge)),
+                Some(Fetched::Missing)
+            ],
+            "the later get first"
+        );
+        for id in [refused, absent] {
+            let Taken::Done(terminal) = scene.take(id) else {
+                panic!("an ended get has its terminal");
+            };
+            assert!(terminal.into_buffer().is_empty(), "a buffer of no byte");
+            assert_eq!(
+                scene.driver.engine_outcome(id),
+                None,
+                "an operation whose entry its take released"
+            );
+        }
+        scene.drain();
+    });
 }
 
 /// A limit of zero admits only an empty component, and no part of a longer one is returned. A driver whose limits are (3, 0) reads three metadata bytes with no body as `Complete`; the owner refuses it the same three bytes with one body byte for size; and a key the volume does not hold ends `Missing` with the endpoint and no status. A driver whose limits are (0, 4) reads four body bytes with no metadata and is refused one metadata byte with three of body. The volume's own limits are wider, and the objects were published into it apart from the driver.

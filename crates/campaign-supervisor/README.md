@@ -431,7 +431,17 @@ counts, the object sizes, the hot key's weight, the GET concurrency, the
 number and length of the fault phases, the link fault rates, the device
 fault rates, whether a fault phase keeps its faults on until its operations
 decided, and whether invalidation, cancellation, delayed transmit returns,
-idle gaps and window compaction run. Its links lose, duplicate, reorder,
+idle gaps and window compaction run. NOT KEPT for an invalidate: a fault
+phase that keeps its faults on holds them until the outcomes of its GETs
+and uploads were collected, and for no invalidate, so such a phase can
+heal while an invalidate that a client's driver accepted has not ended.
+The healthy phase
+behind it turns the faults off and holds its probes until the outcome of
+every GET and upload was collected and every invalidate that a client's
+driver accepted has ended; an INVALIDATE that the links lost can end as
+late as its deadline, and sooner where a later session's READY ends it
+as failed, so that wait can last one request's deadline and its turns
+count toward the run's limits. Its links lose, duplicate, reorder,
 delay, replay and truncate datagrams and make send and receive calls return
 would-block or fail, and its devices fail write and read commands with an
 I/O error, after moving no byte or, as a torn write or a partial read, after
@@ -451,6 +461,56 @@ Each cluster profile outside the swarm family declares one shape whose
 only faults are
 loss, duplication, reordering and delay, and its seed draws the owner
 count, the key count and the hot key inside it.
+
+The cluster checker judges each collected GET whose terminal an engine's
+outcome supplied under that outcome, which the driver keeps in test builds
+ahead of its own terminal: a complete GET against the bytes its terminal
+carries, and every other GET against the bytes its steps took from the
+engine, which the driver's test record holds. A GET whose terminal the driver wrote with no outcome of an engine,
+at its deadline or by a cancel, is judged as
+the driver's: the checker makes up no outcome for it and holds the bytes
+its steps took to a prefix of one upload. It counts so only where the
+cancel is the one its issuer asked for and the deadline is the one it was
+submitted with, where its terminal names no endpoint, since no reply of an
+owner decided it, and where the clients took that terminal ahead of the
+deadline for a cancel and at or behind it for the deadline's ending; a
+terminal whose cause does not stand ends the run
+unsuccessful under `a GET's terminal names an ending whose cause does not
+stand`. That text is no rule of the cache and names none broken: a sweep
+counts such a run under `uncredited`, and its operator reports it with its
+seed as a fault of a driver or of the harness, and reads it neither as a
+pass nor as a violation, where no rule failed ahead of it and no audit
+failed: the bytes of such a GET are held to the rules all the same, and
+where they break one the run fails for that rule and is a violation. A GET
+that no endpoint admitted is held apart: it took
+nothing, so a byte or a take under it fails the run, and so does such a
+terminal that holds an admission time, names an endpoint or was taken at
+or behind the GET's deadline. A GET that took a fragment, did
+not end complete and left no record of the bytes it took fails the run,
+and so does one whose record holds bytes under no mark of a take. A
+complete read, a publication or an acknowledged INVALIDATE that another
+owner than the key's
+routing contract names decided, or whose terminal names no owner, fails the
+routing rule where it is collected, and raises no floor and earns no count;
+a complete read is held so to the endpoint whose engine handed it its
+fragments as well, by the driver's mark of its takes. A publication counts
+only under a terminal that holds its admission and carries no status, and
+an acknowledgment only under one that holds its admission, the turn in
+which a transport took the INVALIDATE. A terminal that reads `Published`
+or `Acknowledged` without them earns nothing and ends the run unsuccessful
+under `a put's or an invalidate's terminal names an ending that its record
+does not show`, which an operator reads as the text above: no rule of the
+cache, a fault of a driver or of the harness.
+A healthy phase's probe of an owner passes once the drivers' word is that
+every collected GET, upload and invalidate left its table and each
+client's engine at that owner holds no request and no receive reservation,
+beside the uploading client's source slots and uploads. Where the probed
+owner refused the probe's upload under storage pressure, the refusal
+counts under a terminal that names that owner alone, and the probe's read
+then credits the owner by a complete read that passed every check there
+or by a miss that owner's reply decided; a miss that another owner's reply
+decided fails the routing rule, and one whose terminal names no owner
+credits nothing.
 
 ### Controls in a sweep
 
@@ -535,7 +595,8 @@ four, as [Rules in a sweep](#rules-in-a-sweep) says.
 
 The worker reports whether a control's plant took effect: whether the
 planted behavior did what a rule forbids, such as a wrong owner
-completing a GET or a record's byte changing. A plant whose rule is
+completing a GET, publishing an upload or acknowledging an INVALIDATE, or
+a record's byte changing. A plant whose rule is
 judged later takes effect at that judgment: a leaked request at the
 healed probe of its owner, an upload reported published without its
 result at the next clock move or when its run finishes, and a byte
@@ -626,7 +687,8 @@ publication, as when the links delay the read past it. In one probe of these thr
 at generator version 5 and the default counts, the plant acted in 44, 22
 and 13 runs, and each of those runs was caught under the rule; at
 generator version 4 it acted in 14, 5 and 3 runs, and each of those was
-caught under the rule as well.
+caught under the rule as well. NOT KEPT at generator version 7: no probe
+of these roots at the default counts was run under it.
 
 One order of the cache code was observed in no run of this controller: a
 read of version 0 that completes before P. Earlier plants, whose premise

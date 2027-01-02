@@ -114,8 +114,17 @@ thread_local! {
     static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
     /// What the engines handed each get whose step took a fragment on this thread, once a case has asked for it and until the case takes the get's record.
     static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
-    /// The buffer's place of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
-    static HANDED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+    /// The mark of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
+    static HANDED: RefCell<Option<Vec<Handed>>> = const { RefCell::new(None) };
+}
+
+/// The mark of one get whose step took a fragment.
+#[cfg(test)]
+struct Handed {
+    /// The place of the get's buffer, its address and its length, which names the get while its operation or its terminal holds the buffer.
+    buffer: (usize, usize),
+    /// The endpoint whose engine handed the get's fragments out: `None` once two takes of the get named two endpoints.
+    endpoint: Option<u32>,
 }
 
 /// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
@@ -134,9 +143,18 @@ pub(super) struct Exposed {
 #[cfg(test)]
 fn note_exposed(buffer: &[u8], endpoint: u32, bytes: &[u8]) {
     HANDED.with_borrow_mut(|marks| {
+        let Some(marks) = marks else {
+            return;
+        };
         let place = operation::place_of(buffer);
-        if let Some(marks) = marks.as_mut().filter(|marks| !marks.contains(&place)) {
-            crate::instrument::unmeasured(|| marks.push(place));
+        match marks.iter_mut().find(|mark| mark.buffer == place) {
+            Some(mark) => mark.endpoint = mark.endpoint.filter(|first| *first == endpoint),
+            None => crate::instrument::unmeasured(|| {
+                marks.push(Handed {
+                    buffer: place,
+                    endpoint: Some(endpoint),
+                });
+            }),
         }
     });
     EXPOSED.with_borrow_mut(|record| {
@@ -169,27 +187,33 @@ impl Drop for Exposing {
     }
 }
 
-/// Arms both of this thread's recorders until the returned guard drops: the record of the fragments' bytes that the gets' steps take from their engines, which [`take_exposed`] reads, and, through [`mark`], the marks of the gets whose steps take a fragment, which [`take_handed`] reads.
+/// Arms this thread's two recorders until the returned guard drops: the record of the fragments' bytes that the gets' steps take from their engines, which [`take_exposed`] reads, and, through [`mark`], the marks of the gets whose steps take a fragment, which [`take_handed`] reads.
 #[cfg(test)]
 pub(super) fn expose() -> Exposing {
     EXPOSED.set(Some(Vec::new()));
     mark()
 }
 
-/// Arms one of this thread's recorders until the returned guard drops: the marks of the gets whose steps take a fragment from their engines, which [`take_handed`] reads. It arms no record of the fragments' bytes, the recorder [`take_exposed`] reads.
+/// Arms one of this thread's recorders until the returned guard drops: the marks of the gets whose steps take a fragment from their engines, each with the endpoint whose engine handed the fragments out, which [`take_handed`] reads. It arms no record of the fragments' bytes, the recorder [`take_exposed`] reads.
 #[cfg(test)]
 pub(super) fn mark() -> Exposing {
     HANDED.set(Some(Vec::new()));
     Exposing
 }
 
-/// Takes this thread's mark of the get whose buffer `terminal` holds: whether a step of the get took a fragment from its engine, `false` too where no case asked for the marks. A case takes it while the get's terminal still holds the buffer, as it takes the get's record.
+/// Whether this thread holds the mark of a get whose step took a fragment from its engine and whose mark no case has taken; `false` too where no case asked for the marks.
 #[cfg(test)]
-pub(super) fn take_handed(terminal: &Terminal) -> bool {
+pub(super) fn handed_any() -> bool {
+    HANDED.with_borrow(|marks| marks.as_ref().is_some_and(|marks| !marks.is_empty()))
+}
+
+/// Takes this thread's mark of the get whose buffer `terminal` holds: `None` where no step of the get took a fragment from an engine, and where no case asked for the marks. A mark names the endpoint whose engine handed every fragment out that the get's steps took, and names none where two takes named two endpoints. A case takes it while the get's terminal still holds the buffer, as it takes the get's record.
+#[cfg(test)]
+pub(super) fn take_handed(terminal: &Terminal) -> Option<Option<u32>> {
     HANDED.with_borrow_mut(|marks| {
-        let Some(marks) = marks else { return false };
-        let at = marks.iter().position(|place| terminal.stands_at(*place));
-        at.map(|at| marks.swap_remove(at)).is_some()
+        let marks = marks.as_mut()?;
+        let at = (marks.iter()).position(|mark| terminal.stands_at(mark.buffer))?;
+        Some(marks.swap_remove(at).endpoint)
     })
 }
 
@@ -1071,6 +1095,18 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     #[cfg(test)]
     pub(super) fn client_of_mut(&mut self, endpoint: usize) -> &mut Client<'m, Port<'m, D>> {
         &mut self.clients[endpoint]
+    }
+
+    /// The outcome an engine gave the get of operation `id`, as the get's step read it from the engine's terminal, ahead of the driver's own terminal, which names `Failed` and `Incomplete` alike. `None` for a get whose step read no terminal of an engine, as one the driver ended at its deadline, by the caller's cancel or where no endpoint of its slot admitted it, for a put and an invalidate, and for an operation the table holds no more. The outcome stands with its operation, under the operation's entry and generation, so a case reads it ahead of its take of the operation's terminal, whatever buffer the operation holds. It lasts as long as that entry: a take releases the entry of an operation whose engine request retired, and an operation whose request waits to retire keeps its entry, and this outcome, behind the take.
+    #[cfg(test)]
+    pub(super) fn engine_outcome(&self, id: OperationId) -> Option<super::fetch::Outcome> {
+        (self.operations.get(id.entry, id.generation)).and_then(Operation::decided)
+    }
+
+    /// Whether a fragment's manifest named allocation zero where the step of the get of operation `id` read an engine's terminal, which is the one cause for which the driver fails a get that its engine completed; `false` for every other operation and for one the table holds no more. It stands with its operation as [`engine_outcome`](Self::engine_outcome) does, and a case reads it ahead of its take of the operation's terminal.
+    #[cfg(test)]
+    pub(super) fn named_no_allocation(&self, id: OperationId) -> bool {
+        (self.operations.get(id.entry, id.generation)).is_some_and(Operation::unallocated)
     }
 
     /// Whether the terminal of operation `id` stands, written and taken by no call, for a case's premise.
