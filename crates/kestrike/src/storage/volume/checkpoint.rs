@@ -422,7 +422,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             match helpers.poll(&mut adopted)? {
                 Ok(Output::Encoded(encoded)) => return Some(Ok(*encoded)),
                 Ok(Output::Freed) => {}
-                Ok(Output::Slot(_) | Output::Restored(_)) => {
+                Ok(Output::Slot(_) | Output::Tallied(..) | Output::Restored(_)) => {
                     unreachable!("a capture pool runs encodes and discards alone")
                 }
                 Err(Panicked) => return Some(Err(Panicked)),

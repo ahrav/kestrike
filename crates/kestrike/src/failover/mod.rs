@@ -115,6 +115,8 @@ mod flip_for_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod flip_tenure_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod handed_search_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod late_ended_preempt_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod poll_no_observation_tests; }

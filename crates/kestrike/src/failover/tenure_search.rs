@@ -924,7 +924,7 @@ fn transfer_keeping_e(
     target: Host,
 ) -> Reply {
     let own = (session.shard(), session.target());
-    let value = match transferred(committed.value(), own, target) {
+    let value = match transferred(committed.value(), own, target, None) {
         Ok(value) => ShardRecord {
             attempts: committed.value().attempts,
             ..value
@@ -1293,6 +1293,7 @@ impl Model for Records {
                 reach: _,
                 label: _,
                 binding: _,
+                handed: _,
             } = record;
             canon.push(generation.get());
             canon.push(volume(*active));

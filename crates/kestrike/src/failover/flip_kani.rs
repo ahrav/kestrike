@@ -8,10 +8,12 @@
 //!   write therefore never returns a shard record's `(g, owner, E)` to an earlier value.
 //! - Each writer's record: the bump keeps `g`, the owner and the standby and raises `E` by one; the takeover keeps
 //!   `g`, names the successor owner, raises `E` by one and clears the standby; the transfer keeps `g`, names its
-//!   target owner, raises `E` by one and clears the standby; the designation names the standby;
+//!   target owner, raises `E` by one, clears the standby and holds the digest it is given; the designation names the
+//!   standby;
 //!   the single-reach bump keeps `g`, the owner and the standby, raises `E` by one and sets the binding;
 //!   the flip raises `g` by one, names the spare and its host active and owner, sets `E = 0` and clears the spare,
-//!   the checkpoint, the cut, the ancestry and the standby. Every field a writer does not name is the read record's.
+//!   the checkpoint, the cut, the ancestry and the standby. The flip, both bumps, the
+//!   takeover and the drop clear the handed digest. Every field a writer does not name is the read record's.
 //! - Each refusal arm on exactly its condition: the bump and the takeover refuse `AttemptsExhausted` at
 //!   `E >= ATTEMPTS_MAX`, the takeover first refuses `Target` for another target, no standby or another standby than
 //!   the successor, or `E = 0`, the transfer refuses `Target` for another shard or tenure, `E = 0`, a standby other
@@ -36,12 +38,12 @@ mod verification {
         label_pending, superseded, taken_over, transferred,
     };
     use super::super::records::{
-        ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Reach,
+        ATTEMPTS_MAX, Ancestry, Handed, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Reach,
         ShardRecord, TenureBinding, VolumeId,
     };
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
-        binding_of_either_instance, host, shard, shard_record, target, volume,
+        binding_of_either_instance, handed, host, shard, shard_record, target, volume,
     };
     use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
     use crate::storage::FormatId;
@@ -66,6 +68,7 @@ mod verification {
             shard: Shard,
             own: Target,
             target: Host,
+            handed: Option<Handed>,
         },
         LabelPending {
             shard: Shard,
@@ -154,6 +157,7 @@ mod verification {
                 shard: if kani::any() { read.shard } else { shard() },
                 own: target,
                 target: named,
+                handed: kani::any::<bool>().then(handed),
             },
         }
     }
@@ -170,9 +174,12 @@ mod verification {
             Writer::Designation { target, standby } => {
                 designated(read, target, standby).map_err(Refused::Tenure)
             }
-            Writer::Transfer { shard, own, target } => {
-                transferred(read, (shard, own), target).map_err(Refused::Tenure)
-            }
+            Writer::Transfer {
+                shard,
+                own,
+                target,
+                handed,
+            } => transferred(read, (shard, own), target, handed).map_err(Refused::Tenure),
             Writer::LabelPending { shard, target, id } => {
                 label_pending(read, (shard, target), id).map_err(Refused::Tenure)
             }
@@ -223,7 +230,9 @@ mod verification {
                     || read.owner == standby;
                 stale.then_some(Refused::Tenure(TenureRefusal::Target))
             }
-            Writer::Transfer { shard, own, target } => {
+            Writer::Transfer {
+                shard, own, target, ..
+            } => {
                 let stale = read.shard != shard
                     || (read.generation, read.owner, read.attempts)
                         != (own.generation, own.owner, own.attempts)
@@ -306,32 +315,37 @@ mod verification {
                     cut: 0,
                     ancestry: Ancestry::default(),
                     standby: None,
+                    handed: None,
                     ..*read
                 }
             }
             Writer::Bump => ShardRecord {
                 attempts: read.attempts + 1,
+                handed: None,
                 ..*read
             },
             Writer::Bound { binding } => ShardRecord {
                 attempts: read.attempts + 1,
                 binding: Some(binding),
+                handed: None,
                 ..*read
             },
             Writer::Takeover { successor, .. } => ShardRecord {
                 owner: successor,
                 attempts: read.attempts + 1,
                 standby: None,
+                handed: None,
                 ..*read
             },
             Writer::Designation { standby, .. } => ShardRecord {
                 standby: Some(standby),
                 ..*read
             },
-            Writer::Transfer { target, .. } => ShardRecord {
+            Writer::Transfer { target, handed, .. } => ShardRecord {
                 owner: target,
                 attempts: read.attempts + 1,
                 standby: None,
+                handed,
                 ..*read
             },
             Writer::LabelPending { id, .. } => ShardRecord {
@@ -360,12 +374,14 @@ mod verification {
                 standby: None,
                 label: None,
                 binding: None,
+                handed: None,
                 ..*read
             },
             Writer::Dropped { .. } => ShardRecord {
                 checkpoint: None,
                 cut: 0,
                 ancestry: Ancestry::default(),
+                handed: None,
                 ..*read
             },
         }
@@ -374,7 +390,8 @@ mod verification {
     /// Over one write of any tenure writer over any read record: the writer refuses exactly on its rule's condition
     /// with its rule's refusal, and a written record is the one its rule names; the designation keeps `(g, owner, E)`
     /// and changes only the standby, each label writer changes only the label, the drop changes only the checkpoint,
-    /// the cut and the ancestry, and every other writer raises `(g, E)` in lexicographic order. The covers
+    /// the cut, the ancestry and the handed digest, and every other writer raises `(g, E)` in lexicographic order and
+    /// keeps no handed digest of the read record (HANDED-ONCE). The covers
     /// witness reachable cases: each writer's write, the flip and the bump from a read with a full ancestry, a
     /// checkpoint, a nonzero cut and a standby, each refusal arm, a takeover by the named successor whose stale target
     /// and exhausted `E` overlap, a flip with no spare at the last generation, and for the transfer its stale refusal,
@@ -417,6 +434,7 @@ mod verification {
                             checkpoint: read.checkpoint,
                             cut: read.cut,
                             ancestry: read.ancestry,
+                            handed: read.handed,
                             ..next
                         } == read
                     );
@@ -473,13 +491,18 @@ mod verification {
         kani::cover!(next == stale && takeover);
         kani::cover!(next == stale && designation);
         kani::cover!(next.is_ok() && transfer);
+        kani::cover!(next.is_ok_and(|next| next.handed.is_some()) && transfer);
+        kani::cover!(next.is_ok() && writer == Writer::Bump && read.handed.is_some());
+        kani::cover!(next.is_ok() && takeover && read.handed.is_some());
         kani::cover!(next == stale && transfer);
         kani::cover!(next == exhausted && transfer && read.attempts < ATTEMPTS_MAX);
         // The transfer's Target refusal comes before its budget, and its shard check refuses an otherwise eligible
         // transfer.
         kani::cover!(next == stale && transfer && read.attempts > ATTEMPTS_MAX - 2);
         let shard_alone = match writer {
-            Writer::Transfer { shard, own, target } => {
+            Writer::Transfer {
+                shard, own, target, ..
+            } => {
                 read.shard != shard
                     && Target::of(&read) == own
                     && read.attempts > 0
@@ -502,7 +525,9 @@ mod verification {
         // An otherwise eligible transfer that names no checkpoint, and one whose target is the record's owner, each
         // refuse on that check alone.
         let (checkpoint_alone, owner_alone) = match writer {
-            Writer::Transfer { shard, own, target } => {
+            Writer::Transfer {
+                shard, own, target, ..
+            } => {
                 let tenure = read.shard == shard
                     && Target::of(&read) == own
                     && read.attempts > 0

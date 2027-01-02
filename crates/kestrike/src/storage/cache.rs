@@ -97,6 +97,7 @@ use crate::index::Key;
     )
 )]
 pub(crate) mod coverage;
+pub(crate) mod handed;
 
 /// Why no facade was issued. `Closed` may leave the issuance bit claimed
 /// when the close landed between the claim and its cutoff read; no later

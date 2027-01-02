@@ -636,6 +636,8 @@ test_module! { mod budget_exhaustion_tests; }
 mod cache;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use cache::coverage as page_coverage;
+#[cfg(test)]
+pub(crate) use cache::handed;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod churn_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1467,6 +1469,8 @@ pub(crate) use volume::Counted;
 pub(crate) use volume::Counts;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Handing;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::WarmSource;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

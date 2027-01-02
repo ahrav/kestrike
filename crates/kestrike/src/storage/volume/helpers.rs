@@ -83,12 +83,14 @@ pub(crate) const OUTPUT_PER_BYTE: usize = 24;
 /// still to come.
 pub(super) type Tag = u64;
 
-/// One job: a job of a named slot's decode, a warm conversion, a free of a committed warm load's or a refused
-/// conversion's output, a serving tenure's whole-cut encode, or a free of what an ended capture pass holds.
+/// One job: a job of a named slot's decode, a tally or a conversion of a warm load's piece, a free of a committed warm
+/// load's or a refused conversion's output, a serving tenure's whole-cut encode, or a free of what an ended capture pass holds.
 #[derive(Debug)]
 pub(super) enum Job {
     /// A job of a named slot's decode: a window, a destination or the suffix replay.
     Slot(Work),
+    /// One piece of a warm load, a destination and a run of its chunks, added up over the saturated pages.
+    Tally(Piece, Arc<super::super::cache::handed::Saturated>),
     /// One conversion piece of a warm load, a run of one destination's chunks, into its restored entries' places.
     Restore(Box<super::warm::Convert>),
     /// A committed warm load's, or a refused piece's, consumed chunks and places, with a committed load's destination
@@ -108,10 +110,15 @@ pub(super) enum Job {
     Panic,
 }
 
+/// A destination of a warm load and a run of its chunks.
+type Piece = (usize, Vec<super::super::recovery::checkpoint::Chunk>);
+
 /// A job's output.
 #[derive(Debug)]
 pub(super) enum Output {
     Slot(Done),
+    /// A tallied piece and what it adds to the load's sum.
+    Tallied(Piece, u128),
     Restored(super::warm::Converted),
     Freed,
     Encoded(Box<super::checkpoint::Encoded>),
@@ -187,6 +194,13 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             });
             (output, spent)
         }
+        Job::Tally(piece, pages) => (
+            contain(|| {
+                let sum = super::warm::tally(&piece.1, &pages);
+                Output::Tallied(piece, sum)
+            }),
+            Spent::default(),
+        ),
         Job::Restore(job) => (
             contain(|| Output::Restored(super::warm::convert::<false>(*job))),
             Spent::default(),

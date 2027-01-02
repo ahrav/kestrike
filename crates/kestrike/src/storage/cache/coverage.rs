@@ -95,6 +95,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::super::store::{
     AT_ONCE, Client, Key, Read, Refusal, Regression, Store, StoreError, Version, WatermarkLog,
 };
+use super::handed::Saturated;
 use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord};
 use crate::index::FixedPass;
 use crate::net::ownership::Shard;
@@ -305,7 +306,13 @@ const PAGE_PASS: FixedPass = FixedPass::new(0x656b_6972_7473_656b, 0x6567_6172_6
 /// Format 1 ([`PageFormat::Prefix`]) places `key` on the page its first 8 bytes, read as a little-endian `u64`,
 /// name mod `pages`. With one page both formats place every key on page 0.
 pub fn page_of(key: &[u8; 32], pages: NonZeroU16) -> u16 {
-    (PAGE_PASS.word(key) % u64::from(pages.get())) as u16
+    (page_word(key) % u64::from(pages.get())) as u16
+}
+
+/// The 64 bits `h` of `key` that [`page_of`] takes its page from.
+#[inline]
+pub(super) fn page_word(key: &[u8; 32]) -> u64 {
+    PAGE_PASS.word(key)
 }
 
 /// The table of the page formats: whether `page`, of a shard of `pages` pages, means under [`page_of`], by which a
@@ -1519,6 +1526,9 @@ impl Coverage {
     /// Whether the coverage excludes `version` of `key` from FILL admission and from warm recovery, the one rule both
     /// apply: a nonzero version while an interval of `key` contains it, and version 0, judged by its key, while any
     /// interval of `key` is held. A saturated page of `key` excludes every version.
+    ///
+    /// Warm recovery applies it through [`Coverage::omits`], which keeps the members of a saturated page that a handed
+    /// digest stands for.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         #[cfg(test)]
         if let Some(answer) = EXCLUDES.get() {
@@ -1529,6 +1539,17 @@ impl Coverage {
         } else {
             self.covers(key, version)
         }
+    }
+
+    /// Whether a warm load leaves `version` of `key` out: what [`Coverage::excludes`] excludes, but for a key of a
+    /// saturated page where `handed` states that the load adds up to the digest the tenure before handed over.
+    pub(crate) fn omits(&self, key: &[u8; 32], version: CacheVersion, handed: bool) -> bool {
+        !(handed && self.page_saturated(key)) && self.excludes(key, version)
+    }
+
+    /// The saturated pages, or `None` where no page is.
+    pub(crate) fn saturated(&self) -> Option<Saturated> {
+        Saturated::of(self.saturated.iter().copied())
     }
 
     fn page_saturated(&self, key: &[u8; 32]) -> bool {
@@ -2487,6 +2508,14 @@ impl Fencing {
         self.known.get(usize::from(page))?.as_deref()
     }
 
+    /// The pages whose known value is saturated, or `None` where no page is, before the tenure fenced every page and
+    /// once it is withdrawn. A page that an undecided write alone would saturate is not among them.
+    pub(crate) fn saturated(&self) -> Option<Saturated> {
+        self.coverage()?;
+        let known = self.known.iter().flatten();
+        Saturated::of(known.map(|read| read.value().saturated))
+    }
+
     /// The census of the pages' known values once the tenure fenced every page, `None` before; a withdrawn tenure
     /// keeps its last census. It counts the known values only, which an acknowledged write or a read set, so an
     /// in-memory saturation whose write has no known outcome, which [`Growth::held_saturated_pages`] counts, is
@@ -3159,8 +3188,8 @@ impl Fencing {
     }
 
     /// Whether FILL admission may admit `version` of `key`: every page is fenced, the tenure is not withdrawn, and
-    /// the coverage, pending entries included, does not [exclude](Coverage::excludes) the version, the rule warm
-    /// recovery applies to a stored entry.
+    /// the coverage, pending entries included, does not [exclude](Coverage::excludes) the version, the rule that
+    /// [`Coverage::omits`] applies to a stored entry at a warm load.
     pub fn admits(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         self.coverage()
             .is_some_and(|coverage| !coverage.excludes(key, version))

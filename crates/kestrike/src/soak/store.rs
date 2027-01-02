@@ -1959,6 +1959,7 @@ fn first_record(shard: Shard, volume: VolumeId, reach: Reach, page_cap: NonZeroU
         reach,
         label: None,
         binding: None,
+        handed: None,
     }
 }
 

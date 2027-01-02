@@ -3836,8 +3836,10 @@ holds them, and none of them gives an entry back
 written saturated. From then on the owner takes no PUT of a key on that
 page, the keys that no invalidation named among them, and from the owner's
 next restart or a standby's takeover on each of those keys reads missing: a
-warm load restores no object of a saturated page. The invalidation that
-fills the page is acknowledged as every other is. No step of this tree
+warm load restores no object of a saturated page. The first load behind a
+planned transfer does, where it adds up to the digest that the owner before
+handed over ([RB-route-store](runbooks/failover/RB-route-store.md#a-shards-coverage-room)).
+The invalidation that fills the page is acknowledged as every other is. No step of this tree
 brings a saturated page back.
 
 **The fullest page.** A key's page is a fixed hash of its 32 bytes, modulo

@@ -37,6 +37,9 @@ use crate::failover::records::CoveragePage;
 use crate::index::IndexConfig;
 use crate::storage::checkpoint::SlotReader;
 
+#[path = "warm_handed_tests.rs"]
+mod handed_tests;
+
 /// The storage the writer and each relaunch run: eight slots over one index shard.
 pub(super) fn narrow() -> Storage<TestPlatform> {
     storage_with(|_| {})
@@ -2872,6 +2875,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         layout,
         reader: session,
         coverage: fenced(&[]),
+        handed: None,
         captures_until: None,
     };
     let unit = super::super::super::IO_UNIT as u32;
@@ -3148,6 +3152,7 @@ fn conversion_of(
             slots,
         },
         coverage: fenced(covered),
+        handed: false,
         contracts: (contract.encode(), contract),
         sample,
         record: storage.record,
@@ -5285,6 +5290,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
                 chunks,
                 split,
                 coverage: std::sync::Arc::clone(&coverage),
+                handed: false,
                 contracts: (storage.clock.encode(), storage.clock),
                 sample: volume.recovery_sample(),
                 record: storage.record,
@@ -5363,6 +5369,7 @@ fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estim
                     slots: count,
                 },
                 coverage: std::sync::Arc::clone(&coverage),
+                handed: false,
                 contracts: (storage.clock.encode(), storage.clock),
                 sample: volume.recovery_sample(),
                 record: storage.record,
@@ -7208,6 +7215,7 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
         volume.metadata.assumed = Some(Box::new(Assumed {
             load,
             coverage: std::sync::Arc::unwrap_or_clone(fenced(&[])),
+            handed: None,
         }));
         let was = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
         let mut at_commit = false;

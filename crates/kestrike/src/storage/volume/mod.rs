@@ -135,6 +135,10 @@ mod generation_wait_tests;
 test_module! { mod grant_exhausted_tests; }
 #[cfg(test)]
 mod grant_tests;
+mod handing;
+pub(crate) use handing::Handing;
+#[cfg(test)]
+mod handing_tests;
 #[cfg(test)]
 test_module! { mod handoff_span_tests; }
 mod helpers;

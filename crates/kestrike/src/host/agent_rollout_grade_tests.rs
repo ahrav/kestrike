@@ -683,7 +683,7 @@ fn handed(left: Left, spec: Spec) -> Waved {
     let ahead = (waited.state, waited.reason);
     rewrite(&store, |stored| {
         let outgoing = (shard(), Target::of(&stored));
-        transferred(&stored, outgoing, c_host()).expect("the transfer's record")
+        transferred(&stored, outgoing, c_host(), None).expect("the transfer's record")
     });
     world.complete(&transfer);
 

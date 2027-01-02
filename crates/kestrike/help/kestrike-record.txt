@@ -184,11 +184,14 @@ Compound values can share a line. Collections print a count and item lines:
   (E), `spare` (a volume and its host, or none), `checkpoint`, `cut`,
   `pages`, `page_cap`, `namespace` in hexadecimal, `ancestry` with one
   `suffix` line for each suffix, `standby`, `reach`, `label` (its state and
-  its format ID in hexadecimal, or none) and `binding` (its instance and its
-  execution in hexadecimal, or none). Formats 2 and 3 carry no reach, label
-  or binding and read as reach shared with none of either. Formats 5, 6
-  and 7 are the layouts of formats 2, 3 and 4, in that order, for a record
-  whose cut or a suffix end lies past 4294967295.
+  its format ID in hexadecimal, or none), `binding` (its instance and its
+  execution in hexadecimal, or none) and `handed` (the digest of what the
+  owner that transferred the shard held on its saturated coverage pages, in
+  hexadecimal, or none). Formats 2, 3 and 8 carry no reach, label or
+  binding and read as reach shared with none of either. Formats 5, 6 and 7
+  are the layouts of formats 2, 3 and 4, in that order, for a record whose
+  cut or a suffix end lies past 4294967295. Format 8 alone carries the
+  digest, from a planned transfer to the next start of the shard's owner.
 - a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
   `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
   line for each recorded pair (its host, EXHID, key and the number of the

@@ -19,11 +19,11 @@ fn end_at(world: &mut World, at: u32, end: u64) {
 }
 
 fn narrow() -> FormatSet {
-    with_shard((2, 7), (2, 4))
+    with_shard((2, 8), (2, 4))
 }
 
 fn rollback_to_a_narrow_writer(id: u64) -> Release {
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 8));
     Release {
         formats: vec![(OLD, writer), (NEW, narrow())],
         ..release(id, NEW)
@@ -180,7 +180,7 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
         admitted.decisions
     );
 
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 8));
     let forward = Release {
         formats: vec![(OLD, writer), (NEW, writer), (THIRD, narrow())],
         ..release(1, NEW)
@@ -202,13 +202,13 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
     assert_eq!(
         admitted_pairs(&admitted),
         [(1, 1)],
-        "the standby's build writes formats 2 to 7"
+        "the standby's build writes formats 2 to 8"
     );
 }
 
 #[test]
 fn a_restart_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format() {
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 8));
     for (standby_build, end, released) in [
         (THIRD, NARROW_END, true),
         (THIRD, NARROW_END + 1, false),
@@ -280,13 +280,13 @@ fn a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_a_
 
 #[test]
 fn the_gate_holds_the_stored_format_to_both_ends_of_a_standby_build_s_write_range() {
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 8));
     for (writes, ready) in [((2, 5), false), ((6, 6), true), ((7, 7), false)] {
         let forward = Release {
             formats: vec![
                 (OLD, writer),
                 (NEW, writer),
-                (THIRD, with_shard((2, 7), writes)),
+                (THIRD, with_shard((2, 8), writes)),
             ],
             ..release(1, NEW)
         };
@@ -334,7 +334,7 @@ fn a_move_of_a_host_that_stands_by_for_a_format_6_shard_is_refused_under_a_relea
     assert_eq!(
         refused.decisions,
         [Decision::Refused(Reason::Incompatible)],
-        "the host's build writes formats 2 to 7 and the release's target 2 to 4"
+        "the host's build writes formats 2 to 8 and the release's target 2 to 4"
     );
     world.hosts.get_mut(&host(4)).unwrap().digest = Some(NEW);
     world.later(1);

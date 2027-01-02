@@ -21,6 +21,11 @@
 //! [`transferred`] returns a record that keeps `g`, raises `E` by one, makes the standby the owner and clears the
 //! standby, as the takeover does.
 //!
+//! HANDED-ONCE: [`transferred`] is the one writer of a record's handed digest, and every function here that starts a
+//! tenure or clears the checkpoint writes the record without it. The write of the next tenure is conditioned on the
+//! version that holds the digest, so the tenure that takes the digest from the record it consumed is the first one
+//! behind the tenure that handed it, and no later tenure finds it. [`designated`] starts no tenure and keeps it.
+//!
 //! [`volume_state`] treats the shard record as the authority on which volume is active. The reconciler writes a
 //! volume record's retired state after the flip commits, so a volume record showing active while the shard record
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
@@ -67,7 +72,7 @@
 
 use super::reconcile::foreign;
 use super::records::{
-    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord,
+    ATTEMPTS_MAX, Ancestry, Handed, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord,
     TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use super::retire::Target;
@@ -87,8 +92,8 @@ pub enum FlipRefusal {
 }
 
 /// The record a flip of `read` writes: the next generation, the spare as the active volume, the spare host as the
-/// owner, `E = 0`, no spare, no named checkpoint, no cut, no ancestry and no standby. `B`, `C_page` and the namespace carry over
-/// from `read`.
+/// owner, `E = 0`, no spare, no named checkpoint, no cut, no ancestry, no standby and no handed digest. `B`, `C_page`
+/// and the namespace carry over from `read`.
 ///
 /// # Errors
 ///
@@ -107,13 +112,14 @@ pub fn flipped(read: &ShardRecord) -> Result<ShardRecord, FlipRefusal> {
         cut: 0,
         ancestry: Ancestry::default(),
         standby: None,
+        handed: None,
         ..*read
     })
 }
 
 /// `superseded` returns the next single-reach generation with `volume` as the active volume, `host` as the owner
 /// and `attempts = 0`. `superseded` sets `cut` to `0` and `ancestry` to `Ancestry::default()`, and clears `spare`,
-/// `checkpoint`, `standby`, `label`, and `binding`. The shard, `B`, `C_page`, the namespace and the reach carry
+/// `checkpoint`, `standby`, `label`, `binding` and `handed`. The shard, `B`, `C_page`, the namespace and the reach carry
 /// over from `read`.
 ///
 /// # Errors
@@ -143,6 +149,7 @@ pub fn superseded(
         standby: None,
         label: None,
         binding: None,
+        handed: None,
         ..*read
     };
     #[cfg(test)]
@@ -189,8 +196,8 @@ pub enum TenureRefusal {
     Target,
 }
 
-/// The record a bump of `read` writes: `E` raised by one, the owner and the standby kept, every other field
-/// `read`'s.
+/// The record a bump of `read` writes: `E` raised by one, the owner and the standby kept, no handed digest, every
+/// other field `read`'s.
 ///
 /// # Errors
 ///
@@ -211,9 +218,9 @@ pub fn bound(read: &ShardRecord, binding: TenureBinding) -> Result<ShardRecord, 
     })
 }
 
-/// The record the takeover by `successor` of `read` at `target` writes: `successor` as owner, `E` raised by one and
-/// no standby, every other field `read`'s, so the retained volume keeps `g`, its identity, `ck` and the recovery
-/// manifest.
+/// The record the takeover by `successor` of `read` at `target` writes: `successor` as owner, `E` raised by one, no
+/// standby and no handed digest, every other field `read`'s, so the retained volume keeps `g`, its identity, `ck` and
+/// the recovery manifest.
 ///
 /// # Errors
 ///
@@ -231,8 +238,8 @@ pub fn taken_over(
     consumed(read, successor, None)
 }
 
-/// The planned transfer makes `target` the owner, raises `E` by one, clears the standby and keeps every other field
-/// of `read`, including its generation and checkpoint.
+/// The planned transfer makes `target` the owner, raises `E` by one, clears the standby, writes `handed` and keeps
+/// every other field of `read`, including its generation and checkpoint.
 ///
 /// TRANSFER-NAMES-STANDBY: `read` holds the transferring tenure `own` of `shard` with `E > 0`, names `target` as
 /// standby and some other host as owner, names a checkpoint, and leaves `E` room for two attempts: the transfer's
@@ -246,6 +253,7 @@ pub fn transferred(
     read: &ShardRecord,
     (shard, own): (Shard, Target),
     target: Host,
+    handed: Option<Handed>,
 ) -> Result<ShardRecord, TenureRefusal> {
     if read.shard != shard
         || Target::of(read) != own
@@ -259,11 +267,14 @@ pub fn transferred(
     if read.attempts > ATTEMPTS_MAX.saturating_sub(2) {
         return Err(TenureRefusal::AttemptsExhausted);
     }
-    consumed(read, target, None)
+    Ok(ShardRecord {
+        handed,
+        ..consumed(read, target, None)?
+    })
 }
 
 /// The record the designation of `standby` over `read` at `target` writes: `standby` as the standby, every other
-/// field `read`'s, so the tenure `(g, owner, E)`, `ck` and the recovery manifest stay.
+/// field `read`'s, so the tenure `(g, owner, E)`, `ck`, the recovery manifest and a handed digest stay.
 ///
 /// # Errors
 ///
@@ -283,8 +294,8 @@ pub fn designated(
     })
 }
 
-/// `read` with `E` raised by one, `owner` as owner and `standby` as standby: the shared record of [`bumped`],
-/// [`taken_over`] and [`transferred`].
+/// `read` with `E` raised by one, `owner` as owner, `standby` as standby and no handed digest: the shared record of
+/// [`bumped`], [`taken_over`] and [`transferred`].
 fn consumed(
     read: &ShardRecord,
     owner: Host,
@@ -297,6 +308,7 @@ fn consumed(
         owner,
         attempts: read.attempts + 1,
         standby,
+        handed: None,
         ..*read
     })
 }
@@ -389,7 +401,8 @@ pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
         && 2 * u64::from(after.attempts) > epoch
 }
 
-/// On success, `dropped` clears `read`'s checkpoint, cut and ancestry and preserves every other field.
+/// On success, `dropped` clears `read`'s checkpoint, cut and ancestry and preserves every other field. The handed digest
+/// stands for members of that checkpoint and is cleared with it.
 ///
 /// # Errors
 ///
@@ -412,6 +425,7 @@ pub fn dropped(
         checkpoint: None,
         cut: 0,
         ancestry: Ancestry::default(),
+        handed: None,
         ..*read
     };
     if Target::of(read) != target

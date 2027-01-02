@@ -1155,8 +1155,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Phase::Rooted = self.metadata.phase
             && let Some(assumed) = self.metadata.assumed.take()
         {
-            let Assumed { load, coverage } = *assumed;
-            self.stage_warm(load, coverage, Vec::new());
+            let Assumed {
+                load,
+                coverage,
+                handed,
+            } = *assumed;
+            self.stage_warm(load, (coverage, handed), Vec::new());
         }
         if self.metadata.running() {
             if let Phase::Warm = self.metadata.phase {
@@ -2620,6 +2624,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 pub(super) struct Assumed {
     pub(super) load: super::super::recovery::checkpoint::SlotLoad,
     pub(super) coverage: Coverage,
+    pub(super) handed: Option<crate::failover::records::Handed>,
 }
 
 /// A planted defect for a negative control.

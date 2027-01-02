@@ -1363,8 +1363,10 @@ numbers. `kestrike-record --help` lists each kind's lines. A shard record
 prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),
 `spare:`, `checkpoint:`, `cut:`, `pages:`, `page_cap:`, `namespace:`,
 `ancestry:` with one `suffix:` line for each suffix, `standby:`, `reach:`,
-`label:` (its state and format ID, or `none`) and `binding:` (its instance and
-execution, or `none`); formats 2 and 3 print `reach: shared`, `label: none` and
+`label:` (its state and format ID, or `none`), `binding:` (its instance and
+execution, or `none`) and `handed:` (the digest of what the owner that
+transferred the shard held on its saturated coverage pages, or `none`, as every
+format but 8 prints); formats 2, 3 and 8 print `reach: shared`, `label: none` and
 `binding: none`. A volume record prints `volume:`, `state:`, `shard:`, one `pair:`
 line for each recorded pair and one `event:` line for each attachment event
 (its number, kind, host, era and instance) among its fields. A census prints

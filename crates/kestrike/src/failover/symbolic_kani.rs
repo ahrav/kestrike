@@ -9,8 +9,8 @@ pub(super) mod values {
 
     use super::super::attachments::InstanceId;
     use super::super::records::{
-        Ancestry, Execution, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Namespace, Reach,
-        ShardRecord, Suffix, TenureBinding, VolumeId,
+        Ancestry, Execution, Handed, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint,
+        Namespace, Reach, ShardRecord, Suffix, TenureBinding, VolumeId,
     };
     use super::super::retire::Target;
     use crate::net::ownership::{Shard, ShardGeneration};
@@ -102,7 +102,12 @@ pub(super) mod values {
             reach: reach(),
             label: kani::any::<bool>().then(label),
             binding: kani::any::<bool>().then(binding),
+            handed: kani::any::<bool>().then(handed),
         }
+    }
+
+    pub(crate) fn handed() -> Handed {
+        Handed::new(kani::any())
     }
 
     pub(crate) fn reach() -> Reach {

@@ -7016,6 +7016,26 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.volume).admit_restart(next, record, self.covered())
     }
 
+    /// The walk for the digest that a planned transfer hands over, or `None` where no coverage page is known saturated.
+    pub(crate) fn handing(&self) -> Option<crate::storage::Handing> {
+        let saturated = self.coverage.as_ref()?.saturated()?;
+        Some(crate::storage::Handing::over(saturated))
+    }
+
+    pub(crate) fn hand_members(
+        &self,
+        handing: &mut crate::storage::Handing,
+    ) -> crate::storage::Counted {
+        self.volume.hand_members(handing)
+    }
+
+    pub(crate) fn handed(
+        &self,
+        handing: &mut crate::storage::Handing,
+    ) -> Option<crate::failover::records::Handed> {
+        self.volume.handed(handing)
+    }
+
     pub(crate) fn count_members(
         &self,
         count: &mut crate::storage::MemberCount,

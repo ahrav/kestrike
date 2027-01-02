@@ -46,10 +46,11 @@ impl From<GateError> for CaptureError {
 /// beside a step copies one unit command, at most 262,144 bytes.
 const LANE_WAIT: std::time::Duration = std::time::Duration::from_micros(500);
 
-/// For one [`Storage::visit_members`] batch, `stamp` pairs the capture epoch with the insert step, `end` is the exclusive scan bound, and `slots` is the pool's slot count.
+/// For one batch of [`Storage::visit_members`] or [`Storage::visit_identities`], `stamp` pairs the capture epoch with the insert step, `members` counts the slots with a nonzero step word, `end` is the exclusive scan bound, and `slots` is the pool's slot count. Two batches with one `stamp` and one `members` saw one membership, since each insertion raises the insert step and a removal alone lowers the count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MembersVisited {
     pub(crate) stamp: (u64, u64),
+    pub(crate) members: usize,
     pub(crate) end: usize,
     pub(crate) slots: usize,
 }
@@ -773,6 +774,38 @@ impl<P: Platform> Storage<P> {
         max: usize,
         mut sink: impl FnMut(super::extent::ExtentLocator, u16),
     ) -> Result<MembersVisited, MembersUnread> {
+        self.visit_slots(from, max, |_, tables, slot| {
+            let Some(Held::Direct(locator)) = Held::decode(tables.held_locator(slot)) else {
+                return Err(MembersUnread::Ended);
+            };
+            sink(locator, tables.tail(slot));
+            Ok(())
+        })
+    }
+    /// [`visit_members`](Self::visit_members) for the identity of each member, whatever its extents.
+    ///
+    /// # Errors
+    ///
+    /// `visit_identities` returns `Busy` on contention at either lock, and `Ended` if `live_pool()` returns `None` or either lock reports poisoning.
+    pub(crate) fn visit_identities(
+        &self,
+        from: usize,
+        max: usize,
+        mut sink: impl FnMut(&Identity),
+    ) -> Result<MembersVisited, MembersUnread> {
+        self.visit_slots(from, max, |pool, tables, slot| {
+            let ident = pool.records()[slot].ident.load(Ordering::Relaxed);
+            let id = AllocationId::new(SlotIndex(slot), word::incarnation(ident));
+            sink(&pool.capture_identity(tables, id));
+            Ok(())
+        })
+    }
+    fn visit_slots(
+        &self,
+        from: usize,
+        max: usize,
+        mut visit: impl FnMut(&Pool, &Tables<'_>, usize) -> Result<(), MembersUnread>,
+    ) -> Result<MembersVisited, MembersUnread> {
         let held = |gate| match gate {
             GateError::Contended => MembersUnread::Busy,
             GateError::Poisoned => MembersUnread::Ended,
@@ -784,16 +817,13 @@ impl<P: Platform> Storage<P> {
         let slots = pool.steps().len();
         let end = from.saturating_add(max).min(slots);
         for slot in from.min(end)..end {
-            if pool.steps()[slot].load(Ordering::Relaxed) == 0 {
-                continue;
+            if pool.steps()[slot].load(Ordering::Relaxed) != 0 {
+                visit(pool, &tables, slot)?;
             }
-            let Some(Held::Direct(locator)) = Held::decode(tables.held_locator(slot)) else {
-                return Err(MembersUnread::Ended);
-            };
-            sink(locator, tables.tail(slot));
         }
         Ok(MembersVisited {
             stamp: (pool.epoch().0, pool.insert_step.load(Ordering::Relaxed)),
+            members: pool.eligible.load(Ordering::Relaxed),
             end,
             slots,
         })

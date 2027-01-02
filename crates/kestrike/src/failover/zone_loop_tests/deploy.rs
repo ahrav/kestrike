@@ -10622,7 +10622,7 @@ fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_ls
         let current = FormatSet::current();
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::ShardRecord.position()] = Versions {
-            reads: (2, 7),
+            reads: (2, 8),
             writes,
         };
         FormatSet::new(rows).unwrap()
@@ -10671,7 +10671,7 @@ fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_ls
                 configuration: [0x22; 32],
                 policy: 1,
                 colors: vec![color],
-                formats: vec![(OLD, writing((2, 4))), (NEW, writing((2, 7)))],
+                formats: vec![(OLD, writing((2, 4))), (NEW, writing((2, 8)))],
             },
         };
         cell.zone.phased(start).unwrap();

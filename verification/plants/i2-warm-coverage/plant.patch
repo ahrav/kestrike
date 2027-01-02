@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/storage/volume/warm.rs b/crates/kestrike/src/storage/volume/warm.rs
-index 02f9e90359..8093f28708 100644
+index 9d9f85dd83..cecd3244ea 100644
 --- a/crates/kestrike/src/storage/volume/warm.rs
 +++ b/crates/kestrike/src/storage/volume/warm.rs
-@@ -148,7 +148,7 @@ use super::super::tables::{
+@@ -159,7 +159,7 @@ use super::super::tables::{
      ByReading, Folded, Lane, Links, Ordered, PARTS, PoolAccess, Walk, lane_len, release_extent,
  };
  use super::super::tail_page::{ReadPlaces, TailPlaces, TailUnits, adopt_tail_unit, tail_len};
@@ -11,15 +11,13 @@ index 02f9e90359..8093f28708 100644
  use super::attach::Volume;
  use super::helpers::{Charge, Job, Output, Panicked};
  use super::loaded_ends::LoadedEnds;
-@@ -666,15 +666,6 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
+@@ -690,13 +690,6 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                  true => Ok(u32::MAX - 1),
                  false => deadline,
              };
 -            // A fence exclusion takes precedence over deadline expiry in the omission count.
--            if job
--                .coverage
--                .excludes(&named.key, CacheVersion(named.version))
--            {
+-            let version = CacheVersion(named.version);
+-            if job.coverage.omits(&named.key, version, job.handed) {
 -                out.omitted += 1;
 -                out.left.extend_from_slice(extents);
 -                continue;

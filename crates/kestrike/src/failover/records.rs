@@ -3,7 +3,7 @@
 //!
 //! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder accepts
 //! exactly the encodings its encoder produces: the length, the magic, the version, every flag byte and every typed
-//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 7 and the
+//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 8 and the
 //! volume decoder formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
 //! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
@@ -20,6 +20,12 @@
 //! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record whose
 //! reach is [`Reach::Instance`] or [`Reach::Attached`], and the decoder reads formats 2 and 3 as [`Reach::Shared`]
 //! with both label and binding unset. The format-4 decoder returns `Field` for a spare or a nonzero standby.
+//!
+//! Shard format 8 is the format-3 layout, with a zero standby host for none, followed by the bytes of [`Handed`]:
+//! [`HANDED_LEN`] bytes. The encoder writes format 8 for a record that holds that digest, whatever its LSNs, and for no
+//! other. A planned transfer writes the digest and the next bump or takeover clears it, so a stored record has format 8
+//! only between the two. The decoder returns `Field` for a format-8 record that names no checkpoint or whose `E` is
+//! below 2, the least a transfer writes.
 //!
 //! The volume record tracks the next unused attachment-event sequence number across the volume's lifetime. Format 2
 //! stores the first retained number, numbers the rest consecutively, and holds attach, detach and force-detach
@@ -47,7 +53,8 @@
 //! - SUCCESSOR-RULES: a shard record keeps its shard, page count `B`, page cap `C_page` and store namespace from
 //!   creation; a replacement keeps `(g, active volume, owner, E)` and the standby, which only the flip, the `E` bump,
 //!   the takeover, the planned transfer and the designation change, the flip, the takeover and the planned transfer
-//!   clearing the standby and the designation naming one,
+//!   clearing the standby and the designation naming one, keeps the handed digest, which only the planned transfer
+//!   writes and the flip, the bump, the takeover and the clear of a checkpoint remove,
 //!   changes the named checkpoint and its cut only to a checkpoint with a strictly later `(session, capture)` and a
 //!   cut not lower, and drops from its ancestry only the leading suffixes that end at or below the new cut. Every
 //!   kept suffix keeps its session and end and raises only its certified end; only a last kept suffix of the
@@ -254,8 +261,8 @@ pub enum SuccessorRule {
     Saturation,
     /// The coverage page admits a version that its prior page blocked.
     Blocked,
-    /// The shard record's `(g, active volume, owner, E)`, standby, reach, label or binding, which only the flip, the
-    /// `E` bump, the takeover, the planned transfer and the designation change.
+    /// The shard record's `(g, active volume, owner, E)`, standby, reach, label, binding or handed digest, which only
+    /// the flip, the `E` bump, the takeover, the planned transfer and the designation change.
     Tenure,
     /// The named checkpoint or its cut was cleared or moved without a strictly later `(session, capture)`, or the
     /// cut was lowered.
@@ -491,6 +498,25 @@ pub struct ShardRecord {
     pub reach: Reach,
     pub label: Option<Label>,
     pub binding: Option<TenureBinding>,
+    /// What the owner that transferred the shard held on its saturated coverage pages, from that transfer to the next
+    /// tenure's bump.
+    pub handed: Option<Handed>,
+}
+
+/// The digest of the members an outgoing owner holds on the shard's saturated coverage pages once it accepts no further
+/// change, over which pages those are and each member's identity, as `Saturated` of `storage::cache::handed` adds them up.
+/// A tenure whose own load adds up to the digest its bump consumed restores the members of those pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Handed([u8; HANDED]);
+
+impl Handed {
+    pub const fn new(bytes: [u8; HANDED]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn bytes(self) -> [u8; HANDED] {
+        self.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1029,13 +1055,15 @@ pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
 pub(crate) const SHARD_CREATE_MAX: u16 = SINGLE_REACH_VERSION;
-pub(crate) const SHARD_SUCCESSOR_MAX: u16 = WIDE_SINGLE_REACH_VERSION;
+pub(crate) const SHARD_SUCCESSOR_MAX: u16 = HANDED_VERSION;
 /// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
 /// The version of a [`SHARD_MAX`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_STANDBY_VERSION: u16 = 6;
 /// The version of a [`SINGLE_REACH_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SINGLE_REACH_VERSION: u16 = 7;
+/// The version of a [`HANDED_LEN`]-byte record, whatever its cut and suffix ends.
+pub(crate) const HANDED_VERSION: u16 = 8;
 /// The highest cut and suffix end that shard formats 2, 3 and 4 hold, `2^32 - 1`.
 pub(crate) const NARROW_END: u64 = 0xFFFF_FFFF;
 pub(crate) const VOLUME_VERSION: u16 = 2;
@@ -1066,7 +1094,13 @@ const BINDING: usize = INSTANCE_FIELD + EXECUTION;
 /// A format-4 shard record's encoded length, 313 bytes: format 3, the reach byte, the label and the binding.
 pub const SINGLE_REACH_LEN: usize = SHARD_MAX + 1 + 1 + LABEL_ID + BINDING;
 
-const _: () = assert!(SHARD_LEN == 259 && SHARD_MAX == 267 && SINGLE_REACH_LEN == 313);
+/// The length of a [`Handed`] digest.
+pub const HANDED: usize = 16;
+/// A format-8 shard record's encoded length, 283 bytes: format 3 and the handed digest.
+pub const HANDED_LEN: usize = SHARD_MAX + HANDED;
+
+const _: () =
+    assert!(SHARD_LEN == 259 && SHARD_MAX == 267 && HANDED_LEN == 283 && SINGLE_REACH_LEN == 313);
 const VOLUME_FIXED: usize = HEAD + VOLUME + 4 + 20 + 15;
 const PAIR: usize = 36;
 const EVENT: usize = 13;
@@ -1460,28 +1494,28 @@ const ENCODINGS: [Option<BlockWrite>; 3] =
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
-/// `narrow` identifies layout 2, 3, or 4. `stored_version` returns `narrow`, or the layout's wide version when
-/// `wide` is set.
+/// `narrow` identifies layout 2, 3, 4 or 8. `stored_version` returns `narrow`, or the layout's wide version when
+/// `wide` is set; layout 8 has one version for both.
 const fn stored_version(narrow: u16, wide: bool) -> u16 {
     match (wide, narrow) {
-        (false, _) => narrow,
+        (false, _) | (true, HANDED_VERSION) => narrow,
         (true, SHARD_VERSION) => WIDE_SHARD_VERSION,
         (true, STANDBY_VERSION) => WIDE_STANDBY_VERSION,
         (true, _) => WIDE_SINGLE_REACH_VERSION,
     }
 }
 
-/// The record length selects the layout. Its narrow version caps the shard cut and each suffix end at
-/// [`NARROW_END`]; its wide version caps them at `LSN_READ_LIMIT + 1`.
+/// The record length selects the layout. Its wide version caps the shard cut and each suffix end at
+/// `LSN_READ_LIMIT + 1`; its narrow version, where it has one of its own, caps them at [`NARROW_END`].
 ///
 /// # Errors
 ///
 /// `end_bound` returns `CodecError::Version` for every other `stored` value.
 fn end_bound(narrow: u16, stored: u16) -> Result<u64, CodecError> {
-    if stored == narrow {
-        Ok(NARROW_END)
-    } else if stored == stored_version(narrow, true) {
+    if stored == stored_version(narrow, true) {
         Ok(LSN_READ_LIMIT + 1)
+    } else if stored == narrow {
+        Ok(NARROW_END)
     } else {
         Err(CodecError::Version)
     }
@@ -1545,12 +1579,17 @@ impl ShardRecord {
         self.reach != Reach::Shared
     }
 
+    /// A single-reach record that holds a handed digest gets a version and a length that no decoder pairs.
     #[inline]
     fn format(&self) -> (u16, usize) {
-        let (narrow, len) = match (self.reach, self.standby) {
-            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
-            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
-            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
+        let (narrow, len) = match (self.reach, self.standby, self.handed) {
+            (Reach::Shared, None, None) => (SHARD_VERSION, SHARD_LEN),
+            (Reach::Shared, Some(_), None) => (STANDBY_VERSION, SHARD_MAX),
+            (Reach::Shared, _, Some(_)) => (HANDED_VERSION, HANDED_LEN),
+            (Reach::Instance | Reach::Attached, _, None) => {
+                (SINGLE_REACH_VERSION, SINGLE_REACH_LEN)
+            }
+            (Reach::Instance | Reach::Attached, _, Some(_)) => (SINGLE_REACH_VERSION, HANDED_LEN),
         };
         let version = stored_version(narrow, wide(self.cut, &self.ancestry));
         (version, len)
@@ -1643,6 +1682,10 @@ impl Record for ShardRecord {
         w.put(self.namespace.bytes());
         put_ancestry(&mut w, &self.ancestry);
         w.put(self.standby.map_or(0, Host::get).to_be_bytes());
+        if let Some(handed) = self.handed {
+            w.put(handed.bytes());
+            return out[..len].to_vec();
+        }
         w.put([index(&REACHES, &self.reach)]);
         put_label(&mut w, self.label);
         put_binding(&mut w, self.binding);
@@ -1651,12 +1694,14 @@ impl Record for ShardRecord {
     }
 
     /// The length selects the format: [`SHARD_LEN`] bytes decode as format 2 and [`SHARD_MAX`] as format 3, whose
-    /// standby host is nonzero and other than the owner, both as [`Reach::Shared`] with no label and no binding, and
+    /// standby host is nonzero and other than the owner, both as [`Reach::Shared`] with no label and no binding,
+    /// [`HANDED_LEN`] as format 8, of the same reach, whose standby may be zero, and
     /// [`SINGLE_REACH_LEN`] as format 4, whose spare is absent, whose standby is zero and whose reach byte is 1 or 2.
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let version = match bytes.len() {
             SHARD_LEN => SHARD_VERSION,
             SHARD_MAX => STANDBY_VERSION,
+            HANDED_LEN => HANDED_VERSION,
             SINGLE_REACH_LEN => SINGLE_REACH_VERSION,
             _ => return Err(CodecError::Length),
         };
@@ -1687,6 +1732,7 @@ impl Record for ShardRecord {
         let (standby, reach, label, binding) = match version {
             SHARD_VERSION => (None, Reach::Shared, None, None),
             STANDBY_VERSION => (Some(r.host()?), Reach::Shared, None, None),
+            HANDED_VERSION => (Host::new(r.u64()?), Reach::Shared, None, None),
             _ => {
                 if r.u64()? != 0 {
                     return Err(CodecError::Field);
@@ -1697,7 +1743,12 @@ impl Record for ShardRecord {
                 }
             }
         };
-        if standby == Some(owner) || (attempts == 0 && label.is_some()) {
+        let handed = match version {
+            HANDED_VERSION => Some(Handed(r.take()?)),
+            _ => None,
+        };
+        let unhanded = handed.is_some() && (checkpoint.is_none() || attempts < 2);
+        if standby == Some(owner) || (attempts == 0 && label.is_some()) || unhanded {
             return Err(CodecError::Field);
         }
         if stored != stored_version(version, wide(cut, &ancestry)) {
@@ -1720,6 +1771,7 @@ impl Record for ShardRecord {
             reach,
             label,
             binding,
+            handed,
         })
     }
 
@@ -1731,7 +1783,8 @@ impl Record for ShardRecord {
             || self.standby != prior.standby
             || self.reach != prior.reach
             || self.label != prior.label
-            || self.binding != prior.binding;
+            || self.binding != prior.binding
+            || self.handed != prior.handed;
         let named = |r: &Self| r.checkpoint.map(|ck| (ck.session, ck.capture));
         let changed = self.checkpoint != prior.checkpoint || self.cut != prior.cut;
         // `None` orders below every checkpoint, so a successor that clears the checkpoint refuses.
@@ -2851,6 +2904,7 @@ mod tests {
             reach: Reach::Shared,
             label: None,
             binding: None,
+            handed: None,
         }
     }
 
@@ -7972,6 +8026,10 @@ mod tests {
 mod reach_tests;
 
 #[cfg(test)]
+#[path = "records_handed_tests.rs"]
+mod handed_tests;
+
+#[cfg(test)]
 #[path = "records_width_tests.rs"]
 mod width_tests;
 
@@ -8050,8 +8108,8 @@ mod verification {
         let (generation, attempts, cut): (u32, u32, u64) = (kani::any(), kani::any(), kani::any());
         kani::assume(attempts <= ATTEMPTS_MAX);
         let (narrow, stored): (u16, u16) = (kani::any(), kani::any());
-        kani::assume(matches!(narrow, 2 | 3 | 4));
-        let widened = narrow + 3;
+        kani::assume(matches!(narrow, 2 | 3 | 4 | 8));
+        let widened = if narrow == 8 { 8 } else { narrow + 3 };
         assert_eq!(stored_version(narrow, false), narrow);
         assert_eq!(stored_version(narrow, true), widened);
         let end_max = match end_bound(narrow, stored) {
@@ -8062,7 +8120,7 @@ mod verification {
             Err(error) => {
                 assert!(matches!(error, CodecError::Version));
                 assert!(stored != narrow && stored != widened);
-                kani::cover!(matches!(stored, 2..=7));
+                kani::cover!(matches!(stored, 2..=8));
                 return;
             }
         };
@@ -8108,6 +8166,7 @@ mod verification {
                 kani::cover!(fits && stored == 5 && last == Some(0xFFFF_FFFF_FFFF));
                 kani::cover!(fits && stored == 6 && last == Some(0xFFFF_FFFF_FFFF));
                 kani::cover!(fits && stored == 7 && last == Some(0xFFFF_FFFF_FFFF));
+                kani::cover!(fits && stored == 8 && last == Some(0xFFFF_FFFF_FFFF));
                 let mut out = Vec::with_capacity(ANCESTRY);
                 put_ancestry(&mut out, &chain);
                 assert_eq!(out.len(), ANCESTRY);

@@ -4,7 +4,8 @@
 //! as the predecessor left them until the commit.
 //!
 //! The stages run in order: the read of the named slot and its ancestry's suffix blocks through the metadata cells,
-//! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
+//! decoded on the helpers; where the source carries a handed digest and a coverage page is saturated, the tally of the
+//! load's entries on those pages, on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
 //! allocator's hold, the slot installs, which link the members by the readings of their pairs
 //! ([`ByReading`](super::super::tables::ByReading)) or, on a single-place volume, by slot, the order by place, over the
@@ -59,7 +60,9 @@
 //!   [`PortableExpiry::ABSENT`] of a binding published live-only, whose deadline no load can honor, a
 //!   `(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage
 //!   touches, since FILL admission admits version 0 only while no interval of its key is held and an INVALIDATE of
-//!   any interval removes an object of version 0 of its key. The omission applies alike to a checkpoint entry and to a
+//!   any interval removes an object of version 0 of its key. The coverage's saturated pages omit no entry where the
+//!   load adds up to the digest the tenure before handed over (SAME-SET in `storage::cache::handed`).
+//!   The omission applies alike to a checkpoint entry and to a
 //!   certified suffix's insert. The conversion identifies the absent pair from the stored pair alone.
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
@@ -118,7 +121,7 @@
 
 use std::sync::Arc;
 
-use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{Ancestry, Handed, Layout, NamedCheckpoint, ShardRecord};
 use crate::index::{KeyHasher, ValidatedIndex};
 use crate::net::linear_probe::{probe, table_len};
 use crate::net::ownership::Shard;
@@ -127,6 +130,7 @@ use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
+use super::super::cache::handed::Saturated;
 use super::super::capture::PoisonOnUnwind;
 use super::super::checkpoint::{READ_DEPTH, READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
 use super::super::device::{DeviceRange, Disk, PoolKind, ReadDone};
@@ -167,7 +171,8 @@ use super::report::RecoveryPhase;
 /// checks the clock against the local configuration alone (ONE-CONTRACT). The source names the checkpoint, its cut and the ancestry's
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
-/// against and which equals the live coverage until `LoadComplete` (SOURCE-LICENSES).
+/// against and which equals the live coverage until `LoadComplete` (SOURCE-LICENSES), with the digest that the tenure
+/// before handed over, which the session holds.
 /// A restart or takeover mints one from the record it completes on, under the session its own acknowledged write
 /// activated, so the value licenses the bootstrap (SOURCE-LICENSES).
 #[derive(Debug, Clone)]
@@ -179,6 +184,7 @@ pub struct WarmSource {
     layout: Layout,
     reader: u64,
     coverage: Arc<Coverage>,
+    handed: Option<Handed>,
     /// `captures_until` is `Some` when the tenure runs capture passes and holds the deadline passed to `SlotReader::reading_units`.
     captures_until: Option<u64>,
 }
@@ -202,6 +208,7 @@ impl WarmSource {
             layout,
             reader: session.get(),
             coverage: Arc::clone(coverage),
+            handed: session.handed(),
             captures_until: None,
         })
     }
@@ -490,6 +497,8 @@ pub(super) struct Convert {
     chunks: Vec<Chunk>,
     split: Split,
     coverage: Arc<Coverage>,
+    /// Whether the load adds up to the digest that the tenure before handed over.
+    handed: bool,
     /// The shard's configured clock contract, encoded, standing in for the checkpoint writer's, which no record
     /// carries, and the storage's own, and the recovery sample.
     contracts: ([u8; 24], ClockContract),
@@ -615,6 +624,9 @@ thread_local! {
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static KEPT_PAIRS_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A planted defect for a negative control: a tally this thread ends takes the handed digest as met, whatever the
+    /// load adds up to.
+    pub(crate) static HANDED_UNCOMPARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// This thread's negative control makes `Unrestorable` for a withheld entry take precedence over
     /// `OtherEncoding` in `stage_warm`.
     pub(crate) static WITHHELD_AHEAD_OF_ENCODING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -679,10 +691,8 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 false => deadline,
             };
             // A fence exclusion takes precedence over deadline expiry in the omission count.
-            if job
-                .coverage
-                .excludes(&named.key, CacheVersion(named.version))
-            {
+            let version = CacheVersion(named.version);
+            if job.coverage.omits(&named.key, version, job.handed) {
                 out.omitted += 1;
                 out.left.extend_from_slice(extents);
                 continue;
@@ -1519,6 +1529,7 @@ fn lane_runs<'w>(
 /// The warm bootstrap's stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    Tally,
     Convert,
     Mark,
     Hold,
@@ -1527,6 +1538,25 @@ enum Stage {
     Publish,
     Commit,
     Done,
+}
+
+/// The comparison of a load with the digest its source carries, ahead of the conversions: the sum of the pieces that
+/// landed and the count of those not dispatched. The pieces not dispatched end the queue, and a landed piece goes back
+/// to its front.
+#[derive(Debug)]
+struct Tally {
+    handed: Handed,
+    pages: Arc<Saturated>,
+    sum: u128,
+    left: usize,
+}
+
+/// What the entries of `chunks` on `pages` add to the sum of their load.
+pub(super) fn tally(chunks: &[Chunk], pages: &Saturated) -> u128 {
+    let entries = chunks.iter().flat_map(Chunk::placed);
+    entries.fold(0, |sum, (_, entry, _)| {
+        sum.wrapping_add(pages.term(&entry.identity))
+    })
 }
 
 /// A warm bootstrap's state: the conversion pieces to dispatch and those landed, the held bitmap, each lane's install
@@ -1543,11 +1573,14 @@ pub(super) struct Warm {
     marks: Vec<Marks>,
     overlap: bool,
     coverage: Option<Arc<Coverage>>,
+    tally: Option<Tally>,
+    /// Whether the tally met the handed digest.
+    handed: bool,
     /// The storage's hasher and index geometry, which the collision check and the publication route by.
     routing: (KeyHasher, ValidatedIndex),
     contracts: [u8; 24],
     sample: (Option<u64>, Reading),
-    /// Conversions dispatched and not yet landed.
+    /// Tallies or conversions dispatched and not yet landed.
     converting: u32,
     /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
     deferred: Option<(LoadRefusal, Option<LoadCause>)>,
@@ -1580,9 +1613,10 @@ impl Warm {
         self.installed
     }
 
-    /// Whether an owner step has work: a conversion to dispatch, or a stage after the conversions landed.
+    /// Whether an owner step has work: a tally or a conversion to dispatch, or a stage after the conversions landed.
     pub(super) fn pending(&self) -> bool {
         match self.stage {
+            Stage::Tally => self.tally.as_ref().is_some_and(|tally| tally.left != 0),
             Stage::Convert => !self.queued.is_empty(),
             Stage::Mark
             | Stage::Hold
@@ -1661,8 +1695,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Stages the warm bootstrap of `load`, a named slot's guarded load whose fingerprints are this storage's hasher's,
-    /// under the tenure's fenced `coverage`, with `certified` as the predecessor suffixes'
-    /// certified ends. The read step stages it once the slot reader finishes; the test-only assumed load stages once its
+    /// under the tenure's fenced `coverage` and the digest `handed` to the tenure, with `certified` as the predecessor
+    /// suffixes' certified ends. The read step stages it once the slot reader finishes; the test-only assumed load stages once its
     /// root pair passed the root gate. Expiry pairs convert under the shard's configured clock contract (ONE-CONTRACT).
     ///
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
@@ -1675,7 +1709,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn stage_warm(
         &mut self,
         load: SlotLoad,
-        coverage: impl Into<Arc<Coverage>>,
+        (coverage, handed): (impl Into<Arc<Coverage>>, Option<Handed>),
         certified: Vec<(u64, u64)>,
     ) {
         let coverage = coverage.into();
@@ -1785,14 +1819,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             lanes,
             payload_units,
         };
-        // A load of no destination lands no conversion, so it starts at the marks.
-        let stage = match load.shards.is_empty() {
-            true => Stage::Mark,
-            false => Stage::Convert,
-        };
         let destinations = load.shards.len();
         let queued = pieces(load.shards, lanes);
         let runs = 2 * queued.len();
+        let tally = (handed.zip(coverage.saturated())).map(|(handed, pages)| Tally {
+            handed,
+            pages: Arc::new(pages),
+            sum: 0,
+            left: queued.len(),
+        });
+        // A load of no destination lands no conversion, so it starts at the marks.
+        let stage = match (&tally, queued.is_empty()) {
+            (_, true) => Stage::Mark,
+            (Some(_), false) => Stage::Tally,
+            (None, false) => Stage::Convert,
+        };
         self.metadata.warm = Some(Box::new(Warm {
             stage,
             converted: Vec::with_capacity(queued.len()),
@@ -1801,6 +1842,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             marks: Vec::new(),
             overlap: false,
             coverage: (!queued.is_empty()).then_some(coverage),
+            tally,
+            handed: false,
             queued,
             split,
             routing,
@@ -1874,8 +1917,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.assumed = Some(Box::new(super::metadata::Assumed {
             load,
             coverage: Arc::unwrap_or_clone(coverage),
+            handed: None,
         }));
         Ok(())
+    }
+
+    /// Hands `handed` to the load of [`assume_warm`](Self::assume_warm) ahead of its stage.
+    #[cfg(test)]
+    pub(crate) fn assume_handed(&mut self, handed: Option<Handed>) {
+        let assumed = self.metadata.assumed.as_mut();
+        assumed.expect("a load waits for its stage").handed = handed;
     }
 
     /// Begins the warm bootstrap `source` names, under the attach's plan of it, once its root pair passed the root gate: builds the
@@ -2011,7 +2062,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let certified = certified(&source.ancestry, source.cut, &source.layout, &load.suffix);
-        self.stage_warm(load, source.coverage, certified);
+        self.stage_warm(load, (source.coverage, source.handed), certified);
     }
 
     pub(super) fn slot_read(&mut self, range: DeviceRange, end: SlotEnd<'a>) {
@@ -2098,6 +2149,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.recovery.count(RecoveryPhase::Adoption, (1, 0));
             match output {
                 Ok(Output::Slot(done)) => self.slot_done(Ok(done)),
+                Ok(Output::Tallied(piece, sum)) => self.tallied(piece, sum),
                 Ok(Output::Restored(converted)) => {
                     self.converted(converted);
                     // An ended attempt's helpers stopped accepting; its stale outputs drop with the pool.
@@ -2184,6 +2236,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         match stage {
+            Stage::Tally => {
+                self.dispatch_tallies();
+                self.poll_helpers();
+            }
             Stage::Convert => {
                 self.dispatch_conversions();
                 self.poll_helpers();
@@ -2201,6 +2257,45 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn tail_bound(&self) -> u64 {
         let payload_units = self.descriptor.geometry.payload_units();
         payload_units.min(self.storage.pool().tail_units().bound())
+    }
+
+    fn dispatch_tallies(&mut self) {
+        let (Some(warm), Some(helpers)) =
+            (self.metadata.warm.as_mut(), self.metadata.helpers.as_mut())
+        else {
+            return;
+        };
+        let Some(tally) = warm.tally.as_mut() else {
+            return;
+        };
+        while tally.left != 0 && helpers.reserve(Charge::default()) {
+            tally.left -= 1;
+            let piece = (warm.queued.pop()).expect("the queue ends with the pieces not dispatched");
+            let job = Job::Tally(piece, Arc::clone(&tally.pages));
+            warm.converting += u32::from(helpers.dispatch(Charge::default(), job));
+        }
+    }
+
+    /// Adopts one piece's tally; once every piece landed, the conversions follow under the comparison's answer.
+    fn tallied(&mut self, piece: (usize, Vec<Chunk>), sum: u128) {
+        let Some(warm) = self.metadata.warm.as_mut() else {
+            return;
+        };
+        let Some(tally) = warm.tally.as_mut() else {
+            return;
+        };
+        warm.converting -= 1;
+        warm.queued.insert(0, piece);
+        tally.sum = tally.sum.wrapping_add(sum);
+        if tally.left != 0 || warm.converting != 0 {
+            return;
+        }
+        warm.handed = tally.pages.handed(tally.sum) == tally.handed;
+        #[cfg(test)]
+        if HANDED_UNCOMPARED.with(std::cell::Cell::get) {
+            warm.handed = true;
+        }
+        (warm.tally, warm.stage) = (None, Stage::Convert);
     }
 
     fn dispatch_conversions(&mut self) {
@@ -2233,6 +2328,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 chunks,
                 split: warm.split,
                 coverage,
+                handed: warm.handed,
                 contracts: (warm.contracts, local),
                 sample: warm.sample,
                 record,

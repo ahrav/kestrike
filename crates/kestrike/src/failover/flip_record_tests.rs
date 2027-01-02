@@ -12,13 +12,16 @@
 //! returns: decode refuses such a spare, and `flipped` refuses it by its own comparison of the two volumes. The
 //! store half writes the populated record, flips it through `Client::flip` and reads that value back from the
 //! store; a flip of the flipped record, which names no spare, refuses with the stored record and its version
-//! unchanged and without a store request. The last test flips the fixture's plain record, which has nothing to
+//! unchanged and without a store request. A transfer of the populated record writes the digest it is given, a
+//! designation keeps it, and a bump, a takeover, a transfer with none, a dropped checkpoint and a flip each store a
+//! record without one (HANDED-ONCE). The last test flips the fixture's plain record, which has nothing to
 //! clear, and shows that the populated input differs from it in every field the flip clears.
 
-use super::flip::{FlipRefusal, flipped};
+use super::flip::{FlipRefusal, bumped, designated, dropped, flipped, taken_over, transferred};
 use super::records::{
-    Ancestry, Host, NamedCheckpoint, Reach, Record, ShardRecord, Suffix, VolumeId,
+    Ancestry, Handed, Host, NamedCheckpoint, Reach, Record, ShardRecord, Suffix, VolumeId,
 };
+use super::retire::Target;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Key, Store, StoreError, Unavailable};
@@ -82,6 +85,7 @@ fn expected(read: &ShardRecord, (volume, host): (VolumeId, Host)) -> ShardRecord
         reach: Reach::Shared,
         label: None,
         binding: None,
+        handed: None,
     }
 }
 
@@ -262,6 +266,35 @@ fn a_flip_through_the_client_leaves_the_flipped_record_in_the_store() {
         Err(Unavailable),
         "the refused flip issued no request: the scheduled arm is still pending"
     );
+}
+
+#[test]
+fn a_transfer_alone_writes_a_digest_and_every_start_flip_and_drop_clears_it() {
+    let read = ShardRecord {
+        attempts: 2,
+        ..populated()
+    };
+    let (owner, standby) = (read.owner, read.standby.expect("premise: a standby"));
+    let digest = Some(Handed::new([7; 16]));
+    let transfer = (read.shard, Target::of(&read));
+    let handed = transferred(&read, transfer, standby, digest).expect("the transfer");
+    assert_eq!(handed.handed, digest, "a transfer");
+    let handed = designated(&handed, Target::of(&handed), owner).expect("the designation");
+    assert_eq!(handed.handed, digest, "a designation");
+    let own = Target::of(&handed);
+    let named = handed.checkpoint.expect("premise: a named checkpoint");
+    for (what, next) in [
+        ("a bump", bumped(&handed)),
+        ("a takeover", taken_over(&handed, own, owner)),
+        (
+            "a transfer with none",
+            transferred(&handed, (read.shard, own), owner, None),
+        ),
+        ("a dropped checkpoint", dropped(&handed, own, named)),
+    ] {
+        assert_eq!(next.map(|next| next.handed), Ok(None), "{what}");
+    }
+    assert_eq!(flipped(&handed).map(|next| next.handed), Ok(None), "a flip");
 }
 
 #[test]

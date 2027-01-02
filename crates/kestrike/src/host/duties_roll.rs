@@ -114,7 +114,9 @@ use crate::failover::serving::{Cause, Event, State};
 use crate::net::{Datagrams, DrainStage, Owner};
 use crate::storage::checkpoint::{self, PossiblyNamed, WriteRefused};
 use crate::storage::store::{Outgoing, Read, Store, StoreError, WatermarkLog};
-use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platform, StartRefusal};
+use crate::storage::{
+    CaptureError, Counted, Disk, Handing, MemberCount, NextStart, Platform, StartRefusal,
+};
 
 /// `next_start` returns the composition the host's next start attaches under, as it stands at the call. Each
 /// implementation supplies `NextStart::reading` for the host's next start.
@@ -242,6 +244,11 @@ const _: () = assert!(
 /// tenure resumed `deadline`, counted from the sample of the resuming turn (TURN-SAMPLE in `duties.rs`).
 const AGAIN_US: u64 = 60_000_000;
 
+/// The longest a walk for the handed digest holds a transfer's withdrawal, where half of what the exit's deadline
+/// leaves is not less: the stage that refuses INVALIDATEs grows by it at most. At 4,096 slots a turn and 200
+/// microseconds a turn a walk of 20 million slots ends inside it.
+const HANDING_US: u64 = 1_000_000;
+
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asked {
@@ -299,6 +306,9 @@ pub(super) struct Roll {
     /// feeds the machine a record.
     reread_after: Option<u64>,
     count: Option<MemberCount>,
+    /// The walk for the digest that the transfer hands over, from the stop of mutations, and the clock reading from
+    /// which a walk that is not whole holds the withdrawal no longer and hands nothing over.
+    handing: Option<(Handing, u64)>,
     /// `dropping` records the counter of the pass the bound roll asked to drop. While set, it limits further drop
     /// requests to that pass.
     dropping: Option<u32>,
@@ -343,6 +353,7 @@ impl Roll {
             transferred: None,
             reread_after: None,
             count: None,
+            handing: None,
             dropping: None,
             kept: None,
             again_until: None,
@@ -1453,6 +1464,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         };
         // STEP-READING: the machine's time for this turn, on which it judges the exit's deadline.
         let read = clock();
+        let handed = match roll.handing.as_mut() {
+            None => true,
+            Some((handing, until)) => match owner.hand_members(handing) {
+                Counted::Whole { .. } => true,
+                Counted::More if read < *until => false,
+                Counted::More | Counted::Ended => {
+                    roll.handing = None;
+                    true
+                }
+            },
+        };
         for at in 0..9 {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
@@ -1525,7 +1547,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 _ => {
                     let waits =
                         writes == Writes::Open && roll.planned.as_ref().is_some_and(transfers);
-                    let ready = roll.volume_read && observed && counted && !waits;
+                    let ready = roll.volume_read && observed && counted && handed && !waits;
                     #[cfg(test)]
                     let ready = ready
                         && !(super::roll_tests::planted(super::roll_tests::Plant::SealedGate)
@@ -1613,6 +1635,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             Step::StopMutations => {
                 owner.drain(DrainStage::Mutations, now);
                 self.page_next.clear();
+                let transfer = roll.planned.as_ref().filter(|planned| transfers(planned));
+                roll.handing = transfer.and_then(|planned| {
+                    let left_us = planned.deadline_at().saturating_sub(now);
+                    let until = now.saturating_add(HANDING_US.min(left_us / 2));
+                    Some((owner.handing()?, until))
+                });
             }
             Step::Seal => roll.seal = true,
             Step::Certify { end } => roll.certify = Some(end),
@@ -1723,11 +1751,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         if let Some(cause) = super::transfer_tests::withdrawn_first() {
             owner.authority_event(Event::Withdraw(cause), now);
         }
+        let mut handed = None;
         if !serving {
             if let Err(exit) = withdraw_planned(owner, now) {
                 roll.planned = None;
                 return exit;
             }
+            handed = (roll.handing.take()).and_then(|(mut handing, _)| owner.handed(&mut handing));
             owner.close(now);
         }
         // No write was issued: the withdrawn tenure ends in its one same-host restart.
@@ -1740,7 +1770,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             (Some(read), Some(gate)) => Job::Transfer {
                 gate,
                 read,
-                outgoing: Outgoing::of(owner.tenure()),
+                outgoing: Outgoing::of(owner.tenure()).handing(handed),
                 target,
                 own,
             },

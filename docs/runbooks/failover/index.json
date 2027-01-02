@@ -1293,6 +1293,11 @@
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub fn drain",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/cache/handed.rs",
+     "symbol": "pub(crate) fn handed",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -3185,6 +3190,11 @@
     {
      "path": "crates/kestrike/src/storage/cache/coverage.rs",
      "symbol": "pub(crate) fn excludes",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/cache/handed.rs",
+     "symbol": "pub(crate) fn handed",
      "sha256": null
     }
    ],

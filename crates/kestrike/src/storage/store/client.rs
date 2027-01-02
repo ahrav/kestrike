@@ -71,8 +71,8 @@ use crate::failover::flip::{
 use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, PageFormat, Record, ShardRecord,
-    SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
+    CodecError, CoveragePage, Handed, Host, NamedCheckpoint, Namespace, PageFormat, Record,
+    ShardRecord, SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -525,6 +525,7 @@ impl Flipped {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
     committed: Read<ShardRecord>,
+    handed: Option<Handed>,
 }
 
 impl Bumped {
@@ -550,6 +551,12 @@ impl Bumped {
         &self.committed
     }
 
+    /// The handed digest of the record the bump replaced; the committed record holds none (HANDED-ONCE in
+    /// [`flip`](crate::failover::flip)).
+    pub fn handed(&self) -> Option<Handed> {
+        self.handed
+    }
+
     pub(crate) fn enrolled(&self) -> Enrolled {
         Enrolled(self.committed.clone())
     }
@@ -569,20 +576,29 @@ impl Enrolled {
     }
 }
 
-/// `Outgoing` identifies the activated session's tenure for a planned transfer.
+/// `Outgoing` identifies the activated session's tenure for a planned transfer, with the digest it hands over.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outgoing {
     shard: Shard,
     own: Target,
+    handed: Option<Handed>,
 }
 
 impl Outgoing {
-    /// The tenure `session` activated: its shard and `(g, owner, E)`. The value proves no withdrawal and no certify.
+    /// The tenure `session` activated: its shard and `(g, owner, E)`. The value proves no withdrawal and no certify, and
+    /// hands over no digest.
     pub fn of(session: &crate::storage::Session) -> Self {
         Self {
             shard: session.shard(),
             own: session.target(),
+            handed: None,
         }
+    }
+
+    /// The same tenure, whose transfer writes `handed`. The caller takes the digest over the members the tenure holds
+    /// once it accepts no further change of them, and accepts none until its withdrawal.
+    pub fn handing(self, handed: Option<Handed>) -> Self {
+        Self { handed, ..self }
     }
 }
 
@@ -1984,9 +2000,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// The planned transfer write: hands the shard to `target`, the standby `read` names, by an exact-version
-    /// compare-and-swap on `read`'s version. The committed record names `target` owner at `E + 1` with no standby and
-    /// keeps every other field of `read` ([`transferred`]); it activates no session, and the target's own restart bump
-    /// opens its tenure.
+    /// compare-and-swap on `read`'s version. The committed record names `target` owner at `E + 1` with no standby and the
+    /// digest `outgoing` hands over and keeps every other field of `read` ([`transferred`]); it activates no session,
+    /// and the target's own restart bump opens its tenure.
     ///
     /// The caller owns the planned exit's order, which neither `outgoing`, `_gate` nor the record's checkpoint proves:
     /// `read` is the read the current drain's acknowledged certify committed, over the checkpoint that drain's
@@ -2017,7 +2033,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         target: Host,
     ) -> Result<Transferred, StoreError> {
         self.admit()?;
-        let next = transferred(&read.value, (outgoing.shard, outgoing.own), target)?;
+        let own = (outgoing.shard, outgoing.own);
+        let next = transferred(&read.value, own, target, outgoing.handed)?;
         let committed = self.shard_write(read, &next)?;
         Ok(Transferred { committed })
     }
@@ -2052,7 +2069,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         next: &ShardRecord,
     ) -> Result<Bumped, StoreError> {
         let committed = self.shard_write(read, next)?;
-        Ok(Bumped { committed })
+        Ok(Bumped {
+            committed,
+            handed: read.value.handed,
+        })
     }
 
     pub(crate) fn label_pending(
@@ -2095,7 +2115,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.replace(read, read.value).map(Enrolled)
     }
 
-    /// On success, `drop_checkpoint` clears the checkpoint, cut and ancestry and preserves every other field.
+    /// On success, `drop_checkpoint` clears the checkpoint, cut, ancestry and handed digest and preserves every other
+    /// field.
     ///
     /// # Errors
     ///

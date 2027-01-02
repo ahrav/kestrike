@@ -13,7 +13,7 @@
 //!   [`SessionRefusal`]; the caller then retires the volume. The store client refuses a bump from
 //!   `E = ATTEMPTS_MAX` before any witness exists.
 
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Handed, Host, VolumeId};
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::store::Bumped;
@@ -93,6 +93,7 @@ pub struct Session {
     owner: Host,
     /// The session retains the active volume ID from the bump's committed record.
     active: VolumeId,
+    handed: Option<Handed>,
 }
 
 /// Why [`Session::activate`] refuses an acknowledged bump: the session it would encode falls outside its fields.
@@ -122,6 +123,7 @@ impl Session {
             shard: bumped.shard(),
             owner: bumped.owner(),
             active: bumped.committed().value().active,
+            handed: bumped.handed(),
         })
     }
 
@@ -160,6 +162,12 @@ impl Session {
 
     pub fn active(&self) -> VolumeId {
         self.active
+    }
+
+    /// The digest that the tenure before this one handed over, from the record this session's bump replaced: `None`
+    /// where that record held none.
+    pub fn handed(&self) -> Option<Handed> {
+        self.handed
     }
 
     /// The shard whose `E` bump activated the session; sessions of two shards may share `g·2^32 + a`.

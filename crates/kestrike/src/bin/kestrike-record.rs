@@ -301,6 +301,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         reach,
         label,
         binding,
+        handed,
     } = *record;
     line(out, "shard", shard.get());
     line(out, "generation", generation.get());
@@ -367,6 +368,8 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         },
     );
     line(out, "binding", binding);
+    let handed = or_none(handed, |digest| hex(&digest.bytes()));
+    line(out, "handed", handed);
 }
 
 fn pair_line(recorded: &RecordedPair) -> String {

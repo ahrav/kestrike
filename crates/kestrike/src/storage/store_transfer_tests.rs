@@ -254,7 +254,7 @@ fn a_transfer_refuses_another_shard_s_session_and_the_owner_as_target_before_any
         ..*read.value()
     };
     assert_eq!(
-        crate::failover::flip::transferred(&named, (shard(), session.target()), owner_host),
+        crate::failover::flip::transferred(&named, (shard(), session.target()), owner_host, None),
         Err(crate::failover::flip::TenureRefusal::Target),
         "the owner named as its own standby"
     );

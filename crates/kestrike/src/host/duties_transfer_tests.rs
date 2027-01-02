@@ -28,6 +28,9 @@ mod writes_tests;
 #[path = "duties_transfer_membership_tests.rs"]
 mod membership_tests;
 
+#[path = "duties_transfer_handed_tests.rs"]
+mod handed_tests;
+
 #[path = "handoff_replay_tests.rs"]
 mod handoff_replay_tests;
 

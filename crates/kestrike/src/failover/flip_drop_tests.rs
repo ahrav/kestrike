@@ -169,7 +169,12 @@ fn the_drop_writes_the_cleared_record_and_refuses_on_its_rule() {
         );
     }
     assert_eq!(
-        transferred(&unnamed, (unnamed.shard, target), Host::new(77).unwrap()),
+        transferred(
+            &unnamed,
+            (unnamed.shard, target),
+            Host::new(77).unwrap(),
+            None
+        ),
         Err(TenureRefusal::Target),
         "a planned transfer refuses a record that names no checkpoint"
     );
