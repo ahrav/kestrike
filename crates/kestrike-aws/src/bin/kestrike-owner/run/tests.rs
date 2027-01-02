@@ -75,8 +75,8 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
-    tell_passes,
+    Counted, DRAIN, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics,
+    tell, tell_passes,
 };
 use super::relayed::relayed;
 use super::start::{
@@ -4124,13 +4124,16 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
 
 const LEFT_CASE: &str = "run::tests::a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host";
 
-/// A sink whose reader takes each line behind a wait.
-struct Slow(std::fs::File);
+/// A sink whose reader takes each line behind a wait, and that says while it stands inside a write.
+struct Slow(std::fs::File, Arc<AtomicBool>);
 
 impl Write for Slow {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         std::thread::sleep(Duration::from_millis(300));
-        self.0.write(bytes)
+        self.1.store(true, Ordering::Release);
+        let wrote = self.0.write(bytes);
+        self.1.store(false, Ordering::Release);
+        wrote
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -4145,22 +4148,43 @@ fn leaving() {
     let row = std::env::var("LEFT_ROW").expect("the case's row");
     let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    // The row `unread` puts a pipe that takes not one byte more in the place of standard error ahead of the
+    // copy that the handoff writes through, so the handoff's writer and a write to standard error itself
+    // both meet a reader that takes nothing.
+    if row == "unread" {
+        let (unread, full) = io::pipe().expect("a pipe");
+        filled(&full);
+        std::mem::forget((unread, swapped(full.as_fd(), io::stderr().as_fd())));
+    }
     let err = io::stderr()
         .as_fd()
         .try_clone_to_owned()
         .expect("standard error");
-    let lines = Lines::over(io::sink(), Slow(std::fs::File::from(err)), 1).expect("the handoffs");
+    let writes = Arc::new(AtomicBool::new(false));
+    let slow = Slow(std::fs::File::from(err), Arc::clone(&writes));
+    let lines = Lines::over(io::sink(), slow, 1).expect("the handoffs");
     let stop = LabStop::install().expect("the stop guard");
     let up = |lock: &mut OwnerLock| -> Custody<()> {
         let files = lock.held_memory(&pool).expect("the start's directory");
         std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
         let unproven = Unproven::of(true, &lines.err);
-        if row == "unread" {
-            let (unread, full) = io::pipe().expect("a pipe");
-            filled(&full);
-            std::mem::forget((unread, swapped(full.as_fd(), io::stderr().as_fd())));
-        }
         lines.say("the library's line");
+        if row == "unread" {
+            // The premise of the row: the handoff's writer stands inside its write of the library's line
+            // and stays there, with the line taken and not written. A writer that is not held ends the
+            // child by a signal, which is no status 13: standard error takes no word of a failed check.
+            let stands = |_| {
+                std::thread::sleep(Duration::from_millis(100));
+                writes.load(Ordering::Acquire)
+            };
+            let entered = (0..50).any(stands);
+            std::thread::sleep(Duration::from_millis(500));
+            let tally = lines.err.tally();
+            let held = entered && writes.load(Ordering::Acquire);
+            if !(held && tally.taken == 1 && tally.written == 0) {
+                std::process::abort();
+            }
+        }
         // SAFETY: raises one signal on the calling thread of this one-case child, whose guard stands.
         assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
         assert!(
@@ -4219,12 +4243,20 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
             ("LEFT_STATE", state.as_os_str()),
             ("LEFT_POOL", files.as_os_str()),
         ];
+        let began = Instant::now();
         let started = ExactChild::spawn_through(alone, LEFT_CASE, &env).expect("the child");
         let outcome = started.finish(Instant::now() + Duration::from_secs(60));
+        let took = began.elapsed();
         let child::Outcome::Failed { status, stderr, .. } = &outcome else {
             panic!("{row}: {outcome:?}");
         };
         assert_eq!(status.code(), Some(13), "{row}: {outcome:?}");
+        // An end whose writer is held waits for it twice, each within the drain's bound, and leaves: the
+        // child's start, the writer's own wait and the row's premise take the seconds beside those two.
+        assert!(
+            took < 2 * DRAIN + Duration::from_secs(10),
+            "{row}: the child left {took:?} behind its start"
+        );
         if let Some(why) = why {
             let last = [
                 "kestrike-owner: run: the library's line".to_owned(),

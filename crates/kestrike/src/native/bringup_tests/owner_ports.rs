@@ -1270,17 +1270,45 @@ fn an_attach_that_unwinds_gives_its_thread_s_lcore_back() {
     });
 }
 
+/// A leased port that was lent a writer, under the supervisor of one owner of several in a process, loses
+/// its card where its driver's stop fails: it asks that supervisor once, and its line leaves the act to
+/// the owner's own line, whether or not the host's IOMMU contains the function.
+///
+/// The case rejects a port that asks its supervisor whether it shares its process and does not keep the
+/// answer: its line then names an act of this process's own, by the IOMMU's reading.
 #[test]
 fn the_line_of_a_card_that_one_of_several_owners_lost_leaves_the_act_to_that_owner_s_own_line() {
-    for contained in [true, false] {
+    use crate::native::burst::{Port, Unproven};
+    use crate::native::ena::EnaPort;
+    use crate::native::pci::Function;
+    use crate::native::pci_tests::Dir;
+    use crate::native::registration_tests::{new_arena, ready};
+
+    for (address, contained) in [("0000:7e:06.2", true), ("0000:7e:06.3", false)] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, Some(false));
         let kept = Kept::default();
         let lines = Handoff::over(kept.clone(), "one-of-several", 16, 4096).unwrap();
-        let why = "the function at 0000:00:06.0: no reset is shown";
-        crate::native::ena::unstopped(&lines, why, &crate::native::Asked::default(), contained);
+        let asked = Arc::new(crate::native::Asked::default());
+        let asks: Arc<dyn Supervisor> = asked.clone();
+        let function = Function::file_backed(dir.path()).unwrap();
+        let (lease, registration) = (registration.device_attached(), registration.id());
+        let mut port = EnaPort::detached(function, None, registration, false, asks)
+            .leased(lease)
+            .claiming(address)
+            .driver_stop(|_| -libc::EIO);
+        port.contained(contained);
+        port.replay_to(&lines);
+        assert_eq!(Port::stop(&mut port), Err(Unproven), "{address}");
+        assert_eq!(asked.requests(), 1, "{address}");
+        drop(port);
         assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0));
-        let line = "no stop is shown of the function at 0000:00:06.0: no reset is shown; one owner of several in \
-                    this process keeps the memory that the function can write, and that owner's own line behind \
-                    this one states the act\n";
+        let line = format!(
+            "no stop is shown of the function at {address}: the driver's stop failed; one owner of several in \
+             this process keeps the memory that the function can write, and that owner's own line behind \
+             this one states the act\n"
+        );
         assert_eq!(kept.text(), line, "contained: {contained}");
     }
 }

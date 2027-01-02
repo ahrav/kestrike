@@ -647,6 +647,15 @@ enum Entry {
     Stopped,
 }
 
+/// How the body that dropped a port ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// The body returned.
+    Returned,
+    /// A panic left the body, and says this.
+    Panicked(&'static str),
+}
+
 /// What a port that was dropped left.
 #[derive(Debug, PartialEq, Eq)]
 struct Dropped {
@@ -664,8 +673,9 @@ struct Dropped {
     claimed: bool,
     /// The entries into the text of [`Unwritable`] on the dropping thread.
     unwritten: u32,
-    /// What the panic that left the body says, where one left it.
-    payload: Option<&'static str>,
+    /// How the body ended. A panic whose payload is no fixed text, as a failed premise of the body's is,
+    /// fails the case where the body is read.
+    ended: Ended,
     /// What the port's writer wrote.
     line: String,
 }
@@ -719,8 +729,13 @@ fn dropped(address: &str, fault: Fault, entry: Entry, arm: bool) -> Dropped {
             std::panic::panic_any(BODY);
         }
     });
-    let unwound = std::panic::catch_unwind(body).err();
-    let payload = unwound.and_then(|payload| payload.downcast_ref::<&'static str>().copied());
+    let ended = match std::panic::catch_unwind(body) {
+        Ok(()) => Ended::Returned,
+        Err(payload) => match payload.downcast_ref::<&'static str>() {
+            Some(said) => Ended::Panicked(said),
+            None => std::panic::resume_unwind(payload),
+        },
+    };
     let claimed = PortClaim::take(address).is_none();
     let (requests, offered, queried) = (
         supervisor.asked.load(Ordering::SeqCst),
@@ -737,7 +752,7 @@ fn dropped(address: &str, fault: Fault, entry: Entry, arm: bool) -> Dropped {
         named: env.registrations().lost_port(),
         claimed,
         unwritten: UNWRITTEN.with(std::cell::Cell::get) - entered,
-        payload,
+        ended,
         line: kept.text(),
     }
 }
@@ -752,7 +767,7 @@ fn asked_behind_its_line(address: &'static str, why: &str, payload: &'static str
         named: Some(address),
         claimed: true,
         unwritten: 0,
-        payload: Some(payload),
+        ended: Ended::Panicked(payload),
         line: line(address, why),
     }
 }
@@ -795,7 +810,9 @@ fn a_port_under_a_supervisor_whose_answer_panics_still_asks_once() {
 ///
 /// The case rejects a drop that takes a port which reads lost for one that has asked, a drop that asks
 /// only behind a stop of its own, a loss that writes its reason more than once, and a drop that lets the
-/// panic of the reason's text leave in the place of the body's.
+/// panic of the reason's text leave in the place of the body's. A body that returned and a body that a
+/// panic left are two answers: a stop of the caller's that did not panic, or that came to a request, fails
+/// the body's own check, whose panic carries no fixed text and so fails the case.
 #[test]
 fn a_port_whose_loss_panics_ahead_of_its_request_is_asked_for_by_its_drop() {
     const ADDRESS: &str = "0000:7e:02.6";
@@ -804,7 +821,7 @@ fn a_port_whose_loss_panics_ahead_of_its_request_is_asked_for_by_its_drop() {
     const CAUGHT: &str = "0000:7e:04.6";
     let left = dropped(CAUGHT, Fault::ReasonPanics, Entry::Stopped, false);
     let quiet = Dropped {
-        payload: None,
+        ended: Ended::Returned,
         ..asked_by_its_drop(CAUGHT, BODY)
     };
     assert_eq!(left, quiet);
