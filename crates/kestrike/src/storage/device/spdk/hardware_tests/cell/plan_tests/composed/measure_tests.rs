@@ -109,14 +109,25 @@ fn the_input_check_takes_a_composed_file_and_a_step_gate_and_refuses_a_plain_fil
     );
 }
 
-/// A start form whose composed check calls no reader of the owner takes `product`, and one that reads the owner behind the compare refuses an empty compare first. The head form's composed check refuses a set owner in words of its own, which the case below holds, so there this case ends behind the unset pass.
+/// A start form whose composed check calls no reader of the owner takes `product`, one that reads the owner behind the compare refuses an empty compare first, and one that reads the owner where the end's word is unset alone takes each row beside `ENDS=saturation`, where no reader of the end asks for the owner. In both forms the check refuses an owner's word that is no UTF-8 beside that set end, in the reader's words; a form that reads the word lossily states the rule of the one word there. The head form's composed check refuses a set owner in words of its own, which the case below holds, so there this case ends behind that word.
 #[test]
 fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_ahead_of_the_compare()
  {
+    use std::os::unix::ffi::OsStringExt;
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
     let unset = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
     assert_eq!(unset.map(drop), Ok(()), "an unset owner");
+    let (class, end) = (("CLASS", "characterization"), ("ENDS", "saturation"));
+    let ended = given(&whole, &[class, end]);
+    let torn = |name: &str| match name {
+        "KESTRIKE_CELL_OWNER" => Some(std::ffi::OsString::from_vec(vec![0xff])),
+        name => ended.get(name).cloned().map(Into::into),
+    };
+    assert_eq!(
+        on_low_cpus(|| checked(&torn)).map(drop),
+        Err("KESTRIKE_CELL_OWNER: \u{fffd}: a value in UTF-8".to_owned())
+    );
     if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
         return;
     }
@@ -128,6 +139,16 @@ fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_a
         refusal(&whole, &[("OWNER", ""), ("COMPARE", "")]),
         "KESTRIKE_CELL_OWNER: : the one word is product"
     );
+    let unserved = "the start form of the cell starts no owner of the product's";
+    let one = "the one word is product";
+    for (word, rule) in [("product", unserved), ("", one), ("cell", one)] {
+        assert_eq!(
+            refusal(&whole, &[class, end, ("OWNER", word)]),
+            format!("KESTRIKE_CELL_OWNER: {word}: {rule}")
+        );
+    }
+    let unset = on_low_cpus(|| checked(&|name| ended.get(name).cloned().map(Into::into)));
+    assert_eq!(unset.map(drop), Ok(()), "an unset owner beside a set end");
 }
 
 super::cell::binding::head_form! {

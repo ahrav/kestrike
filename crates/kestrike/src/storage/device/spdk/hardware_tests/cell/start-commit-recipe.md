@@ -146,6 +146,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `returning`, `arena_returning` | `TestPlatform::returning` on the platform of a storage and of an arena that the input check builds for a figure, so the platform's drop unmaps the ranges its kernel backing still maps | nothing: the start commit's test platform holds no such word and its arena names no platform, so the ranges of an input check's storage stay mapped as that platform's drop leaves them |
 | `domain_short`, `filling_slots` | under `cfg(test)`, `DomainReport::short` and the report's `filling_slots`, which the planned turn of `cell/plan_tests/composed/turn.rs` reads | under `cfg(test)`, the rule of the start commit's `DomainReport::short`, which that crate keeps private, stated over the report's public members, and 0: the start commit's report counts no slot of a fill apart. The start form plans no turn, so only a case that writes a turn by hand reaches either |
 | `shared_tail` | the word of shared tails on the volume's config, `shared_tails`, set at a shape's plan in `cell/owner.rs` to what the plan is asked for: the record's word first and, where that plan is refused, no sharing | nothing: the start commit's `VolumeConfig` holds no such word. The start form's `shares` answers false for every kind, so a start-form plan is asked for no sharing |
+| `shortens` | whether a drive of the workload's kind shortens its removals, by `AttachShape::shortens_removals` of that kind, and false for a word that names no kind: the cell's values take it as `short_removals` (`cell/shape.rs`), and a shape's plan in `cell/owner.rs` sets that word on the volume's config inside `head_form!` | false for every kind: the start commit's crate holds no such answer of an attach shape and its `VolumeConfig` no such word, so a start-form plan shortens no removal and the start tree compiles no assignment of the word |
 | `cut_pushed` | one step of the walk that a clean stop makes over the storage's capture, in `staged` of `cell/owner.rs`: `Storage::capture_walk` over one entry and `Cut::push_captured`, which copies the entry into the cut with the read mark and the tail unit that the capture hands beside it | the same step by the start commit's `Storage::capture_visit` over one slot and `Cut::push` on the entry that the capture lends, as the start commit's own walk of a capture makes it: its capture hands an entry alone, and its cut holds no read mark and no tail unit of a member |
 | `queue_reset`, `queue_ended` | under `cfg(test)`, the two calls that `stop_driver` of `cell/sim.rs` makes around its drop of a simulated drive's driver, so that behind either answer of the stop no copy of the drive's control holds or runs a command of the queue: nothing ahead of the drop, and behind it `SimControl::drop_pending` on the control | under `cfg(test)`, ahead of the drop the driver's `quiesce` under `QuiesceMode::Reset`, which the call sets on the drive's control and which drops each pending command and each posted completion, and nothing behind the drop: the start commit's control holds no call that drops a queue, so the start form ends the queue through the driver. That reset also marks the device gone, as the head form's `drop_pending` does, and it logs `Event::Stopped` and counts one call of the driver, which `drop_pending` does not. A quiesce that a case scripted holds up to the stop. `dropped` of `cell/sim.rs`, the end of a driver that proves no stop, calls neither and leaves the queue as it stands in both forms |
 | `executable_blocks` | under `cfg(test)`, `exact_child::executable_blocks`, which hands the bytes of the running test executable to its caller in file order, at most 1 MiB at a time; the case of `cell/merge_tests.rs` on an executable whose path is removed reads the image through it | under `cfg(test)`, the start form's own read of the file that `std::env::current_exe` answers, whole and as one block: the start commit's crate holds no reader that hands the executable in blocks |
@@ -170,7 +171,8 @@ a clock that stays at 0 and sends the three commands of its gate alone. RECORD s
 as text.
 
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of
-single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
+single reach (`cell/sim.rs`), the assignment of a shape's `short_removals` to the volume's config at the shape's
+plan (`cell/owner.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
 three items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
@@ -303,9 +305,11 @@ The macro holds the case of `cell/owner_tests.rs` on the lines beside the line o
 rows turns on an owner line whose format ID was taken out, and a start-form line states none, so the line that
 the case writes there is the one its clean stop authorized.
 The macro holds the case of `cell/plan_tests/composed/measure_tests.rs` on the owner's word at the head form's
-composed check as well: each of its rows states a refusal in the head form's words or a word of the product's
-table, which the start form does not read. The start form's refusals of a set owner stand in the case beside
-it, which runs in both forms.
+composed check as well: three of its ten rows state the head form's own refusal of `product`, two a word of the
+product's table, which the start form does not read, four the rule of the one word, in which the two forms
+agree, and the last the pass of an unset owner beside a set end. The case beside it runs in both forms: it holds
+an owner's word that is no UTF-8 beside a set end in both, and behind that the start form's refusals of a set
+owner, with the end's word unset and set.
 `cell/shipped_tests.rs` stands whole in the macro, the case of the checks' node with it,
 which reads `near` of `cell/shipped.rs`.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in

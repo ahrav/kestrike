@@ -204,10 +204,13 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Shared<'x, 'c> {
         let pair = record
             .map_err(|_| unauthorized(AdmissionError::Record))?
             .pair();
-        let disk = self.sim.driver().expect("the simulated volume starts");
+        let mut disk = self.sim.driver().expect("the simulated volume starts");
+        // The control that the simulated rig handed out with its driver goes with the driver through this rig's own wrapper, so that the stop ends the queue of this driver.
+        let control = disk.control.take();
         let disk = reserving_as(disk.into_inner(), &self.registry, pair, 1);
         let capped = Capped::new(disk.with_limits(self.limits), self.sim.bytes);
-        let (disk, pair) = (capped.map_err(|(cap, _)| cap).expect("the cap"), pair);
+        let (mut disk, pair) = (capped.map_err(|(cap, _)| cap).expect("the cap"), pair);
+        disk.control = control;
         Ok((disk, pair))
     }
 
@@ -233,10 +236,13 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Shared<'x, 'c> {
         Some(self.page.clone())
     }
 
-    fn stop(&mut self, disk: Capped<Reserving>) -> Result<(), Cut> {
+    fn stop(&mut self, mut disk: Capped<Reserving>) -> Result<(), Cut> {
+        let control = disk.control.take();
         let disk = disk.into_inner().into_disk();
         let disk = Capped::new(disk, self.sim.bytes).map_err(|(cap, _)| cap);
-        self.sim.stop_driver(disk.expect("the cap"))
+        let mut disk = disk.expect("the cap");
+        disk.control = control;
+        self.sim.stop_driver(disk)
     }
 }
 

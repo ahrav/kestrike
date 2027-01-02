@@ -17,6 +17,9 @@ pub(crate) struct Capped<D> {
     out: Out,
     #[cfg(test)]
     pub(crate) unlisted: bool,
+    /// The control of the simulated drive under `disk`, which the simulated rig sets where it hands this driver out, so that the driver's stop ends the queue of its own drive.
+    #[cfg(test)]
+    pub(crate) control: Option<crate::storage::device::sim::SimControl>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +44,8 @@ impl<D: Disk> Capped<D> {
             out: Out::default(),
             #[cfg(test)]
             unlisted: false,
+            #[cfg(test)]
+            control: None,
         })
     }
 

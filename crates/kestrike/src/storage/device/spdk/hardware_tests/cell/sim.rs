@@ -197,6 +197,7 @@ impl<'a> Sim<'a> {
         let mut capped =
             Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
         capped.unlisted = self.unlisted;
+        capped.control = Some(control.clone());
         self.watched(Some(&control));
         self.control = Some(control);
         Ok(capped)
@@ -384,14 +385,16 @@ impl<'a> CellRig<'a> for Sim<'a> {
     }
 
     fn stop_driver(&mut self, mut disk: Self::Disk) -> Result<(), Cut> {
-        // Either answer stands behind the driver's end, so no copy of the control may still hold or run a command of its queue. The start form ends the queue through the driver, ahead of the drop, and the head form through the control, behind it.
-        if let Some(control) = &self.control {
+        // Either answer stands behind the driver's end, so no copy of the control may still hold or run a command of its queue. The queue that ends is that of `disk`, through the control that `device` handed out with it: `self.control` is the control of the driver handed out last, which need not be `disk`. The start form ends the queue through the driver, ahead of the drop, and the head form through the control, behind it. A driver that carries no control is none that this rig handed out: its stop ends no queue and returns the cut.
+        let own = disk.control.take();
+        if let Some(control) = &own {
             super::binding::queue_reset(control, &mut disk);
         }
-        if let Some(control) = self.dropped(disk) {
-            super::binding::queue_ended(&control);
+        let _ = self.dropped(disk);
+        if let Some(control) = &own {
+            super::binding::queue_ended(control);
         }
-        match self.stop_refuses || self.stop_refused_at == Some(self.stops) {
+        match own.is_none() || self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             true => Err(Cut::new("stop-driver")),
             false => Ok(()),
         }
