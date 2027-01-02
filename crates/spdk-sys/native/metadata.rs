@@ -146,8 +146,11 @@ pub struct LinkPlan {
 /// `-l:lib<name>.a` archive of a library name, metadata that holds no
 /// archive in a whole-archive scope, whether the scope is absent or holds
 /// search paths alone, a token [`classify`] does not recognize, a DPDK
-/// library outside the scope, and an archive of the plan that is not a file
-/// in `libdir`.
+/// library outside the scope, an archive of the plan that is not a file
+/// in `libdir`, and a library that the final system libraries name beside an
+/// archive of the plan, whole or bundled: the archive links from the build
+/// script's checked copy, and the system library would link it again, from
+/// the install.
 pub fn link_plan(
     spdk: &[String],
     dpdk: &[String],
@@ -212,6 +215,12 @@ pub fn link_plan(
     if sanitizer.is_some() {
         system.retain(|lib| lib != "asan");
     }
+    let planned = |lib: &&String| archives.contains(lib) || bundled.contains(lib);
+    if let Some(lib) = system.iter().find(planned) {
+        return Err(std::format!(
+            "{lib} is an archive of the link plan and a system library, which would link it again from the install"
+        ));
+    }
     Ok(LinkPlan {
         archives,
         bundled,
@@ -244,7 +253,8 @@ enum Token<'a> {
 /// classifies by its name alone, so one named by path links whole or meets
 /// the second-copy refusal like the same library named by `-l`. Any other
 /// library is a bundled archive when named by path and a system library
-/// when named by `-l`. The plan checks a file in `libdir` for each archive
+/// when named by `-l`, and the plan refuses one that it then holds under
+/// both. The plan checks a file in `libdir` for each archive
 /// and for each bundled archive; a system library is a name alone, so an
 /// archive of the install that the metadata names by `-l` gets no file
 /// check here; the build script stages a copy of one that stands in the

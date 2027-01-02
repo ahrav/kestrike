@@ -210,6 +210,41 @@ fn a_dpdk_library_outside_the_whole_archive_scope_is_refused() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An archive of the plan links from the build script's checked copy, so a
+/// system library of the same name would link the library again, from the
+/// install. The plan refuses that by the library's name: for a bundled
+/// archive whose `-l` name stands behind its path, ahead of it or among
+/// libdpdk's libraries, and for an archive of the whole-archive scope whose
+/// name SPDK's system libraries hold. The final system libraries decide: an
+/// `asan` archive plans under a sanitizer, which drops `-lasan`, and is
+/// refused with none.
+#[test]
+fn a_library_that_the_plan_holds_as_an_archive_is_refused_as_a_system_library() {
+    let dir = libdir("twice-named", &[&ARCHIVES[..], &["numa", "asan"]].concat());
+    let behind = std::format!("{SPDK} -lisal");
+    let ahead = std::format!("-lisal {SPDK}");
+    let from_dpdk = std::format!("{DPDK} -lisal");
+    let whole = DPDK.replace("-l:librte_eal.a", "-l:librte_eal.a -l:libnuma.a");
+    let sanitizer = std::format!("{SPDK} /opt/spdk/lib/libasan.a");
+    for (spdk, dpdk, library) in [
+        (behind.as_str(), DPDK, "isal"),
+        (ahead.as_str(), DPDK, "isal"),
+        (SPDK, from_dpdk.as_str(), "isal"),
+        (SPDK, whole.as_str(), "numa"),
+        (sanitizer.as_str(), DPDK, "asan"),
+    ] {
+        assert_eq!(
+            refusal(spdk, dpdk, &dir),
+            std::format!(
+                "{library} is an archive of the link plan and a system library, which would link it again from the install"
+            )
+        );
+    }
+    let sanitized = planned(&sanitizer, DPDK, &dir, Some("address")).unwrap();
+    assert_eq!(sanitized.bundled, names(&["isal", "asan"]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A link token the plan cannot place is refused by name rather than passed
 /// to the linker or dropped. A library name holds ASCII letters, digits and
 /// underscores alone, in either spelling and for every family, whether or
