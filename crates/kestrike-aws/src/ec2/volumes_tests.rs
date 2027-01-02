@@ -1570,7 +1570,8 @@ fn an_empty_page_with_a_token_continues_the_listing() {
 
 /// A status repeated with the same text for one volume lists once, for a
 /// known word, for `insufficient-data` and for a text outside the known
-/// words. Two rows of one volume whose texts differ leave the zone
+/// words: the whole listing is the authored one with that volume's status.
+/// Two rows of one volume whose texts differ leave the zone
 /// unlisted in both orders, also where one of the two or neither is a known
 /// word and where both give the volume no health value. Both hold for two
 /// rows on one status page and for one row on each of the two. The rows are
@@ -1587,19 +1588,23 @@ fn a_repeated_identical_status_lists_the_volume_once() {
             let rows: String = texts.iter().map(row).collect();
             *body = prepended(body, "volumeStatusSet", &rows);
         }
-        let view = zone(answers(&bodies), 3).0;
-        view.map(|view| view[4].condition.status)
+        zone(answers(&bodies), 3).0
     };
+    let fifth = VolumeId::new("vol-00000000000000a05").unwrap();
     for (text, status) in [
         ("warning", Warning),
         ("insufficient-data", InsufficientData),
         ("throttled", UnknownWord),
     ] {
-        assert_eq!(added([&[], &[text]]), Ok(status), "{text:?} once");
+        let mut expected = authored();
+        let row = expected.iter_mut().find(|row| row.volume == fifth);
+        row.unwrap().condition.status = status;
+        let once = added([&[], &[text]]);
+        assert_eq!(once.as_ref(), Ok(&expected), "{text:?} once");
         let twice = added([&[], &[text, text]]);
-        assert_eq!(twice, Ok(status), "{text:?} twice");
+        assert_eq!(twice.as_ref(), Ok(&expected), "{text:?} twice");
         let apart = added([&[text], &[text]]);
-        assert_eq!(apart, Ok(status), "{text:?} on two pages");
+        assert_eq!(apart.as_ref(), Ok(&expected), "{text:?} on two pages");
     }
     for [one, other] in [
         ["ok", "throttled"],

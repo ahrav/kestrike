@@ -252,10 +252,31 @@ fn a_volume_under_an_unknown_status_word_prints_another_status_than_one_with_no_
 }
 
 /// One observation is below the loop's loss run, so a volume in state `error` never prints `Lost`.
+/// The first read holds the four statuses that EC2 documents. The second holds the same four rows and a fifth whose
+/// status is a word the listing does not know: the four lines read as in the first, and the fifth reads as they do.
 #[test]
 fn a_volume_in_state_error_prints_impaired_under_every_status() {
     let scratch = Scratch::new("verdict-error");
     let service = load(&scratch.config(|_| {})).unwrap();
+    let listing = vec![
+        volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Ok),
+        volume("vol-0b", ListedVolumeState::Error, VolumeStatus::Warning),
+        volume("vol-0c", ListedVolumeState::Error, VolumeStatus::Impaired),
+        volume(
+            "vol-0d",
+            ListedVolumeState::Error,
+            VolumeStatus::InsufficientData,
+        ),
+    ];
+    let (text, code) = read(&service, NOW_US, Ok(listing));
+    let lines = [
+        "volume=vol-0a state=Error status=Ok verdict=Impaired\n",
+        "volume=vol-0b state=Error status=Warning verdict=Impaired\n",
+        "volume=vol-0c state=Error status=Impaired verdict=Impaired\n",
+        "volume=vol-0d state=Error status=InsufficientData verdict=Impaired\n",
+    ];
+    assert_eq!(text, head("complete", Some(4)) + &lines.concat());
+    assert_eq!(code, 0);
     let listing = vec![
         volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Ok),
         volume("vol-0b", ListedVolumeState::Error, VolumeStatus::Warning),
@@ -272,14 +293,8 @@ fn a_volume_in_state_error_prints_impaired_under_every_status() {
         ),
     ];
     let (text, code) = read(&service, NOW_US, Ok(listing));
-    let lines = [
-        "volume=vol-0a state=Error status=Ok verdict=Impaired\n",
-        "volume=vol-0b state=Error status=Warning verdict=Impaired\n",
-        "volume=vol-0c state=Error status=Impaired verdict=Impaired\n",
-        "volume=vol-0d state=Error status=InsufficientData verdict=Impaired\n",
-        "volume=vol-0e state=Error status=UnknownWord verdict=Impaired\n",
-    ];
-    assert_eq!(text, head("complete", Some(5)) + &lines.concat());
+    let fifth = "volume=vol-0e state=Error status=UnknownWord verdict=Impaired\n";
+    assert_eq!(text, head("complete", Some(5)) + &lines.concat() + fifth);
     assert_eq!(code, 0);
 }
 

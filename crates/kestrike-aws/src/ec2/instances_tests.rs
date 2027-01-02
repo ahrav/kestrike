@@ -207,8 +207,7 @@ fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_ro
             )
         };
         let rows: String = rows.iter().map(row).collect();
-        let view = read(vec![ok(&single(&rows))], 1).0;
-        view.map(|view| (view.len(), view[0].system_check, view[0].instance_check))
+        read(vec![ok(&single(&rows))], 1).0
     };
     for (texts, system, own) in [
         (("ok", "degraded"), Passed, InsufficientData),
@@ -217,8 +216,9 @@ fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_ro
         (("OK", "ok"), InsufficientData, Passed),
         (("ok", "OK"), Passed, InsufficientData),
     ] {
-        assert_eq!(listed(&[texts]), Ok((1, system, own)), "{texts:?}");
-        assert_eq!(listed(&[texts; 2]), Ok((2, system, own)), "{texts:?} twice");
+        let one = instance("i-1a2b3c4d", InstanceState::Running, system, own);
+        assert_eq!(listed(&[texts]), Ok(vec![one]), "{texts:?}");
+        assert_eq!(listed(&[texts; 2]), Ok(vec![one; 2]), "{texts:?} twice");
     }
     let apart = |rows: [(&str, &str); 2]| {
         let mut bodies = bodies.clone();
@@ -228,16 +228,30 @@ fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_ro
             *body = prepended(body, SET, &row);
         }
         let (view, replay) = read(answers(&bodies), 3);
-        (view.map(|view| view.len()), replay.sent().len())
+        (view, replay.sent().len())
     };
-    let repeated = authored().len() + 2;
+    // The row stands first on the first page and on the second, and each authored page holds three rows. Of the
+    // texts below, `ok` alone gives a check another value than `insufficient-data`.
+    let repeated = |(system, own): (&str, &str)| {
+        let value = |text| match text {
+            "ok" => Passed,
+            _ => InsufficientData,
+        };
+        let id = "i-0000000000000a0ff";
+        let added = instance(id, InstanceState::Running, value(system), value(own));
+        let mut expected = authored();
+        expected.insert(3, added);
+        expected.insert(0, added);
+        expected
+    };
     for other in ["ok", "insufficient-data", "stalled"] {
         for (one, two) in [(other, "degraded"), ("degraded", other)] {
             for rows in [[(one, "ok"), (two, "ok")], [("ok", one), ("ok", two)]] {
                 assert_eq!(listed(&rows), Err(Unlisted), "{rows:?}");
                 assert_eq!(apart(rows), (Err(Unlisted), 2), "{rows:?} on two pages");
                 let same = [rows[0]; 2];
-                assert_eq!(apart(same), (Ok(repeated), 3), "{same:?} on two pages");
+                let whole = (Ok(repeated(same[0])), 3);
+                assert_eq!(apart(same), whole, "{same:?} on two pages");
             }
         }
     }

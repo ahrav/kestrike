@@ -10,8 +10,9 @@ another letter case or with a space at its edge included, gives no value
 reads as `insufficient-data`. A volume status reads as
 `VolumeStatus::UnknownWord`, which every judgement of a health takes as
 it takes `insufficient-data`. An otherwise valid row lists, and so does
-every other row of the listing. One thing stays as it was: a shard takes
-no attached disk whose own status is such a word.
+every other row of the listing. One thing stays as it was: a shard
+chooses no attached disk with no record whose own status is such a word,
+and steps onto none under it.
 
 ## The old rule, superseded
 
@@ -44,16 +45,24 @@ not. The refused listing stopped the choice of a disk with no record,
 the record and the step, so for the one disk that carries the word they
 stay stopped: it is not chosen and the next disk that fits is, its
 attach gets no record, and the shard does not step onto it. The wait
-ends with the word. The refusal is the one of a disk in state `error`:
-the shard's row reads the blocker `NoEligibleHost`, and a receipt past
-`Open` leaves its unit of `replacements_inflight_max` to another shard
-while it waits, as every receipt does whose disk cannot be taken. So a
-word that stays on one disk does not keep the zone's units. Once the
+ends with the word. The refusal is the one of a disk in state `error`,
+phase by phase. At `Open` and at `Issued`, another disk that fits is
+taken, which leaves the shard's row no blocker; with none, the step
+answers `NoDisk::Unfit` and the row reads `NoEligibleHost`. At `Created`
+the step answers `NoDisk::Failed` and the row reads `NoEligibleHost`. A
+receipt at `Open` holds no unit of `replacements_inflight_max`. One at
+`Issued` or at `Created` leaves its unit to another shard while it waits
+under either answer, as every receipt does whose disk cannot be taken.
+It keeps the unit where a wait that the step reads first answers in the
+word's place: a record that did not read, or at `Created` a host that
+does not read live. So a word that stays on one disk does not by itself
+keep the zone's units. Once the
 word goes, the receipt takes a unit anew ahead of its next step and
 waits while none is free (`grant_replacements` in
 `crates/kestrike/src/failover/zone_loop/plan.rs`), so the bound holds. A
-disk whose record this shard's own create left is still taken, as it was
-under a refused listing, and waits ahead of its attach record. Under
+disk whose record this shard's own create left is still taken at
+`Issued`, as it was under a refused listing, and waits at `Created`
+ahead of its attach record. Under
 `insufficient-data` and with no status row all three go on, as before
 this decision.
 
@@ -103,12 +112,13 @@ too. A counted volume in a state other than `error` whose word stays
 raises the ticket `volume-unjudged` once 36 accepted statuses in a row
 count a volume.
 
-The rejection of a created replacement comes ahead of its health in two
-cases: the loop retries a rejection that it has made already, or the
+The rejection of a created replacement comes ahead of the gate that asks
+for `Available` in two cases: the loop retries a rejection that it has
+made already, or the
 shard leaves its volume by a sealed exit and the spare that its record
 names reads retired in a record of its own
 (`crates/kestrike/src/failover/zone_loop/replace.rs`). A new mismatch of
-the volume's attachment is read behind the health, so under such a word
+the volume's attachment is read behind that gate, so under such a word
 it waits.
 
 `verdict` prints `UnknownWord` for such a volume, a fifth word in its

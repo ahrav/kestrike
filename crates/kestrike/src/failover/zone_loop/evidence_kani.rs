@@ -352,7 +352,10 @@ mod verification {
             health == Some(Health::Impaired)
                 && condition.is_some_and(|c| c.state == ListedVolumeState::Error)
         );
-        kani::cover!(health.is_none() && condition.is_some());
+        kani::cover!(
+            health.is_none()
+                && condition.is_some_and(|c| c.status == VolumeStatus::InsufficientData)
+        );
         kani::cover!(
             health.is_none() && condition.is_some_and(|c| c.status == VolumeStatus::UnknownWord)
         );

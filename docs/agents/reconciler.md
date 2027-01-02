@@ -4014,12 +4014,19 @@ and the running loop admits it, and then the earlier build starts
 A replacement takes an `attached` disk only where the tick's volume listing is
 whole, came in time and shows the disk on its host's instance alone, in no
 `error` (`unfit` in `crates/kestrike/src/failover/zone_loop/succession.rs`).
-It takes none whose own status is a word that the listing does not know: the
-disk is not picked, its attach gets no record and the shard does not step
-onto it while the word stands. The step then answers `NoDisk::Failed`, as it
-does for a disk in `error`; under such a word that says that nothing shows the
-disk to serve, and not that its state is `error`. The status
-`insufficient-data` and a missing status row stop none of the three.
+A disk whose own status is a word that the listing does not know is stopped
+in three places while the word stands, as a disk in `error` is. At `Open` and
+at `Issued` the choice passes over such a disk with no record and takes the
+next disk that fits, which leaves no blocker. With no other disk that fits,
+the step answers `NoDisk::Unfit`, or `NoDisk::Unread` where the record of a
+listed disk did not read. A disk whose record this shard's own create left is
+still taken at `Issued`, whatever its status reads (`pick` in
+`crates/kestrike/src/failover/zone_loop/disks.rs`). At `Created` the disk's
+attach gets no record and the shard does not step onto it: the step answers
+`NoDisk::Failed` where no check that `crossing` makes ahead of the disk's row
+answers first. `Failed` under such a word says that nothing shows the disk to
+serve, and not that its state is `error`. The status `insufficient-data` and a
+missing status row stop none of the three.
 So attach the volume to its host's instance ahead of the edit that lists it. A
 listed disk that the provider does not show attached yet is passed over for
 the next one, and it takes no volume record. With no other disk that fits, the
