@@ -1021,6 +1021,29 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A stop with no control shown refuses a command register that reads bus mastering on by a bare kind, with no text, so the refusal asks the host for no memory: a hosted start asks the claim's stop between its failed initialization and its hold. The stop of the allowed functions, which prints its refusals, names that refusal in its sentence behind the function's address. Neither stop writes the register.
+///
+/// The case rejects a claim's stop that boxes a text for that refusal, and a release whose line of such a function reads as the kind's own name.
+#[test]
+fn a_register_that_reads_bus_mastering_on_is_refused_by_a_bare_kind_and_named_where_it_is_printed()
+{
+    let (host, root) = two_functions(LIVE);
+    let claimed = claim(&host, &mappings(false), file_backed).expect("the function is claimed");
+    let refused = claimed.stop(false).expect_err("bus mastering reads on");
+    assert_eq!(refused.kind(), io::ErrorKind::Other);
+    assert!(refused.get_ref().is_none(), "a bare kind: {refused:?}");
+    let read = file_backed(&host, RECORDED).map(|command| (command, Stop::<Card>::Read));
+    let printed = stop_functions([(RECORDED, read)]);
+    let line = "the function at 0000:00:06.0: bus mastering reads on, and the start is not shown to control the function";
+    assert_eq!(printed, Err(line.to_owned()));
+    assert_eq!(
+        registers(&host),
+        [Some(LIVE), Some(LIVE)],
+        "neither stop wrote"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each mount of [`COVERS`] and each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached. Each state's table reads record by record exactly where the state says so, which tells a table that fails its check from one that is gone or holds a cut record.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {

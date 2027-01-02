@@ -402,7 +402,7 @@ impl Claimed {
     ///
     /// # Errors
     ///
-    /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
+    /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, a bare `Other`, with no text, for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
     pub(crate) fn stop(&self, held: bool) -> io::Result<()> {
         shown_stopped(&self.command, held)
     }
@@ -425,7 +425,7 @@ impl Claimed {
 ///
 /// # Errors
 ///
-/// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
+/// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`]. The `Other` is the bare kind, with no text: a hosted start asks this stop between its failed initialization and its hold, where a boxed text would ask the host for memory, and a refused allocation would end the process there. Of this stop with no control shown, no other refusal is a bare `Other`, and the release that prints its refusals gives this one its sentence, [`UNHELD`], where it prints ([`stop_functions`]).
 fn shown_stopped(command: &Command, held: bool) -> io::Result<()> {
     if held {
         return command.set_bus_master(false);
@@ -433,8 +433,18 @@ fn shown_stopped(command: &Command, held: bool) -> io::Result<()> {
     if command.command()? & BUS_MASTER == 0 {
         return command.no_request_pending();
     }
-    let unheld = "bus mastering reads on, and the start is not shown to control the function";
-    Err(io::Error::other(unheld))
+    Err(io::ErrorKind::Other.into())
+}
+
+/// The sentence of [`shown_stopped`]'s refusal of a register that reads bus mastering on where no control is shown.
+const UNHELD: &str = "bus mastering reads on, and the start is not shown to control the function";
+
+/// `refused`, a refusal of [`shown_stopped`] with no control shown, for a caller that prints it: the bare `Other` of a register that reads bus mastering on takes its sentence, [`UNHELD`], and every other refusal stays as it is.
+fn worded(refused: io::Error) -> io::Error {
+    if refused.kind() == io::ErrorKind::Other && refused.get_ref().is_none() {
+        return io::Error::other(UNHELD);
+    }
+    refused
 }
 
 /// Whether `reading`, a reading of the port at a function's recorded address in the start's environment, shows a port of the environment's ENA driver there, whatever its MAC: what shows a start that claimed no function to control its network function. An absent port and a failed reading show no control.
@@ -694,7 +704,7 @@ pub(crate) fn stop_functions<'a, R: DeviceRegisters>(
     let mut unproven = Vec::new();
     for (bdf, function) in functions {
         let stopped = function.and_then(|(command, stop)| match stop {
-            Stop::Read => shown_stopped(&command, false),
+            Stop::Read => shown_stopped(&command, false).map_err(worded),
             Stop::Reset(registers) => {
                 shown_stopped(&command, true)?;
                 reset_behind(&command, &registers)
