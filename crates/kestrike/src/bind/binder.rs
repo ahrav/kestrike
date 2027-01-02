@@ -1123,22 +1123,26 @@ fn examined<T>(answer: io::Result<T>) -> io::Result<T> {
 
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
 /// reads `meta` and `kind` from the descriptor it opened for the entry. For a link, the walk reads `target` from
-/// that same descriptor.
+/// that same descriptor. `held` is a duplicate of that descriptor, which a walk that keeps its entries makes:
+/// the same open file, and no second open of the entry's name.
 struct Entry {
     path: PathBuf,
     meta: fs::Metadata,
     kind: local_fs::Magic,
     target: Option<io::Result<PathBuf>>,
+    held: Option<File>,
 }
 
 /// `opened` holds every entry one walk opened, in order. `chain` indexes the resolved entries from the root to
-/// the current one, and `current` is the descriptor of the chain's last entry.
+/// the current one, and `current` is the descriptor of the chain's last entry. With `keep`, each entry holds a
+/// duplicate of the descriptor the walk opened for it, for the caller that judges the walk behind its end.
 #[derive(Default)]
 struct Resolution {
     opened: Vec<Entry>,
     chain: Vec<usize>,
     current: Option<File>,
     links: u32,
+    keep: bool,
 }
 
 impl Resolution {
@@ -1202,6 +1206,14 @@ impl Resolution {
         #[cfg(test)]
         OPENED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
         let kind = examined(opened.read("fstatfs", || file_system_type(held.as_fd())))?;
+        // The duplicate shares the open file of the descriptor the walk opened and opens the name no second
+        // time, so a look at it is a look at the object the walk read `meta` and `kind` from, whatever the
+        // name leads to by then. Where none can be made, at the process's limit of descriptors or for
+        // want of memory, the entry's step fails with that error and the walk stops there.
+        let kept = match self.keep {
+            true => Some(held.try_clone()?),
+            false => None,
+        };
         let mut target = None;
         if meta.file_type().is_symlink() {
             self.links += 1;
@@ -1218,6 +1230,7 @@ impl Resolution {
             meta,
             kind,
             target,
+            held: kept,
         });
         Ok(self.opened.len() - 1)
     }
@@ -1233,6 +1246,18 @@ fn canonical_where(
     state_dir: &Path,
     check: impl Fn(&Path, Result<&Entry, Untrusted>) -> Result<(), Untrusted>,
 ) -> Result<(PathBuf, File), Untrusted> {
+    let (end, mut opened, held) = walked(state_dir, false, check)?;
+    Ok((opened.swap_remove(end).path, held))
+}
+
+/// The walk of [`canonical_where`]: every entry it opened, in the walk's order, the index of the entry the
+/// resolution ends at, and the descriptor of that entry. With `keep`, each entry holds a duplicate of the
+/// descriptor the walk opened for it.
+fn walked(
+    state_dir: &Path,
+    keep: bool,
+    check: impl Fn(&Path, Result<&Entry, Untrusted>) -> Result<(), Untrusted>,
+) -> Result<(usize, Vec<Entry>, File), Untrusted> {
     fn unfollowed(path: &Path) -> impl Iterator<Item = (OsString, bool)> + '_ {
         let components = path.components().rev();
         components.map(|component| (component.as_os_str().to_owned(), false))
@@ -1250,7 +1275,10 @@ fn canonical_where(
             .map_err(|error| unexamined(PathFault::Unresolved, error))?;
         pending.extend(unfollowed(&start));
     }
-    let mut walk = Resolution::default();
+    let mut walk = Resolution {
+        keep,
+        ..Resolution::default()
+    };
     let mut named = Vec::with_capacity(pending.len());
     let mut stopped = None;
     while let Some((name, marked)) = pending.pop() {
@@ -1302,10 +1330,45 @@ fn canonical_where(
     for at in walk.chain.iter().rev().copied().chain(0..walk.opened.len()) {
         judge(None, at)?;
     }
-    let (Some(end), Some(held)) = (walk.chain.last(), walk.current) else {
+    let (Some(end), Some(held)) = (walk.chain.last().copied(), walk.current) else {
         return Err(unresolved());
     };
-    Ok((walk.opened.swap_remove(*end).path, held))
+    Ok((end, walk.opened, held))
+}
+
+/// One entry of the walk that [`pinned`] made: the path the walk resolved for it, a descriptor of the object
+/// the walk opened for it, and whether it is a link on a `proc` file system.
+pub(super) struct Walked {
+    pub(super) path: PathBuf,
+    pub(super) held: File,
+    pub(super) proc_link: bool,
+}
+
+/// The walk of `path` as [`canonical_where`] makes it, with every entry kept: the entries in the walk's order
+/// and the index of the one the resolution ends at, whose path is the resolved name and whose descriptor pins
+/// the object.
+///
+/// # Errors
+///
+/// The walk's own error; `NotFound` for a name that the directory the walk held above it lacks.
+pub(super) fn pinned(path: &Path) -> io::Result<(usize, Vec<Walked>)> {
+    let opened = |_: &Path, opened: Result<&Entry, Untrusted>| opened.map(drop);
+    let (end, entries, _) = walked(path, true, opened).map_err(|refused| {
+        let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
+        refused.cause.unwrap_or_else(unnamed)
+    })?;
+    let unkept = || io::Error::other("the walk kept no descriptor of an entry");
+    let kept = |entry: Entry| {
+        Ok(Walked {
+            proc_link: entry.meta.file_type().is_symlink() && entry.kind == libc::PROC_SUPER_MAGIC,
+            path: entry.path,
+            held: entry.held.ok_or_else(unkept)?,
+        })
+    };
+    Ok((
+        end,
+        entries.into_iter().map(kept).collect::<io::Result<_>>()?,
+    ))
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or

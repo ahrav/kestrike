@@ -9,9 +9,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use super::binder::OPENED;
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mount_code, own_user_namespace};
 use super::fixture::{BDF, Fixture, not_run, run_body};
-use super::held_way::KEPT;
 use super::host::Host;
 use super::identity::{JUDGED, Mounts};
 
@@ -337,9 +337,9 @@ fn with_the_cover_detached_at<T>(at: &'static Path, read: impl FnOnce() -> T) ->
             }
         }
     };
-    KEPT.set(Some(Box::new(detach)));
+    OPENED.set(Some(Box::new(detach)));
     let read = read();
-    KEPT.set(None);
+    OPENED.set(None);
     (detached.get(), read)
 }
 

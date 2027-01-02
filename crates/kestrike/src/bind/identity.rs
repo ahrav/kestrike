@@ -24,7 +24,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
@@ -33,10 +33,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use super::behind_open::Opened;
+use super::binder::Walked;
 use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
-use super::held_way::{End, Way};
 use super::host::{
     ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
     volume_id_of,
@@ -2534,6 +2535,8 @@ impl Host {
 
     fn mount_table_read(&self) -> io::Result<String> {
         let path = self.proc.join("thread-self/mountinfo");
+        #[cfg(test)]
+        TABLE_AHEAD.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
         let read =
             Self::regular(&path).and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES));
         #[cfg(test)]
@@ -2760,56 +2763,98 @@ impl Host {
     /// A read of kernel state that the binder takes as evidence through a descriptor goes through this
     /// one, and opens the entry by name no second time.
     ///
-    /// `held` takes the entry's [way](Host::way) first: every object that the lookup passes below the
-    /// base, each held. It then reads the calling thread's mount table, judges the entry by name as
-    /// [`shown`](Self::shown) does, and holds the way to that table by two rules, each of which refuses
-    /// alone. The way is the one that judgment [accepted](Accepted::holds): the held base is the directory
-    /// the rule walked from, on the mount it accepted, and every object held below it stands on the mount
-    /// that answers for the entry. And the table [lists](Self::stands) the mount of the object the walk
-    /// ended at for the entry's base, at or above the place the walk ended at.
+    /// `held` walks the entry first ([`pinned`](super::binder::pinned)): the walk opens every name in
+    /// the directory it holds above it, from the root down, follows a link by the text it reads through
+    /// the link's own descriptor, and keeps the descriptor of each entry it opens. `held` then reads the
+    /// calling thread's mount table and judges the entry by name as [`shown`](Self::shown) does. Behind
+    /// that verdict it takes one [look](Look) at each kept descriptor and holds the walk to the table by
+    /// two rules, each of which refuses alone. The walk is the one the judgment
+    /// [accepted](Accepted::holds): one of its entries is the directory the rule walked from, on the
+    /// mount it accepted, and every entry the walk took behind that one stands on the mount that answers
+    /// for the entry. And the table [lists](Self::stands) the mount of the object the walk ended at for
+    /// the entry's base, above the name the walk resolved.
     /// The order closes two windows. A mount placed between the verdict and the read changes nothing of
-    /// what is read, since the object is held by then. A mount that stood while the way was taken and
-    /// is gone from the table stands under a held object, whose mount ID is then none the table accepts.
+    /// what is read, since the object is held by then. A mount that stood while the walk ran and is gone
+    /// from the table stands under a kept descriptor, whose mount ID is then none the table accepts.
     ///
-    /// A link on the way is the kernel's own where the link itself stands on the accepted mount: a
+    /// A link on the way is the kernel's own where the link itself stands on the mount that answers: a
     /// function's link in `bus/pci/devices` and a device's in `class/net` are objects of the `sysfs`
     /// mount, while a link that another mount supplies stands on that mount, as the directory it is
-    /// looked up in does. Where the table prints the base's mount under another spelling than the base's
-    /// canonical name, the second rule finds no record above the entry and the entry is refused, though
-    /// its objects are the kernel's own: such a host reads none of these entries.
+    /// looked up in does. A text that leads the walk above the base, as an absolute one does, takes it
+    /// through a directory of another mount and is refused the same way. A link of a `proc` file system
+    /// that prints an absolute text leads to a held place and not along that text, as a process's `root`
+    /// and a descriptor's link do: the walk's entry for it refuses the read. Where the table prints the
+    /// base's mount under another spelling than the name the walk resolved, the second rule finds no
+    /// record above the entry and the entry is refused, though its objects are the kernel's own.
     ///
     /// # Errors
     ///
-    /// `NotFound` only where a name of the entry's own path is absent from the held directory above it
-    /// and that directory, with every object held down to it, passes both rules, so a caller reads the
-    /// kernel's own absence. Otherwise an error of another kind: that of
-    /// [`mount_table`](Self::mount_table) and of [`Mounts::of`], that of [`shown`](Self::shown) for an
-    /// entry that counts as covered, that of [`way`](Host::way), `Other` where an object of the way
-    /// stands on another mount than the accepted one or the table lists the mount of the walk's end
-    /// nowhere above it, and `Other` where a link on the way ends at no
-    /// object.
+    /// `NotFound` only where the walk found a name absent from the directory it held above it, that
+    /// directory passes as an entry of its own, and a second lookup of the name in it, behind the
+    /// verdict, finds it absent still, so a caller reads the kernel's own absence. Otherwise an error of
+    /// another kind: that of [`mount_table`](Self::mount_table) and of [`Mounts::of`], that of
+    /// [`shown`](Self::shown) for an entry that counts as covered, that of the walk, which at the
+    /// process's limit of descriptors is the limit's own, a failed look at an
+    /// object the walk opened, `Other` where an entry of the walk stands on another mount than the one
+    /// that answers or the table lists the mount of the walk's end nowhere above it, `Other` for a link
+    /// of `proc` that leads to a held place, and `Other` where the lookup ended at no object, as under a
+    /// link with no target or a name that came behind the walk.
     pub(super) fn held(&self, entry: &Path) -> io::Result<File> {
-        let way = (self.based(entry)).and_then(|(base, own)| {
-            let below = entry.strip_prefix(&base).map_err(io::Error::other)?;
-            self.way(&base, below, own == "proc")
-        });
+        let pinned = super::binder::pinned(entry);
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         let accepted = self.accepted(&mounts, entry)?;
-        let way = way?;
-        if !accepted.holds(&way) || !self.stands(&mounts, entry, &way) {
-            return Err(io::Error::other("a mount covers the entry"));
-        }
-        match way.end() {
-            End::Object => {}
-            End::Absent => return Err(io::Error::from_raw_os_error(libc::ENOENT)),
-            End::Dangling => {
+        let (end, mut walk) = match pinned {
+            Ok(pinned) => pinned,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                let (above, name) = HeldDirectory::split(entry)?;
+                let above = HeldDirectory::duplicate(self.held(above)?.as_fd())?;
+                above.pinned(name)?;
                 return Err(io::Error::other("the entry's lookup ended at no object"));
             }
+            Err(unread) => return Err(unread),
+        };
+        let mut looks = Vec::with_capacity(walk.len());
+        for kept in &walk {
+            looks.push(self.looked(kept)?);
+        }
+        let (_, stood) = looks[end];
+        if !accepted.holds(&looks) || !self.stands(&mounts, entry, &walk[end].path, stood) {
+            return Err(io::Error::other("a mount covers the entry"));
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
-        Ok(way.into_object())
+        Ok(walk.swap_remove(end).held)
+    }
+
+    /// The [`Look`] at `kept`, an entry of a held read's walk.
+    ///
+    /// # Errors
+    ///
+    /// The look's error, and that of reading a link's text. A `NotFound` of either is an error of
+    /// another kind, since the walk opened the object. `Other` for a link of a `proc` file system whose
+    /// text is absolute.
+    fn looked(&self, kept: &Walked) -> io::Result<Look> {
+        let opened = Opened::Named(kept.path.as_os_str());
+        if kept.proc_link
+            && opened
+                .read("readlink", || link_target(&kept.held))?
+                .is_absolute()
+        {
+            return Err(io::Error::other(
+                "the entry's lookup passes a link of proc that leads to a held place",
+            ));
+        }
+        // A fixture makes no mount: the object is its own, and its mount is the one a case states.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            let found = opened.read("fstat", || kept.held.metadata())?;
+            let stated = STOOD
+                .with_borrow_mut(|stated| stated.as_mut().and_then(|stated| stated(&kept.path)));
+            return Ok(((found.dev(), found.ino()), stated));
+        }
+        let place = opened.read("statx", || Place::of(&kept.held))?;
+        Ok(((place.dev, place.ino), Some(place.mount)))
     }
 
     /// The trimmed text of the regular file `entry`, read through the descriptor that
@@ -2821,11 +2866,21 @@ impl Host {
     /// # Errors
     ///
     /// The errors of [`held`](Self::held), `NotFound` for an absent name among them; those of
-    /// [`reopened_regular`] for an entry that is no regular file; the read's error, `InvalidData` for bytes
+    /// [`reopened_regular`] for an entry that is no regular file; `Unsupported` where the kernel reports
+    /// no whole place for the held descriptor or for the one that is read, and `Other` where the two
+    /// places differ; the read's error, `InvalidData` for bytes
     /// outside UTF-8; and `Other` for a file of more than `limit` bytes.
     pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
         let pin = self.held(entry)?;
         let file = reopened_regular(entry.as_os_str(), &pin, false)?;
+        // The reopen takes two descriptors for one file where the kernel reports no mount for them.
+        // The text counts as the held object's only where both show their whole place and the two are
+        // one.
+        if Place::of(&file)? != Place::of(&pin)? {
+            return Err(io::Error::other(
+                "the descriptor read stands at another place than the held one",
+            ));
+        }
         let text = Self::fitting(file, limit)?;
         let text = text.ok_or_else(|| io::Error::other("the file exceeds its bound"))?;
         Ok(text.trim().to_owned())
@@ -2862,24 +2917,34 @@ impl Host {
         self.shown_target(&Mounts::of(&self.mount_table()?, self)?, link)
     }
 
-    /// Whether `mounts` lists, for the entry's base, the mount of the object that `way` ended at: a record
-    /// that carries that mount's ID, is a mount of the base's kind, is one that path lookup reaches, and
-    /// whose decoded mount point stands at or above the place the held walk ended at, taken from the
-    /// canonical name of the base. The comparison is one of spellings, so it turns down an entry whose
-    /// base's mount the table prints under another spelling than that name. An entry below the debugfs
-    /// directory is held to the `sysfs` kind, which a debugfs mount is not. An object of a test's fixture
-    /// that its case states no mount for passes unread, since a fixture makes no mount.
-    fn stands(&self, mounts: &Mounts<'_>, entry: &Path, way: &Way) -> bool {
-        let own = match entry.starts_with(&self.proc) {
-            true => "proc",
-            false => "sysfs",
+    /// Whether `mounts` lists, for the entry's base, the mount `stood` that the object the walk ended at stands
+    /// on: a record that carries that mount's ID, is a mount of the base's kind, is one that path lookup
+    /// reaches, and whose decoded mount point stands at or above `resolved`, the name the walk resolved. The
+    /// comparison is one of spellings, so it turns down an entry whose walk went through another name than the
+    /// one the table prints for the mount. An entry below the debugfs directory is held to the `sysfs` kind,
+    /// which a debugfs mount is not. An object of a test's fixture that its case states no mount for passes
+    /// unread, since a fixture makes no mount.
+    fn stands(
+        &self,
+        mounts: &Mounts<'_>,
+        entry: &Path,
+        resolved: &Path,
+        stood: Option<u64>,
+    ) -> bool {
+        let Some(stood) = stood else {
+            return true;
         };
-        let named = (self.based(entry).ok()).and_then(|(base, _)| self.placed(mounts, &base));
-        let Some((_, named)) = named else {
+        let (base, own) = match entry.starts_with(&self.proc) {
+            true => (&self.proc, "proc"),
+            false => (&self.sys, "sysfs"),
+        };
+        let Some((root, _)) = self.placed(mounts, base) else {
             return false;
         };
-        let (mount, below) = way.stood_at();
-        mount.is_none_or(|mount| mounts.lists(mount, own, &named.join(below)))
+        let Ok(below) = resolved.strip_prefix(root) else {
+            return false;
+        };
+        mounts.lists(stood, own, below)
     }
 
     /// The `config` and `reset` attributes of the PCI function at `bdf`, in
@@ -4011,20 +4076,31 @@ struct Accepted {
 }
 
 impl Accepted {
-    /// Whether `way`, an entry's objects held from its base down, is the way this judgment accepted: the held
-    /// base is the directory the rule walked from and stands on the whole mount, and every object held below
-    /// the base stands on the mount that answers for the entry. One object on another mount refuses the way: a
-    /// directory that a mount covers is that mount's root, and a link that a mount supplies is that mount's
-    /// object, whatever place its text leads to. An object of a test's fixture that its case states no mount
-    /// for stands where the rule accepted, since a fixture makes no mount.
-    fn holds(&self, way: &Way) -> bool {
-        let (directory, stood) = way.base();
+    /// Whether the walk whose entries `looks` are, in the walk's order, is the one this judgment accepted: one
+    /// entry is the directory the rule walked from and stands on the whole mount, and every entry the walk
+    /// took behind it stands on the mount that answers for the entry. One entry on another mount refuses the
+    /// walk: a directory that a mount covers is that mount's root, a link that a mount supplies is that mount's
+    /// object, whatever place its text leads to, and a text that leads above the base takes the walk through
+    /// the root directory. An object of a test's fixture that its case states no mount for stands where the
+    /// rule accepted, since a fixture makes no mount.
+    fn holds(&self, looks: &[Look]) -> bool {
         let on = |mount: u64| move |stood: Option<u64>| stood.is_none_or(|stood| stood == mount);
-        directory == (self.base.dev, self.base.ino)
-            && on(self.whole)(stood)
-            && way.below().all(on(self.entry))
+        let base = (self.base.dev, self.base.ino);
+        let from = looks
+            .iter()
+            .position(|&(object, stood)| object == base && on(self.whole)(stood));
+        from.is_some_and(|from| {
+            looks[from + 1..]
+                .iter()
+                .all(|&(_, stood)| on(self.entry)(stood))
+        })
     }
 }
+
+/// One look at an object that the walk of a held read keeps: its device and inode, and the ID of the mount it
+/// stands on, all by one `statx` of the kept descriptor. `None` stands for an object of a test's fixture that
+/// its case states no mount for.
+type Look = ((u64, u64), Option<u64>);
 
 struct Pinned {
     held: File,
@@ -4049,27 +4125,12 @@ struct OpenHow {
 }
 
 fn beneath(root: &File, at: &Path) -> io::Result<File> {
-    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
-    opened_by(Some(root.as_fd()), at, resolve)
-}
-
-/// Opens the directory `at` names from the directory `from` holds, or from the working directory where
-/// `from` is `None`, by one `openat2` that resolves the path under the flags `resolve`. The descriptor it
-/// returns
-/// is opened `O_PATH`, so it holds the directory and reads nothing of it.
-///
-/// # Errors
-///
-/// `InvalidInput` for a path that holds a NUL byte, and the error of `openat2`: `ELOOP` where the path passes
-/// a link that `resolve` refuses, and `ENOTDIR` where it names no directory.
-pub(super) fn opened_by(from: Option<BorrowedFd<'_>>, at: &Path, resolve: u64) -> io::Result<File> {
-    let from = from.map_or(libc::AT_FDCWD, |from| from.as_raw_fd());
     let path = CString::new(at.as_os_str().as_bytes())?;
     let how = OpenHow {
         flags: u64::try_from(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
             .map_err(io::Error::other)?,
         mode: 0,
-        resolve,
+        resolve: libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
     };
     let (path, how) = (path.as_ptr(), &raw const how);
     let (path, how) = (
@@ -4077,12 +4138,12 @@ pub(super) fn opened_by(from: Option<BorrowedFd<'_>>, at: &Path, resolve: u64) -
         how.expose_provenance() as Word,
     );
     let size = size_of::<OpenHow>() as Word;
-    // SAFETY: `openat2` takes the descriptor, which the borrow in `from`
+    // SAFETY: `openat2` takes the descriptor, which the borrow of `root`
     // keeps open, and the size by value. It reads the NUL-terminated string
     // at the path's address and `size` bytes at the address of `how`, one
     // `open_how` record. Both stay alive and unchanged across the call, and
     // `openat2` treats both buffers as read-only.
-    let words = [Word::from(from), path, how, size, 0, 0];
+    let words = [Word::from(root.as_raw_fd()), path, how, size, 0, 0];
     let opened = unsafe { raw(libc::SYS_openat2, words) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
@@ -4248,7 +4309,7 @@ pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Places> {
 /// resolved end to the same test, so a link that is absent when the entry
 /// is walked is refused by its name as well, also where the entry reaches
 /// it behind another link.
-pub(super) fn place_link(below: &Path) -> bool {
+fn place_link(below: &Path) -> bool {
     let numbered = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
     let mut names = below.iter();
     let held = (names.next_back())
@@ -4374,9 +4435,20 @@ fn walk_from(
 type Judged = Box<dyn FnMut(&Path)>;
 
 #[cfg(test)]
+type Stated = Box<dyn FnMut(&Path) -> Option<u64>>;
+
+#[cfg(test)]
 thread_local! {
     pub(super) static JUDGED: RefCell<Option<Judged>> = const { RefCell::new(None) };
+    /// Runs on the calling thread ahead of each read of the mount table's bytes, with the table's path.
+    pub(super) static TABLE_AHEAD: RefCell<Option<Judged>> = const { RefCell::new(None) };
+    /// Runs on the calling thread behind each read of the mount table's bytes, ahead of any judgment by
+    /// them, with the table's path.
     pub(super) static TABLE_READ: RefCell<Option<Judged>> = const { RefCell::new(None) };
+    /// What a case states of the mounts under a fixture, for the held reads on its thread: the ID of the
+    /// mount that the object at a path stands on, and `None` for an object it states nothing for. The
+    /// path is the one the walk resolved for the object.
+    pub(super) static STOOD: RefCell<Option<Stated>> = const { RefCell::new(None) };
     /// The number of `statx` records [`mount_id`] still hands to the calling
     /// thread whole, ahead of the mask bits a case
     /// [withholds](super::held_directory::UNREPORTED). Each record it hands

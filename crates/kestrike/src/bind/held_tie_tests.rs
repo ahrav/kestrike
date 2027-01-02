@@ -5,15 +5,21 @@
 use std::cell::Cell;
 use std::fs;
 use std::io;
-use std::os::unix::fs::symlink;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
-use super::fixture::{BOOT, Fixture, INSTANCE, RELEASE, Slots, hold_ring, ring_info_listing};
-use super::held_way::{End, KEPT, STOOD};
+use super::behind_open::{Opened, STAND_IN_READ};
+use super::binder::{OPENED, STAND_IN_TYPE, private_canonical};
+use super::binder_tests::private_base;
+use super::fixture::{BOOT, Fixture, INSTANCE, RELEASE, Slots, euid, hold_ring, ring_info_listing};
+use super::held_directory::UNREPORTED;
 use super::host::{ATTRIBUTE_BYTES, Host};
-use super::identity::{JUDGED, Mounts, PLANTED_BASE, TABLE_READ, opened_by};
+use super::identity::{JUDGED, Mounts, PLANTED_BASE, SPARED, STOOD, TABLE_AHEAD, TABLE_READ};
 use super::identity_tests::{RESPELLED_PROC, RESPELLED_ROOT, RESPELLED_SYS, respelled};
+use crate::exact_child;
 
 /// The root file system, a whole `sysfs` and a whole `proc`, each with the ID a case plants at its base.
 const WHOLE: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n\
@@ -154,13 +160,14 @@ fn a_link_that_a_mount_supplied_while_the_tag_was_held_gives_no_instance_id() {
 /// directory that folds case: the mount at `/views/SysFS` for a base whose canonical name is `views/sysfs`.
 /// The cover rule shows such an entry by the mount's ID, and every held object is the kernel's own, on the
 /// mount that answers. The held road turns the entry down all the same: it requires the table to list the
-/// mount of the held object at or above the entry, by the spelling of the base's canonical name, and no
+/// mount of the held object at or above the entry, by the spelling of the name the walk resolved, and no
 /// record stands there. So a healthy entry is refused on such a host, with the whole mounts alone and under
 /// the admitted bind, and the binder reads no instance ID and no boot ID there.
 ///
 /// Under each base's own spelling the same objects read, and the rows that refuse stay: a cover that is gone
 /// from the table, under the tag and under the boot ID, an ID that no record of the table carries, the ID of a
-/// record of another kind, and the whole `proc` under a table that answers for the entry by the bind.
+/// record of another kind, and the whole `proc` under a table that answers for the entry by the bind. Each
+/// base is judged by itself: with one base's entry turned down, the other base's entry reads on.
 #[test]
 fn a_base_whose_mount_the_table_spells_otherwise_is_turned_down_with_its_held_objects_the_kernel_s_own()
  {
@@ -227,6 +234,12 @@ fn a_base_whose_mount_the_table_spells_otherwise_is_turned_down_with_its_held_ob
     ] {
         let _stated = kernels_own(host, 22, vec![(entry.clone(), mount)]);
         assert_eq!(refused(host, entry), Some(io::ErrorKind::Other), "{cause}");
+        let other = [&tag, &boot].into_iter().find(|other| other != &entry);
+        assert_eq!(
+            other.map(|other| refused(host, other)),
+            Some(None),
+            "the other base's entry reads on with {cause}"
+        );
         assert_eq!(
             host.shown_instance_and_boot(),
             None,
@@ -240,29 +253,45 @@ fn a_base_whose_mount_the_table_spells_otherwise_is_turned_down_with_its_held_ob
         Some(io::ErrorKind::Other),
         "the boot ID held on the whole proc under a table that answers for it by the bind"
     );
+    // One base alone under another spelling: its entry is turned down, and the other base's entry reads on.
+    tabled(
+        &fixture,
+        "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n\
+         21 20 0:25 / /elsewhere rw - sysfs sysfs rw\n\
+         22 20 0:24 / /proc rw - proc proc rw\n",
+    );
+    let _stated = kernels_own(host, 22, Vec::new());
+    assert_eq!(
+        (refused(host, &tag), refused(host, &boot)),
+        (Some(io::ErrorKind::Other), None),
+        "(the tag, the boot ID) where the table prints the sysfs mount alone under another spelling"
+    );
 }
 
 /// When a case's swap of an entry runs.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Behind {
-    /// At the first read of the mount table behind the hold of the entry, until the verdict on it: a mount
-    /// placed between the hold and the table's read.
+    /// Behind the hold of the entry and ahead of the mount table's bytes: a mount placed between the hold and
+    /// the table's read.
     Hold,
-    /// At the verdict on the entry, ahead of the caller's read, until the next read of the mount table: a
-    /// mount placed between the verdict and the read.
+    /// At the verdict on the entry, ahead of the caller's read: a mount placed between the verdict and the
+    /// read.
     Verdict,
 }
 
-/// A file of another text put in an entry's place, by a rename, for one stretch of the entry's held read, and
-/// the entry's own file put back behind it, as a mount placed and taken away stands over a name. The acts are
-/// gone when the value drops.
+/// A file of another text put in an entry's place, by a rename, at one point of the entry's held read, as a
+/// mount placed over a name stands there. The other file stays in the entry's place behind the result of that
+/// read, so a read that opens the name again reads the other text. The entry's own file comes back when the
+/// next walk of a held read begins on the thread, as for a caller that reads the entry once more, or when the
+/// value drops, which also ends the acts.
 pub(super) struct Swap {
     ran: Rc<Cell<bool>>,
+    back: Rc<dyn Fn()>,
 }
 
 impl Swap {
-    /// Arms the swap of `entry` for the text `another`, to stand for the stretch [`behind`](Behind) names
-    /// of the next held read of `entry` on this thread.
+    /// Arms the swap of `entry` for the text `another`, to run at the point [`behind`](Behind) names of the
+    /// next held read of `entry` on this thread.
     pub(super) fn of(entry: &Path, another: &str, behind: Behind) -> Self {
         let (planted, aside) = (
             entry.with_extension("planted"),
@@ -270,44 +299,53 @@ impl Swap {
         );
         fs::write(&planted, another).unwrap();
         let ran = Rc::new(Cell::new(false));
-        let (held, placed) = (Rc::new(Cell::new(false)), Rc::clone(&ran));
-        // Puts the other file in the entry's place once, and the entry's own back once behind that.
-        let turn = {
-            let (entry, back) = (entry.to_owned(), Cell::new(false));
-            move |put: bool| {
-                if put && !placed.replace(true) {
+        // Puts the other file in the entry's place, once.
+        let put = {
+            let (entry, aside, placed) = (entry.to_owned(), aside.clone(), Rc::clone(&ran));
+            move || {
+                if !placed.replace(true) {
                     fs::rename(&entry, &aside).unwrap();
                     fs::rename(&planted, &entry).unwrap();
-                } else if !put && placed.get() && !back.replace(true) {
-                    fs::rename(&aside, &entry).unwrap();
                 }
             }
         };
-        let turn = Rc::new(turn);
-        let (at_table, at_verdict) = (Rc::clone(&turn), turn);
-        // A table read stands behind the entry's hold only until the verdict on the entry.
-        let (kept, read, judged) = (Rc::clone(&held), Rc::clone(&held), held);
-        let named = entry.to_owned();
-        KEPT.set(Some(Box::new(move |at: &Path| {
-            kept.set(kept.get() || at == named);
+        // Puts the entry's own file back, once, where the other stands in its place.
+        let back: Rc<dyn Fn()> = {
+            let (entry, placed, returned) = (entry.to_owned(), Rc::clone(&ran), Cell::new(false));
+            Rc::new(move || {
+                if placed.get() && !returned.replace(true) {
+                    fs::rename(&aside, &entry).unwrap();
+                }
+            })
+        };
+        let put = Rc::new(put);
+        let (ahead, at_verdict) = (Rc::clone(&put), put);
+        let held = Rc::new(Cell::new(false));
+        let (kept, walked) = (Rc::clone(&held), fs::canonicalize(entry).unwrap());
+        let begun = Rc::clone(&back);
+        OPENED.set(Some(Box::new(move |at: &Path| {
+            // A walk begins at the root directory.
+            if at == Path::new("/") {
+                begun();
+            }
+            kept.set(kept.get() || at == walked);
         })));
-        TABLE_READ.set(Some(Box::new(move |_: &Path| match behind {
-            Behind::Hold if read.get() => at_table(true),
-            Behind::Hold => {}
-            Behind::Verdict => at_table(false),
+        TABLE_AHEAD.set(Some(Box::new(move |_: &Path| {
+            if matches!(behind, Behind::Hold) && held.get() {
+                ahead();
+            }
         })));
         let named = entry.to_owned();
         JUDGED.set(Some(Box::new(move |entry: &Path| {
-            if entry == named {
-                at_verdict(matches!(behind, Behind::Verdict));
-                judged.set(false);
+            if matches!(behind, Behind::Verdict) && entry == named {
+                at_verdict();
             }
         })));
-        Self { ran }
+        Self { ran, back }
     }
 
-    /// Whether the other file stood in the entry's place, which shows that the read passed the point the swap
-    /// was armed behind.
+    /// Whether the other file was put in the entry's place, which shows that the read passed the point the
+    /// swap was armed at.
     pub(super) fn ran(&self) -> bool {
         self.ran.get()
     }
@@ -315,9 +353,10 @@ impl Swap {
 
 impl Drop for Swap {
     fn drop(&mut self) {
-        KEPT.set(None);
-        TABLE_READ.set(None);
+        OPENED.set(None);
+        TABLE_AHEAD.set(None);
         JUDGED.set(None);
+        (self.back)();
     }
 }
 
@@ -403,12 +442,13 @@ fn a_file_put_in_the_release_s_place_behind_its_hold_is_not_the_one_the_ring_rea
     }
 }
 
-/// The walk never stands above its base and follows no absolute text, and each refusal is an error of another
+/// A walk that leaves its base is refused, and each refusal is an error of another
 /// kind than an absent name's. A link whose relative text climbs above `sys` and comes back is shown by the
-/// table's judgment, which is a verdict on a path, and is refused on the held road; so is a link whose
-/// absolute text leads outside the base, for which a test host has no answer of its own. Below `proc` a
-/// task's `root`, `cwd` and `exe` are refused where the walk meets them, in a process's directory and in a
-/// thread's, while the text links `thread-self` and `net` are followed.
+/// table's judgment, which is a verdict on a path, and is refused on the held road, since the walk passes the
+/// base's parent behind the base; so is a link whose absolute text leads outside the base, whose walk passes
+/// the root directory. Two links that name each other end the walk at its bound of links. Below `proc` an
+/// entry through a task's `root`, `cwd` or `exe` is refused, in a process's directory and in a thread's,
+/// while the text links `thread-self` and `net` are followed.
 #[test]
 fn a_link_whose_text_leaves_the_base_is_refused_on_the_held_road() {
     let fixture = Fixture::new(512);
@@ -421,10 +461,14 @@ fn a_link_whose_text_leaves_the_base_is_refused_on_the_held_road() {
     symlink("../kernel/uevent_seqnum", held.join("inside")).unwrap();
     symlink("../../sys/kernel/uevent_seqnum", held.join("above")).unwrap();
     symlink(fixture.root.join("boot"), held.join("absolute")).unwrap();
+    let through = host
+        .held(&held.join("inside"))
+        .and_then(|held| held.metadata());
+    let own = fs::metadata(&counter).unwrap();
     assert_eq!(
-        host.shown_text(&held.join("inside"), ATTRIBUTE_BYTES).ok(),
-        host.kernel_text(&counter),
-        "premise: a link whose text steps up and stays below the base is followed"
+        through.ok().map(|held| (held.dev(), held.ino())),
+        Some((own.dev(), own.ino())),
+        "premise: a link whose text steps up and stays below the base is followed to the counter's own file"
     );
     assert!(
         host.kernel(&held.join("above")).is_ok(),
@@ -434,15 +478,6 @@ fn a_link_whose_text_leaves_the_base_is_refused_on_the_held_road() {
         ("above", "climbs above the base"),
         ("absolute", "is absolute"),
     ] {
-        let way = host.way(&host.sys, Path::new("held").join(link).as_path(), false);
-        assert_eq!(
-            way.err().map(|error| (error.kind(), error.to_string())),
-            Some((
-                io::ErrorKind::Other,
-                "the entry's lookup leaves its base".to_owned()
-            )),
-            "the way of a link whose text {text}"
-        );
         assert_eq!(
             refused(host, &held.join(link)),
             Some(io::ErrorKind::Other),
@@ -456,17 +491,6 @@ fn a_link_whose_text_leaves_the_base_is_refused_on_the_held_road() {
         for place in ["root", "cwd", "exe"] {
             symlink(".", directory.join(place)).unwrap();
             let below = Path::new(task).join(place).join("stat");
-            assert_eq!(
-                host.way(&host.proc, &below, true)
-                    .err()
-                    .map(|error| error.kind()),
-                Some(io::ErrorKind::Other),
-                "the way through {task}/{place}"
-            );
-            assert!(
-                host.way(&host.proc, &below, false).is_ok(),
-                "premise: the same link below a base that holds no task is a link like another"
-            );
             assert_eq!(
                 refused(host, &host.proc.join(&below)),
                 Some(io::ErrorKind::Other),
@@ -482,6 +506,51 @@ fn a_link_whose_text_leaves_the_base_is_refused_on_the_held_road() {
             "{entry}, through text links of the proc mount"
         );
     }
+    symlink("ring-b", held.join("ring-a")).unwrap();
+    symlink("ring-a", held.join("ring-b")).unwrap();
+    let ring = held.join("ring-a");
+    assert_eq!(
+        (super::binder::pinned(&ring).err()).and_then(|error| error.raw_os_error()),
+        Some(libc::ELOOP),
+        "the walk of two links that name each other ends at its bound of links"
+    );
+    assert!(
+        refused(host, &ring).is_some_and(|kind| kind != io::ErrorKind::NotFound),
+        "two links that name each other: an error of another kind than an absent name's"
+    );
+}
+
+/// A link of a `proc` file system that prints an absolute text leads to a held place and not along its text,
+/// as a task's `root` and a descriptor's link do, so a held read turns the walk down at such a link. A link of
+/// `proc` with a relative text, as `self` and `net` are, is followed. A fixture makes no `proc`, and its own
+/// links with an absolute text are followed: the case lets every object read as one of a `proc` file system,
+/// and the same two links then differ.
+#[test]
+fn a_link_of_proc_with_an_absolute_text_is_turned_down_and_one_with_a_relative_text_is_followed() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    tabled(&fixture, WHOLE);
+    let task = host.proc.join("4242");
+    fs::create_dir_all(&task).unwrap();
+    fs::write(task.join("stat"), "1\n").unwrap();
+    symlink(&task, host.proc.join("absolute")).unwrap();
+    symlink("4242", host.proc.join("relative")).unwrap();
+    let read =
+        || ["absolute", "relative"].map(|link| refused(host, &host.proc.join(link).join("stat")));
+    let plain = read();
+    STAND_IN_TYPE.set(Some(|_| Ok(libc::PROC_SUPER_MAGIC)));
+    let of_proc = read();
+    STAND_IN_TYPE.set(None);
+    assert_eq!(
+        plain,
+        [None, None],
+        "premise: (a fixture's link with an absolute text, one with a relative text) are followed"
+    );
+    assert_eq!(
+        of_proc,
+        [Some(io::ErrorKind::Other), None],
+        "(a link with an absolute text, one with a relative text) where each stands on a proc file system"
+    );
 }
 
 /// An absent name reads `NotFound` only where the held directory that lacks it stands on the accepted mount.
@@ -501,9 +570,6 @@ fn an_absent_name_is_the_kernel_s_absence_only_in_a_held_directory_of_the_accept
         (&deeper, "above its last name"),
     ] {
         let _own = kernels_own(host, 22, Vec::new());
-        let below = entry.strip_prefix(&host.sys).unwrap();
-        let way = host.way(&host.sys, below, false).unwrap();
-        assert_eq!(way.end(), End::Absent, "premise: the way ends {ended}");
         assert_eq!(
             refused(host, entry),
             Some(io::ErrorKind::NotFound),
@@ -526,12 +592,6 @@ fn an_absent_name_is_the_kernel_s_absence_only_in_a_held_directory_of_the_accept
     let _own = kernels_own(host, 22, Vec::new());
     assert_eq!(host.guest_iommu(), Some(false), "premise: an empty class");
     symlink("nowhere", &absent).unwrap();
-    let way = host.way(&host.sys, Path::new("class/iommu/dmar0"), false);
-    assert_eq!(
-        way.unwrap().end(),
-        End::Dangling,
-        "premise: a link with no target"
-    );
     assert_eq!(
         refused(host, &absent),
         Some(io::ErrorKind::Other),
@@ -546,59 +606,396 @@ fn an_absent_name_is_the_kernel_s_absence_only_in_a_held_directory_of_the_accept
 }
 
 /// On the running host, the three entries that rest on the admitted bind and a device of the network class
-/// read through a held object as they read by name, where the mount table passes them: the walk holds the
-/// kernel's own directories and follows the class's own link by the mount IDs the kernel reports. A base
-/// spelled through a process's `root` link is not followed: its open refuses the link, and the entry below
-/// it is refused.
+/// read through a held object as they read by name: the walk keeps the kernel's own directories and follows
+/// the class's own link, by the mount IDs the kernel reports. Each entry is a body of its own. It runs where
+/// the entry stands and the mount table's judgment shows it, and says which of the two is missing where it
+/// does not run. The texts compared stand for a boot or until the host's setting changes. A base spelled
+/// through a process's `root` link is refused, by the product's own read.
 #[test]
-fn the_running_host_s_entries_read_through_a_held_way_and_a_base_through_a_root_link_is_refused() {
+fn the_running_host_s_entries_read_through_a_held_walk_and_a_base_through_a_root_link_is_refused() {
     let host = Host::system();
-    let device = Path::new("/sys/class/net/lo");
-    let entries = [BOOT_ID, RELEASED, SWITCH].map(|below| host.proc.join(below));
-    let shown = entries.iter().all(|entry| host.kernel(entry).is_ok());
-    if !shown || host.kernel(device).is_err() {
-        eprintln!("not run: a mount covers an entry of this host, or the entry is absent");
-        return;
-    }
-    for entry in &entries {
-        let by_name = fs::read_to_string(entry).unwrap().trim().to_owned();
+    let runs = |entry: &Path| {
+        if fs::symlink_metadata(entry).is_err() {
+            eprintln!("not run: {} is absent on this host", entry.display());
+            return false;
+        }
+        if host.kernel(entry).is_err() {
+            eprintln!(
+                "not run: the mount table's judgment does not show {} on this host",
+                entry.display()
+            );
+            return false;
+        }
+        true
+    };
+    for entry in [BOOT_ID, RELEASED, SWITCH].map(|below| host.proc.join(below)) {
+        if !runs(&entry) {
+            continue;
+        }
+        let by_name = fs::read_to_string(&entry).unwrap().trim().to_owned();
         assert_eq!(
-            host.shown_text(entry, ATTRIBUTE_BYTES).ok(),
+            host.shown_text(&entry, ATTRIBUTE_BYTES).ok(),
             Some(by_name),
             "{entry:?}"
         );
     }
-    assert!(
-        fs::symlink_metadata(device).unwrap().is_symlink(),
-        "premise: the class names its device by a link"
-    );
-    let mut by_name: Vec<_> = (fs::read_dir(device).unwrap())
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    let mut held = host.shown_names(device).unwrap();
-    by_name.sort_unstable();
-    held.sort_unstable();
-    assert_eq!(
-        held, by_name,
-        "the device's directory, through the class's link"
-    );
+    let device = Path::new("/sys/class/net/lo");
+    if runs(device) {
+        assert!(
+            fs::symlink_metadata(device).unwrap().is_symlink(),
+            "premise: the class names its device by a link"
+        );
+        let mut by_name: Vec<_> = (fs::read_dir(device).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let mut held = host.shown_names(device).unwrap();
+        by_name.sort_unstable();
+        held.sort_unstable();
+        assert_eq!(
+            held, by_name,
+            "the device's directory, through the class's link"
+        );
+    }
     let through = Host {
         proc: "/proc/self/root/proc".into(),
         ..Host::system()
     };
-    assert!(
-        fs::read_to_string(through.proc.join(RELEASED)).is_ok(),
-        "premise: the release reads by name through the process's root link"
-    );
-    let opened = opened_by(None, &through.proc, libc::RESOLVE_NO_MAGICLINKS);
-    assert_eq!(
-        opened.err().and_then(|error| error.raw_os_error()),
-        Some(libc::ELOOP),
-        "the open of a base spelled through a root link"
-    );
+    if fs::read_to_string(through.proc.join(RELEASED)).is_err() {
+        eprintln!("not run: the release does not read by name through the process's root link");
+        return;
+    }
     let refused = through.held(&through.proc.join(RELEASED)).err();
     assert!(
         refused.is_some_and(|error| error.kind() != io::ErrorKind::NotFound),
         "the release below a base spelled through a root link"
+    );
+}
+
+/// The text of a held file counts only where the descriptor that is read shows its whole place, as the held one
+/// does. Where the kernel reports no mount for the two, the reopen takes them for one file by device and inode
+/// alone, which is no proof for a read of evidence: the read is refused.
+#[test]
+fn a_held_text_is_read_only_where_both_descriptors_show_their_whole_place() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    tabled(&fixture, WHOLE);
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(INSTANCE),
+        "premise: the tag reads where the kernel reports each mount"
+    );
+    // The judgment's own looks read whole, and the mount is withheld from the looks behind them.
+    SPARED.set(64);
+    UNREPORTED.set(libc::STATX_MNT_ID);
+    let read = host.shown_instance();
+    UNREPORTED.set(0);
+    SPARED.set(0);
+    assert_eq!(
+        read, None,
+        "the tag where the kernel reports no mount for the held descriptor and for the one that is read"
+    );
+}
+
+/// A look at the descriptor of an entry that stands fails once with `ENOENT`. The entry is then unread, and
+/// never absent: only a name that its held directory lacks is the kernel's absence, so the class that stands
+/// reads as no answer and not as a host with no guest IOMMU.
+#[test]
+fn a_failed_look_at_an_entry_that_stands_is_unread_and_never_the_kernel_s_absence() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    tabled(&fixture, WHOLE);
+    let class = host.sys.join("class/iommu");
+    fs::create_dir(class.join("dmar0")).unwrap();
+    assert_eq!(
+        host.guest_iommu(),
+        Some(true),
+        "premise: the class lists a unit"
+    );
+    // The next look at the class's own descriptor fails with `ENOENT`, once.
+    let failing = || {
+        let failed = Rc::new(Cell::new(false));
+        let once = Rc::clone(&failed);
+        STAND_IN_READ.set(Some(Box::new(move |operation, opened| {
+            let stands =
+                matches!(opened, Opened::Named(name) if Path::new(name).ends_with("class/iommu"));
+            (operation == "fstat" && stands && !once.replace(true)).then_some(libc::ENOENT)
+        })));
+        failed
+    };
+    let failed = failing();
+    let held = refused(host, &class);
+    let looked = failed.get();
+    let failed = failing();
+    let unit = host.guest_iommu();
+    STAND_IN_READ.set(None);
+    assert!(
+        looked && failed.get(),
+        "premise: each read looked at the class's descriptor"
+    );
+    assert_eq!(
+        (held, unit),
+        (Some(io::ErrorKind::Other), None),
+        "(the held class, the guest IOMMU's answer) where the look at the class's descriptor fails with ENOENT"
+    );
+}
+
+/// A name that is absent at the walk and stands at the verdict is no absence. The class is absent when the walk
+/// looks it up and is made at the table's read; the held read looks for the name once more in its held
+/// directory behind the verdict, finds it, and gives no answer where an absent class is a host with no guest
+/// IOMMU.
+#[test]
+fn a_name_that_comes_between_the_walk_and_the_verdict_is_no_absence() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    tabled(&fixture, WHOLE);
+    let class = host.sys.join("class/iommu");
+    fs::remove_dir_all(&class).unwrap();
+    assert_eq!(
+        host.guest_iommu(),
+        Some(false),
+        "premise: an absent class reads as no guest IOMMU"
+    );
+    let came = Rc::new(Cell::new(false));
+    let (once, made) = (Rc::clone(&came), class.clone());
+    TABLE_READ.set(Some(Box::new(move |_: &Path| {
+        if !once.replace(true) {
+            fs::create_dir(&made).unwrap();
+        }
+    })));
+    let read = host.guest_iommu();
+    TABLE_READ.set(None);
+    assert!(came.get(), "premise: the table was read behind the walk");
+    assert_eq!(
+        read, None,
+        "the guest IOMMU's answer where the class comes between the walk and the verdict"
+    );
+}
+
+/// The walk goes through the base under one name, and at the table's read the same directory on the same mount
+/// stands under another name, where the base now leads and where the table prints its mount. The name the walk
+/// resolved lies below no record of that mount, so the read is turned down, though each object is the one the
+/// table's judgment shows. The moved base reads by itself behind the move.
+#[test]
+fn a_base_moved_between_the_walk_and_the_table_s_read_is_turned_down() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let views = fixture.root.join("views");
+    let (old, new) = (views.join("old"), views.join("new"));
+    fs::create_dir(&views).unwrap();
+    fs::rename(&host.sys, &old).unwrap();
+    symlink(&old, &host.sys).unwrap();
+    let table = |at: &str| {
+        format!(
+            "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n\
+             21 20 0:25 / /views/{at} rw - sysfs sysfs rw\n\
+             22 20 0:24 / /proc rw - proc proc rw\n"
+        )
+    };
+    tabled(&fixture, &table("old"));
+    let _own = kernels_own(host, 22, Vec::new());
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(INSTANCE),
+        "premise: the tag reads below a base that is a link to the place the table prints"
+    );
+    // The table prints the mount at its new place, and the base moves there once the walk holds an object
+    // below it.
+    fixture.file("proc/thread-self/mountinfo", &table("new"));
+    let moved = Rc::new(Cell::new(false));
+    let (once, base) = (Rc::clone(&moved), host.sys.clone());
+    let (from, to) = (fs::canonicalize(&old).unwrap(), new.clone());
+    OPENED.set(Some(Box::new(move |at: &Path| {
+        if at != from && at.starts_with(&from) && !once.replace(true) {
+            fs::rename(&from, &to).unwrap();
+            fs::remove_file(&base).unwrap();
+            symlink(&to, &base).unwrap();
+        }
+    })));
+    let read = host.shown_instance();
+    OPENED.set(None);
+    assert!(
+        moved.get(),
+        "premise: the base moved behind the walk's first hold"
+    );
+    assert_eq!(
+        read, None,
+        "the tag where the walk went through the base's old name and the table prints its mount at the new one"
+    );
+    let _own = kernels_own(host, 22, Vec::new());
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(INSTANCE),
+        "the tag below the moved base, read by itself"
+    );
+}
+
+/// The base is a link. Between the walk and the table's read the directory it names is put aside, and another
+/// directory of the same stated mount takes its name, with a tag of another text. The judgment then walks from
+/// the new directory, while every descriptor the walk kept stands below the old one, each on the mount the
+/// judgment accepts and under the name the table prints. The read is refused: no entry of the walk is the
+/// directory the cover check walked from. Each directory reads by itself, ahead of the turn and behind it.
+#[test]
+fn a_base_turned_to_another_directory_behind_the_walk_is_not_the_one_the_judgment_walked_from() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let views = fixture.root.join("views");
+    let (now, next, aside) = (views.join("now"), views.join("next"), views.join("aside"));
+    fs::create_dir(&views).unwrap();
+    fs::rename(&host.sys, &now).unwrap();
+    symlink(&now, &host.sys).unwrap();
+    tabled(
+        &fixture,
+        "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n\
+         21 20 0:25 / /views/now rw - sysfs sysfs rw\n\
+         22 20 0:24 / /proc rw - proc proc rw\n",
+    );
+    // The other directory holds the tag alone, with another text, and the ID of the same mount.
+    let other = "i-0fedcba9876543210";
+    let tag = Path::new(TAG);
+    fs::create_dir_all(next.join(tag.parent().unwrap())).unwrap();
+    fs::write(next.join(tag), format!("{other}\n")).unwrap();
+    fs::write(next.join(PLANTED_BASE), "21\n").unwrap();
+    let _own = kernels_own(host, 22, Vec::new());
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(INSTANCE),
+        "premise: the tag below the directory the base names first"
+    );
+    let turned = Rc::new(Cell::new(false));
+    let once = Rc::clone(&turned);
+    let (from, to, put) = (now.clone(), aside.clone(), next.clone());
+    TABLE_AHEAD.set(Some(Box::new(move |_: &Path| {
+        if !once.replace(true) {
+            fs::rename(&from, &to).unwrap();
+            fs::rename(&put, &from).unwrap();
+        }
+    })));
+    let read = host.shown_instance();
+    TABLE_AHEAD.set(None);
+    assert!(turned.get(), "premise: the table was read behind the walk");
+    assert_eq!(
+        read, None,
+        "the tag where the base's directory at the table's read is another one than the walk went through"
+    );
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(other),
+        "the tag below the directory that took the base's name, read by itself"
+    );
+}
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+/// The descriptors that a case's limit leaves free, and the levels of the directories a case makes below its
+/// scratch, which are more.
+const LEFT_FREE: libc::rlim_t = 6;
+const LEVELS: usize = 16;
+
+/// Runs `body` with the process's soft limit of open descriptors at [`LEFT_FREE`] past the lowest free one,
+/// and puts the limit back. The limit is the process's, so a caller runs inside a one-case child.
+fn with_few_descriptors<R>(body: impl FnOnce() -> R) -> R {
+    let probe = fs::File::open("/").unwrap();
+    let free = libc::rlim_t::try_from(probe.as_raw_fd()).unwrap();
+    drop(probe);
+    let mut kept = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `kept` is writable for one record.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut kept) },
+        0
+    );
+    let low = libc::rlimit {
+        rlim_cur: free + LEFT_FREE,
+        ..kept
+    };
+    // SAFETY: `low` is one initialized record.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+    let result = body();
+    // SAFETY: `kept` is one initialized record.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &kept) }, 0);
+    result
+}
+
+/// The walk keeps a descriptor of each entry for a held read alone. The walk of the state-directory rule closes
+/// each entry's as it leaves the entry, so it passes a path of more names than the process may open further
+/// descriptors.
+#[test]
+fn the_state_directory_rule_passes_a_path_of_more_names_than_the_process_may_open_descriptors() {
+    exact_child::run(
+        "bind::held_tie_tests::the_state_directory_rule_passes_a_path_of_more_names_than_the_process_may_open_descriptors",
+        CHILD_DEADLINE,
+        || {
+            let scratch = crate::scratch::own_dir(&private_base(), "deep-walk", 0o700);
+            let deep = (0..LEVELS).fold(scratch.clone(), |above, level| {
+                above.join(format!("level-{level}"))
+            });
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&deep)
+                .unwrap();
+            let owner = euid();
+            let unbounded = private_canonical(&deep, owner);
+            let bounded = with_few_descriptors(|| private_canonical(&deep, owner));
+            fs::remove_dir_all(&scratch).unwrap();
+            assert_eq!(
+                unbounded.as_ref(),
+                Ok(&deep),
+                "premise: the rule passes the path"
+            );
+            assert_eq!(
+                bounded,
+                Ok(deep),
+                "the rule's walk of more than {LEVELS} names where {LEFT_FREE} descriptors are free"
+            );
+        },
+    );
+}
+
+/// A held read whose walk meets the limit of descriptors is unread, and never the kernel's absence: the walk
+/// keeps a descriptor of each entry until the verdict, and the error of the one it cannot take is the limit's
+/// own. The class that stands then reads as no answer, and reads again once the limit is lifted.
+#[test]
+fn a_held_read_whose_walk_meets_the_limit_of_descriptors_is_unread_and_never_absent() {
+    exact_child::run(
+        "bind::held_tie_tests::a_held_read_whose_walk_meets_the_limit_of_descriptors_is_unread_and_never_absent",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(512);
+            let host = &fixture.host;
+            tabled(&fixture, WHOLE);
+            let class = host.sys.join("class/iommu");
+            fs::create_dir(class.join("dmar0")).unwrap();
+            let entries = fs::canonicalize(&class).unwrap().components().count();
+            assert!(
+                entries > usize::try_from(LEFT_FREE).unwrap(),
+                "premise: the walk of the class keeps more descriptors than the limit leaves: {entries}"
+            );
+            let read = || {
+                let held = host.held(&class).map(drop);
+                let held = held.map_err(|error| {
+                    (
+                        error.kind() == io::ErrorKind::NotFound,
+                        error.raw_os_error(),
+                    )
+                });
+                (held, host.guest_iommu())
+            };
+            let ahead = read();
+            let at_the_limit = with_few_descriptors(read);
+            let behind = read();
+            assert_eq!(
+                (ahead, behind),
+                ((Ok(()), Some(true)), (Ok(()), Some(true))),
+                "premise: (the held class, the guest IOMMU's answer) ahead of the limit and behind it"
+            );
+            assert_eq!(
+                at_the_limit,
+                (Err((false, Some(libc::EMFILE))), None),
+                "(the held class, as whether its error is an absent name's and the error's number, the guest \
+                 IOMMU's answer) where {LEFT_FREE} descriptors are free"
+            );
+        },
     );
 }

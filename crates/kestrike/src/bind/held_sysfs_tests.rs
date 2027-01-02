@@ -13,7 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
-use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, not_run, release, run_body, watched};
+use super::fixture::{
+    Fixture, VOLUME, make_fifo, mountinfo, not_run, release, run_body, temp_base, watched,
+};
 use super::held_directory::CALLS as OPENS;
 use super::host::Host;
 use super::identity::IdentityError;
@@ -75,7 +77,11 @@ fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_
         not_run("root reads a directory of mode 0o300");
         return;
     }
-    let fixture = Fixture::new(4096);
+    // A fixture below the canonical name of its base, so that the walk of an entry below it opens the entry's
+    // own names and no link's.
+    let fixture = Fixture::under(&fs::canonicalize(temp_base()).unwrap(), 4096);
+    let released = fixture.host.proc.join("sys/kernel/osrelease");
+    let names = u32::try_from(released.components().count()).unwrap() - 1;
     let mode = |mode: u32| {
         fs::set_permissions(&fixture.root, fs::Permissions::from_mode(mode)).unwrap();
     };
@@ -104,15 +110,14 @@ fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_
     );
     assert_eq!(
         (checked, looked),
-        (5, 1),
+        (names + 4, 1),
         "(the bind module's bounded opens on this thread during the unused check, during the missed lookup). \
          Each is counted by hand. The lookup makes one: the `O_PATH` open of the resolved root, the one open \
-         that it makes by its path. The check makes that open and four for the kernel's release, which it \
-         reads once for its two ring readings through a file held below `proc`: `sys` in the held base, \
-         `kernel` in the held `sys` and `osrelease` in the held `kernel`, each by an `O_PATH | O_NOFOLLOW` \
-         open that holds the object whose mount is compared, and the open of the held `osrelease` for \
-         reading by its descriptor's path, which gives the text. The base `proc` is held by an `openat2` \
-         outside this counter. \
+         that it makes by its path. The check makes that open and, for the kernel's release, which it reads \
+         once for its two ring readings, the opens of one held read, whose walk goes from the root directory \
+         down: the root directory, each of the {names} names of {released:?} in the directory held above \
+         it, `osrelease` once more, since the walk's first open of a name asks a directory and a file \
+         refuses that, and the held file for reading by its descriptor's path, which gives the text. \
          The counter holds that module's opens alone, so a root opened through the standard library's \
          options leaves none. On a GNU target the answers above show no such open, since the flag reaches \
          the kernel there: the standard library clears from its custom flags what the C library's access \
