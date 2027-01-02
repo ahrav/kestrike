@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 92 |
+| Revision | 93 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -36,7 +36,9 @@ An owner that starts to serve under a hold writes one line to the same standard 
 `fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. The line needs no GET and no recovery line:
 where the clients only upload, it is the one line of the two. It names the tenure and a tick on the clock of the
 recovery line's spans, and from that turn on no upload waits for the hold. It stands behind a recovery line that names
-the hold and ahead of one that reads `fills-held 0 none`. A tenure that ends under its hold writes none.
+the hold and ahead of one that reads `fills-held 0 none`, or `until-first-publish-left-out` behind a count above zero
+where the load left objects out. Those objects' units come free with the tenure's first Publish, uploads are taken
+meanwhile, and no line says when the units come free. A tenure that ends under its hold writes none.
 
 Where a hold `until-log-opens` stands for longer than a view period with no `fills-open` line behind it, one of two
 things keeps the log closed. The store does not answer the owner's writes, which the recovery line's `silent-asks`,
