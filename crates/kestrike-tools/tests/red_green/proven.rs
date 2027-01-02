@@ -61,7 +61,8 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
 
 /// The proven run of the fixture and what its receipt binds. Where `populated` holds, the run's
 /// environment holds each name of [`QUOTED`] and of [`NAMED`], and the receipt's names are held to the two
-/// tables.
+/// tables. Under the fixture's own environment each name of the receipt is held to the leg's own record:
+/// a setting shows what that record holds, and every other name shows null.
 fn proven_and_bound(populated: bool) {
     let fx = Fixture::new();
     let done = fx.run(|call| {
@@ -195,25 +196,27 @@ fn proven_and_bound(populated: bool) {
                 *at(recorded, "KESTRIKE_A_TOKEN") == Value::String(Text::from("harmless-mark")),
                 "the runner's record does not hold KESTRIKE_A_TOKEN as the fixture sets it"
             );
-            for name in QUOTED
-                .map(|(name, _)| name)
-                .iter()
-                .chain(&NAMED)
-                .chain(&["RUSTC"])
-            {
+            for name in QUOTED.map(|(name, _)| name).iter().chain(&NAMED) {
                 assert!(has(environment, name), "the receipt does not name {name}");
             }
-            // A name that only begins as a setting does is none of the runner's.
-            assert!(!has(environment, "RUSTFLAGS_OTHER"));
-            for name in keys(environment) {
-                let quoted = QUOTED.iter().find(|(quoted, _)| *quoted == name);
-                let shown =
-                    quoted.map_or(Value::Null, |(_, value)| Value::String(Text::from(*value)));
-                assert!(
-                    *at(environment, &name) == shown,
-                    "the receipt shows {name} otherwise than the table has it"
-                );
-            }
+        }
+        // The fixture sets `RUSTC` itself, under either environment.
+        assert!(has(environment, "RUSTC"), "the receipt does not name RUSTC");
+        // A name that only begins as a setting does is none of the runner's.
+        assert!(!has(environment, "RUSTFLAGS_OTHER"));
+        for name in keys(environment) {
+            let quoted = QUOTED.iter().find(|(quoted, _)| *quoted == name);
+            let shown = match quoted {
+                Some((_, value)) if populated => Value::String(Text::from(*value)),
+                // Under the fixture's own environment a setting holds what the host gave the case. The leg's
+                // own record says what, and no line of a failure prints it.
+                Some(_) => at(recorded, &name).clone(),
+                None => Value::Null,
+            };
+            assert!(
+                *at(environment, &name) == shown,
+                "the receipt shows {name} otherwise than the table or the leg's record has it"
+            );
         }
         let fields: Vec<String> = [
             "revision",
@@ -416,20 +419,30 @@ fn uncommitted_changes_of_the_checkout_are_named_and_the_run_goes_on() {
 /// checkout holds a changed tracked file, and `/dev/full` takes no byte of the line: the command exits 1,
 /// builds no leg and writes no receipt, so nothing of that line can stand ahead of a `receipt: PATH` line.
 /// A command that drops the failed write builds both legs and writes the receipt before it exits 1 at the
-/// receipt's own line.
+/// receipt's own line. That is the run of a clean checkout, which has no such line: it comes to both legs
+/// and to its receipt, and ends 1 at the receipt's line.
 #[test]
 fn a_line_on_open_changes_that_standard_error_refuses_ends_the_run_ahead_of_its_legs() {
-    let mut fx = Fixture::new();
-    write(&fx.repo.join("table.rs"), "a later fix\n");
-    fx.status = fx.git(&["status", "--porcelain"]);
-    let done = fx
-        .spawn_tool_after(&Call::default(), "exec 2>/dev/full")
-        .finish();
-    assert_eq!(done.code, 1, "{}", done.shown());
-    assert_eq!(done.stdout, "", "{}", done.shown());
-    assert_eq!(fx.build_legs(), Vec::<String>::new(), "a leg was built");
-    assert_eq!(fx.receipts(), Vec::<PathBuf>::new(), "a receipt stands");
-    fx.assert_checkout_unchanged();
+    for open in [true, false] {
+        let mut fx = Fixture::new();
+        if open {
+            write(&fx.repo.join("table.rs"), "a later fix\n");
+            fx.status = fx.git(&["status", "--porcelain"]);
+        }
+        let done = fx
+            .spawn_tool_after(&Call::default(), "exec 2>/dev/full")
+            .finish();
+        assert_eq!(done.code, 1, "open changes: {open}: {}", done.shown());
+        assert_eq!(done.stdout, "", "open changes: {open}: {}", done.shown());
+        let legs: &[&str] = if open { &[] } else { &["base", "head"] };
+        assert_eq!(fx.build_legs(), legs, "open changes: {open}");
+        assert_eq!(
+            fx.receipts().len(),
+            usize::from(!open),
+            "open changes: {open}"
+        );
+        fx.assert_checkout_unchanged();
+    }
 }
 
 /// A named head, package, integration target, release profile and build directory reach both legs: the
