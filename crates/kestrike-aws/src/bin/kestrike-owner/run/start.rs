@@ -119,7 +119,7 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::several::{self, Road, Unplanned};
 use kestrike::host::several_start::{Site, Unreadied, readied};
 use kestrike::host::time_namespace::{self, Source};
-use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, Inputs, LabQualification};
+use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
 use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, leave, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
@@ -1131,12 +1131,12 @@ impl<S: Store + Send> Start<'_, S> {
                 instance,
             };
             let limits = config.limits;
-            // A lab owner's store ties a value to no cycle, so a waiting role of this start ends its wait
-            // with its store cycle (CYCLE-ENDS-THE-RUN of `tenure`).
-            let inputs = plan.inputs(shard, holder, (storage, Some(mapped)));
-            let Some(inputs) = inputs.map(Inputs::ending_with_cycle) else {
+            let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else {
                 return short("the reservation limits and the bounds disagree".to_owned());
             };
+            // A lab owner's store ties a value to no cycle, so a waiting role of this start ends its wait
+            // with its store cycle (CYCLE-ENDS-THE-RUN of `tenure`).
+            let inputs = inputs.ending_with_cycle();
             let local = FreshRecords {
                 lock,
                 host,

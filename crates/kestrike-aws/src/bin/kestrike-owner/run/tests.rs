@@ -4995,17 +4995,18 @@ fn a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_bui
     assert_eq!(placed, 1, "the statement stands directly ahead of the call");
 }
 
-/// The two statements by which a start builds the inputs of its sequences and of its wait: the plan's
-/// inputs, asked that a waiting role end its wait with its store cycle.
-const ASKED: &str = "let inputs = plan.inputs(shard, holder, (storage, Some(mapped))); \
-                     let Some(inputs) = inputs.map(Inputs::ending_with_cycle) else {";
+/// The statement that builds a start's inputs, and behind it the statement by which the start asks that a
+/// waiting role end its wait with its store cycle.
+const ASKED: &str = "let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else { \
+                     return short(\"the reservation limits and the bounds disagree\".to_owned()); }; \
+                     let inputs = inputs.ending_with_cycle();";
 
 /// CYCLE-ENDS-THE-RUN for a waiting role: a lab owner's store ties a value to no cycle, so its start
-/// asks, where it builds its inputs, that a waiting role end its wait with its store cycle
-/// (`Inputs::ending_with_cycle`; CYCLE-ENDS-THE-WAIT of the kernel crate's `stand_by`, whose own case
-/// holds what the wait then does). The case holds the two statements as the code of the start's file,
-/// read as tokens, and that the start asks the plan for its inputs at no other place: no case starts an
-/// owner that waits over a store whose request ends unknown. A start that builds its inputs with no such
+/// asks, directly behind the statement that builds its inputs, that a waiting role end its wait with its
+/// store cycle (`Inputs::ending_with_cycle`; CYCLE-ENDS-THE-WAIT of the kernel crate's `stand_by`, whose
+/// own case holds what the wait then does). The case holds the two statements as the code of the start's
+/// file, read as tokens, and that the start asks the plan for its inputs at no other place: no case starts
+/// an owner that waits over a store whose request ends unknown. A start that builds its inputs with no such
 /// word fails it: its waiting role would send a write-back of unknown outcome again and wait on behind
 /// the end of its cycle.
 #[test]

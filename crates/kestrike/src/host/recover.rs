@@ -1241,7 +1241,7 @@ where
         }
     };
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
-    let mut acts = |read: Surveyed, client: &mut Client<S, L>| {
+    let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((_, _, shard)) = &read {
             settling.read(shard);
         }
@@ -1490,7 +1490,8 @@ where
     };
     // CYCLE-ENDS-THE-WAIT: the tally is read behind the role read, ahead of the period's acts, and behind
     // those acts where the wait would go on.
-    let act = |read: Surveyed, client: &mut Client<S, L>| {
+    let mut acts = act;
+    let bounded = |read: Surveyed, client: &mut Client<S, L>| {
         if let Some(exit) = cycle_ended(inputs, client) {
             return Some(Err(exit));
         }
@@ -1511,7 +1512,7 @@ where
             client,
             stop,
             &mut wait,
-            act,
+            bounded,
         )
     }));
     let waited = match waited {
