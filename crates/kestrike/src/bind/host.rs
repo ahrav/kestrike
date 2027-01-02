@@ -1390,11 +1390,11 @@ impl Kernel for SysfsKernel {
     /// Waits in `poll(2)` with no descriptor until `interval` has passed
     /// (`tool::idle`), on no path through the standard library's sleep,
     /// which panics where the host's system call policy answers its call
-    /// with an error. A `poll` or a read of the clock that fails ends the
-    /// wait ahead of its interval, with no further `poll` and no panic:
-    /// the lookups of a restore then follow one another with no wait
-    /// between them, inside their count, and a run with an instant fails
-    /// with no input given (`finish_at`).
+    /// with an error. A `poll` that fails ends the wait ahead of its
+    /// interval, with no further `poll` and no panic: the lookups of a
+    /// restore then follow one another with no wait between them, inside
+    /// their count, and a run with an instant fails with no input given
+    /// (`finish_at`).
     fn settle(&self, interval: Duration) {
         let _ended = idle(interval);
     }

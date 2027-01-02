@@ -353,11 +353,11 @@ impl Command {
         Err(io::ErrorKind::TimedOut.into())
     }
 
-    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread in [`crate::bind::idle`], or, in a case that set one, its closure in the pause's place. The pause hands the answer of its system call back and panics on none: the standard library's sleep panics where the host's system call policy answers it with an error, and this wait stands on the road of a port's stop, ahead of its request to contain.
+    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread in [`slept`], or, in a case that set one, its closure in the pause's place. The pause hands the answer of its system call back and panics on none (NO PAUSE OF A STOP PANICS).
     ///
     /// # Errors
     ///
-    /// The error of the pause's system call, as [`crate::bind::idle`] gives it.
+    /// The error of the pause's sleep, as [`slept`] gives it.
     fn pause(&self) -> io::Result<()> {
         #[cfg(test)]
         if let Some(pause) = self
@@ -378,7 +378,7 @@ impl Command {
             pause();
             return Ok(());
         }
-        crate::bind::idle(PENDING_PAUSE)
+        slept(PENDING_PAUSE)
     }
 
     /// Makes the next bus-master clear run `stall` after its write and before its read-back.
@@ -458,6 +458,36 @@ impl fmt::Display for Why {
         }
         self.written(f, library)
     }
+}
+
+/// Sleeps `interval` out on the monotonic clock, by one `clock_nanosleep` for a relative time, as the standard library's sleep does. The kernel writes the rest back where a signal interrupts the call, and the call is made again for that rest, so the sleep reads no clock and a signal ends it no earlier: it ends where the rest is slept, and a stream of signals lengthens it by no more than each wake costs. An `interval` of zero makes no call. The sleep `paused` of `kept-threads`' child launch makes the same call and does not serve here: it answers yes or no, so the number is lost, and it takes an interruption for a finished sleep.
+///
+/// NO PAUSE OF A STOP PANICS: the wait for Transactions Pending and the two resets of a port's stop pause here. The standard library's sleep panics on each answer of the call but an interruption, as a host's system call policy can give one, and a panic there ends a stop ahead of the port's loss and its request. This sleep hands the answer back as a value that takes no memory, and the stop that cannot wait ends as not shown.
+///
+/// # Errors
+///
+/// The error number that the call answered, where it is one of the kernel's. `InvalidData`, with no number and no text, for any other answer than 0.
+pub(crate) fn slept(interval: Duration) -> io::Result<()> {
+    /// The greatest error number of the kernel.
+    const ERRNO_MAX: libc::c_int = 4095;
+    let mut rest = libc::timespec {
+        tv_sec: libc::time_t::try_from(interval.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(interval.subsec_nanos()),
+    };
+    while rest.tv_sec > 0 || rest.tv_nsec > 0 {
+        let asked = rest;
+        // SAFETY: `asked` is a `timespec` that outlives the call, which reads it, and `rest` is writable storage for one, which the call writes where a signal interrupts it. The clock and the flags pass by value.
+        let answer = unsafe {
+            libc::clock_nanosleep(libc::CLOCK_MONOTONIC, 0, &raw const asked, &raw mut rest)
+        };
+        match answer {
+            0 => return Ok(()),
+            libc::EINTR => {}
+            number @ 1..=ERRNO_MAX => return Err(io::Error::from_raw_os_error(number)),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    Ok(())
 }
 
 /// The text of an I/O error, or of a reason that holds one ([`Why`]), written with no call of the allocator. The standard library makes the text of a system's code in a `String`, so such an error is written here by its kind's words and its code's number. Every other error is written as the library writes it, from where its text stands: a kind by its words and a custom error by its own.

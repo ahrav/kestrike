@@ -7,7 +7,7 @@
 //! - Each of the two waits pauses ahead of each read of `DEV_STS` and ends behind the read at which its pauses sum to the reset timeout that the device states in `CAPS`, 3.1 s at most.
 //! - The reset requires the bus-master enable bit to read clear.
 //! - [`kernel_reset_behind`] verifies the reset by reading the device registers after the write to sysfs `reset` returns.
-//! - NO WAIT OF A RESET PANICS: each pause of [`own_reset_behind`] and of [`kernel_reset_behind`] is [`crate::bind::idle`], which hands the answer of its system call back where the standard library's sleep panics on it. A pause that the host's system call policy turns down ends that reset as not shown, with the system's error as its reason ([`WAIT`]), so a stop that cannot wait still comes to its second reset and to its loss.
+//! - NO WAIT OF A RESET PANICS: each pause of [`own_reset_behind`] and of [`kernel_reset_behind`] is [`slept`], which hands the answer of its system call back where the standard library's sleep panics on it. A pause that the host's system call policy turns down ends that reset as not shown, with the system's error as its reason ([`WAIT`]), so a stop that cannot wait still comes to its second reset and to its loss.
 //! - NO RESET ASKS THE ALLOCATOR FOR ITS REASON: a step that is not shown answers with a value of fixed size ([`Why`]), so [`own_reset_behind`] and [`kernel_reset_behind`], the two resets of a port's stop, ask the allocator for nothing of their own, shown or not, and the second is tried where the process can get no memory. [`reset_behind`] writes the reason out for a caller that keeps it as text, and so does each other caller of [`reset_shown`] and of [`reset_awaited`] that wants text.
 
 use std::io;
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::pci::{Command, Function, Why, nothing_pending_why, quiet_command_why};
+use super::pci::{Command, Function, Why, nothing_pending_why, quiet_command_why, slept};
 
 /// `DEV_CTL` corresponds to `ENA_REGS_DEV_CTL_OFF` in `ena_regs_defs.h`.
 pub(crate) const DEV_CTL: u64 = 0x54;
@@ -219,7 +219,7 @@ pub(crate) fn reset_behind(
     own_reset_behind(command, registers).map_err(|why| io::Error::other(why.to_string()))
 }
 
-/// Resets the device through `registers` behind `command`, a command register that reads bus mastering off, and reads the reset back ([`reset_shown`]), with [`crate::bind::idle`] for each pause (NO WAIT OF A RESET PANICS). It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
+/// Resets the device through `registers` behind `command`, a command register that reads bus mastering off, and reads the reset back ([`reset_shown`]), with [`slept`] for each pause (NO WAIT OF A RESET PANICS). It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
 pub(crate) fn own_reset_behind(
     command: &Command,
     registers: &(impl DeviceRegisters + ?Sized),
@@ -228,12 +228,12 @@ pub(crate) fn own_reset_behind(
         || command.command(),
         || command.no_request_pending(),
         registers,
-        crate::bind::idle,
+        slept,
     )
     .map_err(|(_, why)| why)
 }
 
-/// Resets `function` through the kernel where a queue address of the device still stands, clears its bus mastering again and reads the reset back from `registers`, at [`KERNEL_READS`] further reads at most, each behind a pause of [`crate::bind::idle`]. A pause that answers an error ends the reads there, not shown, with that error (NO WAIT OF A RESET PANICS). It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
+/// Resets `function` through the kernel where a queue address of the device still stands, clears its bus mastering again and reads the reset back from `registers`, at [`KERNEL_READS`] further reads at most, each behind a pause of [`slept`]. A pause that answers an error ends the reads there, not shown, with that error (NO WAIT OF A RESET PANICS). A read-back that fails is made again whatever failed in it, a wait inside it for Transactions Pending that the host turned down among them: the answer of the last read-back stands, and no read-back is taken for shown without its own read of each register and of the pending bit. It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
 pub(crate) fn kernel_reset_behind(
     function: &Function,
     registers: &(impl DeviceRegisters + ?Sized),
@@ -258,7 +258,7 @@ pub(crate) fn kernel_reset_behind(
         if shown.is_ok() {
             break;
         }
-        crate::bind::idle(INTERVAL).map_err(|error| Why::Failed(WAIT, error))?;
+        slept(INTERVAL).map_err(|error| Why::Failed(WAIT, error))?;
         shown = read();
     }
     shown

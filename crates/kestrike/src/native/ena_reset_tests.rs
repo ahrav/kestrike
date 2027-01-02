@@ -94,15 +94,21 @@ impl Card {
 
     /// Makes the card one that the kernel's reset of the function in `dir` quiets. The card reads that function's `reset` through a descriptor it opens here.
     pub(crate) fn reset_by_kernel(&self, dir: &Path) {
-        let reset = std::fs::OpenOptions::new()
-            .write(true)
-            .open(dir.join("reset"));
+        use std::os::unix::fs::PermissionsExt;
+        let reset = dir.join("reset");
+        // The kernel's file takes writes alone. The card is the case's own reader of it.
+        let readable = std::fs::set_permissions(&reset, std::fs::Permissions::from_mode(0o600));
+        let reset = readable.and_then(|()| File::open(reset));
         *self.kernel.borrow_mut() = Some(reset.expect("the function's reset file opens"));
     }
 
-    /// Whether the kernel reset the function: its `reset` holds the one byte of the kernel's write.
+    /// Whether the kernel reset the function: its `reset` holds the byte `1` of the kernel's write, and nothing else. A file that cannot be read, or that holds other bytes, is no reset.
     pub(crate) fn kernel_reset(&self) -> bool {
-        let written = |reset: &File| reset.metadata().is_ok_and(|file| file.len() == 1);
+        use std::os::unix::fs::FileExt;
+        let written = |reset: &File| {
+            let mut read = [0; 2];
+            matches!(reset.read_at(&mut read, 0), Ok(1) if read[0] == b'1')
+        };
         self.kernel.borrow().as_ref().is_some_and(written)
     }
 

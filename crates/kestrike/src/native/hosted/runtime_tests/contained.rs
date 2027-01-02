@@ -632,3 +632,25 @@ fn a_runtime_dropped_behind_a_contained_stop_parks_the_thread_that_drops_it() {
     ended(&scene);
     std::mem::forget(dropping);
 }
+
+/// A port of a hosted start whose wait is turned down asks through the start's own supervisor, while the
+/// process can get no memory: the containment's notice is told, and behind it the supervisor the start was
+/// given is asked once and acknowledges, as under that supervisor alone.
+///
+/// The case rejects a wrapper of the hosted start that asks the allocator ahead of the given supervisor,
+/// which ends the child ahead of the request, and one that asks the given supervisor with no notice told.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_port_whose_wait_is_turned_down_tells_the_notice_and_asks_the_given_supervisor_once() {
+    use crate::native::containment_no_memory_tests::refused::pending_wait_turned_down;
+    const ID: &str = "native::hosted::runtime_tests::contained::a_port_whose_wait_is_turned_down_tells_the_notice_and_asks_the_given_supervisor_once";
+    crate::exact_child::run(ID, Duration::from_secs(60), || {
+        let (table, _) = (config().validate().expect("the cases' configuration")).table();
+        let shell = Shell::new(table, 1);
+        let told = Arc::clone(&shell);
+        let over = move |given| contained::over(&told, given);
+        let (left, alone) = pending_wait_turned_down("0000:7e:06.6", over);
+        assert!(shell.handle().contained(), "the notice was told");
+        assert_eq!(left, alone, "the given supervisor was asked once");
+    });
+}

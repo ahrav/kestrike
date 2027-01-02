@@ -63,14 +63,15 @@
 //!   kernel shows, both of which are tried. The port's own steps ask the
 //!   allocator for nothing. The reasons travel as values of fixed size and
 //!   are written out into the line's storage alone, which the port took
-//!   where it was lent its writer, with the two answers of its supervisor
-//!   by which the line states its act; a port that was lent no writer
-//!   writes no line and no reason. The environment's record of its first
-//!   lost address names the storage of the port's claim. Each wait is
-//!   `idle` of the bind module, which hands back the answer of its `poll`
-//!   and of its read of the monotonic clock: a read that is refused is no
-//!   time that passed and no stop that is shown. One step on the road
-//!   does ask:
+//!   where it was lent its writer; a port that was lent no writer writes
+//!   no line and no reason. The line states its act by its supervisor's
+//!   two answers, which the port asks where it writes the line: what
+//!   those calls do is the supervisor's, and a supervisor from outside
+//!   this crate is under no rule of this one. The environment's record of its first
+//!   lost address names the storage of the port's claim. Each wait is one
+//!   sleep for a relative time (`slept` of `pci`), which reads no clock
+//!   and hands the answer of its call back. One step on the road does
+//!   ask:
 //!   the queue's copy of a line that a native library logs there, by a
 //!   call that hands its answer back. Turned down, it loses that one line,
 //!   which is counted, and changes nothing else (`log`). A stop that
@@ -402,13 +403,6 @@ pub struct EnaPort<'e> {
     registration: RegistrationId,
     lease: Option<DeviceLease>,
     supervisor: Arc<dyn Supervisor>,
-    /// What the supervisor answered where the port was lent the writer of its line
-    /// ([`replay_to`](Self::replay_to)): whether it leaves its process ([`Supervisor::leaves`]) and whether it
-    /// shares it ([`Supervisor::shares`]). The line of a stop that is not shown states its act by the two, and
-    /// reads them here, so the loss calls nothing of the supervisor ahead of `contain`. A port that was lent
-    /// no writer writes no line: it asks neither answer, and nothing reads the two.
-    leaves: bool,
-    shares: bool,
     driver: Driver,
     /// The writer lent to the port for the driver's reset log by the bring-up that attached it
     /// ([`replay_to`](Self::replay_to)); `None` where that bring-up lent none.
@@ -861,8 +855,6 @@ impl<'e> EnaPort<'e> {
             registration: registration.id(),
             lease: None,
             supervisor,
-            leaves: false,
-            shares: false,
             driver: Driver::Native,
             lines: None,
             unshown: Vec::new(),
@@ -1056,15 +1048,11 @@ impl<'e> EnaPort<'e> {
     /// and none of it to the environment's stream ([`replay`](Self::replay)). `lines` takes a line whole or
     /// refuses it without a wait, so a recovery that the polling thread runs waits on no reader of the log.
     /// The bring-up calls this behind the attach and ahead of the port's start, where its caller lent it a
-    /// writer. The port takes here what its line of a stop that is not shown needs, ahead of the moment that
-    /// line is wanted: from `lines` the line's storage ([`Handoff::room`]), and from its supervisor the two
-    /// answers by which the line states its act, each asked once ([`Supervisor::leaves`],
-    /// [`Supervisor::shares`]).
+    /// writer. The port takes here the storage of its line of a stop that is not shown, ahead of the moment
+    /// that line is wanted ([`Handoff::room`]). It asks nothing of its supervisor here.
     pub(crate) fn replay_to(&mut self, lines: &'e Handoff) {
         self.lines = Some(lines);
         self.unshown = lines.room();
-        self.leaves = self.supervisor.leaves();
-        self.shares = self.supervisor.shares();
     }
 
     pub(crate) fn contained(&mut self, contained: bool) {
@@ -1643,7 +1631,7 @@ impl EnaPort<'_> {
 
     /// Marks the stop as unproven, records the port with [`Registrations::lose`], offers the line of the unshown stop where the port was lent a writer, and asks the supervisor to contain where the port's queues may reference arena memory ([`ask`](Self::ask)).
     ///
-    /// NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: from the entry of this call to the first statement of the supervisor's `contain` the port asks the allocator for nothing and calls nothing of its supervisor, and its caller hands it `why` unformatted. A refused allocation ends the process, and between a stop that is not shown and the call that asks for its containment that would end the one process whose answer the device's containment waits on. So `why` is formatted where it is written, with an error of the system by its kind and its number ([`Unallocated`]); the line goes into storage the port took where it was lent its writer, which the writer's queue takes as it stands ([`Handoff::offer_made`]); the environment's record names the storage of the port's claim, which the port keeps from here on for the life of the process ([`PortClaim::kept`]); and the line states its act by what the supervisor answered where the port was lent its writer. A port that was lent no writer writes no line and formats no reason.
+    /// NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: from the entry of this call to the first statement of the supervisor's `contain` the port asks the allocator for nothing, and its caller hands it `why` unformatted. A refused allocation ends the process, and between a stop that is not shown and the call that asks for its containment that would end the one process whose answer the device's containment waits on. So `why` is formatted where it is written, with an error of the system by its kind and its number ([`Unallocated`]); the line goes into storage the port took where it was lent its writer, which the writer's queue takes as it stands ([`Handoff::offer_made`]); the environment's record names the storage of the port's claim, which the port keeps from here on for the life of the process ([`PortClaim::kept`]); and the line states its act by the supervisor's two answers, which the port asks here, where it writes the line, and nowhere else ([`Supervisor::leaves`], [`Supervisor::shares`]). What those two calls do is their supervisor's, as what `contain` does is: a supervisor from outside this crate is under no rule of this one. A port that was lent no writer writes no line, formats no reason and asks neither answer.
     ///
     /// The record stands ahead of the line and the request because a supervisor may hold this thread for good, and a record behind such a call would never refuse a later attach in the environment. The line is offered ahead of the request for the same reason. The native driver's stop has a heap of its own. Another thread's refused allocation, a signal and every other end of the process can come ahead of the request. What `contain` asks of the allocator is its supervisor's rule.
     fn lost(&mut self, why: fmt::Arguments<'_>) {
@@ -1656,7 +1644,11 @@ impl EnaPort<'_> {
         }
         if let Some(lines) = self.lines {
             let mut line = std::mem::take(&mut self.unshown);
-            let act = act(self.leaves, self.shares, self.contained);
+            let act = act(
+                self.supervisor.leaves(),
+                self.supervisor.shares(),
+                self.contained,
+            );
             let at = self.bdf();
             let _ = fmt::write(
                 &mut Within(&mut line),
@@ -1724,8 +1716,6 @@ impl EnaPort<'_> {
             registration,
             lease: None,
             supervisor,
-            leaves: false,
-            shares: false,
             driver: Driver::Scripted {
                 stop: Box::new(|_| 0),
                 reset: Box::new(|| (-libc::ENODEV, String::new())),

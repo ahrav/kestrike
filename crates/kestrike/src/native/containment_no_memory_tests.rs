@@ -407,16 +407,17 @@ fn the_line_of_a_stop_that_is_not_shown_is_offered_ahead_of_the_request() {
     assert_eq!(order.offered, 1, "the lines offered as `contain` began");
 }
 
-/// A stop that is not shown calls nothing of its supervisor ahead of `contain`: what its line states of the
-/// supervisor was asked where the port was made. The supervisor's other answers are a caller's code, which
-/// may ask the allocator or panic between the port's loss and its request.
+/// A stop that is not shown asks its supervisor whether it leaves and whether it shares where it writes
+/// its line, once each, ahead of `contain`, and the line states its act by the two. The answers are the
+/// supervisor's own code, which this crate's rule does not reach.
 ///
-/// The case rejects a port that asks its supervisor whether it leaves or shares while it makes the line.
+/// The case rejects a port that asks either answer twice on the way to its request, and one that asks
+/// neither and states an act of its own.
 #[test]
-fn a_stop_that_is_not_shown_asks_nothing_of_its_supervisor_ahead_of_the_request() {
+fn a_stop_that_is_not_shown_asks_its_supervisor_s_two_answers_once_each_where_it_writes_its_line() {
     const ADDRESS: &str = "0000:7e:02.2";
     let (asked, order) = stopped(ADDRESS, Road::DriverStop, Record::First, Lent::Of(4096));
-    assert_eq!(order.answers, 0, "the answers asked since the stop's entry");
+    assert_eq!(order.answers, 2, "the answers asked since the stop's entry");
     assert_eq!(asked.line, line(ADDRESS, "the driver's stop failed"));
 }
 
@@ -445,7 +446,7 @@ fn a_line_at_its_writer_s_bound_is_written_and_a_longer_one_is_refused_and_the_p
     // length.
     let rows = [
         ("0000:7e:02.7", 1, "a line that fills the room"),
-        ("0000:7e:02.8", 2, "a line past the room"),
+        ("0000:7e:06.4", 2, "a line past the room"),
     ];
     for (address, short, what) in rows {
         let bound = Lent::Of(whole.len() - short);
@@ -487,11 +488,15 @@ fn a_port_without_the_room_for_its_line_still_records_its_loss_and_asks() {
 /// allocator's calls of the port's claim against those of a claim alone, in a child process of its own,
 /// where no other case claims an address meanwhile.
 ///
-/// The case rejects an attach that makes a copy of the address beside its claim, for a loss that may never
+/// The count is taken over the cases' builder, which claims as the attach does: the attach itself needs a
+/// port of the native layer, which no case of this file has.
+///
+/// The case rejects a builder that makes a copy of the address beside its claim, for a loss that may never
 /// come, and a record that is a copy made for the loss.
 #[test]
-fn a_lost_port_s_record_is_its_claim_s_own_storage_and_its_making_copies_the_address_no_further() {
-    const ID: &str = "native::containment_no_memory_tests::a_lost_port_s_record_is_its_claim_s_own_storage_and_its_making_copies_the_address_no_further";
+fn a_lost_port_s_record_is_its_claim_s_own_storage_and_the_cases_builder_copies_the_address_no_further()
+ {
+    const ID: &str = "native::containment_no_memory_tests::a_lost_port_s_record_is_its_claim_s_own_storage_and_the_cases_builder_copies_the_address_no_further";
     crate::exact_child::run(ID, DEADLINE, || {
         // A claim stands ahead of both counts, so neither counts the first entry of the set of claims.
         let _standing = PortClaim::take("0000:7e:05.0").expect("premise: the address is free");
@@ -538,14 +543,14 @@ fn a_lost_port_s_record_is_its_claim_s_own_storage_and_its_making_copies_the_add
     });
 }
 
-/// A port asks its supervisor's two answers once each where it is lent the writer of its line, and asks
-/// neither where it is lent none: not at its making, not at its loss and not at its drop. The line states
-/// its act by the two answers, and a port with no writer writes no line.
+/// A port asks its supervisor's two answers at its loss alone, once each, and only where it was lent the
+/// writer of its line: not at its making, not where it is lent the writer, and not at its drop. A port
+/// that was lent no writer writes no line and asks neither.
 ///
-/// The case rejects a port that asks the answers where it is made, whether or not a line will ever read
-/// them, and one that asks them again behind its lending.
+/// The case rejects a port that asks the answers where it is made or lent, on a start that loses nothing,
+/// and one that asks them with no line to state them in.
 #[test]
-fn a_port_asks_its_supervisor_s_answers_once_where_it_is_lent_a_writer_and_never_without_one() {
+fn a_port_asks_its_supervisor_s_answers_at_its_loss_alone_and_never_without_a_writer() {
     for (address, lent) in [("0000:7e:05.3", false), ("0000:7e:05.4", true)] {
         let (env, arena) = (Environment::detached(), new_arena());
         let mut registration = ready(&env, &arena);
@@ -560,8 +565,9 @@ fn a_port_asks_its_supervisor_s_answers_once_where_it_is_lent_a_writer_and_never
         if lent {
             port.replay_to(&lines);
         }
-        assert_eq!(supervisor.answers(), (each, each), "{address}: lent");
+        assert_eq!(supervisor.answers(), (0, 0), "{address}: lent");
         assert_eq!(Port::stop(&mut port), Err(Unproven), "{address}");
+        assert_eq!(supervisor.answers(), (each, each), "{address}: at the loss");
         drop(port);
         let asked = supervisor.asked.load(Ordering::SeqCst);
         assert_eq!(asked, 1, "{address}: the premise, a loss that asked");
@@ -783,19 +789,24 @@ fn asked_by_its_drop(address: &'static str, payload: &'static str) -> Dropped {
     }
 }
 
-/// A port that is dropped on a thread that unwinds, under a supervisor whose answer on leaving panics from
-/// behind the port's lending, asks once, from its loss: the answer is called no more, the line was offered
-/// as the request began, the environment names the port, and the body's panic goes on with its own payload.
+/// A port that is dropped on a thread that unwinds, under a supervisor whose answer on leaving panics, is
+/// asked for by its drop, once. The port asks the answer where its loss writes the line, behind the mark of
+/// the loss and its record: the answer's panic ends the loss ahead of its line, the drop asks in the loss's
+/// place, the environment names the port, and the body's panic goes on with its own payload. The answer is
+/// called once.
 ///
-/// The case rejects a port that asks the supervisor's answer between its loss and its request. The
-/// answer's panic then ends the loss ahead of its line, and the drop asks in the loss's place: one request
-/// still, with no line offered ahead of it and one call of the answer.
+/// The case rejects a drop that lets the answer's panic leave with no request, and one that asks the
+/// answer again where it asks in the loss's place.
 #[test]
-fn a_port_under_a_supervisor_whose_answer_panics_still_asks_once() {
+fn a_port_whose_supervisor_s_answer_panics_at_its_loss_is_asked_for_by_its_drop_once() {
     const ADDRESS: &str = "0000:7e:02.5";
     let left = dropped(ADDRESS, Fault::Fails, Entry::Unwinds, true);
-    let why = "the driver's stop failed";
-    assert_eq!(left, asked_behind_its_line(ADDRESS, why, BODY));
+    let asked_once = Dropped {
+        queried: 1,
+        unwritten: 0,
+        ..asked_by_its_drop(ADDRESS, BODY)
+    };
+    assert_eq!(left, asked_once);
 }
 
 /// A port whose loss panics ahead of its request is asked for by its drop. The port's device registers fail
@@ -854,7 +865,7 @@ fn a_stop_that_panics_in_a_drop_ends_in_one_request_on_either_entry() {
 /// child process of its own. They stand in the builds whose allocator can refuse: a test build with debug
 /// assertions on.
 #[cfg(all(debug_assertions, not(loom)))]
-mod refused {
+pub(crate) mod refused {
     use std::io::{BufReader, Read, Write};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -891,7 +902,7 @@ mod refused {
 
     /// What one stop under the refusal left.
     #[derive(Debug, PartialEq, Eq)]
-    struct Left {
+    pub(crate) struct Left {
         /// The stop's answer.
         stopped: Result<(), Unproven>,
         /// The frame the controller's side read, empty where none came.
@@ -925,34 +936,48 @@ mod refused {
         /// Each wait of the stop is made.
         Granted,
         /// The host's system call policy turns each wait of the stopping thread down: a seccomp filter
-        /// of that thread answers `EPERM` for `ppoll`, `nanosleep` and `clock_nanosleep`, from just ahead
-        /// of the stop for the thread's life.
+        /// of that thread answers `EPERM` for `nanosleep` and `clock_nanosleep`, from just ahead of the
+        /// stop for the thread's life.
         TurnedDown,
         /// The stopping thread's reads of the monotonic clock are refused with `EPERM` for the length of
-        /// the stop, by the test executable's own `clock_gettime` ([`clock`]).
+        /// the stop, by the test executable's own `clock_gettime`, and its sleeps are made ([`calls`]).
         #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
         ClockRefused,
+        /// The stopping thread's sleeps are answered as the script says for the length of the stop, by the
+        /// test executable's own `clock_nanosleep` ([`calls`]).
+        #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
+        Sleeps(calls::Sleeps),
     }
 
     /// [`stopped_under`] with each wait of the stop made.
     fn stopped_refused(address: &'static str, road: Road) -> Left {
-        stopped_under(address, road, Waits::Granted)
+        stopped_under(address, road, Waits::Granted, |given| given)
     }
 
     /// [`stopped_under`] with each wait of the stop turned down, on a thread of its own: the filter stays
     /// with the thread that installed it, and the case's thread sleeps again behind the stop.
     fn stopped_with_no_wait(address: &'static str, road: Road) -> Left {
-        let stopping = std::thread::spawn(move || stopped_under(address, road, Waits::TurnedDown));
+        stopped_wrapped(address, road, |given| given)
+    }
+
+    /// [`stopped_with_no_wait`] of a port that asks `wrap` of the case's controller supervisor.
+    fn stopped_wrapped(
+        address: &'static str,
+        road: Road,
+        wrap: impl FnOnce(Arc<dyn Supervisor>) -> Arc<dyn Supervisor> + Send + 'static,
+    ) -> Left {
+        let stopping =
+            std::thread::spawn(move || stopped_under(address, road, Waits::TurnedDown, wrap));
         stopping.join().expect("the stopping thread returns")
     }
 
-    /// [`stopped_under`] with each read of the monotonic clock refused to the stopping thread, on a thread
-    /// of its own, and the count of the reads that were refused.
+    /// [`stopped_under`] with the stopping thread's clock refused, or its sleeps scripted, as `waits` says,
+    /// on a thread of its own, and what the test executable's two calls counted on that thread.
     #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
-    fn stopped_with_no_clock(address: &'static str, road: Road) -> (Left, usize) {
+    fn stopped_scripted(address: &'static str, road: Road, waits: Waits) -> (Left, calls::Counted) {
         let stopping = std::thread::spawn(move || {
-            let left = stopped_under(address, road, Waits::ClockRefused);
-            (left, clock::refusals())
+            let left = stopped_under(address, road, waits, |given| given);
+            (left, calls::counted())
         });
         stopping.join().expect("the stopping thread returns")
     }
@@ -968,10 +993,16 @@ mod refused {
     /// first line, where the case holds it until the stop has returned. On the native road the native log's
     /// destination stands over an error stream that takes no byte, with its own thread inside a write.
     ///
-    /// Where `waits` says so, the host's system call policy turns each wait of the stopping thread down
-    /// from just ahead of the refusal, or the thread's reads of the monotonic clock are refused from just
-    /// ahead of the stop to its return.
-    fn stopped_under(address: &'static str, road: Road, waits: Waits) -> Left {
+    /// Where `waits` says so, the host's system call policy turns each sleep of the stopping thread down
+    /// from just ahead of the refusal, or the thread's reads of the monotonic clock are refused, or its
+    /// sleeps answered by a script, from just ahead of the stop to its return. The port asks `wrap` of the
+    /// controller supervisor.
+    fn stopped_under(
+        address: &'static str,
+        road: Road,
+        waits: Waits,
+        wrap: impl FnOnce(Arc<dyn Supervisor>) -> Arc<dyn Supervisor>,
+    ) -> Left {
         let mut destination = (road == Road::NativeStop).then(held_destination);
         let (env, arena) = (Environment::detached(), new_arena());
         let mut registration = ready(&env, &arena);
@@ -984,9 +1015,10 @@ mod refused {
         let acknowledged = BufReader::new(acknowledged);
         let supervisor = ControllerSupervisor::new(ENDPOINT, requested, acknowledged);
         let supervisor = Arc::new(supervisor.unwrap());
-        let asks: Arc<dyn Supervisor> = supervisor.clone();
+        let asks: Arc<dyn Supervisor> = wrap(supervisor.clone());
         let record = Some(env.registrations());
         let leased = leased(&mut registration);
+        // The port alone holds what it asks, so its drop gives up the request pipe's writer.
         let (mut port, card) = port(&dir, leased, address, road, record, asks);
         port.replay_to(&lines);
         let mut writer = &*lines;
@@ -1010,7 +1042,8 @@ mod refused {
                     }
                 }
                 let counted = lines.tally();
-                if read > 0 {
+                // The double acts on the request whole: a frame of other bytes is no request to it.
+                if frame[..read] == *b"contain endpoint-0\n" {
                     refuse_every(false);
                     lifted.store(true, Ordering::SeqCst);
                     let _ = acknowledgements.write_all(b"contained endpoint-0\n");
@@ -1031,21 +1064,17 @@ mod refused {
         assert!(said, "the premise: the case's threads say where they stand");
         assert!(slept, "the premise: the harness's thread sleeps");
         if waits == Waits::TurnedDown {
-            for call in [
-                libc::SYS_ppoll,
-                libc::SYS_nanosleep,
-                libc::SYS_clock_nanosleep,
-            ] {
+            for call in [libc::SYS_nanosleep, libc::SYS_clock_nanosleep] {
                 refuse(call, libc::EPERM);
             }
         }
         refuse_every(true);
         let before = allocations();
         #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
-        clock::refuse(waits == Waits::ClockRefused);
+        calls::script(waits);
         let stopped = Port::stop(&mut port);
         #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
-        clock::refuse(false);
+        calls::script(Waits::Granted);
         let calls = allocations() - before;
         refuse_every(false);
         let lifted = lifted.load(Ordering::SeqCst);
@@ -1058,7 +1087,13 @@ mod refused {
             supervisor.acknowledged(),
         );
         let (lost, command) = (env.registrations().lost_port(), dir.command());
-        let reset = std::fs::metadata(dir.path().join("reset")).is_ok_and(|file| file.len() == 1);
+        // The witness of the kernel's reset is the byte `1` in the function's `reset`; nothing written is
+        // an empty file that was read. Any other reading fails the case.
+        let reset = match dir.reset_written().as_str() {
+            "1" => true,
+            "" => false,
+            other => panic!("the function's `reset` reads {other:?}"),
+        };
         let card = (card.acts(), card.writes());
         drop(port);
         // The request pipe's last writer: the controller's read ends where no frame came.
@@ -1199,6 +1234,18 @@ mod refused {
     /// What a wait that the host's system call policy turns down with `EPERM` reads as in a line.
     const TURNED_DOWN: &str = "permission denied (os error 1)";
 
+    /// The stop of a port at `address` whose wait for Transactions Pending is turned down, under the
+    /// supervisor that `wrap` makes of the case's controller supervisor, and beside it what such a stop
+    /// leaves: the loss, the line and one acknowledged request. A caller runs it in a child of its own.
+    pub(crate) fn pending_wait_turned_down(
+        address: &'static str,
+        wrap: impl FnOnce(Arc<dyn Supervisor>) -> Arc<dyn Supervisor> + Send + 'static,
+    ) -> (Left, Left) {
+        let left = stopped_wrapped(address, Road::Pending, wrap);
+        let why = format!("the clear of its bus mastering: {TURNED_DOWN}");
+        (left, unshown(address, &why, (vec![], true)))
+    }
+
     /// A port whose wait for the function's Transactions Pending is turned down by the host's system call
     /// policy sends its request once, while the process can get no memory: the clear of bus mastering read
     /// back, the pause ahead of the second read of Device Status answers the system's error, and the stop
@@ -1262,42 +1309,86 @@ mod refused {
         });
     }
 
-    /// A first wait that is turned down ends that attempt alone. The device's own reset is written, its
-    /// first pause answers the system's error, and that walk ends not shown. The kernel then resets the
-    /// function, the card reads quiet behind that reset with no pause ahead of the read, and the stop is
-    /// shown: nobody is asked, no line is offered, and no address is lost.
-    ///
-    /// The case rejects a stop that takes a wait which was turned down for the stop's end and asks with
-    /// the second reset untried.
-    #[test]
-    fn a_wait_of_the_device_s_reset_that_is_turned_down_asks_nobody_where_the_kernel_s_reset_shows_the_stop()
-     {
-        const ID: &str = "native::containment_no_memory_tests::refused::a_wait_of_the_device_s_reset_that_is_turned_down_asks_nobody_where_the_kernel_s_reset_shows_the_stop";
-        exact_child::run(ID, DEADLINE, || {
-            let left = stopped_with_no_wait("0000:7e:03.6", Road::KernelReset);
-            assert_eq!(left, shown(true));
-        });
-    }
-
-    /// The test executable's own `clock_gettime`, which refuses a thread its reads of the monotonic clock.
-    /// Each unarmed read goes to the next definition through `dlsym`, so the module builds only where the
-    /// executable links glibc dynamically.
+    /// The test executable's own `clock_gettime` and `clock_nanosleep`: for a thread that a case names they
+    /// refuse its reads of the monotonic clock, or answer its sleeps on that clock by a script, and count
+    /// what they answered. Every other call goes to the next definition through `dlsym`, so the module
+    /// builds only where the executable links glibc dynamically.
     #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
-    mod clock {
+    mod calls {
         use std::cell::Cell;
         use std::sync::OnceLock;
 
+        use super::Waits;
+
+        /// How a thread's relative sleeps on the monotonic clock are answered.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(super) enum Sleeps {
+            /// Each sleep answers this number and sleeps nothing.
+            Answered(libc::c_int),
+            /// The first sleep sleeps nothing, writes half of what it was asked back as the rest, and
+            /// answers `EINTR`, as a sleep that a signal interrupts does. Each later sleep is made.
+            InterruptedOnce,
+        }
+
+        /// What the two calls counted on a thread.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub(super) struct Counted {
+            /// The reads of the monotonic clock that were refused.
+            pub(super) refused: usize,
+            /// The sleeps that a script answered in the kernel's place.
+            pub(super) answered: usize,
+            /// What the first two sleeps under a script asked for, in nanoseconds.
+            pub(super) asked: [i64; 2],
+        }
+
+        #[derive(Clone, Copy)]
+        struct Scripted {
+            clock: bool,
+            sleeps: Option<Sleeps>,
+            /// The sleeps that came under a script, answered or made.
+            came: usize,
+            counted: Counted,
+        }
+
         thread_local! {
-            /// Whether the calling thread's reads of `CLOCK_MONOTONIC` are refused, and how many were.
-            static REFUSED: Cell<(bool, usize)> = const { Cell::new((false, 0)) };
+            static SCRIPTED: Cell<Scripted> = const {
+                Cell::new(Scripted {
+                    clock: false,
+                    sleeps: None,
+                    came: 0,
+                    counted: Counted {
+                        refused: 0,
+                        answered: 0,
+                        asked: [0; 2],
+                    },
+                })
+            };
         }
 
         type Reads = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
+        type Sleep = unsafe extern "C" fn(
+            libc::clockid_t,
+            libc::c_int,
+            *const libc::timespec,
+            *mut libc::timespec,
+        ) -> libc::c_int;
+
+        /// The address of the next definition of the C symbol `name`, behind the executable's own.
+        fn next(name: &std::ffi::CStr) -> *mut libc::c_void {
+            // SAFETY: the symbol name is a NUL-terminated string, and `RTLD_NEXT` is a handle `dlsym`
+            // defines.
+            let found = unsafe { libc::dlsym(libc::RTLD_NEXT, name.as_ptr()) };
+            assert!(
+                !found.is_null(),
+                "premise: an object loaded behind the executable defines {name:?}"
+            );
+            found
+        }
 
         /// The test executable exports this definition for calls that resolve `clock_gettime` through its
-        /// symbol table, as the standard library's and this crate's do. A read of `CLOCK_MONOTONIC` on a
-        /// thread that [`refuse`] holds answers -1 with `EPERM` and writes no time word. Every other read
-        /// goes to the next `clock_gettime` definition in the dynamic linker's search order.
+        /// symbol table, as the standard library's do. A read of `CLOCK_MONOTONIC` on a thread whose clock
+        /// a case refuses answers -1 with `EPERM` and writes no time word. Every other read goes to the
+        /// next `clock_gettime` definition in the dynamic linker's search order.
         ///
         /// # Safety
         ///
@@ -1308,10 +1399,11 @@ mod refused {
             time: *mut libc::timespec,
         ) -> libc::c_int {
             static NEXT: OnceLock<Reads> = OnceLock::new();
-            let refused = REFUSED.try_with(|state| {
-                let (refuses, count) = state.get();
-                let refused = refuses && clock == libc::CLOCK_MONOTONIC;
-                state.set((refuses, count + usize::from(refused)));
+            let refused = SCRIPTED.try_with(|scripted| {
+                let mut now = scripted.get();
+                let refused = now.clock && clock == libc::CLOCK_MONOTONIC;
+                now.counted.refused += usize::from(refused);
+                scripted.set(now);
                 refused
             });
             if refused.unwrap_or(false) {
@@ -1321,100 +1413,244 @@ mod refused {
                 return -1;
             }
             let read = NEXT.get_or_init(|| {
-                // SAFETY: the symbol name is a NUL-terminated string, and `RTLD_NEXT` is a handle `dlsym`
-                // defines.
-                let found = unsafe { libc::dlsym(libc::RTLD_NEXT, c"clock_gettime".as_ptr()) };
-                assert!(
-                    !found.is_null(),
-                    "premise: an object loaded behind the executable defines `clock_gettime`"
-                );
-                // SAFETY: `found` is non-null by the assertion above, and it is the address of the next
-                // definition of the C symbol `clock_gettime`, a function of the C ABI with the parameter
-                // and return types of `Reads`.
-                unsafe { std::mem::transmute::<*mut libc::c_void, Reads>(found) }
+                // SAFETY: the address is that of the next definition of the C symbol `clock_gettime`, a
+                // function of the C ABI with the parameter and return types of `Reads`.
+                unsafe { std::mem::transmute::<*mut libc::c_void, Reads>(next(c"clock_gettime")) }
             });
             // SAFETY: the caller guarantees that `time` is valid for the write of one `timespec`, and
             // `clock` and `time` pass unchanged to the resolved function.
             unsafe { read(clock, time) }
         }
 
-        /// Refuses the calling thread its reads of the monotonic clock from here on, or grants them again.
-        pub(super) fn refuse(refuses: bool) {
-            REFUSED.with(|state| state.set((refuses, state.get().1)));
+        /// The test executable exports this definition for calls that resolve `clock_nanosleep` through
+        /// its symbol table, as the crate's sleep of a stop's waits and the standard library's do. A
+        /// relative sleep on `CLOCK_MONOTONIC` on a thread whose sleeps a case scripts is answered as
+        /// [`Sleeps`] says. Every other sleep goes to the next `clock_nanosleep` definition in the dynamic
+        /// linker's search order.
+        ///
+        /// # Safety
+        ///
+        /// `request` is valid for the read of one `timespec`, and `remain` is null or valid for the write
+        /// of one.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn clock_nanosleep(
+            clock: libc::clockid_t,
+            flags: libc::c_int,
+            request: *const libc::timespec,
+            remain: *mut libc::timespec,
+        ) -> libc::c_int {
+            static NEXT: OnceLock<Sleep> = OnceLock::new();
+            let answer = SCRIPTED.try_with(|scripted| {
+                let mut now = scripted.get();
+                let script = now
+                    .sleeps
+                    .filter(|_| clock == libc::CLOCK_MONOTONIC && flags == 0)?;
+                // SAFETY: the caller guarantees that `request` is valid for the read of one `timespec`.
+                let asked = unsafe { *request };
+                let nanos = asked.tv_sec * 1_000_000_000 + asked.tv_nsec;
+                if let Some(slot) = now.counted.asked.get_mut(now.came) {
+                    *slot = nanos;
+                }
+                now.came += 1;
+                let answer = match script {
+                    Sleeps::Answered(number) => Some(number),
+                    Sleeps::InterruptedOnce if now.counted.answered == 0 => {
+                        let rest = nanos / 2;
+                        if !remain.is_null() {
+                            // SAFETY: the caller guarantees that a `remain` that is not null is valid for
+                            // the write of one `timespec`.
+                            unsafe {
+                                (*remain).tv_sec = rest / 1_000_000_000;
+                                (*remain).tv_nsec = rest % 1_000_000_000;
+                            }
+                        }
+                        Some(libc::EINTR)
+                    }
+                    Sleeps::InterruptedOnce => None,
+                };
+                now.counted.answered += usize::from(answer.is_some());
+                scripted.set(now);
+                answer
+            });
+            if let Ok(Some(answer)) = answer {
+                return answer;
+            }
+            let sleep = NEXT.get_or_init(|| {
+                // SAFETY: the address is that of the next definition of the C symbol `clock_nanosleep`, a
+                // function of the C ABI with the parameter and return types of `Sleep`.
+                unsafe { std::mem::transmute::<*mut libc::c_void, Sleep>(next(c"clock_nanosleep")) }
+            });
+            // SAFETY: the caller's guarantees for `request` and `remain` pass unchanged to the resolved
+            // function, with the clock and the flags.
+            unsafe { sleep(clock, flags, request, remain) }
         }
 
-        /// The calling thread's reads of the monotonic clock that were refused.
-        pub(super) fn refusals() -> usize {
-            REFUSED.with(|state| state.get().1)
+        /// Scripts the calling thread's clock and sleeps as `waits` says, from here on: the clock refused,
+        /// the sleeps answered, or both as the kernel has them.
+        pub(super) fn script(waits: Waits) {
+            SCRIPTED.with(|scripted| {
+                scripted.set(Scripted {
+                    clock: waits == Waits::ClockRefused,
+                    sleeps: match waits {
+                        Waits::Sleeps(sleeps) => Some(sleeps),
+                        _ => None,
+                    },
+                    ..scripted.get()
+                });
+            });
+        }
+
+        /// What the two calls counted on the calling thread.
+        pub(super) fn counted() -> Counted {
+            SCRIPTED.with(|scripted| scripted.get().counted)
         }
     }
 
-    /// A port whose read of the monotonic clock is refused at its wait for the function's Transactions
-    /// Pending sends its request once, while the process can get no memory: the clear of bus mastering read
-    /// back, the pause ahead of the second read of Device Status begins at the clock, whose one read
-    /// answers the system's error, and the stop ends not shown with that error as the clear's reason.
+    /// A first wait that is refused ends that attempt alone. The device's own reset is written, the sleep
+    /// of its first pause answers the system's error, and that walk ends not shown. The kernel then resets
+    /// the function, the card reads quiet behind that reset with no pause ahead of the read, and the stop
+    /// is shown: nobody is asked, no line is offered, and no address is lost. The test executable's sleep
+    /// answers `EPERM` and counts it: one sleep was refused.
     ///
-    /// The case rejects a pause that reads its clock by a call which panics on the clock's error, as the
-    /// standard library's does: under the refusal the panic's text ends the child ahead of the port's loss
-    /// and its request.
+    /// The case rejects a stop that takes a wait which was refused for the stop's end and asks with the
+    /// second reset untried. Its count rejects a run in which no wait was refused, which the kernel's
+    /// reset would show as well.
     #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
     #[test]
-    fn a_clock_that_is_refused_at_the_wait_for_transactions_pending_ends_in_the_request() {
-        const ID: &str = "native::containment_no_memory_tests::refused::a_clock_that_is_refused_at_the_wait_for_transactions_pending_ends_in_the_request";
-        const ADDRESS: &str = "0000:7e:03.7";
-        exact_child::run(ID, DEADLINE, || {
-            let left = stopped_with_no_clock(ADDRESS, Road::Pending);
-            let why = format!("the clear of its bus mastering: {TURNED_DOWN}");
-            assert_eq!(left, (unshown(ADDRESS, &why, (vec![], true)), 1));
-        });
-    }
-
-    /// A port whose read of the monotonic clock is refused at the wait for the device's own reset still
-    /// tries the kernel's reset and then sends its request once, while the process can get no memory: the
-    /// reset is written, its first pause ends at the clock's one refused read, that walk ends not shown,
-    /// the kernel's reset is refused for a function without function-level reset, and the line names both
-    /// reasons.
-    ///
-    /// The case rejects a pause of the reset's wait that panics on the clock's error, and a stop that ends
-    /// at the first reset's wait with the second reset untried.
-    #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
-    #[test]
-    fn a_clock_that_is_refused_at_the_wait_of_the_device_s_reset_is_followed_by_the_kernel_s_reset_and_the_request()
+    fn a_wait_of_the_device_s_reset_that_is_turned_down_asks_nobody_where_the_kernel_s_reset_shows_the_stop()
      {
-        const ID: &str = "native::containment_no_memory_tests::refused::a_clock_that_is_refused_at_the_wait_of_the_device_s_reset_is_followed_by_the_kernel_s_reset_and_the_request";
-        const ADDRESS: &str = "0000:7e:06.0";
+        const ID: &str = "native::containment_no_memory_tests::refused::a_wait_of_the_device_s_reset_that_is_turned_down_asks_nobody_where_the_kernel_s_reset_shows_the_stop";
         exact_child::run(ID, DEADLINE, || {
-            let left = stopped_with_no_clock(ADDRESS, Road::NoReset);
-            let why = format!("the reset's wait: {TURNED_DOWN}; the kernel's reset: unsupported");
-            let card = (vec![Act::Control(DEV_RESET), Act::Control(0)], true);
-            assert_eq!(left, (unshown(ADDRESS, &why, card), 1));
+            let refused = Waits::Sleeps(calls::Sleeps::Answered(libc::EPERM));
+            let (left, counted) = stopped_scripted("0000:7e:03.6", Road::KernelReset, refused);
+            assert_eq!((left, counted.answered), (shown(true), 1));
         });
     }
 
-    /// A port whose read of the monotonic clock is refused at the wait for the read-back of the kernel's
-    /// reset sends its request once, while the process can get no memory: the device's own reset ends at
-    /// its wait's refused read, the kernel resets the function, the card's registers read all ones behind
-    /// that, and the pause ahead of the next read ends at a second refused read. The stop ends not shown,
-    /// though the kernel's write stands in the function's `reset` and the card is quiet.
+    /// A port whose thread is refused its reads of the monotonic clock, and granted its sleeps, stops as
+    /// it stops with the clock granted, while the process can get no memory: each wait of the stop sleeps
+    /// and reads no clock, the device's own reset is shown, and nobody is asked.
     ///
-    /// The case rejects a pause between two reads of the kernel's reset that panics on the clock's error,
-    /// and a stop that takes a reset it could not read back for a shown one.
+    /// The case rejects a wait that reads the clock and takes a refused read for its end: the stop then
+    /// ends not shown behind a device that was quiet, and asks for a containment that a sleep would have
+    /// spared.
     #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
     #[test]
-    fn a_clock_that_is_refused_at_the_wait_of_the_kernel_s_reset_ends_in_the_request() {
-        const ID: &str = "native::containment_no_memory_tests::refused::a_clock_that_is_refused_at_the_wait_of_the_kernel_s_reset_ends_in_the_request";
-        const ADDRESS: &str = "0000:7e:06.1";
+    fn a_clock_that_is_refused_ends_no_wait_of_a_stop_whose_sleeps_are_granted() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_clock_that_is_refused_ends_no_wait_of_a_stop_whose_sleeps_are_granted";
         exact_child::run(ID, DEADLINE, || {
-            let left = stopped_with_no_clock(ADDRESS, Road::KernelUnread);
-            let wait = format!("the reset's wait: {TURNED_DOWN}");
-            let why = format!("{wait}; the kernel's reset: {wait}");
-            let card = (vec![Act::Control(DEV_RESET), Act::Control(0)], false);
-            let unshown = Left {
-                reset: true,
-                ..unshown(ADDRESS, &why, card)
-            };
-            assert_eq!(left, (unshown, 2));
+            let (left, counted) =
+                stopped_scripted("0000:7e:06.0", Road::Shown, Waits::ClockRefused);
+            assert_eq!((left, counted), (shown(false), calls::Counted::default()));
         });
+    }
+
+    /// A sleep of the stop that a signal interrupts once is slept out: the first pause of the device's own
+    /// reset asks for a millisecond, is interrupted with half of it left, and the next sleep asks for that
+    /// half. The stop goes on as with no signal and is shown, while the process can get no memory.
+    ///
+    /// The case rejects a pause that takes an interruption for its end, which reads the register ahead of
+    /// its time, and one that hands the interruption back as an error, which ends the wait not shown.
+    #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
+    #[test]
+    fn a_sleep_that_is_interrupted_once_is_slept_out_and_the_stop_is_shown() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_sleep_that_is_interrupted_once_is_slept_out_and_the_stop_is_shown";
+        exact_child::run(ID, DEADLINE, || {
+            let interrupted = Waits::Sleeps(calls::Sleeps::InterruptedOnce);
+            let (left, counted) = stopped_scripted("0000:7e:06.1", Road::Shown, interrupted);
+            let slept_out = calls::Counted {
+                refused: 0,
+                answered: 1,
+                asked: [1_000_000, 500_000],
+            };
+            assert_eq!((left, counted), (shown(false), slept_out));
+        });
+    }
+
+    /// A sleep that answers what is no error number of the kernel ends the wait as a refused sleep does,
+    /// while the process can get no memory: the pause of the wait for Transactions Pending answers -1, the
+    /// stop ends not shown with a fixed error as the clear's reason, and the port asks once.
+    ///
+    /// The case rejects a pause that panics on an answer it does not know, and one that makes a text for
+    /// it: under the refusal either ends the child ahead of the port's loss and its request.
+    #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
+    #[test]
+    fn a_sleep_that_answers_no_error_number_ends_in_the_request() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_sleep_that_answers_no_error_number_ends_in_the_request";
+        const ADDRESS: &str = "0000:7e:06.5";
+        exact_child::run(ID, DEADLINE, || {
+            let unknown = Waits::Sleeps(calls::Sleeps::Answered(-1));
+            let (left, counted) = stopped_scripted(ADDRESS, Road::Pending, unknown);
+            let why = "the clear of its bus mastering: invalid data";
+            let unshown = unshown(ADDRESS, why, (vec![], true));
+            assert_eq!((left, counted.answered), (unshown, 1));
+        });
+    }
+
+    /// The sleep of a stop's waits, by itself: a sleep of no time makes no call; an interrupted sleep asks
+    /// again for the rest that the call left and for nothing more; an error number of the kernel comes back
+    /// as that number; and any other answer comes back as a fixed error with no number.
+    ///
+    /// The case rejects a sleep that asks for its whole time again behind an interruption, and one that
+    /// takes a number outside the kernel's for an error of the system.
+    #[cfg(all(target_env = "gnu", not(target_feature = "crt-static"), not(miri)))]
+    #[test]
+    fn the_sleep_of_a_stop_s_waits_asks_for_the_rest_behind_an_interruption_and_hands_each_other_answer_back()
+     {
+        use std::io::ErrorKind;
+
+        use crate::native::pci::slept;
+
+        let under = |sleeps: Option<calls::Sleeps>, time: Duration| {
+            let row = move || {
+                if let Some(sleeps) = sleeps {
+                    calls::script(Waits::Sleeps(sleeps));
+                }
+                let slept = slept(time).map_err(|error| (error.kind(), error.raw_os_error()));
+                (slept, calls::counted())
+            };
+            std::thread::spawn(row).join().expect("the row's thread")
+        };
+        let counted = |answered, asked| calls::Counted {
+            refused: 0,
+            answered,
+            asked,
+        };
+        let millis = Duration::from_millis;
+        let refused = calls::Sleeps::Answered(libc::EPERM);
+        assert_eq!(
+            under(Some(refused), Duration::ZERO),
+            (Ok(()), counted(0, [0, 0])),
+            "no time"
+        );
+        assert_eq!(
+            under(Some(calls::Sleeps::InterruptedOnce), millis(10)),
+            (Ok(()), counted(1, [10_000_000, 5_000_000])),
+            "interrupted once"
+        );
+        assert_eq!(
+            under(Some(refused), millis(10)),
+            (
+                Err((ErrorKind::PermissionDenied, Some(libc::EPERM))),
+                counted(1, [10_000_000, 0])
+            ),
+            "refused"
+        );
+        for unknown in [-1, 4096, libc::c_int::MAX] {
+            assert_eq!(
+                under(Some(calls::Sleeps::Answered(unknown)), millis(10)),
+                (
+                    Err((ErrorKind::InvalidData, None)),
+                    counted(1, [10_000_000, 0])
+                ),
+                "an answer of {unknown}"
+            );
+        }
+        assert_eq!(
+            under(None, millis(1)),
+            (Ok(()), counted(0, [0, 0])),
+            "the kernel's own sleep"
+        );
     }
 
     /// A line that the native layer logs on the stopping thread gets no memory, is dropped and counted, and
