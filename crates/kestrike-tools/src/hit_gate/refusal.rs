@@ -85,8 +85,7 @@ impl Refusal {
 
     /// Whether a reservation the allocator refused stands behind the refusal: it is a fault of
     /// [`Refusal::unreserved`], [`Refusal::unfit`] among them, or such a fault under another
-    /// sentence ([`Refusal::fault_saying`]). A caller that words such a fault again keeps it a
-    /// fault and asks the allocator for nothing it cannot do without.
+    /// sentence ([`Refusal::fault_saying`]).
     pub fn found_no_room(&self) -> bool {
         self.unreserved
     }
@@ -115,9 +114,8 @@ impl Refusal {
 
     /// `line_to` writes the refusal line of `tool`, `<tool>: refused: <sentence>` and a line feed, to
     /// `err` and flushes it. It reserves the line fallibly and hands it to `err` by one `write_all`.
-    /// Where the allocator refuses that reservation, it writes the same bytes in pieces, each by a
-    /// `write_all` of its own, and asks nothing further of the allocator. A stream that takes every
-    /// byte has taken the same bytes either way.
+    /// Where the allocator refuses that reservation, it formats the line to `err` with no buffer
+    /// of its own. A stream that takes every byte has taken the same bytes either way.
     ///
     /// # Errors
     ///

@@ -14,6 +14,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
@@ -691,9 +692,10 @@ fn a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault() {
 
 /// The read asks nothing for its path ahead of the file's bytes. Under a limit that refuses every
 /// request, a file under its whole path is the marked fault in either form, behind two refused
-/// requests: for the bytes' room and for the first bytes of the sentence, which the text form
-/// borrows from the path and the pure form reserves fallibly. A read that spelled its path ahead
-/// of the bytes, to hold it across the read, would end the test executable at that request.
+/// requests: for the bytes' room and for the first request of the sentence. The text form borrows
+/// the path and is refused the copy of it that the sentence takes; the pure form is refused the
+/// room of its spelling. A read that spelled its path ahead of the bytes, to hold it across the
+/// read, would end the test executable at that request.
 #[test]
 fn a_read_under_its_whole_path_asks_nothing_for_the_path_ahead_of_its_bytes() {
     let (_scratch, path) = sixty_four();
@@ -707,6 +709,34 @@ fn a_read_under_its_whole_path_asks_nothing_for_the_path_ahead_of_its_bytes() {
         });
         assert_eq!(outcome, Err(Refusal::unfit()), "{label}");
         assert_eq!(asks, 2, "requests the limit refused: {label}");
+    }
+}
+
+/// When the read asks for the file's bytes it has been refused nothing, so of the two refused
+/// requests of the case above the bytes' is the first. The file's name takes 200 bytes, and the
+/// limit refuses a request of that length and grants the few bytes that an unwinding takes. The
+/// read step unwinds at its entry, so the refused requests counted are those ahead of it: none, in
+/// either form. A read that asked for its path's spelling ahead of the bytes and kept the refusal
+/// for its sentence would count two behind the whole read as well, and one here.
+#[test]
+fn a_read_has_been_refused_nothing_for_its_path_when_it_asks_for_its_bytes() {
+    const UNWINDS: usize = 128;
+    let scratch = plain_scratch("hit-gate-read-order");
+    let path = scratch.0.join("f".repeat(200));
+    fs::write(&path, [b'x'; 64]).expect("the file is written");
+    let what = file();
+    for (form, label) in [(Form::Text, "the text form"), (Form::Path, "the pure form")] {
+        let entered = Cell::new(false);
+        let unwinds = |_: &File, _: u64, _: usize| -> io::Result<Vec<u8>> {
+            entered.set(true);
+            resume_unwind(Box::new(()))
+        };
+        let steps = steps(&unwinds, &close);
+        let opened = File::open(&path).expect("the file opens");
+        let read = AssertUnwindSafe(|| read_open_with(opened, &path, form, &what, None, &steps));
+        let (unwound, asks) = limited(UNWINDS, || refusals(|| catch_unwind(read)));
+        assert!(unwound.is_err() && entered.get(), "{label}");
+        assert_eq!(asks, 0, "requests refused ahead of the bytes: {label}");
     }
 }
 

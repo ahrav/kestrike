@@ -2207,8 +2207,8 @@ fn a_rehearsal_read_that_finds_no_room_comes_to_its_line_with_no_lookup() {
         crate::heap::limited(limit, read).expect_err("the bytes find no room")
     };
     let named = |refusal: hit_gate::Refusal| crate::readiness::receipt::unread(&name, refusal);
-    let line = |refusal: hit_gate::Refusal| {
-        let mut err = Vec::with_capacity(512);
+    let line = |refusal: hit_gate::Refusal, written: &str| {
+        let mut err = Vec::with_capacity(written.len());
         let (taken, lookups) = crate::heap::limited(0, || {
             let placed = || super::placed(refusal, &record, None, &committed);
             let (placed, lookups) = crate::heap::asked(placed);
@@ -2220,21 +2220,20 @@ fn a_rehearsal_read_that_finds_no_room_comes_to_its_line_with_no_lookup() {
     let worded = named(read(WORDS));
     let sentence = format!(
         "the rehearsal record supplied for runbook RB-hold-device does not read: rehearsal record \
-         '{}' cannot be read: the bytes do not fit in memory",
-        path.display()
+         {} cannot be read: the bytes do not fit in memory",
+        Text::from_os(path.as_os_str()).repr()
     );
     assert_eq!(
         (worded.kind(), worded.found_no_room(), worded.to_string()),
         (hit_gate::Kind::Fault, true, sentence.clone())
     );
-    assert_eq!(
-        line(worded),
-        (2, format!("readiness: refused: {sentence}\n"), 0)
-    );
+    let written = format!("readiness: refused: {sentence}\n");
+    assert_eq!(line(worded, &written), (2, written.clone(), 0));
 
     let marked = named(read(0));
     assert_eq!(marked, hit_gate::Refusal::unfit());
-    assert_eq!(line(marked), (2, "readiness: refused: \n".to_owned(), 0));
+    let fixed = "readiness: refused: \n";
+    assert_eq!(line(marked, fixed), (2, fixed.to_owned(), 0));
 }
 
 /// A rehearsal record that its judge cannot read comes to the refusal line with no lookup of a

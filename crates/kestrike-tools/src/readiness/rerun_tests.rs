@@ -693,8 +693,8 @@ fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
             Kind::Fault,
             true,
             format!(
-                "the game-day judge's record '{}' cannot be read: the bytes do not fit in memory",
-                path.display()
+                "the game-day judge's record {} cannot be read: the bytes do not fit in memory",
+                Text::from_os(path.as_os_str()).repr()
             )
         )
     );
@@ -718,6 +718,68 @@ fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
         members(&absent).get("missing"),
         Some(&Value::String(Text::from(
             "the game-day judge fails on the evidence directory 'ev': exit 0: "
+        )))
+    );
+}
+
+/// A record that reads whole and whose parse finds no room is a fault of the rerun and no
+/// `missing`. The record holds a good record's members and an array of 4,096 zeros. Under the
+/// limit its bytes find room and the array's items do not, so the fault is the parse's, the
+/// marked fault; with room the same file is admitted. A rerun that took the parse's fault for a
+/// record that is no JSON would answer `missing` with the exit and the last line.
+#[test]
+fn a_record_whose_parse_finds_no_room_is_a_fault_of_the_rerun_and_no_missing_record() {
+    const WORDS: usize = 1 << 14;
+    let scratch = Scratch::new("readiness-rerun-parse");
+    let path = scratch.0.join("record.json");
+    let good = record_text("a seal");
+    let held = good.strip_suffix('}').expect("the record is an object");
+    let record = format!("{held}, \"pad\": [{}]}}", vec!["0"; 4096].join(","));
+    assert!(record.len() < WORDS, "{} bytes", record.len());
+    put(&path, record.as_bytes());
+    let evidence = Text::from("ev");
+    let read = || ended(Some(0), b"", b"", &path, &evidence);
+
+    let admitted = read().expect("with room the record reads");
+    assert!(
+        matches!(&admitted, Value::Object(result) if result.get("record").is_some()),
+        "{admitted:?}"
+    );
+
+    let what = Text::from(RECORD_WHAT);
+    let bytes = || read_file(&path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT));
+    let bytes = crate::heap::limited(WORDS, bytes);
+    assert_eq!(
+        bytes.as_deref(),
+        Ok(record.as_bytes()),
+        "the bytes find room"
+    );
+    assert_eq!(crate::heap::limited(WORDS, read), Err(Refusal::unfit()));
+}
+
+/// A record whose read the system fails is a fault of the rerun at exit 1 as at exit 0, in the
+/// system's words. The record is the process's memory file. At exit 3 the rerun reads no record,
+/// so the same path is `missing` with the exit and the last line. A rerun that kept the fault at
+/// exit 0 alone would answer `missing` at exit 1.
+#[test]
+fn a_record_whose_read_fails_is_a_fault_of_the_rerun_at_exit_1_as_at_exit_0() {
+    let (memory, evidence) = (Path::new("/proc/self/mem"), Text::from("ev"));
+    let sentence =
+        "the game-day judge's record '/proc/self/mem' cannot be read: Input/output error";
+    for code in [0, 1] {
+        let failed = ended(Some(code), b"", b"", memory, &evidence);
+        let failed = failed.expect_err("the system fails the read");
+        assert_eq!(
+            (failed.kind(), failed.found_no_room(), failed.to_string()),
+            (Kind::Fault, false, sentence.to_owned()),
+            "exit {code}"
+        );
+    }
+    let unread = ended(Some(3), b"", b"", memory, &evidence).expect("exit 3 reads no record");
+    assert_eq!(
+        members(&unread).get("missing"),
+        Some(&Value::String(Text::from(
+            "the game-day judge fails on the evidence directory 'ev': exit 3: "
         )))
     );
 }

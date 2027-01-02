@@ -1883,6 +1883,47 @@ fn a_refusal_of_a_read_stands_as_it_came_where_its_new_name_finds_no_room() {
     assert_eq!(asks, 2, "requests the limit refused");
 }
 
+/// A read whose bytes find no room keeps its mark under the path as its caller gave it. The
+/// record's name is `é`, which the caller spells as the surrogates U+DCC3 U+DCA9, so the reader's
+/// sentence and the caller's spell the path differently and the sentence is written again. The
+/// limit refuses the room for the file's bytes and grants the sentences: the adapters' refusal is
+/// a fault under the caller's spelling that answers for the refused reservation, and `unread`
+/// keeps it that fault under the runbook's name. A fault written again as a plain one would answer
+/// for no reservation, and `unread` would give it the refused kind.
+#[test]
+fn a_fault_of_a_refused_reservation_keeps_its_mark_under_the_path_as_given() {
+    const WORDS: usize = 1 << 14;
+    let bench = Bench::new();
+    fs::write(bench.at("é.json"), vec![b' '; 2 * WORDS]).expect("the record is written");
+    let escapes = Text::from_code_points([0xdcc3, 0xdca9]).expect("two code points of a text");
+    let decoded = bench.text("é.json");
+    let given = decoded.replace(&Text::from("é"), &escapes);
+    assert_eq!(given.to_os(), decoded.to_os());
+    let mut adapters = bench.adapters();
+    let refusal = crate::heap::limited(WORDS, || adapters.rehearsal(&given));
+    let refusal = refusal.expect_err("the bytes find no room");
+    let spelled = given.repr();
+    assert!(spelled.ends_with("/\\udcc3\\udca9.json'"), "{spelled}");
+    let sentence =
+        format!("rehearsal record {spelled} cannot be read: the bytes do not fit in memory");
+    assert_eq!(
+        (refusal.kind(), refusal.found_no_room(), refusal.to_string()),
+        (Kind::Fault, true, sentence.clone())
+    );
+    let unread = crate::readiness::receipt::unread(&Text::from("RB-hold-device"), refusal);
+    assert_eq!(
+        (unread.kind(), unread.found_no_room(), unread.to_string()),
+        (
+            Kind::Fault,
+            true,
+            format!(
+                "the rehearsal record supplied for runbook RB-hold-device does not read: \
+                 {sentence}"
+            )
+        )
+    );
+}
+
 #[test]
 fn an_absent_output_is_evidence_when_named_or_read_before_its_removal() {
     let row = named("a rehearsal record");

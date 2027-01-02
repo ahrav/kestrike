@@ -141,6 +141,13 @@ impl Top {
     /// `planted` creates `evidence/`, copies `CATALOG` and `PROFILES`, and writes a stand-in that
     /// prints `said` on standard error, writes `written` as the rerun's record and exits with `code`.
     fn planted(written: &str, code: i32, said: &str) -> Self {
+        let record = format!("printf '%s' '{written}' > \"$record\"");
+        Self::recording(&record, code, said)
+    }
+
+    /// `recording` is `planted` with `record`, a line of shell, in the place of the line that
+    /// writes the rerun's record at `$record`.
+    fn recording(record: &str, code: i32, said: &str) -> Self {
         let root = scratch_root()
             .canonicalize()
             .expect("the scratch root resolves");
@@ -169,7 +176,7 @@ impl Top {
              done\n\
              printf 'sha256 {IMAGE}\\n'\n\
              printf '%s' '{said}' >&2\n\
-             printf '%s' '{written}' > \"$record\"\n\
+             {record}\n\
              exit {code}\n"
         );
         put(&top.0.join("scripts/tool.sh"), stand_in.as_bytes());
@@ -451,6 +458,43 @@ fn a_judge_that_refuses_the_directory_gives_the_doubt_beside_its_image() {
         "the game-day judge refuses the evidence directory {}: the stand-in refuses the directory",
         repr(&top.path("evidence"))
     );
+    assert_eq!(ran.out, printed(None, Some(&doubt), Some(IMAGE)));
+}
+
+/// A rerun whose record the tool cannot read ends the tool at 1 with the fault's sentence on
+/// standard error and nothing on standard output, where a rerun that left no record prints its
+/// doubt at 0. The stand-in ends at 0 in both runs. In the first it leaves at the record's path a
+/// symbolic link to `/proc/self/mem`, so the tool opens its own memory file, a regular file whose
+/// read the system fails; in the second it leaves nothing there. A tool that took the failed read
+/// for an absent record would print the second run's doubt for the first.
+#[test]
+fn a_rerun_whose_record_does_not_read_exits_1_with_the_fault_and_prints_no_document() {
+    let stated = record("HELD", SEAL);
+    let top = Top::recording("ln -s /proc/self/mem \"$record\"", 0, "");
+    let ran = top.admit("unread", &top.stated("stated.json", &stated), SEAL);
+    let log = top.log().expect("the stand-in ran");
+    let given = log[0].iter().find_map(|word| {
+        let path = word.as_bytes().strip_prefix(b"--record=")?;
+        Some(PathBuf::from(OsStr::from_bytes(path)))
+    });
+    let given = given.expect("the stand-in is given the record's path");
+    let fault = format!(
+        "readiness-admission: the game-day judge's record {} cannot be read: Input/output error\n",
+        repr(&given)
+    );
+    assert_eq!((ran.code, ran.out.as_str(), ran.err), (Some(1), "", fault));
+    assert!(
+        fs::symlink_metadata(&given).is_err(),
+        "the scratch is removed"
+    );
+
+    let top = Top::recording(":", 0, "");
+    let ran = top.admit("absent", &top.stated("stated.json", &stated), SEAL);
+    let doubt = format!(
+        "the game-day judge fails on the evidence directory {}: exit 0: ",
+        repr(&top.path("evidence"))
+    );
+    assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
     assert_eq!(ran.out, printed(None, Some(&doubt), Some(IMAGE)));
 }
 

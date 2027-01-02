@@ -159,9 +159,8 @@ pub fn rerun(
 ///
 /// At code 0 or 1, the fault of the record's read or parse, a refusal of [`Kind::Fault`]: a status,
 /// a block size, a read or a close that failed, or a reservation the allocator refused, whose
-/// fault can be [`Refusal::unfit`]. A read that failed says nothing of the record, so it is no
-/// `missing` that a caller could grade. A refusal of [`Kind::Refused`], as for a record that is
-/// absent, is no regular file or is no JSON, is no record.
+/// fault can be [`Refusal::unfit`]. A refusal of [`Kind::Refused`], as for a record that is absent
+/// or does not open, is no regular file or is no JSON, is no record.
 pub fn ended(
     code: Option<i32>,
     printed: &[u8],
@@ -262,12 +261,12 @@ pub fn judged_record(path: &Path) -> Option<Value> {
 }
 
 /// The record at `path` where it reads whole and parses, and `None` where the read or the parse
-/// refuses the file with [`Kind::Refused`]: no file, no regular file, bytes that are no JSON.
+/// refuses the file with [`Kind::Refused`]: a file that does not open, no regular file, bytes that
+/// are no JSON.
 ///
 /// # Errors
 ///
-/// The fault of the read or the parse, a refusal of [`Kind::Fault`], passed on as it came: a read
-/// that failed says nothing of the file, so it is no absent or bad record.
+/// The fault of the read or the parse, a refusal of [`Kind::Fault`], passed on as it came.
 fn parsed(path: &Path) -> Result<Option<Value>, Refusal> {
     let what = Text::from(RECORD_WHAT);
     let read = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT));

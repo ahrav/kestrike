@@ -790,8 +790,9 @@ fn an_evidence_file_that_finds_no_room_is_a_fault_of_its_input_for_the_refused_r
             Kind::Fault,
             true,
             format!(
-                "sizing input 'detection': evidence '{shown}' cannot be read: the bytes do not fit \
-                 in memory"
+                "sizing input 'detection': evidence {} cannot be read: the bytes do not fit in \
+                 memory",
+                Text::from(shown).repr()
             )
         )
     );
