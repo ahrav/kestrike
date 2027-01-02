@@ -1315,7 +1315,10 @@ where
     // An unwind names no stage either: it counts as entered unless no stage completed.
     let entered = ended.is_ok() || !timed.times.is_empty();
     // NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK: a start whose environment's stage failed at or behind the entry of its native initialization's call, with no environment handed back, is held as in reach whatever its function reads. The stages' one read of the function is made all the same, with nothing written, and a stop that unwinds is caught with its payload dropped: neither answer returns the start. Every other end is read by `in_reach`, which asks the stages at most once.
-    let unported = failed_at_its_initialization(refused, release);
+    // An unwind that leaves the environment's stage is held as that stage's returned failure is. The stages' times stand outside the catch and end at the arena's where the arena's stage completed and the environment's did not, so such an unwind left the environment's stage or the release behind its refusal. It may have left the stage behind the entry of its native initialization, and it names no refusal and shows no release to read. An unwind in that stage ahead of the initialization's call is held the same way: the frame cannot tell the two apart.
+    let left_environment =
+        ended.is_err() && matches!(timed.times.last(), Some((bringup::Stage::Arena, _)));
+    let unported = left_environment || failed_at_its_initialization(refused, release);
     let in_reach = entered
         && match unported {
             true => {

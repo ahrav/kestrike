@@ -101,6 +101,9 @@ const UNENTERED: &str = "native::hosted::runtime_tests::a_start_refused_ahead_of
 /// The libtest ID of the case of a start whose native initialization was entered and failed with a log that shows no probe, under which a child process runs its body: the pin's table is the process's, and the start's polling thread parks for good.
 const ENTERED: &str = "native::hosted::runtime_tests::a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pins_though_its_log_shows_no_probe";
 
+/// The libtest ID of the case of an unwind that leaves the environment's stage over a function that reads quiet.
+const LEFT_ENVIRONMENT: &str = "native::hosted::runtime_tests::an_unwind_that_leaves_the_environment_s_stage_is_contained_though_its_function_reads_quiet";
+
 /// The libtest IDs of the two cases of a start whose claim of its recorded function is refused, under which a child process runs each body: a start that parks where it is to be refused keeps its polling thread to that process's end.
 const UNBOUND: &str = "native::hosted::runtime_tests::a_start_whose_recorded_interface_stands_on_its_kernel_driver_is_refused_with_no_native_step";
 const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_step";
@@ -6787,6 +6790,97 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
             notice, in_reach,
             "behind the finish: the polling thread parks"
         );
+    });
+}
+
+/// NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK, for an unwind that leaves the environment's stage: the arena's stage completed and the environment's did not, so the unwind may have left that stage behind the entry of its native initialization, and it names no refusal and shows no release. Two starts run over a function whose register reads bus mastering off with no request pending, through an access that takes no write. The first unwinds inside the environment's stage behind its initialization's entry, with no error made. The second refuses at its environment's stage as a failed initialization does and then unwinds in the place ahead of its arena's release, behind that error, as a count that panics there does.
+///
+/// Each start returns `Contained`, naming the arena's stage alone, behind one ask of its stages, which read the register quiet and wrote nothing, and its polling thread parks with the notice of a function in reach. The first, on the public start's path, keeps the lock of its mappings' directory and the mark of the boot.
+///
+/// The case rejects a polling thread that takes the quiet reading behind such an unwind for the function's stop and resumes the panic on its starter, and one that holds the start with no read of the register. The row of the arena's stage in the case of the unwinding bring-up holds the other side: an unwind ahead of the arena's completion is resumed with nothing asked.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_unwind_that_leaves_the_environment_s_stage_is_contained_though_its_function_reads_quiet() {
+    run_in_scratch(LEFT_ENVIRONMENT, Duration::from_secs(120), || {
+        use bringup::Stage as Up;
+        const PLACE: &str = "the place ahead of the arena's release unwinds";
+        struct Panics;
+        impl Observer for Panics {
+            fn ahead_of_arena_release(&mut self, _view: bool) {
+                panic!("{PLACE}");
+            }
+        }
+        let quiet = |scene: Scripted| Scripted {
+            function: Some(QUIET),
+            unwritable: true,
+            ..scene
+        };
+        let unmade = quiet(Scripted {
+            staged: Some(bringup_tests::Plant::EnteredUnwinds),
+            ..Scripted::new()
+        });
+        let made = quiet(Scripted {
+            refusal: Some(EnvError::Init(-libc::ENOMEM)),
+            ..Scripted::new()
+        });
+        // Each start as it ended: its answer, or the panic it resumed; the asks of its stages, what the last answered and whether the card could write; and the register behind that ask.
+        let mut ended = Vec::new();
+        let mut parks = Vec::new();
+
+        let bound = Bound::new("left-environment-unmade");
+        let (on_polling_thread, parked) = park_told();
+        let config = bound.config();
+        let start = || unmade.public_with(config, on_polling_thread).0.err();
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let started = started.map_err(|panic| panic.downcast_ref::<String>().cloned());
+        let steps = unmade.steps();
+        let asked = (steps.clears(), steps.answered(), steps.behind_asking());
+        ended.push(("with no error made", started, asked));
+        parks.push(("with no error made", parked));
+        let kept = (bound.held(), boot_mark::mark(&bound));
+
+        let behind = Bound::new("left-environment-made");
+        let (on_polling_thread, parked) = park_told();
+        let config = behind.config();
+        let maker = move || drop(on_polling_thread());
+        let prepare = made.scripted(&config, Some(Up::Environment), None, maker);
+        let start = || {
+            let observer = || -> Box<dyn Observer> { Box::new(Panics) };
+            bringup_tests::hosted_start_observed(config, made.latch, prepare, observer).err()
+        };
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let started = started.map_err(|panic| panic.downcast_ref::<String>().cloned());
+        let steps = made.steps();
+        let asked = (steps.clears(), steps.answered(), steps.behind_asking());
+        ended.push(("behind the stage's error", started, asked));
+        parks.push(("behind the stage's error", parked));
+
+        let contained = |name| {
+            let held = bringup_tests::UP[..1].to_vec();
+            let contained = Ok(Some(StartError::Contained { held }));
+            (name, contained, (1, Some((true, true)), Some(QUIET)))
+        };
+        let expected = Vec::from(["with no error made", "behind the stage's error"].map(contained));
+        assert_eq!(
+            ended, expected,
+            "each start is contained behind one ask that read the register quiet and wrote nothing, and resumes no panic"
+        );
+        assert_eq!(
+            kept,
+            (true, boot_mark::laid()),
+            "with no error made: the lock and the mark of the boot stay"
+        );
+        for (name, parked) in &parks {
+            let notice = parked.recv_timeout(PROMPT);
+            assert_eq!(
+                notice,
+                Ok(HELD_IN_REACH.to_owned()),
+                "{name}: the polling thread parks"
+            );
+        }
     });
 }
 

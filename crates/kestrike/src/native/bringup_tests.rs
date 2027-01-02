@@ -225,6 +225,8 @@ pub(super) enum Plant {
     HookUnwinds,
     /// The acquisition stage unwinds where the script records its entry, ahead of anything the stage acquires.
     Unwinds(Stage),
+    /// The environment's stage unwinds behind the entry of its initialization, with no error made: its reservation is spent, the scripted function's register is set and the libraries' first pages are taken.
+    EnteredUnwinds,
     /// The stages' answer to a hosted start that asks them to show its function stopped, its bus mastering off and no request of its own pending, unwinds, behind the count of the asking and ahead of any read or write of the register.
     ClearUnwinds,
     /// The caller's place ahead of the arena's release unwinds.
@@ -813,6 +815,9 @@ impl Stages<TestPlatform> for Scripted {
                     false => Ok(Environment::unready(unheld)),
                 };
             }
+        }
+        if self.script.plants(Plant::EnteredUnwinds) {
+            panic!("the scripted Environment stage unwinds behind its initialization's entry");
         }
         if refused {
             let scripted = self.script.refusal.borrow().clone();
