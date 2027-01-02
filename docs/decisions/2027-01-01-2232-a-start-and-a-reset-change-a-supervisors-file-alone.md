@@ -105,10 +105,16 @@ operator moves it away as the runbook states.
 **What the record's readers count.** The reader takes the three fields of every line by the same
 function. Before this decision it read the two numbers by `str::parse`, which takes a sign and zeros
 ahead of a digit: a line with `incarnation=01` or `at_us=+5` counted for `status`, for `launch` and for
-a starter's check (`read`, `runs` and `newest_run` of `reader.rs`). It counts for none of them now. No
+a starter's check (`read`, `runs` and `newest_run` of `reader.rs`). It counts for none of them now. The
+reader holds a kind's own numbers to the same form, by `canonical_number` as well: the process ID and
+the start tick of a `start` line, and the number behind `exit=` or `signal=` of an `end` line, which
+the writer prints from a `u32`, a `u64` and the wait's number, zero or above on Linux. A line with
+`pid=+9` or `exit=+0` counted before and counts for no reader now. No
 build writes such a line, since the writer prints each number by its digits alone. At the tree ahead
 of this change, a search of `crates/` and `docs/` for `at_us=0` or `incarnation=0` ahead of a digit,
-and for a `+` behind either name, found no line; the cases of this change hold the first. Every
+and for a `+` behind either name, found no line, and the same search for `pid=`, `started=`, `exit=`
+and `signal=` found one, a case of another file's format; the cases of this change hold the first of
+a record. Every
 standing sentence on what the readers take stands as it stood: a line counts only where it reads as
 the writer writes it (WHOLE-LINES-ONLY of `reader.rs`).
 
@@ -116,7 +122,9 @@ What each reader says of such a line, as one case holds it
 (`a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_record_s_readers`):
 
 - A start and a reset, over such a line as the record's first: each ends at status 1 with the line
-  that names the entry.
+  that names the entry, where the number is one of the three fields'. Their rule ends at the three
+  fields, so they take a record whose first line holds those as the writer prints them and a sign in
+  a number of its own, as `pid=+9`; the readers then pass over that line.
 - `status`: it prints the newest start and end among the lines that read, and `no start` or `no end`
   where none reads. It says nothing of a line that it passed over.
 - `launch`: it names the newest start among the lines that read, and where none reads its line states

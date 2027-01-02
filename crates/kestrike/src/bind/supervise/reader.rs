@@ -20,7 +20,8 @@
 //!   `record`, the one function by which a start and a reset hold a record's first line to the writer's
 //!   values as well (RECORD-TOLD of `record`): a volume's name, an incarnation above zero and a time, each
 //!   number in the digits that print it, so a line whose number carries a sign or a zero ahead of another
-//!   digit does not count. A part of a line that a write left
+//!   digit does not count. A kind's own numbers are read the same way (`canonical_number`): the process
+//!   ID and the start tick of a `start` line and the wait's number of an `end` line. A part of a line that a write left
 //!   stands on a line that ends in a carriage return (LINES-WHOLE of `record`), whatever its text reads as,
 //!   and is passed over. So are the part behind the last line feed and a line of a kind the reader does not
 //!   read.
@@ -62,6 +63,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::binder::{Trusted, escaped_path, owned};
+use super::super::canonical_number;
 use super::super::held_directory::HeldDirectory;
 use super::record::{Head, LABELS, RECORD_NAME, Waited, head, label_form, word};
 use crate::failover::records::VolumeId;
@@ -380,7 +382,7 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
     let mut fields = own.splitn(3, |byte| *byte == b' ').skip(1);
     let tick = match value(&mut fields, "started=")? {
         "none" => None,
-        tick => Some(tick.parse().ok()?),
+        tick => Some(canonical_number(tick.as_bytes())?),
     };
     let mut rest = fields.next()?;
     if let Some(stated) = rest.strip_prefix(DIGEST.as_bytes()) {
@@ -412,7 +414,7 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
 /// one in its place (IMAGE-BY-PLACE). The tick the process started in and the command line are not read.
 fn started(head: &Head, own: &[u8]) -> Option<Started> {
     let mut words = own.split(|byte| *byte == b' ');
-    let pid = value(&mut words, "pid=")?.parse().ok()?;
+    let pid = canonical_number(value(&mut words, "pid=")?.as_bytes())?;
     let ticked = value(&mut words, "started=");
     let stated = ticked.and_then(|_| value(&mut words, DIGEST));
     Some(Started {
@@ -452,7 +454,7 @@ fn keeps_custody(own: &[u8]) -> bool {
 fn finished(head: &Head, own: &[u8]) -> Option<Finished> {
     let mut words = own.split(|byte| *byte == b' ');
     let (kind, number) = std::str::from_utf8(words.next()?).ok()?.split_once('=')?;
-    let number = number.parse().ok()?;
+    let number = canonical_number(number.as_bytes())?;
     let waited = match kind {
         "exit" => Waited::Exit(number),
         "signal" => Waited::Signal(number),

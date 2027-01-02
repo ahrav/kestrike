@@ -2348,14 +2348,19 @@ fn a_first_line_that_the_rule_ahead_of_the_writer_s_values_turned_back_is_turned
 /// A line whose number carries a zero ahead of another digit or a sign, which the writer prints of no
 /// number, counts for none of the record's four readers (WHOLE-LINES-ONLY of `reader`, RECORD-TOLD), and
 /// the case states what each says of it. The record holds a start and its end that read, then a `start`
-/// line that states `incarnation=02` and a `status` line that states `at_us=+12`. The reading that
+/// line that states `incarnation=02`, a `status` line that states `at_us=+12`, a `start` line that
+/// states `pid=+9` and an `end` line that states `exit=+0`. The reading that
 /// `status` prints, whose start `launch` takes, holds the earlier start and its end and no word of the
-/// two lines; over the second `start` line alone it prints `no start` and `no end`, and `launch` reads
+/// four lines; over the second `start` line alone it prints `no start` and `no end`, and `launch` reads
 /// no complete start there. The children that a starter's check reads end at the earlier child, and
 /// none is the newest, since a whole `start` line that is no child ends the child ahead, so a kill
-/// finds no child. And a start and a reset turn back over either line as a record's first, each with
-/// the line that names the entry. A reader that took a number as `str::parse` reads it would print the
-/// second start as the newest, with the phase of its `status` line.
+/// finds no child. A start and a reset turn back over either of the first two lines as a record's
+/// first, each with the line that names the entry; they take a record that opens with the third, since
+/// the rule that tells a record ends at the three fields, which that line holds as the writer prints
+/// them. Behind that open the `end` lines that the writer prints read: `signal=9` for a child that a
+/// signal ended, and `exit=255`, the greatest code a wait returns, so the reader passes over no line of
+/// the writer. A reader that took a number as `str::parse` reads it would print the third start as the
+/// newest and the signed end as its end.
 #[test]
 fn a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_record_s_readers() {
     exact_child::run(
@@ -2368,9 +2373,12 @@ fn a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_rec
             let zero = "start volume=vol-0a incarnation=02 at_us=11 pid=8 started=none \
                         executable-sha256=unread command=owner run\n";
             let sign = "status volume=vol-0a incarnation=2 at_us=+12 phase=Serving\n";
+            let own = "start volume=vol-0a incarnation=3 at_us=21 pid=+9 started=none \
+                       executable-sha256=unread command=owner run\n\
+                       end volume=vol-0a incarnation=3 at_us=25 exit=+0 label=stopped\n";
             let stage = Stage::new("supervise-unwritten-numbers");
             let named = stage.state.join(RECORD_NAME);
-            fs::write(&named, [earlier, zero, sign].concat()).unwrap();
+            fs::write(&named, [earlier, zero, sign, own].concat()).unwrap();
             assert_eq!(
                 newest(&stage.state).unwrap().to_string(),
                 "start volume=vol-0a incarnation=1 at_us=5 pid=7 phase=none\n\
@@ -2397,6 +2405,32 @@ fn a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_rec
             for other in [zero, sign] {
                 a_start_and_a_reset_turn_back(RECORD_NAME, other.as_bytes());
             }
+            fs::write(&named, own).unwrap();
+            assert_eq!(
+                newest(&stage.state).unwrap().to_string(),
+                "no start\nno end\n",
+                "what `status` prints of the lines whose own numbers are signed"
+            );
+            let taken = reset_files(&state, &[]).map(|files| files.len());
+            assert_eq!(taken, Ok(1), "a reset's look over the signed process ID");
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let mut record = record_of(&stage, volume);
+            let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+            record.ended(run(4), 31, Waited::Signal(9), None).unwrap();
+            assert_eq!(
+                newest(&stage.state).unwrap().to_string(),
+                "no start\n\
+                 end volume=vol-0a incarnation=4 at_us=31 signal=9 label=none withdrawal=none\n",
+                "the writer's line for a child that a signal ended"
+            );
+            let fault = Some(Ended::Fault);
+            record.ended(run(5), 33, Waited::Exit(255), fault).unwrap();
+            assert_eq!(
+                newest(&stage.state).unwrap().to_string(),
+                "no start\n\
+                 end volume=vol-0a incarnation=5 at_us=33 exit=255 label=fault withdrawal=none\n",
+                "the writer's line for the greatest exit code"
+            );
         },
     );
 }
