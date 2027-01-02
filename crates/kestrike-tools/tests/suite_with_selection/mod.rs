@@ -2595,23 +2595,21 @@ fn a_marker_inside_terminal_formatting_on_standard_error_reaches_the_judge() {
     assert_eq!(judged_text, format!("{streams}\n{canceled}\n"));
 }
 
-/// One line feed stands between two streams' texts where the first of them ends at no line end. The
-/// judge reads `Terminated` as a cancel or timeout marker only where it is a line by itself, and the
-/// tool hands the judge the streams' texts in one file: a text that ends with that word and no line
-/// end would stand on one line with the next stream's first bytes, a line the judge passes over, and
-/// the run would be credited. This run passes otherwise: every call ends 0, both listings are whole
-/// and every listed test is reported. The first stream's call writes `Terminated` with no line end
+/// One line feed stands between two streams' texts where the first of them ends at no line end, and
+/// the run is not judged. The first stream's call writes `Terminated` with no line end
 /// behind its last summary, as a process that holds a test program's standard output can, and runs
-/// on. The row `library` opens with a line of Cargo's that is no header and no outcome. The case
+/// on; every call ends 0, both listings are whole and every listed test is reported. The row
+/// `library` opens with a line of Cargo's that is no header and no outcome. The case
 /// reads the first stream's text whole from the tool while that stream still runs and then lets the
 /// stream end, so the tool's copy of the stream's file behind the stream's end finds no byte: the
-/// tool knows the text's last byte from an earlier copy alone. The judge refuses the run for the
-/// marker, the tool ends with the judge's status behind the closing line that names it, and each
-/// stream's status stays 0. Standard output holds one line feed between the first stream's text and
-/// the second's, and so does the file the tool hands the judge, which the first listing call copies
+/// tool knows the text's last byte from an earlier copy alone. The stream's one call ended inside a
+/// line: the tool writes no report, names the call in one line and ends 4 behind the closing line of
+/// a run with no verdict, and each stream's status stays 0. Standard output holds one line feed
+/// between the first stream's text and the second's, and so does the file the tool holds for the
+/// judge, which the first listing call copies
 /// for the case; neither holds another byte beside the streams' texts, and the texts of the two later
 /// streams, which end at a line feed, follow each other with no byte between them. A tool that wrote
-/// no line feed there would end 0 with the run credited.
+/// no line feed there would print `Terminated` and the next stream's first line as one line.
 #[test]
 fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next_stream_s_text() {
     let case = Case::new();
@@ -2641,22 +2639,22 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
         started.stderr.take().expect("standard error is a pipe"),
     );
     let code = ends(&mut started, "the first stream's end");
-    let judged = report(&planned, &(lead.clone() + &rest));
-    assert_eq!(
-        field(&judged, &["credited"]),
-        &Value::Bool(false),
-        "the judge credited a run whose text holds the marker"
-    );
-    assert_eq!(code, 4, "{errors}");
-    let reason = word(field(&judged, &["reason"]));
+    let ended = Ended {
+        code,
+        out: lead.clone() + &rest,
+        err: errors,
+        records: case.checked(),
+    };
     assert!(
-        reason.starts_with("cancel or timeout marker: ") && reason.contains(terminated),
-        "{reason}"
+        ended.out == planned.printed(),
+        "standard output holds another byte than the run's text, as a report is: {}",
+        ended.err
     );
-    let said = format!("select-tests: {reason}\n");
-    assert!(errors.contains(&said), "{errors}");
-    let closed = closing(4, [0, 0, 0, 4]);
-    assert!(errors.ends_with(&closed), "{errors}");
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    assert_eq!(
+        ended.err,
+        torn(1, "stream tools", &ended.work(), "tools.txt") + &unjudged(4, [0, 0, 0])
+    );
     let later: String = STREAMS[1..]
         .iter()
         .map(|(_, calls)| planned.text(calls))
@@ -2673,7 +2671,7 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
         "the judged text holds one line feed behind the first stream's text, and the later streams' \
          texts as they were written"
     );
-    assert_eq!(sorted_steps(&case.checked()), whole());
+    assert_eq!(sorted_steps(&ended.records), whole());
 }
 
 /// A stream's last line that stands open while the caller reads it, and that the stream then ends by
@@ -2719,10 +2717,10 @@ fn an_open_last_line_that_its_stream_ends_behind_the_tool_s_copy_gets_no_second_
 }
 
 /// The last stream's text gets no line feed where it ends at none: no stream's text follows it. Its
-/// last call ends with an open line here. The report stands directly behind that line on standard
-/// output, the file that the tool hands the judge, which the first listing call copies for the case, ends
-/// with the line, and the judge credits the run. A tool that ends every stream's text writes a line feed
-/// that no stream printed in both places.
+/// last call ends with an open line here, so the run is not judged: the tool writes no report, names
+/// the call in one line and ends 4. Standard output ends with that line, and so does the file that the
+/// tool holds for the judge, which the first listing call copies for the case. A tool that ends every
+/// stream's text writes a line feed that no stream printed in both places.
 #[test]
 fn a_last_stream_s_text_that_ends_at_no_line_end_gets_no_line_feed() {
     let case = Case::new();
@@ -2732,13 +2730,15 @@ fn a_last_stream_s_text_that_ends_at_no_line_end_gets_no_line_feed() {
     let open = "the last stream's line that stands open";
     planned.step("others-doc").chunks.push(out(open.to_owned()));
     let ended = case.judged(&planned, &[]);
-    assert_eq!(ended.code, 0, "{}", ended.err);
-    assert!(
-        ended.out.contains(&format!("{open}{{")),
-        "another byte stands between the open line and the report"
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    assert_eq!(
+        ended.err,
+        torn(2, "stream others", &ended.work(), "others.txt") + &unjudged(4, [0, 0, 0])
     );
-    let judged = report(&planned, &ended.out);
-    assert_eq!(field(&judged, &["credited"]), &Value::Bool(true));
+    assert!(
+        ended.out == planned.printed() && ended.out.ends_with(open),
+        "another byte stands behind the open line on standard output"
+    );
     let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
     assert!(judged_text.ends_with(open), "a byte stands behind the line");
 }
@@ -2759,6 +2759,18 @@ fn lost(written: &str, stored: &str) -> String {
         "premise: {stored:?} is no remainder of {written:?}"
     );
     stored.to_owned()
+}
+
+/// Moves the listing of `target`, its header and its names, behind every other of the step `step`, so
+/// that target's footer is what the call ends with, and returns the names with the footer.
+fn listed_last(planned: &mut Plan, step: &str, target: &str) -> String {
+    let chunks = &mut planned.step(step).chunks;
+    let named = header(target);
+    let at = chunks.iter().position(|chunk| chunk.text == named);
+    let at = at.unwrap_or_else(|| panic!("{step} lists {target}"));
+    let listed: Vec<Chunk> = chunks.drain(at..at + 2).collect();
+    chunks.extend(listed);
+    chunks.last().expect("a target's listing").text.clone()
 }
 
 /// A stream whose call ends inside a line ahead of the stream's next call is not judged. The judge reads
@@ -2869,21 +2881,12 @@ fn a_stream_s_call_that_ends_inside_a_line_ahead_of_the_next_call_leaves_the_run
 fn a_listing_s_call_that_ends_inside_a_line_ahead_of_the_next_call_leaves_the_run_unjudged() {
     let mut sound = passing();
     // The target of one test stands last in the first call, so its footer is what the call ends with.
-    let chunks = &mut sound.step("list-tools").chunks;
-    let doc = header("doc:kestrike_tools");
-    let at = chunks.iter().position(|chunk| chunk.text == doc);
-    let at = at.expect("the listing of the library's doc tests");
-    let listed: Vec<Chunk> = chunks.drain(at..at + 2).collect();
-    chunks.extend(listed);
-    let last = |name: &str| {
-        let chunk = sound.of(name).chunks.last().expect("a target's listing");
-        chunk.text.clone()
-    };
-    let one = last("list-tools");
+    let one = listed_last(&mut sound, "list-tools", "doc:kestrike_tools");
     assert_eq!(one, "a_case: test\n\n1 tests, 0 benchmarks\n\n", "premise");
     let names: String = (1..=9).map(|lost| format!("lost_{lost}: test\n")).collect();
     let ten = format!("a_case: test\n{names}\n10 tests, 0 benchmarks\n\n");
-    let ignored = last("ignored-tools");
+    let ignored = sound.of("ignored-tools").chunks.last().expect("a footer");
+    let ignored = ignored.text.clone();
     let rows = [
         (
             "nine names and a digit",
@@ -2928,6 +2931,98 @@ fn a_listing_s_call_that_ends_inside_a_line_ahead_of_the_next_call_leaves_the_ru
         assert!(
             ended.out == planned.printed(),
             "{row}: standard output holds another byte than the calls wrote"
+        );
+        assert_eq!(sorted_steps(&ended.records), whole(), "{row}");
+    }
+}
+
+/// A run in which the last call of a stream or of a listing ends inside a line is not judged. No call
+/// follows that call in its file, and its text can have lost bytes all the same. Every call of these runs
+/// ends 0, and what is left of each text reads as a run that the judge credits.
+///
+/// - The one call of the stream `tools` ran the cases of another program, whose name lost its last letter
+///   in the header, and the line feeds behind its summary are lost. The line feed that the tool writes
+///   behind a stream's text makes it the run of the listed target, whose own cases never ran.
+/// - The last call of each listing lost the line feeds behind its last footer and nothing else.
+/// - The last target of the listing's last call listed ten tests. Nine names, the `0` of the count and the
+///   line feeds are lost, and what is left lists one test: the nine are asked for by nothing.
+/// - The last call of the last stream wrote `Terminated` as a line behind its last summary, and the first
+///   letter is left: no line of what is left is a cancel marker.
+///
+/// The tool ends 4, writes no report and names each such call, its stream or listing and the file. It runs
+/// every call, and standard output holds the calls' bytes with the line feed behind a stream's text.
+#[test]
+fn a_chain_s_last_call_that_ends_inside_a_line_leaves_the_run_unjudged() {
+    let mut sound = passing();
+    // A target of one test stands last in the listing's last call, so its footer is what the call ends with.
+    let one = listed_last(&mut sound, "list-others", "doc:kestrike");
+    assert_eq!(one, "a_case: test\n\n1 tests, 0 benchmarks\n\n", "premise");
+    let names: String = (1..=9).map(|lost| format!("lost_{lost}: test\n")).collect();
+    let ten = format!("a_case: test\n{names}\n10 tests, 0 benchmarks\n\n");
+    let written = |step: &str| sound.of(step).printed();
+    // The step `step` with what is left of its text, where `sent` is what its call wrote: the sound
+    // text less its last line feeds.
+    let left = |step: &'static str, sent: &str| (step, lost(sent, written(step).trim_end()));
+    let (named, other) = (header("tools"), header("toolss"));
+    let tools = written("tools");
+    assert!(tools.starts_with(&named), "premise: {tools}");
+    let listed = written("list-others");
+    let counted = listed.strip_suffix(&one).expect("the target stands last");
+    let doc = written("others-doc");
+    let rows = [
+        (
+            "another program's run under a name that lost a letter, in the one call of a stream",
+            vec![left("tools", &tools.replacen(&named, &other, 1))],
+            vec![(1, "stream tools", "tools.txt")],
+        ),
+        (
+            "the line feeds alone, behind the last call of each listing",
+            vec![
+                left("list-others", &listed),
+                left("ignored-others", &written("ignored-others")),
+            ],
+            vec![
+                (2, "listing", "list.txt"),
+                (2, "ignored listing", "ignored.txt"),
+            ],
+        ),
+        (
+            "nine names and a digit, in the last call of a listing",
+            vec![left("list-others", &format!("{counted}{ten}"))],
+            vec![(2, "listing", "list.txt")],
+        ),
+        (
+            "a cancel marker of which a letter is left, in the last call of the last stream",
+            vec![(
+                "others-doc",
+                lost(&format!("{doc}Terminated\n"), &format!("{doc}T")),
+            )],
+            vec![(2, "stream others", "others.txt")],
+        ),
+    ];
+    for (row, texts, open) in rows {
+        let case = Case::new();
+        let mut planned = sound.clone();
+        for (step, text) in texts {
+            planned.step(step).chunks = vec![out(text)];
+        }
+        let ended = case.judged(&planned, &[]);
+        assert!(
+            !ended.out.contains("\"credited\""),
+            "{row}: a report stands: {}",
+            ended.err
+        );
+        assert_eq!(ended.code, 4, "{row}: {}", ended.err);
+        let work = ended.work();
+        let said: String = open
+            .into_iter()
+            .map(|(call, chain, file)| torn(call, chain, &work, file))
+            .collect();
+        assert_eq!(ended.err, said + &unjudged(4, [0, 0, 0]), "{row}");
+        assert!(
+            ended.out == planned.printed(),
+            "{row}: standard output holds another byte than the calls wrote and the line feed behind a \
+             stream's text"
         );
         assert_eq!(sorted_steps(&ended.records), whole(), "{row}");
     }

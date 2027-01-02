@@ -2027,7 +2027,9 @@ ahead of the stream's standard-error section, so the next stream's first line
 starts at a line's start; the joins between the calls of one stream and the
 joins inside each listing's file stay as the calls wrote them, so a call's
 open last line there stands on one line with the next call's first bytes. A run
-with such a join is not judged: bytes that the call wrote can be missing there,
+in which a call of a stream or of a listing ended inside a line of its file, the
+last call of its stream or listing or not, is not judged: bytes that the call
+wrote can be missing there,
 and what is left can read as another run. The tool runs and prints every call all
 the same, writes no report, names the stream or the listing, the call and the
 file in one line on standard error, and ends above 0, with the suite's or a
