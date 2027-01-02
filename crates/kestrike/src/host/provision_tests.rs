@@ -3558,3 +3558,77 @@ fn a_directory_whose_entries_cannot_be_listed_is_refused_ahead_of_the_lock() {
     mode(0o700);
     assert_eq!(stamped(&dir).len(), 1, "no entry was made");
 }
+
+/// PLACES-BEFORE-LOCK: a name that is not ASCII is refused in a directory that says by its own flag that
+/// it folds names, since such a directory can read the name as the lock's: under `bind.loc` and the
+/// Kelvin sign, which Unicode folds to `k`, a directory that folds by that rule finds the key file at each
+/// later look for `bind.lock`, and the unchanged configuration is then refused as standing in another
+/// owner's state directory. An admission that held the lock's name to its ASCII case variants alone
+/// would admit the name while the file is absent. The directory is asked and nothing is made in it: the
+/// refusal stands at a first run and at a second, with another configuration's reset between them, and no
+/// entry, byte, mode or time of change of the directory differs. A flag that cannot be read, as on a file
+/// system that has no such call, refuses the place with the directory's path and the kernel's answer: a
+/// flag that was not read does not say that the directory folds nothing. The call is made for a name its
+/// answer can refuse alone: a plain name
+/// is admitted in the folding directory and in the one whose flag cannot be read, and the name that is not
+/// ASCII is admitted in the directory as the file system made it, which says that it folds nothing. A key
+/// file that stands under the name is refused with one that does not, and keeps its bytes. No
+/// directory that folds names can be made without a mount of a file system that folds, so the case gives
+/// the flag's answer for the one directory by its numbers, and every other directory answers for itself.
+#[test]
+fn a_name_that_a_folding_directory_can_read_as_the_lock_s_is_refused_ahead_of_any_write() {
+    let (rig, other) = (Rig::new(), Rig::new());
+    let host = Host::system();
+    let apart = Scratch::new("provision-folding");
+    let dir = fs::canonicalize(apart.path("")).unwrap();
+    let (path, config) = rig.configured("owner.conf", &apart.path("bind.loc\u{212a}"), &[]);
+    let refused = |at: &Path, keys: &str| {
+        let config = Config {
+            keys: apart.path(keys),
+            ..config.clone()
+        };
+        let refused = Provision::admitted(at, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let folded = |place: &str| {
+        Some(format!(
+            "the directory of {place} says that it folds names, and the name of {place} is not ASCII, so \
+             the directory can read it as the owner lock's name, \"bind.lock\", which tells a state \
+             directory wherever an entry stands under it"
+        ))
+    };
+    assert_eq!(refused(&path, "bind.loc\u{212a}"), None, "as it was made");
+    let before = (stamped(&dir), rig.entries());
+    super::FOLDS.set(Some((identity(&dir).unwrap(), Ok(true))));
+    let keys = folded("the principal key file");
+    assert_eq!(refused(&path, "bind.loc\u{212a}"), keys, "a first run");
+    assert_eq!(reset_of(&other), Ok(1));
+    assert_eq!(refused(&path, "bind.loc\u{212a}"), keys, "a second run");
+    let configured = refused(&apart.path("owner.conf\u{212a}"), "principals.1");
+    assert_eq!(configured, folded("the configuration"));
+    assert_eq!(refused(&path, "principals.1"), None, "a plain name");
+    super::FOLDS.set(Some((identity(&dir).unwrap(), Err(libc::ENOTTY))));
+    let unread = format!(
+        "the directory of the principal key file, {}, does not say whether it folds names ({}), and the \
+         name of the principal key file is not ASCII, so nothing shows that the directory keeps it apart \
+         from the owner lock's name, \"bind.lock\"",
+        dir.display(),
+        io::Error::from_raw_os_error(libc::ENOTTY)
+    );
+    assert_eq!(refused(&path, "bind.loc\u{212a}"), Some(unread));
+    assert_eq!(
+        refused(&path, "principals.1"),
+        None,
+        "a plain name asks nothing"
+    );
+    super::FOLDS.set(None);
+    let after = (stamped(&dir), rig.entries());
+    assert_eq!(after, before, "a refusal writes nothing");
+    // A key file that stands under the name is refused with one that does not, and keeps its bytes.
+    super::FOLDS.set(Some((identity(&dir).unwrap(), Ok(true))));
+    let stands = apart.path("bind.loc\u{212a}");
+    fs::write(&stands, b"a key file that stands").unwrap();
+    assert_eq!(refused(&path, "bind.loc\u{212a}"), keys, "a file stands");
+    assert_eq!(fs::read(&stands).unwrap(), b"a key file that stands");
+    super::FOLDS.set(None);
+}

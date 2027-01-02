@@ -18,8 +18,9 @@
 //!   directory, where that configuration's owner and its supervisor write those entries, and a path at or
 //!   below such a directory's store directory, which that configuration's reset empties; the lock's own
 //!   name, in any ASCII case, in every directory but the state directory, where it is an entry of the
-//!   owner's, since a file under it would tell its own directory as a state directory; a file in a
-//!   directory, other than the state directory, that holds an entry a store laid, or
+//!   owner's, since a file under it would tell its own directory as a state directory; a name that is not
+//!   ASCII in every directory but the state directory that says that it folds names, or that cannot be
+//!   asked; a file in a directory, other than the state directory, that holds an entry a store laid, or
 //!   that cannot be listed; in the host's
 //!   device lock directory, a name that the owners' budget table takes for an entry or for a file beside
 //!   one (`OwnerBudgets::scans` of the bind module, the table's own rule of names), since a start's scan
@@ -96,15 +97,19 @@
 //!   above the file's own is listed: a file below a store directory that a mount shows under another name
 //!   is admitted, and that configuration's reset then ends, with nothing removed, on the entry of its store
 //!   directory that is no regular file, the directory the file stands in or one above it, until that
-//!   directory is moved out of the store directory. One place the admission does not see as it stands:
-//!   the lock's own name is refused by its ASCII
-//!   case variants, while the premise of no case folding is the state directory's alone: in a keys
-//!   directory apart from it that folds names beyond ASCII, a name the directory reads as the lock's is
-//!   admitted while no entry stands under the lock's name, `init` writes the key file there, and each later
-//!   command
-//!   finds that file under the lock's name and refuses the unchanged configuration as standing in another
-//!   owner's state directory; nothing is lost, and the key file under another name, with the `keys` line
-//!   changed to it, is admitted again. The lock's file
+//!   directory is moved out of the store directory. The lock's own name is refused by its ASCII
+//!   case variants, and a name that is not ASCII is refused in every directory but the state directory
+//!   that says by its own flag that it folds names ([`folds`]), since such a directory can read the name
+//!   as the lock's and would show a file written under it under the lock's name as well. The flag is read
+//!   through a descriptor of the directory and no entry is made, and a flag that cannot be read, as on a
+//!   file system that has no such call, refuses the place. A key file that stands under such a name, as an
+//!   earlier `init` may have written it, is refused with one that does not; nothing is lost, and the key
+//!   file under another name, with the `keys` line changed to it, is admitted again. The premise, which no
+//!   code checks, is the
+//!   kernel's: of the file systems the walk admits (`local_fs` of the bind module), each that folds a
+//!   name beyond its ASCII case does so in a directory that carries that flag and in no other. The flag is
+//!   read once, at the admission: a directory that is given the flag behind it, which the same user or
+//!   root can do while the directory holds no entry, is not seen. The lock's file
 //!   is looked up through a descriptor of its
 //!   directory, so a path's limit hides none whose directory's own path fits it, and a look that fails
 //!   otherwise than by finding nothing refuses the place.
@@ -192,7 +197,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -305,6 +310,14 @@ enum Unplaced {
     /// configuration's next admission and to every other configuration's. A key file that stands under
     /// the name is refused with one that does not, and is admitted under another name.
     LockName(Place),
+    /// The file's name is not ASCII, outside the configuration's own state directory, and its directory says
+    /// by its own flag that it folds names ([`folds`]): such a directory can read the name as the owner
+    /// lock's, and behind a write under it every look for the lock's file would find the file.
+    Folded(Place),
+    /// The file's name is not ASCII, outside the configuration's own state directory, and its directory's
+    /// flag cannot be read, with the directory and the read's error: a flag that was not read does not say
+    /// that the directory folds nothing, a file system that has no such call among them.
+    Unasked(Place, PathBuf, String),
     /// The file's directory holds this entry, under a name that a store lays in its own directory
     /// ([`laid`]): the directory is a store directory, under whatever name a path or a mount shows it, and
     /// a reset of that store's configuration removes each regular file of it.
@@ -388,6 +401,19 @@ impl fmt::Display for Unplaced {
                 write!(
                     f,
                     "the name of {place} is the owner lock's name, {LOCK_NAME:?}, which tells a state directory wherever an entry stands under it, so no file of a configuration carries it"
+                )
+            }
+            Self::Folded(place) => {
+                write!(
+                    f,
+                    "the directory of {place} says that it folds names, and the name of {place} is not ASCII, so the directory can read it as the owner lock's name, {LOCK_NAME:?}, which tells a state directory wherever an entry stands under it"
+                )
+            }
+            Self::Unasked(place, dir, error) => {
+                write!(
+                    f,
+                    "the directory of {place}, {}, does not say whether it folds names ({error}), and the name of {place} is not ASCII, so nothing shows that the directory keeps it apart from the owner lock's name, {LOCK_NAME:?}",
+                    dir.display()
                 )
             }
             Self::Laid(place, entry) => {
@@ -513,6 +539,50 @@ fn laid(name: &[u8]) -> bool {
     store_record(name) || staged_record(name).is_some_and(store_record)
 }
 
+/// The flag by which a directory says that its lookups fold names, as `FS_IOC_GETFLAGS` reads it.
+const FS_CASEFOLD_FL: u32 = 0x4000_0000;
+
+#[cfg(test)]
+thread_local! {
+    /// The answer [`folds`] gives on this thread for the directory of these device and inode numbers, in
+    /// place of that directory's own: its flag, or the errno of a read that failed.
+    static FOLDS: std::cell::Cell<Option<(Identity, Result<bool, i32>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether `dir` folds names, by the directory's own flag, read through a descriptor opened for reading
+/// on the held one. The read makes no entry, so it leaves the directory as it found it however it ends.
+/// The walk that judged `dir` admits the file systems of `bind::local_fs` alone: of those, ext4, F2FS,
+/// tmpfs and bcachefs fold by Unicode's rule in a directory that carries this flag and in no other, an
+/// overlay reads the flag of the layer that backs the directory, XFS folds ASCII letters at most and Btrfs
+/// nothing. That each of them says so by this flag is the kernel's word, which no code checks.
+///
+/// # Errors
+///
+/// The open's error, and the error of a flag's read that failed, as on a file system that keeps no such
+/// flag. Neither says whether the directory folds, so the caller refuses its place on it.
+fn folds(dir: &HeldDirectory) -> io::Result<bool> {
+    #[cfg(test)]
+    if let Some((scripted, answer)) = FOLDS.get() {
+        let numbers = dir.metadata()?;
+        if (numbers.dev(), numbers.ino()) == scripted {
+            return answer.map_err(io::Error::from_raw_os_error);
+        }
+    }
+    let readable = dir.readable()?;
+    let mut flags: libc::c_long = 0;
+    // SAFETY: `readable` stays open through the call, and `flags` is writable for the `long` that the
+    // request's number states.
+    let read = unsafe { libc::ioctl(readable.as_raw_fd(), libc::FS_IOC_GETFLAGS, &raw mut flags) };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The kernel writes the flags as an `int` at the address, whatever the request's number states.
+    let bytes = flags.to_ne_bytes();
+    let word = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    Ok(word & FS_CASEFOLD_FL != 0)
+}
+
 /// What the admission holds each entry of a path to: the identities of the state directory and of the store
 /// directory, `None` where no store directory stands, the key file's staging name with the identity of
 /// the key file's directory as the `keys` path spells it, `None` where that directory cannot be read, in
@@ -625,8 +695,10 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// The
 /// lock's own name, in any ASCII case, is refused in every directory but the state directory, where it is an
 /// entry of the owner's: an entry under it tells a state directory, so a file admitted under it would
-/// tell its own directory as one. The look for another configuration's lock file is made only for a name
-/// that its answer can refuse.
+/// tell its own directory as one. A name that is not ASCII is refused outside the state directory where
+/// the file's directory says that it folds names, or cannot be asked ([`folds`]): such a directory can
+/// read the name as the lock's. The look for another configuration's lock file is made only for a name
+/// that its answer can refuse, and so is the read of the directory's flag.
 ///
 /// Returns the file's directory, held by the descriptor through which the walk judged it ([`judged`]).
 fn placed(
@@ -696,6 +768,17 @@ fn placed(
             } else {
                 Unplaced::Spelling(place)
             });
+        }
+    }
+    // A directory that folds names can read a name that is not ASCII as the lock's, and a file written
+    // under such a name would stand there under the lock's name as well. The directory is asked by its
+    // own flag, which makes no entry, for a name the answer can refuse and for no other, and a flag that
+    // cannot be read refuses the place: it does not say that the directory folds nothing.
+    if !own && !spelled.is_ascii() {
+        match folds(&parent) {
+            Ok(false) => {}
+            Ok(true) => return Err(Unplaced::Folded(place)),
+            Err(error) => return Err(Unplaced::Unasked(place, above, error.to_string())),
         }
     }
     if let Some(store) = store {
@@ -1080,7 +1163,7 @@ impl Provision {
     /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
     /// remove; for the configuration and then for the key file, `Path`,
     /// `Staging`, `Above`, `LockName`, `Budget`, `Elsewhere` for a name in another owner's state directory, `Spelling`,
-    /// `Entry`,
+    /// `Entry`, `Folded` or `Unasked`,
     /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Unlisted` or `Laid`,
     /// `Through` and `Link`;
     /// for the key file, `Unstaged`; then `Keys`.
