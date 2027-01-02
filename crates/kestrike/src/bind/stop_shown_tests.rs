@@ -1,6 +1,6 @@
 //! The record's word that no stop is shown for its controller, its two readers, and the release's refusal by it.
 //!
-//! No case binds a volume, so no process walk runs: a record is laid through the record's own writer (`recorded_on_vfio`), and the word is written behind its last line as a bind writes it.
+//! No case binds a volume, so no process walk runs: a record is laid through the record's own writer (`recorded_on_vfio`), and the case writes the word behind its last line. No bind writes the word and none shows a controller's stop.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ fn unshown(result: Result<impl std::fmt::Debug, BindError>) -> Box<super::StopUn
     }
 }
 
-/// A record of the running boot with the word, over a controller that the three driver writes of a bind moved to `vfio-pci`: what a bind leaves that ended behind its unbind and ahead of the point at which it makes its record whole.
+/// A record of the running boot with the word, over a controller that the three driver writes of a bind moved to `vfio-pci`: a controller that was taken from its kernel driver under a record that says no stop of it is shown.
 fn died_behind_the_unbind(fixture: &Fixture) -> Vec<u8> {
     let mut bytes = recorded_on_vfio(fixture, ControllerIdentity::EBS).expect("premise: a record");
     bytes.extend_from_slice(WORD.as_bytes());
@@ -48,7 +48,7 @@ fn died_behind_the_unbind(fixture: &Fixture) -> Vec<u8> {
     bytes
 }
 
-/// What a bind leaves that ended behind its unbind: the record with the word and the controller off its kernel driver, on `vfio-pci` or on no driver. The release refuses by the word, writes no driver file, keeps the record's bytes and lays the mark of the boot; every start's read refuses the record; and no later release heals it. A release that finished such a record would give the controller to `nvme`, whose probe starts it anew.
+/// The record with the word and the controller off its kernel driver, on `vfio-pci` or on no driver, as a bind that ended behind its unbind would stand under such a record. The release refuses by the word, writes no driver file, keeps the record's bytes and lays the mark of the boot; every start's read refuses the record; and no later release heals it. A release that finished such a record would give the controller to `nvme`, whose probe starts it anew.
 #[test]
 fn a_release_of_a_record_whose_bind_ended_behind_the_unbind_refuses_and_no_later_act_heals_it() {
     for unbound in [false, true] {
@@ -69,7 +69,7 @@ fn a_release_of_a_record_whose_bind_ended_behind_the_unbind_refuses_and_no_later
         assert!(
             cause
                 .refusal
-                .starts_with("the record says that its bind showed no stop")
+                .starts_with("the record says that no stop of this function is shown")
         );
         assert!(cause.unmarked.is_none(), "{:?}", cause.unmarked);
         assert_eq!(driver_writes(&binder), [] as [String; 0]);
@@ -88,7 +88,7 @@ fn a_release_of_a_record_whose_bind_ended_behind_the_unbind_refuses_and_no_later
     }
 }
 
-/// What a bind leaves that ended ahead of its unbind: the record with the word and the controller on its kernel driver. Nothing was taken, so the release finishes it as a release of any record does.
+/// The record with the word and the controller on its kernel driver, as a bind that ended ahead of its unbind would stand under such a record. Nothing was taken, so the release finishes it as a release of any record does.
 #[test]
 fn a_release_of_a_record_with_the_word_finishes_where_the_controller_stands_on_its_kernel_driver() {
     let fixture = Fixture::new(4096);

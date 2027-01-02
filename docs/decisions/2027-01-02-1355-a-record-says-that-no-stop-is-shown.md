@@ -1,15 +1,23 @@
-# 2027-01-02. A bind's record can say that no stop is shown for its controller, and a bind or a release that cannot show a function's stop gives the function to nobody
+# 2027-01-02. A record can say that no stop is shown for its controller, and a release gives the controller of such a record to nobody; no bind and no release shows a controller's stop
 
 The ruling was made in place of the repository's owner.
 
+**What this does not do.** No bind and no release stops a volume's
+controller or reads a stop of one back, and no program writes the line this
+entry is about. A bind takes the controller from the kernel's `nvme` driver
+with no reading of its stop, as every bind before it did, and a bind or a
+release that ends without the cause below has shown no stop. How a bind
+could show a controller off ahead of its driver's frees is not decided.
+What stands here is the part that such a bind, and the like for a network
+function, would rest on.
+
 A record of the binder can end with the line `nvme.stop=unshown`
 (`STOP_UNSHOWN` in `crates/kestrike/src/bind/mappings.rs`). The line says
-that the bind that wrote the record has not shown the record's volume
-controller off. Every read through the record's parser (`Mappings`) refuses
-a record that holds the line, as `Format("nvme.stop")`, so no start of an
-owner or of a hosted client reads one. Two reads admit the line as
-the record's last, both the binder's, through
-`Mappings::read_recorded_pinned`: its read of its own record
+that no stop of the record's volume controller is shown. Every read through
+the record's parser (`Mappings`) refuses a record that holds the line, as
+`Format("nvme.stop")`, so no start of an owner or of a hosted client reads
+one. Two reads admit the line as the record's last, both the binder's,
+through `Mappings::read_recorded_pinned`: its read of its own record
 (`OwnerLock::mappings_digested_of`), by which a release reads the record it
 is to finish or to refuse, and its consult of another owner's record
 (`Binder::check_unrecorded`), which has to read the devices such a record
@@ -21,8 +29,8 @@ to none of the lists of formats 4 and 5. So a host that runs an earlier
 build beside a record with the line starts no owner over it either.
 
 `BindError::StopUnshown` (`crates/kestrike/src/bind/stop_shown.rs`) is the
-cause of a bind or a release that could not show the stop of a function it
-was to take from a driver or to give on to one. Behind it:
+cause of a bind or a release that ends because the stop of a function is
+not shown. The release below is the one place that returns it. Behind it:
 
 - Nothing is restored. The function stays where the refusal found it, on
   `vfio-pci`, on its kernel driver with the binder's override or on no
@@ -38,28 +46,22 @@ was to take from a driver or to give on to one. Behind it:
   by the platform. The bind unit starts no bind again behind that status.
 
 A release of a record of the running boot that holds the line finishes only
-where the record's controller stands on its kernel driver: the bind ended
-ahead of its unbind and took nothing. The release reads the driver link at
-its consult and again at the restore's own read, under the device's lock.
-Where the controller stands on `vfio-pci` or on no driver the release ends
-with `StopUnshown`, writes no driver file and keeps the record byte for
-byte. A record of an earlier boot is outside this rule: the line speaks of
-the boot that wrote it.
+where the record's controller stands on its kernel driver, where nothing was
+taken from that driver. The release reads the driver link at its consult and
+again at the restore's own read, under the device's lock. Where the
+controller stands on `vfio-pci` or on no driver the release ends with
+`StopUnshown`, writes no driver file and keeps the record byte for byte. A
+record of an earlier boot is outside this rule: the line speaks of the boot
+that wrote it.
 
 Reason: at its removal the kernel's `nvme` driver asks the controller for a
 shutdown, drops the answer and frees the memory of its queues and of its
 requests. A controller that was not off at those frees can write into that
-memory once another user has it, and nothing read a stop back. A bind that
-ends behind its unbind leaves no reading that a later program could make in
-its place: the driver ends its wait for the controller with no line where
-the process that wrote the unbind is being killed. So the record itself has
-to say that the stop was not shown, for every program that reads it.
-
-What this change does not hold: no program writes the line yet. The bind
-that shows a controller off ahead of its driver's frees, writes the line
-with its record and takes it out behind the shown stop is a change of its
-own, with its own decision. Until then a record gets the line only by hand,
-and each bind walks the removal unseen, as every bind before it did.
+memory once another user has it, and nothing reads a stop back. Where a
+program ends behind the unbind, no later program can make the reading in its
+place: the driver ends its wait for the controller with no line where the
+process that wrote the unbind is being killed. So a record has to be able to
+say, for every program that reads it, that the stop was not shown.
 
 Limits. The release's two reads of the driver link are separate reads of a
 link that another program can change between them; a hand that moves the

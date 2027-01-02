@@ -1,11 +1,13 @@
-//! The cause of a bind or a release that could not show the stop of a function it was to take from a driver or to give on to one.
+//! The cause of a bind or a release that ends because the stop of a function is not shown.
 //!
-//! A function that did not stop can write into memory that its earlier driver freed and that another user has by then. So where the stop of a function is not shown, the binder gives the function to nobody.
+//! A function that did not stop can write into memory that its earlier driver freed and that another user has by then. So where a record says that the stop of its function is not shown, the binder gives the function to nobody.
+//!
+//! Nothing in this module, and no bind or release of the binder, stops a function or reads a stop of one back. A bind or a release that ends without this cause has shown no stop either: the cause is returned for a record that says so (BY-THE-WORD), and its absence says nothing of a function.
 //!
 //! Invariants:
 //!
 //! - STOP-UNSHOWN: behind [`StopUnshown`] nothing is restored. The function stays where the refusal found it, on `vfio-pci`, on its kernel driver with the binder's override, or on no driver; the record stays; and the mark of the boot is laid in the state directory (`Binder::marked`), so that each later bind, release and start of the boot in that directory refuses. The act is the platform's stop of the host.
-//! - BY-THE-WORD: a record that says no stop was shown for its function (`STOP-UNSHOWN` in `mappings.rs`) refuses its release where the function stands off its kernel driver ([`by_word`]): the bind ended behind its unbind, and no later reading shows what that bind would have read.
+//! - BY-THE-WORD: a record that says no stop is shown for its function (`STOP-UNSHOWN` in `mappings.rs`) refuses its release where the function stands off its kernel driver ([`by_word`]): the function was taken from that driver, and no later reading shows whether it was off when the driver freed its memory.
 
 use std::fmt;
 
@@ -50,7 +52,7 @@ pub(super) trait Function {
     fn in_flight(&self) -> Result<(u64, u64), String>;
 }
 
-/// STOP-UNSHOWN: the cause of a bind or a release that could not show the stop of a function it was to take or to give on.
+/// STOP-UNSHOWN: the cause of a bind or a release that ends because the stop of a function is not shown. No bind and no release shows such a stop, so a result without this cause says nothing of one.
 #[derive(Debug)]
 pub struct StopUnshown {
     pub bdf: String,
@@ -89,10 +91,10 @@ impl fmt::Display for StopUnshown {
     }
 }
 
-/// BY-THE-WORD: the cause of a release whose record says that its bind showed no stop of the function at `bdf`, where the function stands off its kernel driver.
+/// BY-THE-WORD: the cause of a release whose record says that no stop of the function at `bdf` is shown, where the function stands off its kernel driver.
 pub(super) fn by_word(bdf: &str) -> Box<StopUnshown> {
     StopUnshown::at(bdf, WORD.to_owned())
 }
 
 /// What a cause says of such a record.
-const WORD: &str = "the record says that its bind showed no stop of this function, and the function stands off its kernel driver: the bind ended behind its unbind, and no later reading shows what that bind would have read";
+const WORD: &str = "the record says that no stop of this function is shown, and the function stands off its kernel driver: it was taken from that driver, and no later reading shows whether it was off when the driver freed its memory";

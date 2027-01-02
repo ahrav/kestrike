@@ -2096,27 +2096,27 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   the line asks for a reboot: a reboot does not cure that while the unit
   or the boot sets the option again, and a `proc` mounted without the
   option does. `--move-kept` reads no mark: it moves no device.
-- `StopUnshown: <cause>`: at a bind and at a release, the stop of a
-  function that the command was to take from a driver or to give on to
-  one was not shown. `<cause>` names the function's address, says what
-  refused and what it read, and ends with what became of the mark of
-  the boot. The command restored nothing: the function stands where the
-  refusal found it and is given to no owner and to no driver, the record
-  stands, and the mark of the boot, the entry `cell-unstopped`, is laid
-  beside it, so that each later bind, release and start of this boot in
-  the state directory refuses. A function that did not stop can still
-  write into memory that its earlier driver freed and that another user
-  has by now: have the platform stop the host and start it again, then
+- `StopUnshown: <cause>`: at a release, the record's last line reads
+  `nvme.stop=unshown`, which says that no stop of the recorded
+  controller is shown, and the controller stands off its kernel driver,
+  on `vfio-pci` or on no driver. `<cause>` names the function's address,
+  says what refused, and ends with what became of the mark of the boot.
+  The command restored nothing: the function stands where the refusal
+  found it and is given to no owner and to no driver, the record stands,
+  and the mark of the boot, the entry `cell-unstopped`, is laid beside
+  it, so that each later bind, release and start of this boot in the
+  state directory refuses. A function that did not stop can still write
+  into memory that its earlier driver freed and that another user has
+  by now: have the platform stop the host and start it again, then
   release the record or bind with `--earlier-boot`. Inside that boot
   bind nothing and release nothing in the directory, start no owner
   over it, write no driver file of the function and remove neither the
-  record nor the mark. A release answers this code as well for a record
-  whose last line reads `nvme.stop=unshown` while the recorded
-  controller stands off its kernel driver: the bind that wrote the
-  record ended behind its unbind, with no stop of the controller shown,
-  and no later reading shows what that bind would have read. Every
+  record nor the mark. Where the controller of such a record stands on
+  its kernel driver, the release finishes as for any record. Every
   other read of such a record, a start's among them, refuses it as
-  `Format("nvme.stop")`.
+  `Format("nvme.stop")`. This command writes that line into no record,
+  and it reads the stop of no controller: a bind or a release that ends
+  without this code has shown no stop of a controller either.
 - `Root(<rule>) { state_dir: .. }`: at a bind, the state directory, its
   record or the command breaks a rule of a drive that several owners
   share, as stated below under the root of a shared drive. `<rule>` is

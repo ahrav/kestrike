@@ -494,7 +494,7 @@ pub enum BindError {
     },
     /// A bind failed with the first error, and restoring the devices it moved failed with the second; the record stays for `--release`.
     Unrestored(Box<(BindError, BindError)>),
-    /// The stop of a function that the bind or the release was to take from a driver or to give on to one is not shown ([`StopUnshown`]). Nothing was restored, the function is given to no owner and to no driver, and the record stays.
+    /// The stop of a function is not shown ([`StopUnshown`]). Nothing was restored, the function is given to no owner and to no driver, and the record stays. A result without this cause says nothing of a stop: no bind and no release reads the stop of a volume's controller.
     StopUnshown(Box<StopUnshown>),
     /// The kernel refuses to open a recorded device's VFIO group file with
     /// `EBUSY`, as it does while a process holds that file or one of the
@@ -650,7 +650,7 @@ enum VfioUnbind<'g> {
     Moved(&'g HeldDirectory),
     /// The devices whose VFIO group guard release holds.
     Guarded(&'g [&'g String], &'g HeldDirectory),
-    /// None. STOP-UNSHOWN: the record says that its bind showed no stop of the device, so its release
+    /// None. STOP-UNSHOWN: the record says that no stop of the device is shown, so its release
     /// finishes only where the device stands on its original driver at the restore's own read of its driver
     /// link, and refuses every other state with nothing written.
     Unshown(&'g HeldDirectory),
@@ -2250,7 +2250,8 @@ impl<K: Kernel> Binder<K> {
         {
             // STOP-UNSHOWN: behind a stop that is not shown nothing is restored, since a kernel driver's probe
             // would start the function anew over memory nobody knows. The function stays where it stands,
-            // the record stays, and the mark of the boot is laid.
+            // the record stays, and the mark of the boot is laid. No step of a controller's move returns the
+            // cause: that move reads no stop of the controller.
             if matches!(error, BindError::StopUnshown(_)) {
                 return Err(self.marked(lock, error));
             }
@@ -3570,10 +3571,9 @@ impl<K: Kernel> Binder<K> {
             false => Consult::Release,
         };
         // BY-THE-WORD: a record of this boot that holds the word is finished only where its controller stands
-        // on its kernel driver, so where the bind ended ahead of its unbind. Behind the unbind no stop is
-        // shown and none is made here: the kernel's driver ends its wait for the controller in silence where
-        // the process that wrote the unbind is being killed, so no later reading shows what that process
-        // would have read. The restore asks the driver's link again at its own read ([`VfioUnbind::Unshown`]).
+        // on its kernel driver, so where nothing was taken from that driver. Off that driver no stop is shown
+        // and none is made here: no later reading shows whether the controller was off when the driver freed
+        // its memory. The restore asks the driver's link again at its own read ([`VfioUnbind::Unshown`]).
         let unshown = unshown && !earlier;
         let taken = || {
             let controller = mappings.nvme.as_ref().filter(|n| stands(&n.bdf));

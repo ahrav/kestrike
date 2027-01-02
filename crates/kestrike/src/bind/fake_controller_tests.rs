@@ -49,9 +49,9 @@ fn the_removal_over_a_ready_controller_asks_a_shutdown_keeps_the_enable_bit_and_
     );
 }
 
-/// The removal over a controller that reads not ready: the driver takes it for dead, writes no register and frees (`nvme_pci_ctrl_is_dead`, `NP` 2771 to 2783). The free stood over a controller that was off, and its configuration reads 0 behind the removal as ahead of it.
+/// The removal over a controller that reads not ready: the driver takes it for dead, writes no register and frees (`nvme_pci_ctrl_is_dead`, `NP` 2771 to 2783). The free stood over a configuration and a status that both read 0, and the configuration reads 0 behind the removal as ahead of it.
 #[test]
-fn the_removal_over_a_controller_that_reads_not_ready_writes_nothing_and_frees_over_a_controller_that_is_off()
+fn the_removal_over_a_controller_that_reads_not_ready_writes_nothing_and_frees_over_registers_that_read_0()
  {
     let fixture = Fixture::new(4096);
     let controller = Scripted::on(&fixture.host, BDF).expect("a host under a test's root");

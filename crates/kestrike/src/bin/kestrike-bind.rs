@@ -1584,7 +1584,7 @@ fn contended(held: &io::Error) -> bool {
 
 const GIVE: &str = "give that one as --state-dir";
 
-/// The slip of a bind or a release that could not show the stop of a function: the function is given to nobody, and the act is the platform's stop of the host.
+/// The slip of a bind or a release that ends because the stop of a function is not shown: the function is given to nobody, and the act is the platform's stop of the host.
 fn unshown_slip(unshown: &StopUnshown, arguments: &Arguments) -> Option<Slip> {
     let (bdf, record) = (&unshown.bdf, arguments.record());
     let mark = match &unshown.unmarked {
@@ -8346,7 +8346,7 @@ mod tests {
             },
             BindError::StopUnshown(Box::new(StopUnshown {
                 bdf: "0000:00:1f.0".into(),
-                refusal: "ready stayed set".into(),
+                refusal: "the record says that no stop of this function is shown".into(),
                 unmarked: None,
             })),
         ]);
