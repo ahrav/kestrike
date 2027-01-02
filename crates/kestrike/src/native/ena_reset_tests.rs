@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -32,9 +33,11 @@ pub(crate) struct Card {
     receives: Cell<bool>,
     resetting: Cell<bool>,
     pub(crate) resets: Cell<bool>,
-    pub(crate) kernel: RefCell<Option<PathBuf>>,
+    /// The `reset` of the function whose reset by the kernel quiets the card, where a case names one: a descriptor opened ahead of the reset, so a read of it asks the allocator for nothing.
+    kernel: RefCell<Option<File>>,
     asked: Cell<bool>,
-    ones: Cell<usize>,
+    /// The reads that answer all ones behind the kernel's reset, each of which takes one from the count.
+    pub(crate) ones: Cell<usize>,
     ends: Cell<bool>,
     pub(crate) deletes: Cell<bool>,
     acts: RefCell<Vec<Act>>,
@@ -89,8 +92,17 @@ impl Card {
         }
     }
 
-    fn kernel_reset(&self) -> bool {
-        let written = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|file| file.len() == 1);
+    /// Makes the card one that the kernel's reset of the function in `dir` quiets. The card reads that function's `reset` through a descriptor it opens here.
+    pub(crate) fn reset_by_kernel(&self, dir: &Path) {
+        let reset = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("reset"));
+        *self.kernel.borrow_mut() = Some(reset.expect("the function's reset file opens"));
+    }
+
+    /// Whether the kernel reset the function: its `reset` holds the one byte of the kernel's write.
+    pub(crate) fn kernel_reset(&self) -> bool {
+        let written = |reset: &File| reset.metadata().is_ok_and(|file| file.len() == 1);
         self.kernel.borrow().as_ref().is_some_and(written)
     }
 
@@ -333,7 +345,7 @@ fn kernel_reset(command: u16, ones: usize) -> (Result<(), Why>, bool) {
     card.resets.set(false);
     card.asked.set(true);
     card.ones.set(ones);
-    *card.kernel.borrow_mut() = Some(dir.join("reset"));
+    card.reset_by_kernel(dir);
     let function = Function::file_backed(dir).unwrap();
     let shown = kernel_reset_behind(&function, &card);
     (shown, function.register().command().unwrap() == QUIET)

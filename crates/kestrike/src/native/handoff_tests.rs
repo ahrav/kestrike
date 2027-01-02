@@ -106,7 +106,12 @@ pub(crate) fn held() -> (Held, Arc<AtomicBool>, File, File) {
 impl Write for Held {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.stands.store(true, Ordering::SeqCst);
-        let _ = self.gate.read(&mut [0]);
+        // A read that a signal interrupts is made again: the write waits for the gate and for nothing else.
+        while let Err(error) = self.gate.read(&mut [0]) {
+            if error.kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+        }
         self.stream.write(bytes)
     }
 

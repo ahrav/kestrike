@@ -914,14 +914,21 @@ pub(super) fn the_other_threads_sleep() -> bool {
 pub(super) fn held_destination() -> (Unread, usize) {
     let error = Unread::standard_error();
     let installed = super::log::install();
+    // The stream is read ahead of the fill: a premise that fails behind it would write its message to a
+    // descriptor that takes no byte.
+    let stream = super::log::stream().is_some();
+    if installed.is_err() || !stream {
+        error.restored();
+    }
+    assert_eq!(installed, Ok(()), "premise: the destination is set up");
+    assert!(stream, "premise: the destination's stream stands");
     let full = error.filled_behind(0);
     logged("line 0\n");
     let stands =
         super::hosted_tests::reaches(|| in_a_write("kestrike-log") && the_other_threads_sleep());
-    if installed.is_err() || !stands {
+    if !stands {
         error.restored();
     }
-    assert_eq!(installed, Ok(()), "premise: the destination is set up");
     assert!(
         stands,
         "premise: the destination's thread stands in a write"

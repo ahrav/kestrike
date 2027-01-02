@@ -140,7 +140,7 @@ fn port<'e>(
         card.resets.set(false);
     }
     if road == Road::KernelReset {
-        *card.kernel.borrow_mut() = Some(dir.path().join("reset"));
+        card.reset_by_kernel(dir.path());
     }
     let port = EnaPort::detached(function.unwrap(), None, registration, false, supervisor)
         .leased(lease)
@@ -647,6 +647,8 @@ mod refused {
                 while !frame[..read].contains(&b'\n') {
                     match requests.read(&mut frame[read..]) {
                         Ok(took) if took > 0 => read += took,
+                        // A read that a signal interrupts is made again: it is no end of the pipe.
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         _ => break,
                     }
                 }
