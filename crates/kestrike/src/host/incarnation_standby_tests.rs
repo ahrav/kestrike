@@ -1194,15 +1194,15 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
 /// 10,000,000 times 1,226,000 over 774,000 is 15,839,793.28, so the wait is 15,839,794 us. The serving clock
 /// stands at 1,000,000 from the start, so the close is its reading 16,839,794.
 ///
-/// A client opens its session from the first serving turn on, its session's first frame goes again every
-/// 5,000 us of the turn clock, which is 50 turns, and it asks one GET once the session is open. The harness
-/// calls the case's hook only in a turn in which that session has failed or that GET has ended. Through 60
-/// turns at 1,000,000 and 60 more at 16,839,793 the owner reads `Recovering` and the hook is not called: no
-/// session failed and no GET ended, and the case sees no more of those turns. From the reading 16,839,794 on
-/// the owner reads `Serving` and the GET ends complete. Where no answer comes, the case ends the tenure itself
-/// behind 100 more turns and fails, as it does over an owner whose close never ends. The same takeover behind
-/// the harness's own run, which leaves the wait out, answers that GET with its clock still at 1,000,000 and
-/// writes no line.
+/// A client opens its session from the first serving turn on, and its session's first frame goes again every
+/// 5,000 us of the turn clock, which is 50 turns. A tenure that reads `Recovering` withholds the session's
+/// bootstrap replies, its READY among them, so below the close the client stays at `Opening` and asks no GET.
+/// The harness calls the case's hook only in a turn in which the session has failed or the GET has ended. Of the
+/// 60 turns at 1,000,000 and the 60 more at 16,839,793 the case sees the phase, `Recovering`, and that neither a
+/// failed session nor an answer came. From the reading 16,839,794 on the owner reads `Serving`, the client asks
+/// its GET and the GET ends complete. Where no answer comes, the case ends the tenure itself behind 100 more
+/// turns and fails, as it does over an owner whose close never ends. The same takeover behind the harness's own
+/// run, which leaves the wait out, answers that GET with its clock still at 1,000,000 and writes no line.
 #[test]
 fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_line() {
     use crate::net::owner_tests::{PRINCIPALS, entries};
@@ -1258,7 +1258,8 @@ fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_l
                 }
             }
         };
-        // The serving clock's reading and the tenure's phase in the turn in which the client's ask ended.
+        // The serving clock's reading and the tenure's phase in the first turn in which the client's session had
+        // failed or its GET had ended.
         let answered = Cell::new(None);
         let ended = |_| {
             answered.set(answered.get().or(Some((clock.0.get(), phase()))));
@@ -1328,8 +1329,9 @@ fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_l
                 Some((CLOSE_US, Some(Phase::Serving))),
                 complete
             ),
-            "no turn below the close read the owner `Serving` or ended the client's ask, and from the close on the \
-             owner reads `Serving` and the GET ends complete: {} turns below the close, {} from it on",
+            "no turn below the close read the owner `Serving` or brought a failed session or an answer, and from \
+             the close on the owner reads `Serving` and the GET ends complete: {} turns below the close, {} from \
+             it on",
             below.get(),
             behind.get()
         );
