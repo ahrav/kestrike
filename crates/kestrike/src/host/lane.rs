@@ -213,14 +213,18 @@ pub enum Done {
         replies: Vec<PageReply>,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
-    /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
-    /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
-    /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
+    /// `due` is `None` if the step's sample finds the storage in finalization or ends its one bounded wait for the
+    /// capture mutex with the mutex held or poisoned, the storage or opened log belongs to a different pair than the
+    /// set, or the set does not hold the read under `own`. `lost` holds the step's tries of the capture mutex that
+    /// found it held. `short` reads `true` where the apply of a continuation landed and left an end of the log below
+    /// the one the store holds: the certified end at the log's durable prefix, below the cut, or the reserved end at
+    /// the log's capacity.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
         lost: LostTries,
+        short: bool,
     },
     PageStep {
         replies: Vec<PageReply>,
@@ -228,6 +232,7 @@ pub enum Done {
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
         lost: LostTries,
+        short: bool,
     },
     /// The Publish's set and stage, and the committed read or the refusal.
     Publish {
@@ -338,14 +343,16 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             holds,
         } => {
             let mut lost = LostTries::default();
+            let mut short = false;
             let (stepped, due) = client.again(holds, |client| {
-                checkpoint::suffix_step(
+                checkpoint::suffix_step_marked(
                     client,
                     &mut possible,
                     (read, own),
                     storage,
                     bounds,
                     &mut lost,
+                    &mut short,
                 )
             });
             Done::Step {
@@ -353,6 +360,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 stepped,
                 due,
                 lost,
+                short,
             }
         }
         Job::PageStep {
@@ -364,15 +372,17 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             holds,
         } => {
             let mut lost = LostTries::default();
+            let mut short = false;
             let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
                 client.again(holds, |client| {
-                    checkpoint::suffix_step(
+                    checkpoint::suffix_step_marked(
                         client,
                         &mut possible,
                         (read, own),
                         storage,
                         bounds,
                         &mut lost,
+                        &mut short,
                     )
                 })
             });
@@ -382,6 +392,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 stepped,
                 due,
                 lost,
+                short,
             }
         }
         Job::Publish(publish) => {

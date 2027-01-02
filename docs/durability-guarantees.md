@@ -535,11 +535,19 @@ the unit is the model's; the row below states when the code returns a retired sl
 
 The guarantee rests on a rule that the code keeps on when service may return a retired slot. A returned slot
 holds no right. While admission is open, a slot whose position names a block of the suffix returns only once
-that block lies below both the durable prefix and the certified end that the store acknowledged; a lost reply, an
-issued request and a deadline return none. Where the certifying write committed and its reply was lost, the
-tenure's own later read of the shard record returns the raised end, and the tenure's next store step over that
-read adopts it (`certain_end` in `crates/kestrike/src/storage/checkpoint.rs`, called by `lends` in
-`crates/kestrike/src/host/duties.rs`). A slot at `NO_RECORD`, the position of a retirement while the
+that block lies below both the durable prefix and a certified end that the store confirmed to the tenure, by the
+acknowledgement of the tenure's own write or by a read of the shard record that the tenure took for its own; a
+lost reply, an issued request and a deadline return none. Where the certifying write committed and its reply was lost, the
+tenure's own later read of the shard record returns the raised end. In the tree that holds this sentence, where
+the write was a suffix step's, the turn that takes the next such read for the tenure's own adopts the end from it
+(`viewed` in `crates/kestrike/src/host/duties.rs`). Where that write committed behind that read, the end comes by
+the first of two roads. A step that the tenure sends over the older read fails its version condition, and the
+turn that takes the next read of the shard record for the tenure's own adopts the end from it, ahead of any
+further step (`viewed`). Or the tenure takes a later read that holds the end for its own with no step between,
+and the tenure's next store step over that read adopts it (`certain_end` in
+`crates/kestrike/src/storage/checkpoint.rs`, called by `lends` in `crates/kestrike/src/host/duties.rs`). Behind a
+planned exit's certification the end comes by the second road alone.
+A slot at `NO_RECORD`, the position of a retirement while the
 suffix holds no recorded removal, waits on no block and returns at any prefix, and the reserved word
 `UNSTAGED` does not return (`crates/kestrike/src/storage/recovery/durable.rs`, the module's documentation:
 "[`NO_RECORD`] marks a slot that waits on no block, and [`UNSTAGED`] is a reserved word that [`reusable`] refuses while admission is open").
@@ -1093,7 +1101,8 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
       of its own: the first hole carries the class, and where that hole is damage the load refuses (the
       section on losses).
       The rule EXCLUSION-BEFORE-REUSE returns the slot of the removal once the block that names the removal
-      lies below both the durable prefix and the certified end that the store acknowledged, so behind a hole
+      lies below both the durable prefix and a certified end that the store confirmed to the tenure, as the
+      section on the recorded removal states, so behind a hole
       classed as the tail that slot is still held. In a journal that a build ahead of the second bound wrote,
       the slot may already be returned and reused, since such a build returned it once the block lay inside
       the durable prefix. A read of the entry

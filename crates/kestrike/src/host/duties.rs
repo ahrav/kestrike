@@ -134,19 +134,26 @@
 //! the store client, the incarnation ends on the turn that adopts the error, as it does for a Confirm or an Open.
 //!
 //! A step applies each end the store committed to the log under one bounded wait for the capture mutex on the lane
-//! thread, and a wait that ends with it held leaves the log's end below the store's. The duties keep such ends owed
-//! (`owed_ends`): the certified and the reserved end that a committed read of the shard record holds for the tenure's
-//! suffix, each a maximum over what is owed already. Three adoptions set them: a step that lost an apply and
-//! returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
-//! step that lost an apply and returned a refusal, the next view's read that the duties take for their read. While
-//! an end is owed, each turn of the owner thread that goes on past its adoption, the adopting one included, tries
-//! the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed ones, with no lane job and no
-//! store write; a turn that returns an exit at or ahead of its adoption tries nothing. The ends stay owed until one
-//! try finds both standing in the log, or finds a log that opened and is not of the tenure's pair, or finds the
-//! mutex poisoned; a submit, a lost try and a step's store error clear nothing. A try that finds the mutex held
-//! raises the pool's count of lost tries by one, as the owner thread's other calls of the suffix entry do, and
-//! nothing in the lane's counts. A step whose sample lost its try made none of the sample's writes, so the step
-//! behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands.
+//! thread, and a wait that ends with it held leaves the log's end below the store's. So does a continuation's apply
+//! that lands while a block below its cut is unwritten, or that records a reserved end above the log's capacity:
+//! the log raises its certified end no further than its durable prefix and its reserved end no further than its
+//! capacity. The duties keep such ends owed (`owed_ends`): the certified and the reserved end that a committed read of
+//! the shard record holds for the tenure's suffix, each a maximum over what is owed already. Three adoptions set
+//! them: a step that lost an apply, or whose continuation's apply landed with an end of the log below the store's,
+//! and returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
+//! step that lost an apply and returned a refusal, or that ended in a store error, which can follow a write that
+//! committed with no apply made, the next view's read that the duties take for their read. The turn that adopts
+//! that view raises the volume's certain end to the certified end its read holds as well, as the adoption of a
+//! committed read does. While an end is owed, each turn of the owner thread that goes on past its adoption, the
+//! adopting one included, tries the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed
+//! ones, with no lane job and no store write; a turn that returns an exit at or ahead of its adoption tries
+//! nothing. A step that goes out meanwhile takes the ends that its base read holds into the log at its sample
+//! (`storage::checkpoint::suffix_step`), so it writes none of them to the store again. The ends stay owed until
+//! one try finds both standing in the log, or finds a log that opened and is not of the tenure's pair, or finds
+//! the mutex poisoned; a submit, a lost try and a step's store error clear nothing.
+//! A try that finds the mutex held raises the pool's count of lost tries by one, as the owner thread's other calls
+//! of the suffix entry do, and nothing in the lane's counts. A step whose sample lost its try made none of the
+//! sample's writes, so the step behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands.
 //!
 //! Invariants:
 //!
@@ -604,8 +611,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// and that the log may lack, each a maximum over what is owed already. [`Duties::owe`] sets them and
     /// [`Duties::land`] alone clears them.
     owed_ends: Option<(u64, u64)>,
-    /// A step lost an apply behind a commit and returned a refusal, so it handed back no committed read: the next
-    /// view's read that the duties take for their read supplies the owed ends.
+    /// A step handed back no committed read where the store can hold ends that the log lacks: it lost an apply
+    /// behind a commit and returned a refusal, or it ended in a store error, which can follow a write that committed
+    /// with no apply made behind it. The next view's read that the duties take for their read supplies the owed
+    /// ends.
     owed_from_view: bool,
     /// The last step adopted lost its sample, so the next step goes out whatever [`Duties::needed`] reads.
     sample_lost: bool,
@@ -1230,8 +1239,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 stepped,
                 due,
                 lost,
+                short,
             } => {
-                if self.step_done(owner, (possible, stepped, due, lost), now) {
+                if self.step_done(owner, (possible, stepped, due), (lost, short), now) {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
             }
@@ -1241,8 +1251,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 stepped,
                 due,
                 lost,
+                short,
             } => {
-                let ended = self.step_done(owner, (possible, stepped, due, lost), now);
+                let ended = self.step_done(owner, (possible, stepped, due), (lost, short), now);
                 let exit = self.page_done(owner, replies, now);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1325,28 +1336,33 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         None
     }
 
-    /// `step_done` returns whether the step's store error withdrew the store client.
+    /// `step_done` returns whether the step's store error withdrew the store client. `short` is the step's mark that
+    /// its continuation's apply landed and left an end of the log below the one the store holds.
     fn step_done<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        (possible, stepped, due, lost): (
+        (possible, stepped, due): (
             PossiblyNamed,
             Result<Read<ShardRecord>, WriteRefused>,
             Option<SuffixDue>,
-            LostTries,
         ),
+        (lost, short): (LostTries, bool),
         now: u64,
     ) -> bool {
         owner.lane_lost(lost);
         let ended = write_withdrew(owner, &stepped, now);
         let adopted = stepped.as_ref().ok().map(|read| *read.value());
-        // An apply that lost its try behind the commit left the log below the store: the committed read
-        // holds the ends, and a step that returned a refusal leaves them to the next view's read.
-        if lost.continuation > 0 || lost.certification > 0 || lost.extension > 0 {
-            match &stepped {
-                Ok(read) => self.owe(owner, read.value()),
-                Err(_) => self.owed_from_view = true,
-            }
+        // An apply that lost its try behind the commit left the log below the store, and so did a continuation's
+        // apply that landed above the log's durable prefix or its capacity: the committed read holds the ends. A
+        // step that returned a refusal behind such an apply leaves them to the next view's read, and so does a step
+        // that ended in a store error, whose write can have committed with no apply made behind it.
+        let unlanded =
+            short || lost.continuation > 0 || lost.certification > 0 || lost.extension > 0;
+        match &stepped {
+            Ok(read) if unlanded => self.owe(owner, read.value()),
+            Ok(_) => {}
+            Err(WriteRefused::Store(_)) => self.owed_from_view = true,
+            Err(_) => self.owed_from_view |= unlanded,
         }
         self.stepped(possible, stepped, due);
         lends(owner, adopted);
@@ -1618,6 +1634,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         true => {
                             if std::mem::take(&mut self.owed_from_view) {
                                 self.owe(owner, shard.value());
+                                // The step behind this read handed back no committed read, so the volume's certain
+                                // end, which the adoption of a committed read raises, follows this read as well.
+                                let session = owner.tenure().get();
+                                owner.certify_to(certain_end(shard.value(), session));
                             }
                             self.read = Some(shard);
                         }
@@ -1936,9 +1956,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// debt once both stand in the log. The ends are of the owner's tenure, which these duties serve from their
     /// making to their drop, and only that tenure's opened log on the storage attached under it takes them. A log
     /// that opened and is not of that pair ends the debt with nothing raised. A log that never opened, and a
-    /// storage attached under another pair, raise nothing and keep it. The closure reads the storage's attached pair
-    /// only for a log that opened under the tenure's pair, which keeps its packer, so it runs under the counted
-    /// entry (`Storage::with_suffix_counted`), whose packing of an unused log changes none that this test refuses.
+    /// storage attached under another pair, raise nothing and keep it. The try enters by the counted entry that
+    /// hands the closure the log with the storage's attachment and sets no packer
+    /// (`Storage::with_suffix_attached_counted`): the closure reads the attached pair from that attachment, so a log
+    /// it refuses for the pair, an unused one included, stays as the try found it, and a log that opened under the
+    /// tenure's pair keeps the packer it opened with.
     /// The log raises its certified end no further than its durable prefix (`SuffixLog::certified`), so a
     /// continuation's cut stays owed until its blocks are written. It raises its reserved end no further than its
     /// capacity (`SuffixLog::extend`), so a reserved end above the capacity stays owed until a step's sample raises
@@ -1953,11 +1975,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) {
         let tenure = (owner.tenure().shard(), owner.tenure().get());
         let storage = owner.storage();
-        let stands = storage.with_suffix_counted(|log| {
+        let stands = storage.with_suffix_attached_counted(|log, attachment| {
             if log.of_another(tenure) {
                 return true;
             }
-            if log.tenure() != Some(tenure) || storage.attached_pair() != Some(tenure) {
+            let attached = attachment.and_then(|(_, pair)| pair);
+            if log.tenure() != Some(tenure) || attached != Some(tenure) {
                 return false;
             }
             let held = log.recorded();

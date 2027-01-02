@@ -6,7 +6,7 @@
 //!
 //! # Locks
 //!
-//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy. A try that finds the mutex held changes nothing but a count: a taker on the owner thread raises the pool's one count (`PoolReport::capture_lost`) through `capture_any_lock`, which the membership lock and the capture pass's visit take, through `capture_lock_counted`, which the capture pass's other calls, the warm install and the Headroom stage's read of the suffix queue take, or through `with_suffix_counted`, and a job of the store lane, which enters through `capture_lock`, carries its counts in its completion. The read of the suffix backlog for the host report's entry enters through `capture_lock` as well and raises nothing, since producing an entry changes no counter of the owner's report. A try that lands raises no count.
+//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy. A try that finds the mutex held changes nothing but a count: a taker on the owner thread raises the pool's one count (`PoolReport::capture_lost`) through `capture_any_lock`, which the membership lock and the capture pass's visit take, through `capture_lock_counted`, which the capture pass's other calls, the warm install and the Headroom stage's read of the suffix queue take, or through `with_suffix_counted` or `with_suffix_attached_counted`, the entry of the duties' apply of an end they owe the log, and a job of the store lane, which enters through `capture_lock`, carries its counts in its completion. The read of the suffix backlog for the host report's entry enters through `capture_lock` as well and raises nothing, since producing an entry changes no counter of the owner's report. A try that lands raises no count.
 //!
 //! Publication and removal try the pool gate under their shard gate when the in-flight pass needs the departing member's entry, so the entry is copied while the member still owns its units. A required suffix also needs that try for every FILL publication, to copy the record's entry, and for an invalidation, to copy its identity; a failed try refuses the change. An eviction and an expiry copied theirs under the hold that chose the victim.
 //!
@@ -64,8 +64,8 @@ pub(crate) enum MembersUnread {
 thread_local! {
     /// A wholesale replacement lands between a capture start's epoch read and its readiness read.
     pub(super) static REPLACE_AFTER_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Tests use this one-shot hook to publish an attachment after the caller reads the attach words but before [`Storage::with_suffix_attached`] tries to lock `capture`.
-    pub(super) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
+    /// Tests use this one-shot hook to act inside a call of the suffix entry ahead of its try of the `capture` mutex, and so ahead of its read of the attach words, which it makes with the mutex held: a storage case publishes an attachment there, and a case of the duties takes the mutex between two tries of one step.
+    pub(crate) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
     /// Tests set `SUFFIX_BUSY` to simulate `capture` mutex contention. Each call to [`Storage::with_suffix_attached`] that reaches the lock check on this thread while the count is positive consumes one count and returns `CaptureError::Unavailable`.
     pub(crate) static SUFFIX_BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Planted: [`Storage::suffix_short`] answers that the log awaits no room.
@@ -78,7 +78,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(super) type AheadOfSuffixLock = Box<dyn FnOnce(&super::recovery::JournalWords)>;
+pub(crate) type AheadOfSuffixLock = Box<dyn FnOnce(&super::recovery::JournalWords)>;
 
 #[cfg(test)]
 pub(super) type AheadOfWords = Box<dyn FnOnce(&Pool)>;
@@ -156,7 +156,9 @@ impl Pool {
     /// by [`capture_lock_counted`](Self::capture_lock_counted), by the read of the suffix backlog and, in a test
     /// build, by the read of a pass's overflow mark. It raises no count. Of the product's takers, a try that finds
     /// the mutex held is counted by `capture_lock_counted`, by
-    /// [`with_suffix_counted`](Storage::with_suffix_counted) or by the store lane's job in its completion, and the
+    /// [`with_suffix_counted`](Storage::with_suffix_counted), by
+    /// [`with_suffix_attached_counted`](Storage::with_suffix_attached_counted), which the duties' apply of an end
+    /// they owe the log takes, or by the store lane's job in its completion, and the
     /// read of the suffix backlog, which is the host report's own, is counted nowhere; a read that a case or a
     /// hardware case's rig makes through this lock or through [`with_suffix`](Storage::with_suffix) stands in
     /// neither count.
@@ -993,8 +995,9 @@ impl<P: Platform> Storage<P> {
     /// Where the storage holds a block-write verdict, an unused log packs under it before `f` runs
     /// ([`seals`](super::recovery::suffix::SuffixLog::seals)), which changes only a log that never opened. A caller
     /// whose closure can refuse such a log for the storage's attached pair takes
-    /// [`with_suffix_attached`](Self::with_suffix_attached), which leaves the packer to it. A closure that compares
-    /// an opened log's pair alone runs here: a log that opened keeps its packer.
+    /// [`with_suffix_attached`](Self::with_suffix_attached), which leaves the packer to it, or on the owner thread
+    /// its counted form, [`with_suffix_attached_counted`](Self::with_suffix_attached_counted). A closure that
+    /// compares an opened log's pair alone runs here: a log that opened keeps its packer.
     ///
     /// # Errors
     ///
@@ -1022,6 +1025,24 @@ impl<P: Platform> Storage<P> {
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog) -> T,
     ) -> Result<T, CaptureError> {
         let tried = self.with_suffix(f);
+        if matches!(tried, Err(CaptureError::Unavailable)) {
+            self.pool.count_lost_capture_try();
+        }
+        tried
+    }
+
+    /// [`with_suffix_attached`](Self::with_suffix_attached) for a caller on the owner thread: a try that finds the
+    /// capture mutex held raises the pool's count of lost tries by one, and the call returns what
+    /// `with_suffix_attached` returns. Like that entry it changes nothing of the log ahead of `f`.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_suffix_attached`](Self::with_suffix_attached).
+    pub(crate) fn with_suffix_attached_counted<T>(
+        &self,
+        f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
+    ) -> Result<T, CaptureError> {
+        let tried = self.with_suffix_attached(f);
         if matches!(tried, Err(CaptureError::Unavailable)) {
             self.pool.count_lost_capture_try();
         }

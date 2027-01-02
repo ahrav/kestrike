@@ -2586,6 +2586,109 @@ fn a_put_short_of_the_reserved_end_makes_a_step_due_ahead_of_the_margin_where_on
     }
 }
 
+/// Each extension clears the ask, so the ask a step reads is one that PUTs made at a head since the last
+/// extension. A region of 70 blocks holds the capacity at 70. Twelve PUTs ask for 61 blocks at the head 4 under
+/// the reserved end 64, and a step from that head certifies the four written blocks and records 68. Nine more
+/// blocks are sealed while the step's write is under way, so its apply finds the head at 13, where 55 blocks are
+/// left and eleven PUTs ask for 56. That ask ends at block 69, below the capacity, and a step from the head 13
+/// records 70, which holds the eleven. A log that keeps the ask of 61 across the apply of 68 counts it from the
+/// head 13, where it ends at block 74, past the capacity: no step is due, and the eleven PUTs wait for room that
+/// the region holds.
+#[test]
+fn each_extension_clears_the_ask_so_a_later_ask_that_fits_below_the_capacity_makes_a_step_due() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+        rest_ns: 50_000_000,
+    };
+    let (step, margin) = (64, 32);
+    let mut log = opened((limits, 70), (0, 64), 0);
+    for lsn in 0..4 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    assert!(!log.admits_puts(12), "premise: 61 blocks asked of 60");
+    assert_eq!(
+        log.extension(step, margin),
+        Some(68),
+        "premise: the ask ends at block 65 and a step from the head 4 holds it"
+    );
+    for lsn in 4..13 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.certified(4);
+    log.extend(68);
+    assert!(
+        !log.admits_puts(11),
+        "premise: 56 blocks asked of the 55 between the head 13 and the end 68"
+    );
+    assert_eq!(
+        (log.head(), log.capacity(), log.extension(step, margin)),
+        (13, 70, Some(70)),
+        "the eleven PUTs' ask ends at block 69, below the capacity 70, and a step from the head 13 holds it"
+    );
+    log.certified(13);
+    log.extend(70);
+    assert!(
+        log.admits_puts(11),
+        "the step certified the thirteen written blocks and reserved 70, which holds the eleven PUTs"
+    );
+}
+
+/// Each extension clears the ask, so an ask makes a step due until the extension behind it and no longer. Twelve
+/// PUTs ask for 61 blocks at the head 4 under the reserved end 64, with the capacity far off, and a step from that
+/// head records 68. Four blocks are sealed ahead of the apply of 68 and four more ahead of an apply of 72, and no
+/// PUT asks behind the first apply. Behind each apply no step is due, at the head 8 under the end 68 and at the
+/// head 12 under the end 72: nothing is asked, and the reserved end lies 60 blocks ahead, past the margin. A log
+/// that keeps its ask across one extension reads the ask of 61 blocks at the head 8, where it ends at block 69,
+/// one past the end 68, and a step is due that records 72. A log that keeps an ask which the raised end leaves
+/// short counts the 61 blocks from each later head: the end 68 at the head 8 and the end 72 at the head 12 each
+/// leave it short, and a step is due that records 76. A step records 64 blocks past the head it sampled, so
+/// while the head moves four blocks or more in a store round trip, that log asks for one write of the shard
+/// record after another with no PUT behind any.
+#[test]
+fn each_extension_clears_the_ask_so_no_step_is_due_behind_it_with_no_put_asking_since() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+        rest_ns: 50_000_000,
+    };
+    let (step, margin) = (64, 32);
+    let mut log = opened((limits, 1_027), (0, 64), 0);
+    for lsn in 0..4 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    assert!(!log.admits_puts(12), "premise: 61 blocks asked of 60");
+    assert_eq!(
+        log.extension(step, margin),
+        Some(68),
+        "premise: the ask ends at block 65 and a step from the head 4 holds it"
+    );
+    for lsn in 4..8 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.extend(68);
+    assert_eq!(
+        log.extension(step, margin),
+        None,
+        "right behind the apply of 68 nothing is asked, and the head 8 stands 60 blocks below the end 68, past \
+         the margin, so no step is due"
+    );
+    for lsn in 8..12 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.extend(72);
+    assert_eq!(
+        (log.head(), log.reserved(), log.extension(step, margin)),
+        (12, 72, None),
+        "no PUT asked behind the apply of 68, and the head 12 stands 60 blocks below the end 72, past the \
+         margin, so no step is due"
+    );
+}
+
 /// Appends one INSERT to `log` as block `lsn`, seals it and writes every sealed block.
 fn one_block(log: &mut SuffixLog, lsn: u64) -> Result<u64, SuffixRefusal> {
     let appended = log.append(0, &insert(lsn as usize, 8 * lsn));
