@@ -156,7 +156,7 @@ pub(super) fn started<'s, 'm>(
 /// state `links` built for that link takes the dead state's place in `net`,
 /// the cell the kept client's end stands on, and `links` then names that
 /// cell and a far end on it for the next owner. The dead state, which the
-/// relaunch judged and cleared, moves to the cell `links` built and leaves
+/// relaunch cleared and judged, moves to the cell `links` built and leaves
 /// with the client the next incarnation builds on that cell's end.
 fn seat<'m>(kept: &Client<'m, LinkEnd<'m>>, net: Rc<RefCell<Net<'m>>>, links: &mut Links<'m>) {
     std::mem::swap(&mut *net.borrow_mut(), &mut *links.nets[0].borrow_mut());
