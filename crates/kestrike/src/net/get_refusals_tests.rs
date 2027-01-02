@@ -11,6 +11,7 @@ use super::parked::FollowConfig;
 use super::parked_tests::{self, NAME, open_upload};
 use super::put_tests::{Scene, request, scene, scene_with};
 use super::requests::GENERATION_LIMIT;
+use super::serve::PressureRefusals;
 use super::session::Caps;
 use crate::failover::report::{GetRefusals, Observed};
 use crate::host::serve::refusal_line;
@@ -166,6 +167,64 @@ fn a_get_past_the_gets_that_reads_back_counts_as_reads() {
         let fifth = scene.get(1, request(1, 1), HELD);
         refused_at_its_repeat(&mut scene, 1, &fifth);
         let causes = Causes {
+            reads: 1,
+            ..Causes::default()
+        };
+        stated(&mut scene, causes);
+    });
+}
+
+/// The line and the entry state a GET refused at the read-backed count under `reads` alone and one refused at a full request table under `table` alone, beside a serve report that counts the first under `table` as well. With one of the six slots retired, four live GETs stand at the read-backed count: the fifth GET meets it with a slot free. A PUT then takes that slot, and the next GET of the same client, inside its share, meets the full table. The serve report reads `table` 2 and `reads` 1 for the two refusals; the line and the entry read `table` 1 and `reads` 1. A line or an entry that took the serve report's `table` would read 2 and state the first refusal twice, and one that read `table` 0 wherever `reads` stands above zero would lose the second.
+#[test]
+fn a_get_refused_at_a_full_table_and_one_at_the_gets_that_reads_back_are_stated_apart() {
+    scene_with(THREE_PLACES, &PRINCIPALS, |mut scene| {
+        scene.owner.start_request_slot_at(0, GENERATION_LIMIT);
+        assert_eq!(scene.read(0, HELD, 0).0, Some(Outcome::Complete));
+        assert_eq!(
+            scene.owner.census().retired,
+            1,
+            "premise: five of the six slots are left"
+        );
+        scene.refresh(0);
+        for slot in 0..3 {
+            let get = scene.get(0, request(slot, 3), HELD);
+            assert_eq!(answers(&mut scene, 0, &get), []);
+        }
+        admitted(&mut scene, 1, &[0], HELD);
+        let fifth = scene.get(1, request(1, 1), HELD);
+        refused_at_its_repeat(&mut scene, 1, &fifth);
+        let begin = scene.frame(1, Kind::PutBegin, request(2, 1), 7, |_| {});
+        scene.inject(1, &begin);
+        scene.polls(2);
+        assert_eq!(
+            (scene.owner.census().live(), scene.owner.live_gets()),
+            (5, 4),
+            "premise: the PUT took the last free slot beside the four live GETs"
+        );
+        let past = scene.get(1, request(1, 2), HELD);
+        let mut answered = answers(&mut scene, 1, &past);
+        if answered.is_empty() {
+            let again = scene.get(1, past.request, HELD);
+            answered = answers(&mut scene, 1, &again);
+        }
+        assert_eq!(answered, [Status::RequestPressure]);
+        let serve = scene.owner.serve_report();
+        let counted = PressureRefusals {
+            busy: 0,
+            peer: 0,
+            table: 2,
+            reads: 1,
+        };
+        assert_eq!(
+            (
+                serve.refused_pressure,
+                serve.refused_of(Status::RequestPressure)
+            ),
+            (counted, 2),
+            "the serve report counts both refusals under table and the first in reads"
+        );
+        let causes = Causes {
+            table: 1,
             reads: 1,
             ..Causes::default()
         };

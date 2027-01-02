@@ -9,7 +9,7 @@ use super::cap::Capped;
 use super::counted::sealed::{Lived, readied};
 use super::counted::{asked, form_of, late_ns, logged, played, said, seated, stand, unattended};
 use super::inputs_tests::{admitted, given, refusal};
-use super::loads::{Ask, Load, Pace, Tenure};
+use super::loads::{Ask, Load, Pace, TURNED_AWAY, Tenure};
 use super::loads_tape::{Road, restarted};
 use super::measure::finished;
 use super::measure_tests::{inputs, provenance, released, whole};
@@ -21,7 +21,7 @@ use super::phases::Ran;
 use super::record::{Attached, Provenance, cell_ended};
 use super::shipped::{
     Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, Room,
-    STORE_MS, Seats, Sign, Sizes, counts, life, near,
+    STORE_MS, Seats, Sign, Sizes, counted, counts, life, near, since,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -1559,4 +1559,59 @@ fn the_checks_stand_on_the_owner_s_node_where_its_set_spans_two() {
     assert_eq!(checks(&[4, 5, 6], &both, Some(0)), [4, 5, 6]);
     assert_eq!(checks(&far, &[96, 97, 98, 99], Some(0)), far);
     assert_eq!(checks(&far, &both, None), far);
+}
+
+/// The record states a GET refused at the read-backed limit in `serve_refused_reads` alone, beside a serve report that counts it under `table` as well, so the owner's sum over [`TURNED_AWAY`], which a load holds to its clients' count, counts each refusal once. Each history is stated by hand as the serve report it leaves, and the record is read between a first read of the owner's counts with none refused and a second behind the history.
+///
+/// One GET is refused at the read-backed limit and one at a full request table: the serve report counts `table` 2 and `reads` 1, the record states `serve_refused_table` 1 and `serve_refused_reads` 1, and the sum reads 2, the two GETs the clients saw refused. A record that took the serve report's `table` would state 2 and add up to 3.
+///
+/// One GET is refused on a wire slot that a PUT holds, two past a client's share, two at a full request table and three at the read-backed limit: the serve report counts `busy` 1, `peer` 2, `table` 5 and `reads` 3, the record states `serve_refused_table` 2 and `serve_refused_reads` 3, both above zero and unlike, and the sum reads 8. A record that took the serve report's `table` would state 5 and add up to 11.
+///
+/// A serve report whose `reads` stands above its `table`, 3 above 2, gives no counts: the error names both numbers. A subtraction that stopped at zero would state `serve_refused_table` 0 there, and one that wrapped would state a count near 2^64.
+#[test]
+fn the_record_states_a_get_refused_at_the_read_backed_limit_in_one_count() {
+    let pressured = |busy, peer, table, reads| crate::net::ServeReport {
+        refused_pressure: crate::net::PressureRefusals {
+            busy,
+            peer,
+            table,
+            reads,
+        },
+        ..Default::default()
+    };
+    let read = |serve: &crate::net::ServeReport| {
+        counted(
+            &Default::default(),
+            serve,
+            &Default::default(),
+            &Default::default(),
+        )
+    };
+    let none = read(&Default::default()).expect("no refusal is counted");
+    for (serve, table, reads, clients) in [
+        (pressured(0, 0, 2, 1), 1, 1, 2),
+        (pressured(1, 2, 5, 3), 2, 3, 8),
+    ] {
+        let refused = read(&serve).expect("reads is a part of table");
+        let stated = since(&none, &refused);
+        assert_eq!(
+            (
+                &stated["serve_refused_table"],
+                &stated["serve_refused_reads"]
+            ),
+            (&serde_json::json!(table), &serde_json::json!(reads)),
+            "{serve:?}"
+        );
+        let turned_away: u64 = (TURNED_AWAY.iter())
+            .map(|name| stated[*name].as_u64().expect("a count"))
+            .sum();
+        assert_eq!(turned_away, clients, "{stated}");
+    }
+    assert_eq!(
+        read(&pressured(1, 2, 2, 3)),
+        Err(
+            "the owner's serve report counts 3 refusals at the read-backed limit above the 2 of table, whose part they are"
+                .to_owned()
+        )
+    );
 }

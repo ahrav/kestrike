@@ -245,7 +245,8 @@ impl GetRefusals {
         Self {
             busy: count(busy),
             peer: count(peer),
-            table: count(table),
+            // The serve report counts a refusal at the read-backed limit under `table` and in its part `reads`; the entry states `table` as the refusals at a full request table alone, as its contract words the field, so each refusal stands in one field.
+            table: count(table - reads),
             reads: count(reads),
             deadline: count(serve.refused_deadline),
             followers: count(parked.refused()),

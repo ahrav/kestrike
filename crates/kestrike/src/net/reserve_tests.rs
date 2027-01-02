@@ -64,9 +64,13 @@ pub(super) fn audit(owner: &TestOwner<'_, '_, '_>, config: &OwnerConfig, reached
     let serve = owner.serve_report();
     let pressure = serve.refused_pressure;
     assert_eq!(
-        pressure.busy + pressure.peer + pressure.table + pressure.reads,
+        pressure.busy + pressure.peer + pressure.table,
         serve.refused_of(super::frame::Status::RequestPressure),
         "{serve:?}"
+    );
+    assert!(
+        pressure.reads <= pressure.table,
+        "reads is a part of table: {serve:?}"
     );
     let mut seen = reached.get();
     seen.put_cap |= core.live == config.put.puts;

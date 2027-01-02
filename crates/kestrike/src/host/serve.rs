@@ -1834,8 +1834,9 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> followers <n> volume <volume>
 /// ```
 ///
-/// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer`, `table` and `reads` are the fields
-/// of [`PressureRefusals`], `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport), and
+/// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer` and `reads` are the fields of
+/// [`PressureRefusals`], `table` is its `table` less `reads`, `deadline` is
+/// [`ServeReport::refused_deadline`](crate::net::ServeReport), and
 /// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused).
 pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -1847,6 +1848,8 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         table,
         reads,
     } = report.refused_pressure;
+    // The serve report counts a refusal at the read-backed limit under `table` and in its part `reads`; the line states the two apart, so each refusal stands in one of its counts.
+    let table = table - reads;
     let deadline = report.refused_deadline;
     let followers = owner.report().parked.refused();
     if [busy, peer, table, reads, deadline, followers] == [0; 6] {

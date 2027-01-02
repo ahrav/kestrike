@@ -167,17 +167,23 @@ fn the_fifth_get_meets_request_pressure_beside_four_backed_gets(seen: &Seen) {
 fn a_get_past_the_read_backed_count_ends_request_pressure_while_put_slots_stand_free() {
     let seen = past_the_bound(false);
     the_fifth_get_meets_request_pressure_beside_four_backed_gets(&seen);
-    // The bound refused the fifth GET alone: the GET on a bound wire slot kept the binding's refusal, which the namespace gives ahead of the bound.
+    // Two refusals for request pressure: the fifth GET at the read-backed count, which counts under `table` and in its part `reads`, and the GET on a bound wire slot, which kept the binding's refusal, `busy`, since the namespace gives it ahead of the bound.
+    let (counted, refusals) = seen.pressure;
+    assert_eq!(
+        counted.busy + counted.peer + counted.table,
+        refusals,
+        "busy, peer and table add up to the RequestPressure count: {counted:?}"
+    );
     let causes = PressureRefusals {
         busy: 1,
         peer: 0,
-        table: 0,
+        table: 1,
         reads: 1,
     };
     assert_eq!(
         seen.pressure,
         (causes, 2),
-        "each refusal counts once, under its own cause"
+        "each refusal counts once, under its own cause, and the one at the bound in reads beside table"
     );
     assert_eq!(
         seen.live,
@@ -263,9 +269,10 @@ fn turn_at_the_bound(due: bool, offered: bool) -> Turn {
     turn.expect("the scene ran")
 }
 
-/// A GET refused at the read-backed count counts once, under `RequestPressure` and under the cause `reads`, and leaves every other reading of [`Turn`] as the same poll without it. The refusal also settles the GET's wire identity and queues its ERROR, which this case does not read. The poll that takes the fifth GET is compared with the same poll without it, ahead of any GET on a bound wire slot, once inside a maintenance rest and once at the rest's end, where a maintenance call is due. The refusals by status differ in the one entry of request pressure, which reads 1 against 0, the causes in `reads` alone, and the admitted GETs, the census, the poll's maintenance calls, the rest behind it and the PUT report are equal. A refusal counted under `busy` in the place of `reads` reads the same totals once a GET on a bound wire slot follows, and reads `busy` here; a refusal that also raised another status's counter reads a second entry here; a refusal that held back a due maintenance call reads no call at the rest's end, and one that ended a rest reads a call inside it.
+/// A GET refused at the read-backed count counts once, under `RequestPressure`, under the cause `table` and in its part `reads`, and leaves every other reading of [`Turn`] as the same poll without it. The refusal also settles the GET's wire identity and queues its ERROR, which this case does not read. The poll that takes the fifth GET is compared with the same poll without it, ahead of any GET on a bound wire slot, once inside a maintenance rest and once at the rest's end, where a maintenance call is due. The refusals by status differ in the one entry of request pressure, which reads 1 against 0, the causes in `table` and its part `reads` alone, and the admitted GETs, the census, the poll's maintenance calls, the rest behind it and the PUT report are equal. A refusal counted under `busy` in the place of `table` reads the same totals once a GET on a bound wire slot follows, and reads `busy` here; a refusal counted in `reads` and under no cause reads `table` 0 here, and one counted twice under `table` reads 2; a refusal that also raised another status's counter reads a second entry here; a refusal that held back a due maintenance call reads no call at the rest's end, and one that ended a rest reads a call inside it.
 #[test]
-fn a_get_refused_at_the_read_backed_count_moves_request_pressure_and_its_reads_cause_alone() {
+fn a_get_refused_at_the_read_backed_count_moves_request_pressure_its_table_cause_and_the_reads_part_alone()
+ {
     for due in [false, true] {
         let (quiet, refused) = (turn_at_the_bound(due, false), turn_at_the_bound(due, true));
         assert_eq!(
@@ -288,12 +295,12 @@ fn a_get_refused_at_the_read_backed_count_moves_request_pressure_and_its_reads_c
         let reads = PressureRefusals {
             busy: 0,
             peer: 0,
-            table: 0,
+            table: 1,
             reads: 1,
         };
         assert_eq!(
             refused.causes, reads,
-            "the refusal counts under reads alone"
+            "the refusal counts under table and in its part reads, and under no other cause"
         );
         let expected = Turn {
             gets: (4, by_status),
@@ -383,7 +390,7 @@ fn a_cancelled_get_counts_toward_the_bound_until_its_record_is_released() {
     });
 }
 
-/// A GET whose read is drained counts toward the bound until its release. Four GETs of one chunk each are admitted and the device runs while no client acknowledges: the four reads complete and are drained, so no read operation record is held, and the four GET records stay live. A fresh GET on a free wire slot of peer 1, inside its peer's share with two slots free, then ends request pressure under the cause `reads`, and the volume accepts no read for it. A bound that counted the read operation records held, in the place of the live GETs, would admit it.
+/// A GET whose read is drained counts toward the bound until its release. Four GETs of one chunk each are admitted and the device runs while no client acknowledges: the four reads complete and are drained, so no read operation record is held, and the four GET records stay live. A fresh GET on a free wire slot of peer 1, inside its peer's share with two slots free, then ends request pressure under the cause `table`, in its part `reads`, and the volume accepts no read for it. A bound that counted the read operation records held, in the place of the live GETs, would admit it.
 #[test]
 fn a_get_whose_read_is_drained_counts_toward_the_bound_while_it_waits_for_its_acknowledgement() {
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
@@ -411,10 +418,11 @@ fn a_get_whose_read_is_drained_counts_toward_the_bound_while_it_waits_for_its_ac
         );
         let fifth = refused_at_its_repeat(&mut scene, 1, request(1, 1));
         assert_eq!(fifth, [Status::RequestPressure]);
+        // One refusal, at the read-backed count: one under `table`, the same one in `reads`.
         let causes = PressureRefusals {
             busy: 0,
             peer: 0,
-            table: 0,
+            table: 1,
             reads: 1,
         };
         assert_eq!(scene.owner.serve_report().refused_pressure, causes);
@@ -439,10 +447,11 @@ fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_rea
         assert_eq!((scene.live(), scene.owner.live_gets()), (2, 2));
         let third = refused_at_its_repeat(&mut scene, 0, request(1, 1));
         assert_eq!(third, [Status::RequestPressure]);
+        // One refusal, at the read-backed count: one under `table`, the same one in `reads`.
         let causes = PressureRefusals {
             busy: 0,
             peer: 0,
-            table: 0,
+            table: 1,
             reads: 1,
         };
         assert_eq!(scene.owner.serve_report().refused_pressure, causes);
@@ -450,7 +459,7 @@ fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_rea
     });
 }
 
-/// Under the standard owner, whose every request slot a read backs, the bound changes no answer. With the table full of GETs the count stands at the bound, and a GET past its peer's share keeps the share's refusal. An `admissible` that left the table's room unasked would count it under `reads`.
+/// Under the standard owner, whose every request slot a read backs, the bound changes no answer. With the table full of GETs the count stands at the bound, and a GET past its peer's share keeps the share's refusal. An `admissible` that left the table's room unasked would count it under `table` and `reads`.
 ///
 /// Peer 0's two GETs fill its share. After a CANCEL of one of those GETs, the draining GET still counts against the peer's share and the table limit while the device holds its read.
 #[test]
@@ -483,7 +492,7 @@ fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without
     });
 }
 
-/// At the bound a refusal of the namespace's that is no pressure answers as it does below it. A GET under the last generation of a free wire slot ends `CounterExhausted` with no GET live and again with four live, each counted under that status and under no pressure cause. An admission that took every refusal the namespace gives at the bound for its own would end the second `RequestPressure` under `reads`.
+/// At the bound a refusal of the namespace's that is no pressure answers as it does below it. A GET under the last generation of a free wire slot ends `CounterExhausted` with no GET live and again with four live, each counted under that status and under no pressure cause. An admission that took every refusal the namespace gives at the bound for its own would end the second `RequestPressure` under `table` and `reads`.
 #[test]
 fn a_get_under_the_last_generation_ends_counter_exhausted_at_the_bound_as_below_it() {
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {

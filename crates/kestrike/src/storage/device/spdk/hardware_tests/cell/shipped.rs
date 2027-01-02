@@ -62,7 +62,9 @@ use crate::native::{
     ArenaRegistration, DeviceStopped, DmaPolicy, DmaReport, Environment, Unregistered, Watchdog,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::net::{Datagrams, DropReason, KeyEntry, Keys, Owner, PacketPool};
+use crate::net::{
+    Datagrams, DropReason, KeyEntry, Keys, Owner, OwnerReport, PacketPool, PutReport, ServeReport,
+};
 use crate::storage::device::connect::{
     ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
@@ -77,6 +79,7 @@ use crate::storage::{
     AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CaptureError, CpuSet, Disk, EngineBudget,
     FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus,
     ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
+    VolumeReport,
 };
 
 pub(super) use super::loads::OWNER_CODE;
@@ -821,16 +824,37 @@ const DROPS: [DropReason; DropReason::COUNT] = [
 
 fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
-) -> [u64; REFUSALS.len()] {
+) -> Result<[u64; REFUSALS.len()], String> {
     let (base, serve) = (owner.report(), owner.serve_report());
     let (put, volume) = (owner.put_report(), owner.volume_report());
-    [
+    counted(&base, &serve, &put, &volume)
+}
+
+/// The counts of [`REFUSALS`], in its order, over an owner's four reports.
+///
+/// # Errors
+///
+/// A serve report whose `reads` stands above its `table`, with both counts: `reads` is a part of `table`, so such a report states no count of refusals at a full request table.
+pub(super) fn counted(
+    base: &OwnerReport,
+    serve: &ServeReport,
+    put: &PutReport,
+    volume: &VolumeReport,
+) -> Result<[u64; REFUSALS.len()], String> {
+    // The serve report counts a refusal at the read-backed limit under `table` and in its part `reads`; the record states the two apart, so each request the owner turned away stands in one count.
+    let (table, reads) = (serve.refused_pressure.table, serve.refused_pressure.reads);
+    let table = table.checked_sub(reads).ok_or_else(|| {
+        format!(
+            "the owner's serve report counts {reads} refusals at the read-backed limit above the {table} of table, whose part they are"
+        )
+    })?;
+    Ok([
         base.dropped,
         base.maintenance_refused,
         serve.refused_pressure.busy,
         serve.refused_pressure.peer,
-        serve.refused_pressure.table,
-        serve.refused_pressure.reads,
+        table,
+        reads,
         serve.refused_draining,
         serve.refused_deadline,
         serve.errors,
@@ -858,10 +882,10 @@ fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         volume.writes_refused,
         volume.reads_failed,
         volume.writes_failed,
-    ]
+    ])
 }
 
-fn since(before: &[u64; REFUSALS.len()], after: &[u64; REFUSALS.len()]) -> serde_json::Value {
+pub(super) fn since(before: &[u64; REFUSALS.len()], after: &[u64; REFUSALS.len()]) -> serde_json::Value {
     let named = REFUSALS.iter().zip(before.iter().zip(after));
     named
         .map(|(name, (before, after))| ((*name).to_owned(), after.saturating_sub(*before).into()))
@@ -1689,6 +1713,8 @@ where
     let totals = RefCell::new(serde_json::Value::Null);
     let dutied = RefCell::new(String::new());
     let refused = RefCell::new(Vec::new());
+    // The first error of the owner's counts: the life then ends with it in the place of its record.
+    let miscounted = RefCell::new(None::<String>);
     let seconds = RefCell::new(Vec::new());
     let journals = RefCell::new(Vec::new());
     let mut journal_began = serde_json::Value::Null;
@@ -1778,7 +1804,10 @@ where
                         done,
                         counted.turns,
                     ];
-                    let after = refusals(owner);
+                    let after = refusals(owner).unwrap_or_else(|error| {
+                        miscounted.borrow_mut().get_or_insert(error);
+                        before
+                    });
                     control.journal.store(open, Ordering::Release);
                     if phase != 0 {
                         let at = phase as usize - 1;
@@ -2002,6 +2031,9 @@ where
         .volume_iops
         .zip(plan.config.volume_bytes_per_sec))
     .map(|(operations, bytes)| serde_json::json!({"operations": operations, "bytes_per_s": bytes}));
+    if let Some(error) = miscounted.take() {
+        return Err(error);
+    }
     let report = Report {
         owner_code: OWNER_CODE,
         card: LEFT_OUT,
