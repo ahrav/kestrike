@@ -126,6 +126,15 @@ pub enum Way {
     Spent,
 }
 
+/// What the line of a process whose store cycle ended tells its operator: the supervisor starts no child
+/// behind that end, so the reset comes ahead of the next start.
+pub const RESET: &str = "no start follows until an operator has made the reset";
+
+/// How a process of several owners finished, and the reason its line states.
+///
+/// THE RESET IS SAID ONCE: the line of a proven end whose store cycle ended holds [`RESET`]. The line of an
+/// unproven end names the cycle's end and leaves [`RESET`] to the act of the process's end where `reset`
+/// is set: that end cuts a long reason and keeps its act whole, so the sentence stands behind the cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "a process whose devices are not shown stopped ends by its own act"]
 pub enum Finished {
@@ -175,9 +184,9 @@ impl Finished {
         let files =
             unreturned.map(|error| format!("the start's directories in the pool stay: {error}"));
         let mark = unlifted.map(|refused| refused.to_string());
-        let reset = cycle.then(|| {
-            "an owner's store cycle ended: no start follows until an operator has made the reset"
-                .to_owned()
+        let reset = cycle.then(|| match stopped {
+            true => format!("an owner's store cycle ended: {RESET}"),
+            false => "an owner's store cycle ended".to_owned(),
         });
         for more in [kept, files, mark, reset].into_iter().flatten() {
             line.push_str("; ");

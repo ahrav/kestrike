@@ -104,6 +104,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabRangesStore, LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::range_process::RESET;
 use kestrike::host::several::{self, Road, Unplanned};
 use kestrike::host::several_start::{Site, Unreadied, readied};
 use kestrike::host::time_namespace::{self, Source};
@@ -463,12 +464,15 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
     };
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
-    let reset = match end {
-        End::Cycle => "no start follows until an operator has made the reset; ",
-        _ => "",
+    let (reset, then) = match end {
+        End::Cycle => (RESET, "; "),
+        _ => ("", ""),
     };
     match (reach, ends) {
-        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {reset}{LEFT}")), held)),
+        (true, true) => Custody::Left((
+            (end, format!("{line}; {reached}; {reset}{then}{LEFT}")),
+            held,
+        )),
         (true, false) => Custody::Kept(format!("{line}; {reached}")),
         (false, _) => Custody::Released(((end, line), held)),
     }

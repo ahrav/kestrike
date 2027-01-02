@@ -2,6 +2,7 @@ use std::io::Write;
 use std::sync::{Mutex, PoisonError};
 
 use kestrike::bind::supervise::CUSTODY;
+use kestrike::host::range_process::RESET;
 use kestrike::native::{
     Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor, last_line, leave,
 };
@@ -101,8 +102,13 @@ impl Unproven {
     /// The last words can be lost, and the status stands: where the handoff refuses the line, because its
     /// queue is still full behind the first wait or it has ended; where the room could not be had or another
     /// end of this value took it; and where the host turns a wait down, which ends that wait at once. The
-    /// line keeps its head, its instruction ([`LEFT`]) and its line feed whatever the length of `why` and of
-    /// the kept panic, which are cut to what [`LINE`] leaves beside them.
+    /// line keeps its head, its instruction and its line feed whatever the length of `why` and of the kept
+    /// panic, which are cut to what [`LINE`] leaves beside them.
+    ///
+    /// THE RESET STANDS IN THE ACT: the instruction of an end by [`End::Cycle`] is [`RESET`] and behind it
+    /// [`LEFT`], and of every other end [`LEFT`] alone. The supervisor starts no child behind status 9, so
+    /// the line sets the operator's reset ahead of what the next start does, and `why` leaves the sentence
+    /// to this act, which no cut reaches.
     pub(crate) fn hold_as(&self, end: End, why: &str) -> ! {
         let Self::Ends(last) = self else { parks(why) };
         let mut room =
@@ -113,10 +119,12 @@ impl Unproven {
                 Some(panicked) => [why, "; ", panicked],
                 None => [why, "", ""],
             };
+            let act: &[&str] = match end {
+                End::Cycle => &["; ", RESET, "; ", LEFT],
+                _ => &["; ", LEFT],
+            };
             room.resize(LINE, 0);
-            let line = last_line(&mut room, "", HEAD, &reason, &["; ", LEFT])
-                .1
-                .len();
+            let line = last_line(&mut room, "", HEAD, &reason, act).1.len();
             room.truncate(line);
             let _ = last.lines.offer_made(room);
             let _ = last.lines.within(DRAIN);
