@@ -992,16 +992,15 @@ impl<'a> Tree<'a> {
         left
     }
 
-    /// Starts `record` over the install at `prefix` and holds that the script turns it down: it exits
-    /// with a code from 1 to 127. The bound is the script's own: it turns an install down by `die` or
-    /// with the exit code of a word of its tool, and the words at its head give its end by a signal
-    /// as an exit "with 128 plus the signal's number", which is also the code it ends with where a
-    /// signal ends the job that runs `record`. A signal that ends the script's shell leaves no code.
-    /// One line of what the script says names the two digests, and it gives each its role in the
-    /// words of the script's refusal: the stored digest `recorded` to the record, "records headers
-    /// with digest", and the measured digest `install`, which is another, to the install, "this
-    /// install's headers digest". The script leaves the record as `stood`, and the install's build
-    /// record and each of its headers as they stood ahead of the call.
+    /// Starts `record` over the install at `prefix` and holds that the script turns it down for its
+    /// headers, in its own words. It exits with 1, the status of the script's `die`. The last line
+    /// it says is the script's line for this mismatch, and no other line names a digest: the line
+    /// opens with `install.sh:` and the record as the script names it, gives the stored digest
+    /// `recorded` to the record, "records headers with digest", and the measured digest `install`,
+    /// which is another, to the install, "this install's headers digest", and each digest ends
+    /// where its 64 digits end. The advice that the script gives behind the second digest is not
+    /// compared. The script leaves the record as `stood`, and the install's build record and each
+    /// of its headers as they stood ahead of the call.
     #[track_caller]
     fn record_refuses(&self, prefix: &Path, stood: &str, recorded: &str, install: &str) {
         assert_ne!(
@@ -1013,27 +1012,27 @@ impl<'a> Tree<'a> {
         let ran = self.install_sh(&["record", shown(prefix)]);
         headers_stand(prefix, &laid);
         let refusal = said(&ran);
-        assert!(
-            ran.status
-                .code()
-                .is_some_and(|code| (1..=127).contains(&code)),
-            "record ends with {} over the install at {}, which is no exit with a code from 1 to 127: \
-             {refusal}",
+        assert_eq!(
+            ran.status.code(),
+            Some(1),
+            "record ends with {} over the install at {}, which is not the exit with 1 of the \
+             script's `die`: {refusal}",
             ran.status,
             prefix.display()
+        );
+        let own = format!(
+            "install.sh: src/generated/installs/{}-unknown-linux-gnu-native records headers with \
+             digest {recorded}, and this install's headers digest {install}; ",
+            self.machine
         );
         let naming: Vec<&str> = refusal
             .lines()
             .filter(|line| line.contains(recorded) || line.contains(install))
             .collect();
-        let roles = [
-            format!("records headers with digest {recorded}"),
-            format!("this install's headers digest {install}"),
-        ];
         assert!(
-            matches!(naming[..], [line] if roles.iter().all(|role| line.contains(role))),
-            "record names the two digests otherwise than on one line that gives {recorded} to the \
-             record and {install} to the install: {refusal}"
+            matches!(naming[..], [line] if line.starts_with(&own) && refusal.lines().last() == Some(line)),
+            "record's last line is not its own for this mismatch, or another line names a digest\n \
+             asked to open with: {own:?}\n said: {refusal}"
         );
         same(
             &self.record(),
@@ -1185,7 +1184,7 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
 }
 
 /// `record` refuses an install that differs from its record in one further define: it exits with
-/// a code from 1 to 127, leaves the record as it stood and names both digests, the record's and the
+/// 1, leaves the record as it stood and names both digests on its last line, the record's and the
 /// install's with its prefix replaced by the record's. The second is the raw digest of a twin, which
 /// holds each header that the install holds with the record's prefix on the line that names it, and
 /// it is another than the record's.
