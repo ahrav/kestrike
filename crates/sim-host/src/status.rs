@@ -178,14 +178,16 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         Some(name) => critical.push(outcome(name)),
     }
     // The two counts decide, since their quotient can round up to the floor.
-    if let (Some(share), Some(cpu), Some(capacity)) = (
+    if let (Some(_), Some(cpu), Some(capacity)) = (
         stint_share,
         health.stint_cpu_usec,
         health.stint_capacity_usec,
     ) && 10 * u128::from(cpu) < 9 * u128::from(capacity)
     {
+        // Its four digits are cut and not rounded, so a share below the floor never reads as the floor.
+        let share = 10_000 * u128::from(cpu) / u128::from(capacity);
         warning.push(format!(
-            "share {share:.4} below 0.9: {cpu} of {capacity} CPU microseconds"
+            "share 0.{share:04} below 0.9: {cpu} of {capacity} CPU microseconds"
         ));
     }
     for (name, error) in [
@@ -546,6 +548,9 @@ mod tests {
             health.stint_capacity_usec = Some(capacity);
             let verdict = judge(&health, 1_100);
             assert_eq!(verdict.code, code, "{:#}", verdict.report);
+            let told = format!("share 0.8999 below 0.9: {cpu} of {capacity} CPU microseconds");
+            let reasons = verdict.report["reasons"].as_array().expect("reasons");
+            assert_eq!(reasons.contains(&told.into()), code == 1, "{reasons:?}");
         }
     }
 

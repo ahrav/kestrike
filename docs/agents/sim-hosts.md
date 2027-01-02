@@ -427,10 +427,12 @@ who reads the bucket. So of a URL both hold the scheme and the host, with
 be told. Each word is judged by itself. Without `:/`, a word is left out where
 it holds an `@` and a `:` other than at its very end. A word with `:/`
 is treated as a URL, also where it is a path. That holds for what Git says
-too, and `...` stands for a word that is left out. What was cut cannot be read
-back from the record. Look at the Git, Cargo or archive step that failed, on
-the publisher, where only you read its output; another run need not fail the
-same way. Words end at white space, so a piece that white space has cut off a
+too, and `...` stands for a word that is left out. What was cut stands in
+neither place: the words are cut ahead of the log as well, and of a Git step
+the log holds the `reason` alone, with the first line that names an error and
+the last line. To see what was cut, run the failed Git, Cargo or archive step
+again by hand on the publisher, where only you read its output. That run need
+not fail the same way. Words end at white space, so a piece that white space has cut off a
 URL may stay exposed. Nothing
 else is left out: a token that a build script
 prints on its own stands in both. Of a step that wrote more than 16 MiB to
@@ -894,10 +896,11 @@ builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
   --artifacts <state>/probe --profile <names> [--set KEY=COUNT]...
 ```
 
-with the names joined by commas and one `--set` for each count, waits at
-most 600 seconds on the
-monotonic clock for each command, and tries to remove `probe/` when the
-command ends. A new pair waits for a running probe to end. The probe of a
+with the names joined by commas and one `--set` for each count, and tries to
+remove `probe/` when the command ends. A launcher that takes no `--set` is
+asked once more without the counts. The runner waits at most 600 seconds on
+the monotonic clock for both questions together: the second one gets what the
+first left. A new pair waits for a running probe to end. The probe of a
 document without `counts` judges the profiles alone. The sweep's other
 refusals then still end the
 sweep itself: another manifest version or other recorder constraints, a
@@ -914,7 +917,7 @@ with a code other than 0 and 2, and the probe gives no verdict.
 | Probe | What follows |
 | --- | --- |
 | exit 0 | the pair is admitted |
-| exit 2 with a line that opens with `usage: campaign sim` on standard error and no JSON line with a `reason` on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
+| exit 2 with a standard error that opens with `usage: campaign sim` and no JSON line with a `reason` on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
 | any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses, or is one of the listing's checks at these counts; a launcher that refuses the archive itself also exits 2, with that reason |
 | any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
 
