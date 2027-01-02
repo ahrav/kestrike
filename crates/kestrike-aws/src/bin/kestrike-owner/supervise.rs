@@ -125,17 +125,22 @@
 //!   request), `lost` (the driver's device is gone, at a `close`), `unanswered` (the ask read no reading
 //!   inside three seconds of the request), `out-of-sequence` (a publication above the number the ask kept
 //!   that is neither taken as the ask's own by its receipt nor the one page of a command that was out at
-//!   the request) or `unasked`, the answer to a request that the ask refused. An `open` and a `close`
-//!   are refused for a deadline that had passed or stood more than five seconds ahead, for no clock
-//!   reading for the request and, behind an ask that ended with no answer, for that earlier request's
-//!   page command that has not ended; a `close` also for a run that is not the run of the last `open`
-//!   that owner's incarnation answered. A refused `close` is answered `unasked` in every state. A refused
-//!   `open` is answered `unasked` too, but for two states in which it gets no answer: the owner's driver
-//!   published the loss of its device; or no request was taken since an ask that ended with no answer,
-//!   and that ask's request has not ended or the driver states a list read outstanding. An `open` that
-//!   the ask takes gets no answer from an owner whose driver published the loss of its device either.
-//!   The word that gets no answer ends with status 1, and the ask keeps no run for such an `open`: a
-//!   `close` stays held to the run of the last `open` that was answered. Where a write of the answer
+//!   the request) or `unasked`
+//!   (a deadline that had passed or stood more than five seconds ahead, a `close` whose run is not the
+//!   run of the last `open` that owner's incarnation answered, an earlier request's page command that has
+//!   not ended, or no clock reading for the request). An `open` gets no answer from an owner whose driver
+//!   published the loss of its device: the word then ends with status 1. That holds for an `open` that the
+//!   ask refuses as well, and a refused `open` gets no `unasked` line in one further state: no request was
+//!   taken since an ask that ended with no answer, and that ask's request has not ended or the driver
+//!   states a list read outstanding. There the word ends with status 1 too, behind its whole wait. A
+//!   refused `close` gets its `unasked` line in every state. The `unasked` line speaks of the ask's own
+//!   requests: a page command of the serving owner's own can stand behind it, as behind any answer. An
+//!   answer is three events: the ask gives it, the owner's helper writes it, and the word receives it.
+//!   The ask keeps an `open`'s run where it gives the answer, so a word can end with status 1 behind an
+//!   `open` whose run the ask keeps, where the helper's write failed or came behind the word's last look,
+//!   and a later `close` of that run is then taken. The word attempts to withdraw its request at its end:
+//!   where that unlink fails the request can stand, which the word says where it got no answer and does
+//!   not say behind an answer. Where a write of the answer
 //!   fails, standard output can hold a prefix of the answer and the status is 1, so a caller uses standard
 //!   output behind status 0 alone. A command that a measuring program starts with the arguments
 //!   `EDGE` and `RUN` calls the word as `kestrike-owner page --config FILE --run "$2" --at "$1"`. The

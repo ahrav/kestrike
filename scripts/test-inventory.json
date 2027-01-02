@@ -8851,6 +8851,7 @@
             "storage::device::spdk::page_reading::tests::an_open_refused_ahead_of_the_driver_over_an_earlier_ask_s_standing_command_ends_with_no_answer",
             "storage::device::spdk::page_reading::tests::an_open_refused_over_a_list_read_behind_an_ask_that_ended_with_no_answer_ends_with_no_answer",
             "storage::device::spdk::page_reading::tests::an_open_whose_look_submits_an_earlier_ask_s_page_command_ends_with_no_answer_and_asks_no_page",
+            "storage::device::spdk::page_reading::tests::an_open_whose_stamp_fails_behind_a_look_that_submitted_another_holder_s_command_is_answered_unasked",
             "storage::device::spdk::page_reading::tests::an_open_whose_stamp_fails_behind_the_look_at_a_published_loss_ends_with_no_answer",
             "storage::device::spdk::page_reading::tests::control_a_driver_that_never_states_its_list_read_fails_the_list_read_row",
             "storage::device::spdk::page_reading::tests::each_kind_of_step_enters_the_service_as_often_as_it_states_and_a_missing_second_reading_asks_no_page",

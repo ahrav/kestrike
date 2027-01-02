@@ -506,7 +506,7 @@ impl<'w> Paging<'w> {
 /// does every read and write of the exchange's files. Each [`OWNER_LOOK`] it looks for a request, hands
 /// one on to the hook and sets `waiting`, and hands on no other until the hook's answer to it came; it
 /// writes each answer it is handed and returns once the hook's sender dropped, behind the answers the
-/// channel still held.
+/// channel still held. It is a loop of [`looked`].
 pub(super) fn page_helper(
     served: &Exchange,
     waiting: &AtomicBool,
@@ -514,24 +514,37 @@ pub(super) fn page_helper(
     answers: &mpsc::Receiver<Answer>,
 ) {
     let mut handed = false;
-    loop {
-        match answers.recv_timeout(OWNER_LOOK) {
-            // An answer that cannot be written leaves its word with none, which the word says at its end.
-            Ok((id, lines)) => {
-                let _ = lines.map(|lines| served.answer(&id, &lines));
-                handed = false;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+    while looked(served, waiting, (requests, answers), &mut handed) {}
+}
+
+/// One look of the page helper, the body of its loop. It waits up to [`OWNER_LOOK`] for an answer of the
+/// hook's and writes one that came, which also says that no request is out with the hook. It then hands
+/// one request on where none is out, and sets `waiting` behind it. `handed` says across the looks whether
+/// a request is out. The look returns whether the helper goes on: `false` once the hook's sender dropped,
+/// behind the answers the channel still held.
+pub(super) fn looked(
+    served: &Exchange,
+    waiting: &AtomicBool,
+    (requests, answers): (&mpsc::SyncSender<Request>, &mpsc::Receiver<Answer>),
+    handed: &mut bool,
+) -> bool {
+    match answers.recv_timeout(OWNER_LOOK) {
+        // An answer that cannot be written leaves its word with none, which the word says at its end.
+        Ok((id, lines)) => {
+            let _ = lines.map(|lines| served.answer(&id, &lines));
+            *handed = false;
         }
-        if !handed
-            && let Some(request) = served.take()
-            && requests.try_send(request).is_ok()
-        {
-            waiting.store(true, Ordering::Relaxed);
-            handed = true;
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        Err(mpsc::RecvTimeoutError::Disconnected) => return false,
     }
+    if !*handed
+        && let Some(request) = served.take()
+        && requests.try_send(request).is_ok()
+    {
+        waiting.store(true, Ordering::Relaxed);
+        *handed = true;
+    }
+    true
 }
 
 /// Starts the helper of the page ask on a thread of `threads`, placed on the recovery CPUs `cpus` as the

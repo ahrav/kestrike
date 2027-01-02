@@ -342,14 +342,15 @@ fn control_a_driver_that_never_states_its_list_read_fails_the_list_read_row() {
     assert_eq!(page_rows(false), Err(refusal));
 }
 
-/// Over a driver that has published no loss, and with no ask that ended with no answer, a request is
-/// refused as `unasked`, with no call of the driver, where its deadline has passed, where it
+/// A request is refused as `unasked`, with no call of the driver, where its deadline has passed, where it
 /// stands more than five seconds ahead of the clock, where the clock gives no reading, and where it is a
 /// `close` whose run is not the run of the last `open` the ask answered: a run with no answered `open`,
 /// and the run of an earlier `open` behind the answered `open` of a second run, since the ask keeps one
 /// run. A request at its deadline and one exactly five seconds ahead are taken. An ask that served a
 /// request past its deadline would return a reading behind the span it was asked for, and one that took
-/// the close of an earlier run would pair that run's `open` with a reading behind another run's.
+/// the close of an earlier run would pair that run's `open` with a reading behind another run's. The case
+/// runs over a driver that has published no loss, and with no ask that ended with no answer: the `open`
+/// that gets no line in those two states is held by the cases of a refused `open`.
 #[test]
 fn a_request_past_its_deadline_too_far_ahead_or_with_no_clock_reading_is_refused_with_no_call_of_the_driver()
  {
@@ -413,13 +414,27 @@ fn a_request_past_its_deadline_too_far_ahead_or_with_no_clock_reading_is_refused
 /// `unanswered` in the same sentence: a service call of the case's own, as the owner's turn makes one
 /// ahead of the hook, takes the page and ends the ask's receipt, and the ask's poll behind it takes the
 /// list read and reads the bound. A command that stays out gets no answer: at a read more than two
-/// seconds behind the deadline the ask ends, and the step behind that end calls nothing. The next `open`
-/// makes one service call and ends with no answer while the command stands; once it has ended, the
-/// request behind it is asked anew. An ask that answered `unanswered` at the bound would
+/// seconds behind the deadline the ask ends, and the step behind that end calls nothing. The next request
+/// makes one service call and is refused while the command stands; once it has ended, the request behind
+/// it is asked anew. The case holds that refusal of an `open` to the line of the standing command or to
+/// no line, and leaves which of the two to the cases of a refused `open`; the refusal of a `close` there
+/// is held to its line in the last rig. The run of an `open` that is refused with nothing standing is the
+/// run the ask keeps, and the run it displaced is not: in the rig behind that one an `open` of `span-2`
+/// and then of `span-1`, each past its deadline, are answered `unasked` with no call of the driver, and
+/// the `close` of `span-2` is refused as the close of a run that is not the run kept. An ask of `span-1`
+/// then ends with no answer over a command that the volume holds, and an `open` behind it gets no line.
+/// Once the volume lets the command go, the `close` of `span-1` is taken by the step whose own look ends
+/// that command, and is answered with a page of its own three calls on, so the run's pair holds one page.
+/// In the last rig the run is kept by an `open` that was answered with a page, its first `close` ends
+/// with no answer over a held command, a second `close` is refused as `unasked` behind the one call of
+/// its look while that command stands, and the third is taken by the step whose look ends that
+/// command, in two entries, and answered with the third page. An ask that answered `unanswered` at the bound would
 /// return with its page command outstanding, one that preferred an ended page to the bound at that
 /// reading would answer a page it did not read inside the bound, and one that held its reading to the raw
 /// volume case's second would write `unanswered` for a page that the volume held back behind a page of
-/// the owner's own.
+/// the owner's own. One that kept no run for an `open` it answered `unasked` would refuse that run's
+/// `close` as the close of a run with no answered `open`, and one that refused a request whose own look
+/// had ended the earlier command would answer that `close` `unasked` once more.
 #[test]
 fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_out_gets_no_answer()
 {
@@ -480,10 +495,17 @@ fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_
     }
     assert_eq!((rig.step(None), taken()), (Step::Idle, [1, 0, 3]));
     let behind = request(Edge::Open, 12_000_000);
-    assert_eq!(
-        (rig.step(Some(&behind)), taken()),
-        (Step::Unanswered, [1, 0, 4])
-    );
+    // The record promises the `unasked` line for a request that is refused over a standing command, the
+    // code gives an `open` no line in this state, the open row
+    // `escape-a-refused-open-gets-no-unasked-line-over-an-earlier-ask-s-standing-command` of the intake
+    // register says so, and which of the two comes is held outside the record, by
+    // `an_open_refused_ahead_of_the_driver_over_an_earlier_ask_s_standing_command_ends_with_no_answer`: so
+    // this row takes either, takes no third line, and proves neither.
+    let refused =
+        |step: &Step| *step == stated("open", "unasked", STANDING) || *step == Step::Unanswered;
+    let looked = rig.step(Some(&behind));
+    assert!(refused(&looked), "{looked:?}");
+    assert_eq!(taken(), [1, 0, 4]);
     hold(false);
     // The look's call publishes the late page as number 1 and submits its list read; the step's own call
     // takes that read, and the two steps behind it submit and poll the request's own command.
@@ -496,6 +518,70 @@ fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_
     let anew = Step::Answered(page_lines("open", (7_003_001, 7_006_001, 2)));
     assert_eq!(steps, [Step::Open, Step::Open, Step::Open, anew]);
     assert_eq!(taken(), [2, 2, 8]);
+
+    let mut rig = Rig::new("closes-behind-unasked");
+    for run in ["span-2", "span-1"] {
+        let refused = stated(
+            "open",
+            "unasked",
+            "the request's deadline had passed when the owner took it",
+        );
+        let passed = rig.step(Some(&named(run, Edge::Open, 999)));
+        assert_eq!((passed, taken()), (refused, [0, 0, 0]), "{run}");
+    }
+    let displaced = rig.step(Some(&named("span-2", Edge::Close, 5_000_000)));
+    assert_eq!(
+        (displaced, taken()),
+        (stated("close", "unasked", UNOPENED), [0, 0, 0]),
+        "the close of the run that the later open displaced"
+    );
+    hold(true);
+    assert_eq!(rig.step(Some(&open)), Step::Open);
+    rig.now_us.set(7_000_001);
+    assert_eq!(rig.step(None), Step::Unanswered);
+    let looked = rig.step(Some(&behind));
+    assert!(refused(&looked), "{looked:?}");
+    assert_eq!(taken(), [1, 0, 2]);
+    hold(false);
+    let close = request(Edge::Close, 12_000_000);
+    let steps = [
+        rig.step(Some(&close)),
+        rig.step(None),
+        rig.step(None),
+        rig.step(None),
+    ];
+    let closed = Step::Answered(page_lines("close", (7_003_001, 7_006_001, 2)));
+    assert_eq!(steps, [Step::Open, Step::Open, Step::Open, closed]);
+    assert_eq!(taken(), [2, 2, 6]);
+
+    let mut rig = Rig::new("closes-behind-a-page");
+    let steps = [rig.step(Some(&open)), rig.step(None), rig.step(None)];
+    let page = Step::Answered(page_lines("open", (2_000, 4_000, 1)));
+    assert_eq!(steps, [Step::Open, Step::Open, page]);
+    hold(true);
+    assert_eq!(rig.step(Some(&request(Edge::Close, 5_000_000))), Step::Open);
+    rig.now_us.set(7_000_001);
+    assert_eq!(
+        (rig.step(None), entered(&rig)),
+        (Step::Unanswered, (5, [2, 1, 3]))
+    );
+    assert_eq!(
+        (rig.step(Some(&close)), entered(&rig)),
+        (stated("close", "unasked", STANDING), (6, [2, 1, 4])),
+        "a close is refused behind the one call of its look while the command stands"
+    );
+    hold(false);
+    assert_eq!(
+        (rig.step(Some(&close)), entered(&rig)),
+        (Step::Open, (8, [2, 2, 6])),
+        "the close is taken in the step whose own look ended the earlier command"
+    );
+    let steps = [rig.step(None), rig.step(None), rig.step(None)];
+    let closed = Step::Answered(page_lines("close", (7_003_001, 7_006_001, 3)));
+    assert_eq!(
+        (steps, entered(&rig)),
+        ([Step::Open, Step::Open, closed], (11, [3, 3, 8]))
+    );
 }
 
 /// The judgment reads the driver's latest publication by the ask's own receipt, behind the bound. Handed a
@@ -824,11 +910,15 @@ fn a_page_waits_for_a_list_read_the_native_layer_holds_and_gets_no_answer_behind
 /// ended since and whose list read is taken, the step that takes a request enters the service twice and
 /// submits the request's one page command, and an `open` whose second reading is missing enters it once,
 /// for the look at the earlier receipt, and submits no command. The two rows behind an ask that ended
-/// with no answer hold these counts and no answer: the case states nothing of what such a request is
-/// answered. No row publishes the loss of the device. An ask that made a service call ahead of a refusal's
+/// with no answer hold these counts beside their steps. The request that is taken stays open. The `open`
+/// whose second reading is missing is answered `unasked` in the clock's words: nothing of the earlier ask
+/// stands, and no loss is published. Its run, `span-2`, is the run kept, so the `close` of `span-1` is
+/// refused with no entry, and the `close` of `span-2` is taken in two entries, its look at the earlier
+/// receipt among them. No row publishes the loss of the device. An ask that made a service call ahead of a refusal's
 /// return would enter the service on the refused row, where the driver's call log shows no native call,
-/// and one that stamped a request with its first reading again would take the `open` whose second reading
-/// is missing and submit its page command.
+/// one that stamped a request with its first reading again would take the `open` whose second reading
+/// is missing and submit its page command, and one that gave that `open` no line behind its look would
+/// end the row with no answer and keep no run for it.
 #[test]
 fn each_kind_of_step_enters_the_service_as_often_as_it_states_and_a_missing_second_reading_asks_no_page()
  {
@@ -886,12 +976,32 @@ fn each_kind_of_step_enters_the_service_as_often_as_it_states_and_a_missing_seco
     };
     let behind = request(Edge::Open, 12_000_000);
     let mut rig = silent("entries-behind-silent");
-    let _ = rig.step(Some(&behind));
-    assert_eq!(counted(&rig), (4, 2), "a request taken behind a silent ask");
+    assert_eq!(
+        (rig.step(Some(&behind)), counted(&rig)),
+        (Step::Open, (4, 2)),
+        "a request taken behind a silent ask"
+    );
     let mut rig = silent("entries-unstamped-behind-silent");
     rig.missing.set(rig.reads.get() + 1);
-    let _ = rig.step(Some(&behind));
-    assert_eq!(counted(&rig), (3, 1), "a missing second reading behind one");
+    let unstamped = rig.step(Some(&named("span-2", Edge::Open, 12_000_000)));
+    rig.missing.set(u32::MAX);
+    assert_eq!(
+        (unstamped, counted(&rig)),
+        (clockless(), (3, 1)),
+        "a missing second reading behind one"
+    );
+    let displaced = rig.step(Some(&request(Edge::Close, 12_000_000)));
+    assert_eq!(
+        (displaced, counted(&rig)),
+        (stated("close", "unasked", UNOPENED), (3, 1)),
+        "the close of another run than the run of that open"
+    );
+    let kept = rig.step(Some(&named("span-2", Edge::Close, 12_000_000)));
+    assert_eq!(
+        (kept, counted(&rig)),
+        (Step::Open, (5, 2)),
+        "the close of that open's run is taken"
+    );
 }
 
 /// A request of `run` at `edge` under `deadline_us`.
@@ -1178,15 +1288,24 @@ fn the_run_of_the_last_answered_open_stays_the_run_kept_behind_an_open_that_got_
 /// The `open` of `span-1` past its deadline, more than five seconds ahead, with no clock reading and with
 /// its second clock reading withheld each get no line, with no entry into the service and no call of the
 /// driver. The `close` of `span-1` behind them is answered `unasked` as the close of a run that is not the
-/// run kept, with no entry, and a further service call of the driver submits nothing. In the second rig
+/// run kept, with no entry. None of those refusals made a request of the driver: a further service call
+/// submits nothing and publishes nothing, though the service of a driver that is gone would publish a
+/// further loss for a request that waited, with no native call, and the receipt of the case's next
+/// request is the second, behind the other holder's one. In the second rig
 /// the device is lost at the poll of a list read with no request waiting, so the driver publishes no loss
 /// and its latest publication stays a page. No ask has ended with no answer either, and the three early
 /// refusals of an `open` are answered `unasked`: nothing of those requests stands. The next `open` that
 /// passes the checks is taken in one entry, in which the driver publishes the loss as its second reading,
-/// and ends with no answer there; behind it the three early refusals get no line. An ask that answered a
+/// and ends with no answer there; behind it the three early refusals get no line. In the third rig the ask
+/// keeps the run of an `open` that was answered with a page, and the loss is published behind it through
+/// another holder's command. The three early refusals of an `open` of `span-2` get no line and leave the
+/// run kept as it was: the `close` of `span-2` is refused as the close of a run that is not the run kept,
+/// and the `close` of `span-1` is taken in one entry and answered `lost`. An ask that answered a
 /// refused `open` as `unasked` behind a published loss would hand its caller status 0 from a driver that
 /// serves nothing, and would keep the run, so the run's `close` would be taken and answered `lost` for a
-/// span that never began.
+/// span that never began. One that made a request of the driver for an `open` it refused would leave that
+/// request to the gone driver's next service, and one that dropped the run kept at a loss would refuse
+/// the `close` of a span that had begun.
 #[test]
 fn an_open_refused_ahead_of_the_driver_behind_a_published_loss_ends_with_no_answer_and_its_run_is_not_kept()
  {
@@ -1216,8 +1335,17 @@ fn an_open_refused_ahead_of_the_driver_behind_a_published_loss_ends_with_no_answ
         (close, entered(&rig)),
         (stated("close", "unasked", UNOPENED), (0, [1, 0, 1]))
     );
+    let published = || rig.handle.latest().map(|reading| reading.sequence);
+    let ahead = published();
     rig.disk.service();
-    assert_eq!(taken(), [1, 0, 1], "no request of a refused open waits");
+    assert_eq!(
+        (ahead, published(), taken()),
+        (Some(1), Some(1), [1, 0, 1]),
+        "no request of a refused open waits"
+    );
+    // A receipt is its request's place in the order of the requests made, the first one 1.
+    let next = format!("{:?}", rig.handle.request());
+    assert_eq!(next, "StatisticsReceipt(2)", "the refusals made no request");
 
     let mut rig = Rig::new("loss-not-published");
     rig.handle.request();
@@ -1251,6 +1379,107 @@ fn an_open_refused_ahead_of_the_driver_behind_a_published_loss_ends_with_no_answ
     );
     let refused = refused_early(&mut rig, "span-1", Edge::Open);
     assert_eq!((refused, entered(&rig)), (SILENT_EARLY, (1, [1, 1, 2])));
+
+    let mut rig = Rig::new("a-kept-run-behind-a-loss");
+    let open = request(Edge::Open, 5_000_000);
+    let steps = [rig.step(Some(&open)), rig.step(None), rig.step(None)];
+    let page = Step::Answered(page_lines("open", (2_000, 4_000, 1)));
+    assert_eq!(steps, [Step::Open, Step::Open, page]);
+    rig.handle.request();
+    rig.disk.service();
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    rig.disk.service();
+    let latest = rig
+        .handle
+        .latest()
+        .map(|reading| (reading.sequence, reading.outcome));
+    assert_eq!(
+        (latest, entered(&rig)),
+        (Some((2, lost)), (3, [2, 1, 3])),
+        "the loss is published behind the run's answered open"
+    );
+    let refused = refused_early(&mut rig, "span-2", Edge::Open);
+    assert_eq!((refused, entered(&rig)), (SILENT_EARLY, (3, [2, 1, 3])));
+    let other = rig.step(Some(&named("span-2", Edge::Close, 15_000_000)));
+    assert_eq!(
+        (other, entered(&rig)),
+        (stated("close", "unasked", UNOPENED), (3, [2, 1, 3]))
+    );
+    let kept = rig.step(Some(&request(Edge::Close, 15_000_000)));
+    let gone = stated(
+        "close",
+        "lost",
+        "the driver's device is gone with the code 6",
+    );
+    assert_eq!(
+        (kept, entered(&rig)),
+        (gone, (4, [2, 1, 3])),
+        "the close of the run kept is taken and reads the loss"
+    );
+}
+
+/// An `open` whose second clock reading fails behind a look that submitted a page command of another
+/// holder is answered `unasked`, and that command stays out behind the answer. An ask ended with no
+/// answer, its command has ended since and its list read is taken, so nothing of an earlier ask stands. A
+/// request of another holder waits, as a serving owner makes one about once a second. The `open` of
+/// `span-2` passes its checks and makes the one service call of its look, in which the driver takes the
+/// waiting request and submits its page command, the second the driver took, and the volume holds that
+/// command. The `open`'s second clock reading is withheld. The earlier ask's receipt reads ended, no list
+/// read is stated and no loss is published, so the `open` is answered `unasked` in the clock's words,
+/// behind one entry, with the other holder's receipt open. The line speaks of the ask's own requests: the
+/// ask made none for this `open`, and a page command of the serving owner's own can stand behind any
+/// answer. The `open`'s run is the run kept: its `close` is taken, in two entries. An ask that gave such
+/// an `open` no line, because the call of its look had submitted a command, would turn each page command
+/// that an owner's own request had waiting into a failed `open`.
+#[test]
+fn an_open_whose_stamp_fails_behind_a_look_that_submitted_another_holder_s_command_is_answered_unasked()
+ {
+    let mut rig = Rig::new("submitted-inside-the-look");
+    let open = request(Edge::Open, 5_000_000);
+    hold(true);
+    assert_eq!(rig.step(Some(&open)), Step::Open);
+    rig.now_us.set(7_000_001);
+    assert_eq!(rig.step(None), Step::Unanswered);
+    hold(false);
+    rig.disk.service();
+    rig.disk.service();
+    let other = rig.handle.request();
+    hold(true);
+    let ahead = (
+        rig.ask.silent.map(|earlier| rig.handle.ended(earlier)),
+        rig.handle.listing(),
+        rig.handle.latest().map(|reading| reading.outcome.is_ok()),
+        entered(&rig),
+    );
+    assert_eq!(
+        ahead,
+        (Some(true), false, Some(true), (2, [1, 1, 3])),
+        "nothing of the earlier ask stands ahead of the look"
+    );
+    rig.missing.set(rig.reads.get() + 1);
+    let unstamped = rig.step(Some(&named("span-2", Edge::Open, 12_000_000)));
+    rig.missing.set(u32::MAX);
+    let clockless = stated(
+        "open",
+        "unasked",
+        "the owner's clock gave no reading for the request",
+    );
+    let left = (
+        rig.handle.ended(other),
+        rig.handle.listing(),
+        rig.handle.latest().map(|reading| reading.sequence),
+    );
+    assert_eq!(
+        (unstamped, entered(&rig), left),
+        (clockless, (3, [2, 1, 3]), (false, false, Some(1))),
+        "the look's call submitted the other holder's command, which stays out behind the answer"
+    );
+    let close = rig.step(Some(&named("span-2", Edge::Close, 12_000_000)));
+    assert_eq!(
+        (close, entered(&rig), rig.handle.ended(other)),
+        (Step::Open, (5, [2, 1, 5]), false),
+        "the close of the open's run is taken"
+    );
 }
 
 /// An `open` whose second clock reading, the stamp of its request, fails behind the look at a published

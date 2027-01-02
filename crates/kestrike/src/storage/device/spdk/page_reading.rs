@@ -183,13 +183,15 @@ struct Asked {
 /// turns of its serving loop. A step waits in no loop. Its one service call is the driver's own poll and
 /// can last as long as the device takes to answer the commands of a notice that is due, and the bound of
 /// three seconds and the end at two seconds behind the deadline are judged at the clock reading behind
-/// that call. The ask takes a request's answer from the driver's latest publication as it reads it behind
-/// its own service call and at no other place, so a page's line states the clock at which the ask read the
-/// page, which can stand behind the call of the owner's own turn that published it. The step that takes a
-/// request reads the clock twice ahead of its request, makes one service call of the driver and reads the
-/// clock once behind it; where it takes the request behind an ask that ended with no answer it makes two
-/// service calls, the first for its look at that ask's command. Every later step of the request makes one
-/// service call and reads the clock once behind it.
+/// that call. The ask reads the driver's latest publication behind its own service call and at no other
+/// place, so a page's line states the clock at which the ask read the page, which can stand behind the
+/// call of the owner's own turn that published it. The step that takes a request reads the clock twice
+/// ahead of its request, makes one service call of the driver and reads the clock once behind it; where
+/// it takes the request behind an ask that ended with no answer it makes two service calls, the first for
+/// its look at that ask's command. Every later step of the request makes one service call and reads the
+/// clock once behind it. One further read stands against the first of these sentences: where the ask
+/// refuses an `open`, it reads the handle as it stands, with no service call, to tell the two states of
+/// REFUSED-OPEN-UNANSWERED, and takes no answer from that read.
 ///
 /// Invariants the ask keeps:
 ///
@@ -197,18 +199,23 @@ struct Asked {
 ///   clock.
 /// - REFUSED-AHEAD-OF-THE-DRIVER: a request whose deadline has passed or stands more than [`AHEAD_US`]
 ///   ahead at the ask's first reading of the clock, one for which that reading gives none, and a `close`
-///   whose run is not the run of the last `open` this ask answered, are each refused with no call of the
-///   driver. The ask keeps one run, the last `open` it answered, so the `close` of an earlier run is
-///   refused though its `open` was answered. The rule holds a run's two readings to one ask, so to one
-///   clock and one run of the driver. A request for which the clock's second reading, the stamp of the
-///   request, gives none is refused as well: with no call where no earlier ask stands silent, and behind
-///   the one call of ONE-COMMAND where one does. A refused request is answered `unasked`, but for the
-///   `open` of REFUSED-OPEN-UNANSWERED.
+///   whose run is not the run of the last `open` this ask answered, are each answered `unasked` with no
+///   call of the driver. The ask keeps one run, the last `open` it answered, so the `close` of an earlier
+///   run is refused though its `open` was answered. The rule holds a run's two readings to one ask, so to
+///   one clock and one run of the driver. A request for which the clock's second reading, the stamp of
+///   the request, gives none is answered `unasked` as well: with no call where no earlier ask stands
+///   silent, and behind the one call of ONE-COMMAND where one does. One exception stands against these
+///   sentences: an `open` among those requests gets no answer in the two states of
+///   REFUSED-OPEN-UNANSWERED.
 /// - ONE-COMMAND: behind an ask that ended with no answer, the next request makes one service call and is
-///   refused while that ask's receipt reads open, so the ask never requests a page beside a page command
-///   of its own that has not ended. Where the receipt reads ended the ask takes the request in the same
-///   step. It forgets that receipt only where it takes a request: a request that it refuses, by the
-///   standing command or by the request's stamp, leaves the receipt as the one the next request looks at.
+///   answered `unasked` while that ask's receipt reads open, so the ask never requests a page beside a
+///   page command of its own that has not ended. Where the receipt reads ended the ask takes the request
+///   in the same step. An `open` that is refused so gets no answer (REFUSED-OPEN-UNANSWERED). The ask
+///   forgets that receipt only where it takes a request: a request that it refuses, by the
+///   standing command or by the request's stamp, leaves the receipt as the one that the next request to
+///   pass the checks ahead of the look looks at, by one service call. That call is the driver's own poll:
+///   behind a refusal for the stamp it can submit a page command that another holder's request had
+///   waiting, as the first look can.
 /// - RAW-ORDER: behind its request the ask judges each step's reading in the order of the raw volume
 ///   case's reading, the bound first and then the driver's latest publication, which it reads behind its
 ///   own service call and by its own receipt. A reading at or past the ask's bound ([`ASK_BOUND_US`]) is
@@ -259,7 +266,9 @@ struct Asked {
 ///   check refused it, and the step makes no further service call: where the driver's latest publication
 ///   is the loss of its device, and where no request was taken since an ask that ended with no answer and
 ///   that ask's receipt reads open or the driver states a list read outstanding. The word's caller reads
-///   an `unasked` line at status 0 as an `open` that left nothing under way. In the second state a later
+///   an `unasked` line at status 0 as an `open` that left nothing under way. The line speaks of the ask's
+///   own requests: a page command of the serving owner's own can stand behind it as behind any answer,
+///   one that the call of the refused request's own look submitted among them. In the second state a later
 ///   service call can still poll the earlier ask's page command, which the refused `open`'s own look can
 ///   have submitted, or a list read, inside the span; in the first the driver serves nothing, and its
 ///   teardown can still poll a command that an earlier ask left on the admin queue. The ask reads both
@@ -267,9 +276,11 @@ struct Asked {
 ///   it answered: an `open` that ends so is not kept as opened. The handle does not say whose page a list
 ///   read stands behind: while an ask stands silent, a list read behind another asker's page withholds
 ///   the answer as well. A driver that lost its device with no request pending publishes no loss: with no
-///   ask silent neither state holds, and a refused `open` is answered `unasked` until a request that the
-///   ask takes makes the service call in which the driver publishes the loss. Every other refused request
-///   is answered `unasked`, and so is each refused `close`.
+///   ask silent neither state holds, and a refused `open` is answered `unasked` until a service call that
+///   finds a request waiting publishes the loss, the call of a request that the ask takes or a call that
+///   serves another holder's request. Every other refused request
+///   is answered `unasked`, and so is each refused `close`: a refusal of a `close` gets the same line in
+///   every state, and which refusal a `close` meets follows the history, as the run kept does.
 /// - TWO-SECONDS: where ENDED-AND-TAKEN has not come at a clock reading more than [`BEHIND_US`] behind the
 ///   request's deadline, the ask ends with no answer and makes no further service call for the request.
 ///   A step whose clock gives no reading judges no such end.
@@ -277,8 +288,8 @@ struct Asked {
 pub struct Ask {
     handle: StatisticsHandle,
     open: Option<Asked>,
-    /// The receipt of the last ask that ended with no answer, until the ask takes a request behind it
-    /// (ONE-COMMAND).
+    /// The receipt of the last ask that ended with no answer (ONE-COMMAND). The ask holds it until it
+    /// takes a request behind it.
     silent: Option<StatisticsReceipt>,
     /// The run of the last `open` this ask answered, the one run it keeps (REFUSED-AHEAD-OF-THE-DRIVER).
     opened: Option<String>,
@@ -365,8 +376,8 @@ impl Ask {
     ///
     /// # Errors
     ///
-    /// The reason of a request that is refused: the reason of its `unasked` line where it gets one
-    /// (REFUSED-OPEN-UNANSWERED).
+    /// The reason of a request that is answered `unasked`. The `open` of REFUSED-OPEN-UNANSWERED is
+    /// refused with such a reason and gets no line.
     fn taken(
         &mut self,
         request: &Request,
@@ -415,7 +426,9 @@ impl Ask {
     }
 
     /// The answer `lines` to a request of `run` at `edge`, which is kept as the run's `open` where it
-    /// answers one.
+    /// answers one. The run is kept at the step that gives the answer. Whether the owner's helper then
+    /// writes that answer, and whether the word receives it, is not the ask's to see, so the run of an
+    /// `open` can be kept though its word got no line.
     fn answered(&mut self, edge: Edge, run: &str, lines: String) -> Step {
         if edge == Edge::Open {
             self.opened = Some(run.to_owned());

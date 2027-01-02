@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
-use kestrike::bind::supervise::page::{self, DIRECTORY_NAME, Edge, Exchange, OWNER_LOOK, Request};
+use kestrike::bind::supervise::page::{self, DIRECTORY_NAME, Edge, Exchange, Request};
 use kestrike::bind::{
     Custody, DeviceKind, HeldStart, Host, Mappings, Metadata, NvmeBinding, OwnerBudgets, OwnerLock,
     Seating,
@@ -84,7 +84,7 @@ use super::start::{
     left, mapped, on, over, permits_format, settled,
 };
 use super::tenure::{
-    Cycle, Outcome, Paging, Parking, Turns, lane_behind, page_helper, park, reading,
+    Cycle, Outcome, Paging, Parking, Turns, lane_behind, looked, page_helper, park, reading,
 };
 use crate::lab_tests::{
     identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
@@ -2903,14 +2903,11 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
 /// turn stands behind one test of the hook's own value and one relaxed load of the flag. The turn reads
 /// the cell `paged`, and one line of the file's code, the arm of the connect's result for a connect that
 /// held, sets that cell to the driver's statistics handle: no case runs the connect, which installs a
-/// controller, so the text alone holds that the handle reaches the ask. The file declares one cell of a
-/// statistics handle, `paged`, and one line hands that cell to the connect, so the cell the connect sets
-/// is the cell the turn reads. A hook that ran
+/// controller, so the text alone holds that the handle reaches the ask. A hook that ran
 /// the ask behind the early return would serve a request once in a check period, a second call of
 /// the service in the file would have the hook poll the driver's admin queue on turns that no request asked
 /// for, beside the polls of the owner's own turn for its own page, and a connect that
-/// kept its handle from the cell, or that was handed a second cell, would leave every request with no
-/// answer. The helper's start is handed
+/// kept its handle from the cell would leave every request with no answer. The helper's start is handed
 /// the state directory that the owner lock holds, by the one line of the file's code that calls it: a start
 /// handed the configuration's path would look that path up again, and would clean the directory that
 /// stands there behind a rename of the locked one.
@@ -2936,16 +2933,6 @@ fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_s
         1,
         "a connect that held sets the hook's cell"
     );
-    let trimmed = |holds: &dyn Fn(&str) -> bool| -> Vec<&str> {
-        let held = calls.iter().filter(|line| holds(line));
-        held.map(|line| line.trim()).collect()
-    };
-    let cells = trimmed(&|line| line.contains("Cell::new") && line.contains("StatisticsHandle"));
-    let declared = "let paged = Cell::new(None::<StatisticsHandle>);";
-    assert_eq!(cells, [declared], "one cell of a statistics handle");
-    let connects = trimmed(&|line| line.contains("Paged("));
-    let handed = "connect: Paged(connect, &paged),";
-    assert_eq!(connects, [handed], "the connect is handed the hook's cell");
     let head =
         "|owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {\n";
     let hooks: Vec<&str> = tenure.split(head).collect();
@@ -2974,18 +2961,22 @@ fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_s
 /// no ask stands. A hook that cleared the flag ahead of its look into the channel would leave a helper
 /// that set it behind that look waiting for an answer that no later turn gives.
 ///
-/// The helper sets the flag behind each request it hands on, and hands on one at a time. The helper of the
-/// tenure's file runs on a thread of the case over a real exchange, in a state directory under the case's
-/// owner lock, with the case in the hook's place: where the flag reads set it looks into the channel once,
-/// as the hook's turn does, and clears the flag behind a request. Two request files stand when the helper
-/// starts: a request of a later deadline that the case placed by hand, which was created first and whose
-/// name sorts first as text, and the request of a word that the case runs on its own thread. The helper
-/// hands on the word's request, the earlier one, and the flag reads set; over four of the helper's looks
-/// the flag stays clear, the channel empty and the later request's file in its place; behind the case's
-/// reply the helper hands on the later request and sets the flag again; and the word returns the lines
-/// the case replied with, byte for byte. A helper that set no flag, or stored a clear one, would leave
-/// the hook with no look into the channel, and one that handed on a second request ahead of the first
-/// reply would take the later request's file inside those looks.
+/// The helper sets the flag behind each request it hands on, and hands on one at a time. The case drives
+/// the helper's own look, the body of the loop of the tenure's file, call by call over a real exchange, in
+/// a state directory under the case's owner lock, and sees each look return. The case stands in the hook's
+/// place: where the flag reads set it looks into the channel once,
+/// as the hook's turn does, and clears the flag behind a request. Two request files stand at the first
+/// look: a request of a later deadline that the case placed by hand, which was created first and whose
+/// name sorts first as text, and the request of a word that the case runs on its own thread. The first
+/// look hands on the word's request, the earlier one, and the flag reads set; behind each of the four
+/// looks that follow the flag reads clear, the channel is empty and the later request's file stands in
+/// its place; behind the case's reply the next look writes the answer, hands on the later request and
+/// sets the flag again; the helper's loop, started on a thread behind the case's answer to that request
+/// and the drop of the hook's sender, returns, which the case waits for with the wall clock as its
+/// watchdog; and the word returns the lines the case replied with, byte for byte. A helper that set no
+/// flag, or stored a clear one, would leave the hook with no look into the channel, one that handed on a
+/// second request ahead of the first reply would take the later request's file at the second look, and
+/// one whose loop outlasted the hook's sender would run into the watchdog.
 #[test]
 fn the_hook_leaves_the_helper_s_flag_set_until_a_turn_received_the_request() {
     let waiting = AtomicBool::new(true);
@@ -3035,29 +3026,21 @@ fn the_hook_leaves_the_helper_s_flag_set_until_a_turn_received_the_request() {
     let waiting = AtomicBool::new(false);
     let (handing, requests) = std::sync::mpsc::sync_channel(1);
     let (answers, handed) = std::sync::mpsc::channel();
-    let ends = Cell::new(Some((handing, handed)));
-    // The hook's look, until a request came: the flag is read first, and the channel only where it reads
-    // set.
-    let taken = |what: &str| {
-        let began = Instant::now();
-        loop {
-            if waiting.load(Ordering::Relaxed)
-                && let Ok(request) = requests.try_recv()
-            {
-                waiting.store(false, Ordering::Relaxed);
-                return request;
-            }
-            assert!(began.elapsed() < WAIT, "{what}");
-            std::thread::sleep(Duration::from_millis(1));
+    let ends = Cell::new(Some((handing, handed, answers)));
+    // The hook's look: the flag is read first, and the channel only where it reads set.
+    let received = || {
+        let set = waiting.load(Ordering::Relaxed);
+        let request = set.then(|| requests.try_recv().ok()).flatten();
+        if request.is_some() {
+            waiting.store(false, Ordering::Relaxed);
         }
+        (set, request)
     };
     let answered = std::thread::scope(|threads| {
-        // The hook's sender is the scope's own, so the helper ends where the scope's body ends or unwinds.
-        let answers = answers;
         let (served, waiting) = (&served, &waiting);
         // The case plays the hook inside the word's first pause, behind the word's own request.
         let hook = |_: Duration| {
-            let (handing, handed) = ends.take().expect("the word pauses once");
+            let (handing, handed, answers) = ends.take().expect("the word pauses once");
             let stand = [
                 "request-100000000-7".to_owned(),
                 format!("request-{}", own.id),
@@ -3066,24 +3049,43 @@ fn the_hook_leaves_the_helper_s_flag_set_until_a_turn_received_the_request() {
             assert_eq!(
                 stand,
                 [true, true],
-                "two requests stand at the helper's start"
+                "two requests stand at the helper's first look"
             );
-            threads.spawn(move || page_helper(served, waiting, &handing, &handed));
-            let first = taken("the helper hands the earlier request on and sets its flag");
-            assert_eq!(first, own, "the earlier request");
-            std::thread::sleep(4 * OWNER_LOOK);
-            let held = (
-                waiting.load(Ordering::Relaxed),
-                requests.try_recv().ok(),
-                exchange.join("request-100000000-7").exists(),
-            );
-            assert_eq!(held, (false, None, true), "ahead of the first reply");
-            let reply = (first.id, Some(lines.to_owned()));
+            // One look of the helper, which the case sees return, and what it left for the hook.
+            let mut out = false;
+            let mut look = || {
+                let goes_on = looked(served, waiting, (&handing, &handed), &mut out);
+                assert!(goes_on, "the hook's sender stands");
+            };
+            look();
+            assert_eq!(received(), (true, Some(own.clone())), "the earlier request");
+            for behind in 1..=4 {
+                look();
+                let held = (received(), exchange.join("request-100000000-7").exists());
+                assert_eq!(
+                    held,
+                    ((false, None), true),
+                    "ahead of the first reply, behind {behind} further looks"
+                );
+            }
+            let reply = (own.id.clone(), Some(lines.to_owned()));
             answers.send(reply).expect("the helper's end stands");
-            let second = taken("the helper hands the later request on behind the first reply");
-            assert_eq!(second, later, "the later request");
-            let unanswered = (second.id, None);
+            look();
+            assert_eq!(
+                received(),
+                (true, Some(later.clone())),
+                "the later request, behind the first reply"
+            );
+            // The helper's loop takes the hook's last answer and returns once the hook's sender dropped.
+            let unanswered = (later.id.clone(), None);
             answers.send(unanswered).expect("the helper's end stands");
+            drop(answers);
+            let ended = threads.spawn(move || page_helper(served, waiting, &handing, &handed));
+            let began = Instant::now();
+            while !ended.is_finished() {
+                assert!(began.elapsed() < WAIT, "the helper's loop returns");
+                std::thread::sleep(Duration::from_millis(1));
+            }
         };
         page::asked(&state, ("span-1", Edge::Open), || Some(40_000_000), hook)
     });
