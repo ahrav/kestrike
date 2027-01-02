@@ -351,7 +351,14 @@
 //! a pair, and another record under its name, bind no start. A stop that finds no whole `ready` record ahead
 //! of its words, as for a unit that is still coming up, runs them and
 //! exits 1: the `end` record they leave is bound to no start. The words
-//! run ahead of every line the step writes on the error stream. The state
+//! run ahead of every line the step writes on the error stream. A line of
+//! the step is NOT KEPT where the error stream does not take the line
+//! inside two seconds; the step then ends at its status without it. The
+//! step hands the lines of one end over together, the line of a refused
+//! state directory ahead of the line on the words, and waits those two
+//! seconds once; the case
+//! `a_stop_a_word_and_a_check_of_requests_whose_error_stream_takes_no_byte_end_by_their_status`
+//! of `crates/kestrike/tests/client_cli.rs` shows it. The state
 //! directory keeps one `end` record: a start that begins there between the
 //! words' return and the step's read of it removes it, and the stop of a
 //! start that met its rule then exits 1.
@@ -415,7 +422,9 @@
 //! on the error stream, where
 //! no service listens, the entry `requests` is none a served start binds,
 //! no whole reply came within the step's limit and
-//! one minute, or standard output refuses the line. A word reads the entry
+//! one minute, or standard output refuses the line. The reason is NOT KEPT
+//! where the error stream does not take the line inside two seconds; the
+//! step then ends at its status without it, as the same case shows. A word reads the entry
 //! through the state directory as it holds it, follows no link there, and
 //! connects only to a socket that root or this user owns and that neither
 //! its group nor others can write. A word's whole exchange has one bound,
@@ -661,6 +670,7 @@
 //! `check:status`, `check:fill`, `check:put`, `check:session`,
 //! `check:tenure`, `check:get`, `check:miss`,
 //! `check:concurrent`; it is null where `ok` is true. It exits 0 once the line went out, as `check` does.
+//! Why no status was read, and a line that standard output refused, follow on the error stream, both in one wait. Such a line is NOT KEPT where the error stream does not take the line inside two seconds; the step then ends at its status, which is the `RESULT` line's alone, without it, as the same case shows.
 //!
 //! Every step exits 2 for words it refuses, a start's deadline word of zero
 //! among them, with the usage line, before any
@@ -671,6 +681,8 @@
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
+//! The reason is NOT KEPT where the error stream does not take the line inside two seconds; the step then ends at its status without it.
+//! Three cases of `crates/kestrike/tests/client_cli.rs` show it: `a_start_whose_error_stream_takes_no_byte_ends_at_one_two_seconds_behind_its_spawn` of a start, `a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line` of a `check`, and `a_stop_a_word_and_a_check_of_requests_whose_error_stream_takes_no_byte_end_by_their_status` of a `stop`, of a request word and of a `check requests`.
 //!
 //! The records and the lines hold the same pairs, `key=value` with no
 //! space in a value, one to a line in a record and space-separated behind
@@ -851,6 +863,7 @@
 //! A `check` and every step whose words are refused block SIGXFSZ on the writing thread. If a `RESULT` or usage line reaches the process's file size limit, the write fails and the step exits with status 1 or 2.
 //! A `format-set` ignores SIGXFSZ ahead of its set: a set that meets that limit fails as a write, and the step exits 2.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
+//! The lines that a `stop`, a request word and a `check requests` write on the error stream go out on a helper thread, which blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of its write and starts behind the return of a `stop`'s words: such a line that meets the file size limit, or a pipe whose reader closed, fails as a write, such a line of a background job goes to its terminal under the terminal's `TOSTOP`, and the step ends at its status.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the second count,
 //! the `ready` record's publication, up to two seconds for the `READY`

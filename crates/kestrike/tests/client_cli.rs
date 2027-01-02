@@ -2016,12 +2016,14 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
 }
 
 /// A `check` whose standard output is a regular file, and a command line whose words the program refuses and
-/// whose error stream is one, end by their status at the process's file size limit, not by SIGXFSZ. The
-/// controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, and `serve` with no
-/// further word exits 2 with the usage in the file. Under a limit of zero the line's write and the usage's
-/// write each fail as a write: the `check` exits 1, the refused words exit 2, and each file stays empty.
+/// a `stop` with no start up whose error stream is one, end by their status at the process's file size limit,
+/// not by SIGXFSZ. The controls, with no limit: the `check` exits 0 with its `RESULT` line in the file, `serve`
+/// with no further word exits 2 with the usage in the file, and the `stop` exits 1 with its reason in the file.
+/// Under a limit of zero the line's write, the usage's write and the reason's write each fail as a write: the
+/// `check` exits 1, the refused words exit 2, the `stop` exits 1, and each file stays empty.
 #[test]
-fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_by_the_signal() {
+fn a_check_refused_words_and_a_stop_at_the_file_size_limit_end_by_their_status_and_not_by_the_signal()
+ {
     let root = scratch("limit-check");
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
@@ -2040,9 +2042,22 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
     );
     let check: [&OsStr; 3] = ["check".as_ref(), "--state".as_ref(), state.as_os_str()];
     let refused: [&OsStr; 1] = ["serve".as_ref()];
+    let stop: [&OsStr; 5] = [
+        "stop".as_ref(),
+        "--state".as_ref(),
+        state.as_os_str(),
+        "--".as_ref(),
+        "true".as_ref(),
+    ];
     for (words, status, stream, said) in [
         (&check[..], [0, 1], "out", "RESULT {"),
         (&refused[..], [2, 2], "err", "usage: kestrike-client "),
+        (
+            &stop[..],
+            [1, 1],
+            "err",
+            "kestrike-client: no whole ready record stood ahead of the stop's words",
+        ),
     ] {
         let step = |under_limit: bool| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
@@ -3624,5 +3639,166 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
         reader.read_to_end(&mut taken).unwrap();
         assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
     }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The words of a `stop` for the state directory `state`, with `program` as the words behind `--`.
+fn stop_words<'a>(state: &'a OsStr, program: &[&'a OsStr]) -> Vec<&'a OsStr> {
+    let head = ["stop".as_ref(), "--state".as_ref(), state, "--".as_ref()];
+    head.into_iter().chain(program.iter().copied()).collect()
+}
+
+/// The words of `step`, a request word or `check requests`, for the state directory `state`, with `rest` behind them.
+fn asking_words<'a>(step: &[&'a str], state: &'a OsStr, rest: &[&'a str]) -> Vec<&'a OsStr> {
+    let step = step.iter().copied().map(OsStr::new);
+    let rest = rest.iter().copied().map(OsStr::new);
+    step.chain(["--state".as_ref(), state])
+        .chain(rest)
+        .collect()
+}
+
+/// The words of a `check requests` behind its state directory.
+const CHECKED_REQUESTS: [&str; 8] = [
+    "--seed",
+    "7",
+    "--cycle",
+    "2",
+    "--threads",
+    "4",
+    "--gets",
+    "100",
+];
+
+/// The `RESULT` line of a `check requests` that read no status.
+const NO_STATUS: &str = "RESULT {\"ok\": false, \"open\": null, \"reason_code\": \"check:status\", \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}\n";
+
+/// `stop`, a request word and `check requests` end by their status over an
+/// error stream that takes no byte. Each hands the lines of its end over
+/// once and waits two seconds for them, so it exits at least two but less
+/// than four seconds after its spawn, at the status its work decided, and
+/// no byte of a line enters the pipe. The rows: a `stop` with no start up,
+/// whose words run and which ends at 1; a `stop` whose state directory is
+/// refused and whose words end at 1, whose two lines share the one wait;
+/// the word `status` with no service, at 1 with no line on standard
+/// output; and a `check requests` with no service, at 0 with its `RESULT`
+/// line.
+///
+/// The case rejects a step that writes a line on the thread that decides
+/// its status, which this case's own kill ends with no status, and a
+/// `stop` that waits once for each of its two lines, which exits four
+/// seconds or more after its spawn.
+#[test]
+fn a_stop_a_word_and_a_check_of_requests_whose_error_stream_takes_no_byte_end_by_their_status() {
+    use std::io::Read;
+    let root = scratch("steps-unheard");
+    let (absent, state, ran) = (root.join("absent"), root.join("state"), root.join("ran"));
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    let (absent, state) = (absent.as_os_str(), state.as_os_str());
+    for (step, status, line) in [
+        (
+            stop_words(state, &["touch".as_ref(), ran.as_os_str()]),
+            1,
+            "",
+        ),
+        (stop_words(absent, &["false".as_ref()]), 1, ""),
+        (asking_words(&["status"], state, &[]), 1, ""),
+        (
+            asking_words(&["check", "requests"], state, &CHECKED_REQUESTS),
+            0,
+            NO_STATUS,
+        ),
+    ] {
+        let (mut reader, writer) = full_pipe();
+        let (ended, output, waited) = alone(|| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(&step)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(writer);
+            let began = now();
+            let child = Started::spawn(&mut command);
+            // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
+            drop(command);
+            let (ended, output) = ended_or_killed(child);
+            (ended, output, began.elapsed())
+        });
+        let code = ended.and_then(|ended| ended.code());
+        assert_eq!(code, Some(status), "{step:?}: the step inside the bound");
+        held_to(STREAM_WAIT, waited);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), line, "{step:?}");
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).unwrap();
+        assert!(
+            taken.iter().all(|byte| *byte == b'.'),
+            "{step:?}: the pipe's fill"
+        );
+    }
+    assert!(ran.exists(), "the stop's words ran ahead of its wait");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The lines of `stop`, of a request word and of `check requests` on an
+/// error stream that is read: each whole, behind the program's name, and
+/// two lines of one end in their order. Each text is written out here:
+/// the refusal of a state directory that does not stand, the sentence of
+/// each end of `stop`, the system's words for an entry that does not stand
+/// and for a descriptor that takes no write, and the path of the socket as
+/// the program names it.
+///
+/// The rows: a `stop` with no start up; a `stop` whose state directory is
+/// refused, with words that end at 0, with words that end at 1 and with
+/// words that do not run, the line of the directory ahead of the line of
+/// the words; the word `status` with no service; and a `check requests`
+/// with no service, with standard output piped and with standard output
+/// open for reading alone, the line of the unread status ahead of the line
+/// of the refused write.
+///
+/// The case rejects a step that writes the two lines of one end in the
+/// other order, one that keeps the line of the directory back where the
+/// words failed, and one whose line lacks the program's name or its line
+/// feed.
+#[test]
+fn a_stop_a_word_and_a_check_of_requests_write_each_line_whole_and_in_its_order() {
+    let root = scratch("steps-heard");
+    let (absent, state, none) = (root.join("absent"), root.join("state"), root.join("none"));
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    let unheld = format!("kestrike-client: --state: {absent:?} names no entry\n");
+    let unbound = "kestrike-client: no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start\n";
+    let ended = "kestrike-client: the stop's words ended at exit status: 1\n";
+    let unrun =
+        "kestrike-client: the stop's words did not run: No such file or directory (os error 2)\n";
+    let socket = state.join("requests");
+    let unreached =
+        format!("kestrike-client: {socket:?}: No such file or directory (os error 2)\n");
+    let unwritten = "kestrike-client: standard output: Bad file descriptor (os error 9)\n";
+    let (absent, state) = (absent.as_os_str(), state.as_os_str());
+    // Each row: the step's words, whether standard output is piped or open for reading alone, and the status, the standard output and the error stream's lines it ends with.
+    let ends = |step: Vec<&OsStr>, piped: bool, status: i32, line: &str, said: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        command.env_clear().args(&step).stdin(Stdio::null());
+        if !piped {
+            command.stdout(fs::File::open("/dev/null").unwrap());
+        }
+        let output = ran(&mut command);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{step:?}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), line, "{step:?}");
+        assert_eq!(stderr, said.concat(), "{step:?}");
+    };
+    let (yes, no): (&OsStr, &OsStr) = ("true".as_ref(), "false".as_ref());
+    ends(stop_words(state, &[yes]), true, 1, "", &[unbound]);
+    ends(stop_words(absent, &[yes]), true, 1, "", &[&unheld]);
+    ends(stop_words(absent, &[no]), true, 1, "", &[&unheld, ended]);
+    let absent_program = stop_words(absent, &[none.as_os_str()]);
+    ends(absent_program, true, 1, "", &[&unheld, unrun]);
+    let status = asking_words(&["status"], state, &[]);
+    ends(status, true, 1, "", &[&unreached]);
+    let check = || asking_words(&["check", "requests"], state, &CHECKED_REQUESTS);
+    ends(check(), true, 0, NO_STATUS, &[&unreached]);
+    ends(check(), false, 1, "", &[&unreached, unwritten]);
     let _ = fs::remove_dir_all(&root);
 }

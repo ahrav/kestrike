@@ -400,7 +400,7 @@
 //!   SIGXFSZ ahead of its set and leaves it ignored, so a set at that
 //!   limit fails as a write and the step ends at 2. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
-//!   `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The step waits at most `SAID` for the helper.
+//!   `complained` sends pre-guard start refusals, `check` reasons and the error lines of `stop`, of a request word and of `check requests` to a helper thread. The step waits at most `SAID` for the helper, once for all the lines of one end, and keeps its exit status whether or not a line went out. `stop` hands its lines over behind the return of its words, so the helper starts behind them.
 //!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 //!   Like usage output, the zero-limit diagnostic is best effort. A helper
 //!   thread writes the diagnostic through a duplicate of the error stream
@@ -592,7 +592,8 @@ const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
 /// streams that take its last lines, how long a step whose words are
 /// refused waits on the error stream that takes its usage, and how long a
-/// `check` and a start refused ahead of its guard wait on the error stream
+/// `check`, a start refused ahead of its guard, a `stop`, a request word
+/// and a `check requests` wait on the error stream
 /// that takes their lines: the time the
 /// environment gives the native libraries' last lines as well, and one
 /// value for all of them. For a start
@@ -2149,25 +2150,18 @@ impl Supervisor for Logged {
     }
 }
 
-/// Writes `line` on the error stream. A case's line goes through the print
+/// Writes `line` on the error stream of a case: through the print
 /// family, which the test harness captures with the case's own output, and
-/// first to the case's listener where it set one. A start under its guard
+/// first to the case's listener where it set one. [`complained`] calls it
+/// for each line on the calling thread in test builds alone; outside them
+/// no line goes out on the calling thread. A start under its guard
 /// writes no line this way: SIGNAL gives its lines to a helper thread, as
 /// it gives the usage of refused words.
-/// [`complained`] sends pre-guard start refusals and `check` reasons to a helper thread.
-/// In test builds, [`complained`] calls `complain` for each line on the calling thread.
+#[cfg(test)]
 fn complain(line: impl Display) {
-    #[cfg(test)]
-    {
-        let line = line.to_string();
-        HEARD.with_borrow_mut(|heard| heard.iter_mut().for_each(|hear| hear(&line)));
-        eprintln!("{PROGRAM}: {line}");
-    }
-    #[cfg(not(test))]
-    {
-        let line = format!("{PROGRAM}: {line}\n");
-        let _ = std::io::stderr().lock().write_all(line.as_bytes());
-    }
+    let line = line.to_string();
+    HEARD.with_borrow_mut(|heard| heard.iter_mut().for_each(|hear| hear(&line)));
+    eprintln!("{PROGRAM}: {line}");
 }
 
 /// A case's listener on the error stream: it gets each line where the line
@@ -2211,13 +2205,7 @@ fn handoff_step() {
     }
 }
 
-/// A step that ended otherwise than STATUS asks: its reason on the error stream, and status 1.
-fn failed(reason: impl Display) -> u8 {
-    complain(reason);
-    1
-}
-
-/// `complained` waits at most [`SAID`] for a helper to write diagnostics to standard error. Test builds call [`complain`] on the calling thread.
+/// `complained` waits at most [`SAID`] for a helper to write diagnostics to standard error, once for all of `lines`, which go out in their order. Test builds call [`complain`] on the calling thread.
 /// `complained` drops the lines if standard error duplication fails, the helper thread fails to start, or the helper fails to block SIGXFSZ, SIGPIPE and SIGTTOU.
 fn complained(lines: Vec<String>) {
     #[cfg(test)]
@@ -2424,7 +2412,7 @@ fn refused(reason: impl Display) -> u8 {
     1
 }
 
-/// [`refused`] for a start whose locks' acquisition swept staging names: `swept`, the sweep's lines, go out ahead of `reason` in the one wait of [`complained`].
+/// [`refused`] with lines ahead of its reason: `swept` goes out ahead of `reason` in the one wait of [`complained`]. `swept` holds the sweep's lines of a start whose locks' acquisition swept staging names, and the `--state` line of a `stop` whose words failed behind a refused state directory.
 fn refused_behind(swept: Vec<String>, reason: impl Display) -> u8 {
     complained(swept.into_iter().chain([reason.to_string()]).collect());
     1
@@ -3380,6 +3368,7 @@ pub(crate) fn native_stages() -> Native {
 /// `stop` reads the end record by STATUS when `program` exits 0 and the pre-run checks found a complete ready record and a missing end entry. The end record must match the ready record on `run`, `first`, and `second`.
 /// A stop that found no complete ready record before `program` has no start to bind the end record to and ends at 1.
 /// `program` runs before every line `stop` writes on the error stream, so a reader that takes none of that stream delays no stop.
+/// Each end of `stop` hands its lines to [`complained`] in one call, the `--state` line of a refused state directory ahead of the line on `program`, so `stop` waits at most [`SAID`] on the error stream in all and ends at its status whether or not a line went out.
 /// The state directory keeps one end record: a start that begins there between `program`'s return and the read of the end record removes it, and the stop of a start that met its rule then ends at 1.
 fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     let state = held(state);
@@ -3388,45 +3377,52 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         (state, *trusted, up, state.link_metadata(OsStr::new(END)))
     });
     let ran = Command::new(program).args(arguments).status();
-    let before = match before {
-        Ok(before) => Some(before),
-        Err(refused) => {
-            complain(format_args!("--state: {refused}"));
-            None
-        }
+    let (before, unheld) = match before {
+        Ok(before) => (Some(before), Vec::new()),
+        Err(reason) => (None, vec![format!("--state: {reason}")]),
     };
     match ran {
         Ok(status) if status.success() => {}
-        Ok(status) => return failed(format_args!("the stop's words ended at {status}")),
-        Err(error) => return failed(format_args!("the stop's words did not run: {error}")),
+        Ok(status) => {
+            return refused_behind(unheld, format_args!("the stop's words ended at {status}"));
+        }
+        Err(error) => {
+            return refused_behind(
+                unheld,
+                format_args!("the stop's words did not run: {error}"),
+            );
+        }
     }
     let Some((state, trusted, up, stood)) = before else {
+        complained(unheld);
         return 1;
     };
     match stood {
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => {}
         Ok(_) => {
-            return failed("an end record stood ahead of the stop's words: no served start was up");
+            return refused(
+                "an end record stood ahead of the stop's words: no served start was up",
+            );
         }
         Err(error) => {
-            return failed(format_args!(
+            return refused(format_args!(
                 "the end record could not be looked up ahead of the stop's words: {error}"
             ));
         }
     }
     let Some(up) = up else {
-        return failed(
+        return refused(
             "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start",
         );
     };
     match End::read(state, trusted) {
-        Ok(end) if end.run != up.run => failed(format_args!(
+        Ok(end) if end.run != up.run => refused(format_args!(
             "the end record is another start's than the one that was up: it names run={}, and the ready record named run={}",
             end.run, up.run
         )),
         // A start records the same `first` and `second` counts in its ready and end records.
         Ok(end) if end.first != up.first || end.second.as_ref() != Some(&up.second) => {
-            failed(bounded(format!(
+            refused(bounded(format!(
                 "the ready and end records of run={} disagree on their counts: the end record holds first={} second={}, and the ready record held first={} second={}",
                 up.run,
                 counted(end.first.as_ref()),
@@ -3436,13 +3432,15 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             )))
         }
         Ok(end) if end.kind == Kind::Serve && end.ok() => 0,
-        Ok(end) => failed(bounded(format!(
+        Ok(end) => refused(bounded(format!(
             "the end record reads no stop that freed: {}: {}",
             end.unmet().unwrap_or("it is the record of a start-fail"),
             end.record(&[]).line("END").escape_debug()
         ))),
-        Err(Unread::Absent) => failed("the state directory holds no whole end record: none stands"),
-        Err(Unread::Failed(why) | Unread::Unmade(why)) => failed(bounded(format!(
+        Err(Unread::Absent) => {
+            refused("the state directory holds no whole end record: none stands")
+        }
+        Err(Unread::Failed(why) | Unread::Unmade(why)) => refused(bounded(format!(
             "the state directory holds no whole end record: {why}"
         ))),
     }
@@ -3642,7 +3640,7 @@ pub(crate) fn checked(
 /// `check`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
-/// `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The call waits at most `SAID` for the helper.
+/// `complained` sends pre-guard start refusals, `check` reasons and the error lines of `stop`, of a request word and of `check requests` to a helper thread. The call waits at most `SAID` for the helper, once for all the lines of the end it takes.
 /// A helper whose write the error stream has not taken by then keeps running behind the call's return, with its duplicate of that stream, until its write returns or the process exits.
 /// In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 /// The word `format-set` takes no lock and reads no state
@@ -3727,7 +3725,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             match reply {
                 // A word exits by its reply: 0 where the step passed, which a first word of `ok`, whole, says.
                 Ok(reply) => u8::from(words::passed(&reply).is_none()),
-                Err(refused) => failed(refused),
+                Err(reason) => refused(reason),
             }
         }
         Step::CheckRequests {
@@ -3749,13 +3747,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let (open, first_hit_ms) = words::opened(told, seed, arm);
             // The verdict's line goes out first; why no status was read follows on the error stream.
             let written = said(&result(reason, open, first_hit_ms));
-            if let Err(unread) = status {
-                complain(unread);
-            }
-            match written {
-                Ok(()) => 0,
-                Err(refused) => failed(refused),
-            }
+            // STATUS: the `RESULT` line's write alone decides the exit status, so both reasons share the one wait of at most [`SAID`].
+            let unwritten = written.as_ref().err().cloned();
+            complained(status.err().into_iter().chain(unwritten).collect());
+            u8::from(written.is_err())
         }
         Step::FormatSet => crate::failover::rollout::print::word("kestrike-client"),
     }
