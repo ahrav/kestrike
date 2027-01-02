@@ -17,11 +17,12 @@ use super::super::cell::rules::{Composition, Event};
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
+use super::super::cell::tools::sha256_of;
 use super::characterize_tests::Refusing;
-use super::judged::{Counts, counting, judged_as, rate, resulted};
-use super::measure::finished_sealed;
+use super::judged::{Counts, counting, judged_as, rate, resulted, stood};
+use super::measure::{finished_sealed, stale};
 use super::measure_tests::{
-    CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in, unrepaired,
+    ATTEMPT, CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, RECEIPT, Run, arm_stated, inputs, stand_in,
 };
 use super::relay::{self, CAPTURED, SUFFIX};
 use super::tenure_tests::{Dir, FIRST_US, TAPE, plan, unfresh};
@@ -49,7 +50,7 @@ const NONE_IDS: [&str; 7] = [
 ];
 
 /// The stand-in for the tools of `measure_tests`, with [`NONE`] as the arm "none"'s lines.
-fn judge(inputs: &Inputs, status: i32) {
+pub(super) fn judge(inputs: &Inputs, status: i32) {
     judge_with(inputs, &NONE, status);
 }
 
@@ -65,10 +66,11 @@ fn judge_of(inputs: &Inputs, none: &[&str], capture: &[&str], status: i32) {
     std::fs::write(inputs.state.join("none.out"), lines).unwrap();
 }
 
-/// Publishes `ended`'s record in the state directory of `inputs`, as a run's end publishes it, and returns the record as published.
+/// Publishes `ended`'s record and its receipt in the state directory of `inputs`, as a run that retired an earlier receipt does, and returns the record as published.
 fn published(inputs: &Inputs, ended: Ended) -> Value {
+    stale(&inputs.state, RECEIPT).expect("premise: an earlier receipt is retired");
     let mut printed = Vec::new();
-    finished_sealed(inputs, ended, true, &mut printed, || {});
+    finished_sealed(inputs, (ended, ATTEMPT), true, &mut printed, || {});
     let text = std::fs::read_to_string(inputs.state.join(RECORD)).unwrap();
     serde_json::from_str(&text).unwrap()
 }
@@ -168,12 +170,12 @@ fn run_abandoned(abandon_us: Option<u64>) -> Run {
 }
 
 /// A fixture run whose capture pass runs to its end ([`run_abandoned`]).
-fn run() -> Run {
+pub(super) fn run() -> Run {
     run_abandoned(None)
 }
 
 /// [`WHOLE`] preserves the published text of a complete two-arm run for reuse across cases.
-static WHOLE: LazyLock<String> = LazyLock::new(|| {
+pub(super) static WHOLE: LazyLock<String> = LazyLock::new(|| {
     let run = run();
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
@@ -220,10 +222,29 @@ fn the_fixture_s_record_states_the_spans_its_end_counted_from_the_arm_none_s_sam
     assert_eq!(checked(holding().path()).0, 0, "the checker reads it");
 }
 
+/// The receipt of `record`, in the words the measure case lodges: the record's attempt and the digest of its published text.
+pub(super) fn receipt_of(record: &Value) -> String {
+    let (attempt, digest) = (
+        &record["attempt"],
+        sha256_of(format!("{record}\n").as_bytes()),
+    );
+    format!("{{\"attempt\":{attempt},\"record_sha256\":\"{digest}\"}}\n")
+}
+
+/// Puts `record` in `state` as a measure leaves it: one of exit 0 beside its receipt, and one of another exit with none.
+fn put(state: &Path, record: &Value) {
+    std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+    let receipt = state.join(RECEIPT);
+    match record["exit"] == 0 {
+        true => std::fs::write(receipt, receipt_of(record)).unwrap(),
+        false => drop(std::fs::remove_file(receipt)),
+    }
+}
+
 /// Each case can modify its copy of [`WHOLE`] independently.
-fn holding() -> Dir {
+pub(super) fn holding() -> Dir {
     let state = Dir::new();
-    std::fs::write(state.path().join(RECORD), &*WHOLE).unwrap();
+    put(state.path(), &whole());
     state
 }
 
@@ -240,7 +261,7 @@ fn variables(state: &Path, cycle: &str) -> impl Fn(&str) -> Option<OsString> {
 }
 
 /// The case over the state directory `state`: its exit, and the object of its one `RESULT` line, or `None` where it printed nothing. Whatever it printed is that one line, a line feed ahead of the tag and one behind the object.
-fn checked(state: &Path) -> (i32, Option<Value>) {
+pub(super) fn checked(state: &Path) -> (i32, Option<Value>) {
     checked_under(&variables(state, "1"))
 }
 
@@ -379,7 +400,7 @@ fn a_record_with_no_targets_file_owes_the_rows_of_its_kind_whatever_owed_it_stat
     let dir = Dir::new();
     let state = dir.path();
     let read = |record: &Value| {
-        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        put(state, record);
         let (exit, result) = checked(state);
         let stated = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
         (exit, result.map(stated))
@@ -474,20 +495,19 @@ fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
     let (exit, result) = checked(run.state.path());
     let result = result.expect("a RESULT line");
     assert_eq!((exit, &result["ok"]), (0, &json!(true)), "both rows");
-    let name = run.state.path().join(RECORD);
     for arm in ["none", "capture"] {
         let mut emptied = record.clone();
         emptied["arms"][arm]["owed"] = json!([]);
-        std::fs::write(&name, format!("{emptied}\n")).unwrap();
+        put(run.state.path(), &emptied);
         let read = checked(run.state.path());
         assert_eq!(read, (1, None), "{arm}: printed with no owed row");
     }
-    std::fs::write(&name, format!("{record}\n")).unwrap();
+    put(run.state.path(), &record);
     assert_eq!(checked(run.state.path()).0, 0, "the record as published");
     let owing = |arm: &str, ids: &[&str]| {
         let mut other = record.clone();
         other["arms"][arm]["owed"] = json!(ids);
-        std::fs::write(&name, format!("{other}\n")).unwrap();
+        put(run.state.path(), &other);
         checked(run.state.path()).0
     };
     let (none, capture) = (owed.0, owed.1);
@@ -503,7 +523,7 @@ fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
     let twice = [capture[0], capture[1], capture[0]];
     assert_eq!(owing("capture", &twice), 1, "one row twice");
     assert_eq!(owing("none", &[none[0], "made.refill-time"]), 1);
-    std::fs::write(&name, format!("{record}\n")).unwrap();
+    put(run.state.path(), &record);
 
     judge_of(&inputs, &[NONE[2]], &asked, 0);
     let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
@@ -657,7 +677,7 @@ fn a_second_open_whose_format_version_is_no_u16_is_refused() {
             Some(version) => open.insert("format_version".to_owned(), version),
             None => open.remove("format_version"),
         };
-        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        put(state, &record);
         let read = resulted(&record.to_string(), ("made-run-1", 1), "made");
         (read, checked(state))
     };
@@ -781,7 +801,7 @@ fn changed(state: &Path, change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Va
     let stood = record["measures"].clone();
     change(&mut record);
     recounted(&mut record, &stood);
-    std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+    put(state, &record);
     let (exit, result) = checked(state);
     let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
     (exit, result.map(read))
@@ -868,7 +888,44 @@ fn a_record_of_exit_0_whose_measures_is_not_the_count_of_its_relayed_ids_is_refu
     }
 }
 
-/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, `undelivered` and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is a text and a count of 0 hits reported from draining in each of the five phases.
+/// At exit 0 the checker reads a record beside its own receipt alone. With no receipt, with the receipt of another attempt's record and with an entry that the read refuses it exits 1 and prints no `RESULT`, by one line, and a record that states no attempt ends the same way by a line of its own.
+#[test]
+fn a_record_of_exit_0_is_read_beside_its_own_receipt_alone() {
+    let mut another = whole();
+    another["attempt"] = "another attempt".into();
+    let unreceived =
+        "cell-record: the record states exit 0 and its receipt does not stand at cell-receipt";
+    for (what, line) in [
+        ("no receipt", unreceived),
+        ("another record's receipt", unreceived),
+        ("a link to its receipt", unreceived),
+        ("no attempt", "cell-record: the record states no attempt"),
+    ] {
+        let dir = holding();
+        let state = dir.path();
+        assert_eq!(checked(state).0, 0, "the control");
+        let receipt = state.join(RECEIPT);
+        match what {
+            "no receipt" => std::fs::remove_file(&receipt).unwrap(),
+            "another record's receipt" => std::fs::write(&receipt, receipt_of(&another)).unwrap(),
+            "a link to its receipt" => {
+                let elsewhere = state.join("elsewhere");
+                std::fs::rename(&receipt, &elsewhere).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &receipt).unwrap();
+            }
+            _ => {
+                let mut record = whole();
+                record.as_object_mut().unwrap().remove("attempt");
+                put(state, &record);
+            }
+        }
+        assert_eq!(checked(state), (1, None), "{what}");
+        let refused = stood(state, ("made-run-1", 1), "made");
+        assert_eq!(refused, Err(line.to_owned()), "{what}");
+    }
+}
+
+/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit` and `verdict`. It accepts an absent or null `unsynced`. It requires a `kernel_read` that is a text and a count of 0 hits reported from draining in each of the five phases.
 #[test]
 fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     let dir = holding();
@@ -892,7 +949,6 @@ fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
         "release",
         "judge",
         "limit",
-        "undelivered",
         "verdict",
     ] {
         assert_eq!(whole.get(mark), Some(&Value::Null), "{mark}");
@@ -954,7 +1010,7 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
     let ended = run.ended(&inputs, Ok(&run.none), true);
     assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
     let mut printed = Vec::new();
-    let exit = finished_sealed(&inputs, ended, false, &mut printed, || {});
+    let exit = finished_sealed(&inputs, (ended, ATTEMPT), false, &mut printed, || {});
     let name = run.state.path().join(RECORD);
     assert!(exit == 1 && !name.exists(), "a seal that published nothing");
     let printed = String::from_utf8(printed).unwrap();
@@ -979,57 +1035,8 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
     assert_eq!(result["open"], "cold", "the run's opens stand");
 
     record["exit"] = 0.into();
-    std::fs::write(&name, format!("{record}\n")).unwrap();
+    put(run.state.path(), &record);
     assert_eq!(checked(run.state.path()), (1, None), "with exit 0");
-}
-
-/// A run whose standard output refused its lines reads `judged:cut`: the measure case publishes its record ahead of the lines' delivery and, where a write of them fails, publishes it once more with exit 1 and the error's kind under `undelivered`, so the record of a command that ended with status 1 and delivered no output does not read `ok`. That second record keeps its `arms` and its `seen` as the first stated them, both arms printed and both events seen beside their figures, and `RESULT` states both recovery figures as null for it: a record whose exit is not 0 restates none. The record's `undelivered` is held to null or a text.
-#[test]
-fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
-    let run = run();
-    let inputs = inputs(run.state.path(), false);
-    judge(&inputs, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
-    let exit = finished_sealed(&inputs, ended, true, &mut Refusing, || {});
-    assert_eq!(exit, 1, "the command's status");
-    let text = std::fs::read_to_string(run.state.path().join(RECORD)).unwrap();
-    let record: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        (&record["exit"], &record["undelivered"], &record["cut"]),
-        (&json!(1), &json!("BrokenPipe"), &Value::Null)
-    );
-    let both = json!({"first_recovered_hit": true, "refill_time": true});
-    assert_eq!(record["seen"], both, "premise: the repair keeps seen");
-    assert!(record["first_recovered_hit"].is_number() && record["refill_time"].is_number());
-    let printed = ["none", "capture"].map(|arm| &record["arms"][arm]["printed"]);
-    assert_eq!(printed, [&json!(true); 2], "premise: and its arms");
-    let (exit, result) = checked(run.state.path());
-    let result = result.expect("a RESULT line");
-    assert_eq!(
-        (exit, &result["ok"], &result["reason_code"]),
-        (0, &json!(false), &json!("judged:cut"))
-    );
-    assert_eq!(
-        (&result["first_hit_ms"], &result["refill_s"]),
-        (&Value::Null, &Value::Null),
-        "no recovery figure of a record whose exit is not 0"
-    );
-
-    for (what, stated) in [
-        ("a number", Some(json!(1))),
-        ("a truth", Some(json!(true))),
-        ("no member", None),
-    ] {
-        let mut other = record.clone();
-        let members = other.as_object_mut().unwrap();
-        match stated {
-            Some(stated) => members.insert("undelivered".to_owned(), stated),
-            None => members.remove("undelivered"),
-        };
-        let read = resulted(&other.to_string(), ("made-run-1", 1), "made");
-        assert!(read.is_err(), "{what}: {read:?}");
-    }
 }
 
 /// Each recovery figure of the record is a whole count of microseconds from 0 to 2^32 seconds: the whole microseconds nearest to it, over 10^6, give back the stated number. The measure case states a figure of at most six places behind its point, or a whole number, and each such figure passes and is restated: six places, a whole number of seconds, six places directly below 2^32, the bound itself as the record states it, and one microsecond, which the record's writer states with an exponent. A figure of more places is refused, where its nearest microsecond would restate a first hit of 1 ms from a figure below it or a refill of 2 s from one below it. The refusal holds for both figures, at exit 1 as at exit 0, and beside a flag of false or null, where the figure is not restated at all. The entries of `restart` and `refill` state a length that covers each figure here.
@@ -1117,7 +1124,6 @@ fn a_recovery_figure_that_is_no_whole_count_of_microseconds_is_refused() {
     let ended = |first: f64| {
         figured(state, &|record| {
             record["exit"] = 1.into();
-            record["undelivered"] = "BrokenPipe".into();
             record["first_recovered_hit"] = first.into();
         })
     };
@@ -1273,7 +1279,7 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
     assert_eq!(checked(state), (1, None), "no record");
     assert_eq!(checked(&state.join("absent")), (1, None), "no directory");
 
-    std::fs::write(state.join(RECORD), &*WHOLE).unwrap();
+    put(state, &whole());
     let record = whole();
     assert_eq!(checked(state).0, 0, "the control: the record as published");
     assert_eq!(
@@ -1297,7 +1303,7 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
         "refill_time",
         "seen",
         "spans",
-        "undelivered",
+        "attempt",
         "form",
         "run",
         "cycle",
@@ -1698,7 +1704,6 @@ fn a_withheld_capture_arm_and_a_record_of_another_exit_keep_their_reasons() {
     assert_eq!(unrun, reads("judged:lines"), "no capture tenure");
     let exit = changed(state, &|record| {
         record["exit"] = 1.into();
-        record["undelivered"] = "BrokenPipe".into();
         record["capture"]["judge"] = "made: refused".into();
     });
     assert_eq!(exit, reads("judged:cut"), "a record of exit 1");
@@ -1715,7 +1720,7 @@ fn figured(state: &Path, change: Change) -> (i32, Option<(Value, Value)>) {
     let stood = record["measures"].clone();
     change(&mut record);
     recounted(&mut record, &stood);
-    std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+    put(state, &record);
     let (exit, result) = checked(state);
     let read = |result: Value| (result["first_hit_ms"].clone(), result["refill_s"].clone());
     (exit, result.map(read))
@@ -1796,16 +1801,15 @@ fn a_record_whose_seen_contradicts_its_own_members_is_refused() {
         assert_eq!(targeted(&unknown, flag), (1, None), "a refill: {flag}");
     }
 
-    let undelivered = |refill: &Value| {
+    let failed = |refill: &Value| {
         figured(state, &|record| {
             record["exit"] = 1.into();
-            record["undelivered"] = "BrokenPipe".into();
             record["seen"]["refill_time"] = refill.clone();
         })
     };
     let unstated = (0, Some((Value::Null, Value::Null)));
-    assert_eq!(undelivered(&yes), unstated, "a failed delivery");
-    assert_eq!(undelivered(&no), (1, None), "a failed delivery");
+    assert_eq!(failed(&yes), unstated, "a record of exit 1");
+    assert_eq!(failed(&no), (1, None), "a record of exit 1");
     assert_eq!(figured(state, &|_| {}), read, "the whole record once more");
 }
 
@@ -1912,14 +1916,12 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     let exit = figured(state, &|record| {
         restarted(record, 0);
         record["exit"] = 1.into();
-        record["undelivered"] = "BrokenPipe".into();
     });
     assert_eq!(exit, (1, None), "exit 1: a restart span of no hit");
     for exit in [0, 1] {
         let ended = |record: &mut Value| {
             if exit != 0 {
                 record["exit"] = exit.into();
-                record["undelivered"] = "BrokenPipe".into();
             }
         };
         for (what, hits) in [
@@ -1953,7 +1955,6 @@ fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
         figured(state, &|record| {
             if exit != 0 {
                 record["exit"] = exit.into();
-                record["undelivered"] = "BrokenPipe".into();
             }
             if !seen {
                 // An arm "none" that relayed no line states no event as seen, and no row that asks for an entry of `spans`.
@@ -2015,7 +2016,6 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
             span["fills_failed"] = failed;
             if exit != 0 {
                 record["exit"] = exit.into();
-                record["undelivered"] = "BrokenPipe".into();
             }
         })
     };
@@ -2030,7 +2030,6 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
             figured(state, &|record| {
                 if exit != 0 {
                     record["exit"] = exit.into();
-                    record["undelivered"] = "BrokenPipe".into();
                 }
             }),
             read,
@@ -2093,17 +2092,16 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
     assert_eq!(source.matches(old).count(), 0, "the rule's earlier words");
 }
 
-/// The checker over `base` as a case changed it: at an exit other than 0 the record states that exit beside an `undelivered`, then `change` is applied, and the count of lines follows the arms' relayed ids ([`recounted`]). Returns the checker's exit and the `(ok, reason_code)` of its `RESULT` line, or `None` where it printed none.
+/// The checker over `base` as a case changed it: at an exit other than 0 the record states that exit, then `change` is applied, and the count of lines follows the arms' relayed ids ([`recounted`]). Returns the checker's exit and the `(ok, reason_code)` of its `RESULT` line, or `None` where it printed none.
 fn read_of(state: &Path, base: &Value, exit: u64, change: Change) -> (i32, Option<(Value, Value)>) {
     let mut record = base.clone();
     let stood = record["measures"].clone();
     if exit != 0 {
         record["exit"] = exit.into();
-        record["undelivered"] = "BrokenPipe".into();
     }
     change(&mut record);
     recounted(&mut record, &stood);
-    std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+    put(state, &record);
     let (exit, result) = checked(state);
     let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
     (exit, result.map(read))
@@ -2261,10 +2259,9 @@ fn a_seen_flag_of_true_stands_beside_one_entry_of_its_phase_that_is_as_long_as_i
         let mut record = formed.clone();
         if exit != 0 {
             record["exit"] = exit.into();
-            record["undelivered"] = "BrokenPipe".into();
         }
         change(&mut record);
-        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        put(state, &record);
         let (exit, result) = checked(state);
         let read = |result: Value| (result["first_hit_ms"].clone(), result["refill_s"].clone());
         (exit, result.map(read))
@@ -2337,7 +2334,6 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_one_hit_reads_its_figure(
     let exit = figured(state, &|record| {
         restarted(record, 1);
         record["exit"] = 1.into();
-        record["undelivered"] = "BrokenPipe".into();
     });
     let unstated = (0, Some((Value::Null, Value::Null)));
     assert_eq!(exit, unstated, "exit 1: a restart span of one hit");
@@ -2367,7 +2363,7 @@ fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_pre
         ),
         ("only where it ends with the owner lock held", 3),
         (
-            "its pins of the three output names, its identity record and",
+            "its pins of the four output names, its identity record and",
             3,
         ),
         ("identity claim still stand under that lock", 3),
@@ -2440,40 +2436,6 @@ fn the_usage_text_names_both_refusals_of_an_arm_s_member_and_each_holds_at_every
     }
 }
 
-/// `ok` reflects the published record alone. If line delivery, record amendment, and record removal all fail, the measure exits with status 1, but the checker reports `ok: true` from the surviving `exit: 0` record.
-#[test]
-fn a_record_of_exit_0_left_by_a_failed_repair_reads_ok_and_the_texts_name_that_limit() {
-    let source = include_str!("judged.rs");
-    for text in [
-        "reads the published record alone: the measure publishes it ahead of its lines",
-        "neither a normal exit of the measure nor a delivery of its lines",
-        "ended between the record's publication and the last write of its output",
-        "behind a write that failed and ahead of its removal of the record",
-        "amendment of the record and its removal both failed",
-    ] {
-        assert_eq!(source.matches(text).count(), 3, "{text}");
-    }
-    assert_eq!(source.matches("the last line's delivery").count(), 0);
-    assert_eq!(source.matches("were not delivered states").count(), 0);
-    let run = run();
-    let inputs = inputs(run.state.path(), false);
-    judge(&inputs, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
-    let exit = unrepaired(&inputs, ended);
-    assert_eq!(exit, 1, "the measure's status");
-    let text = std::fs::read_to_string(run.state.path().join(RECORD)).unwrap();
-    let record: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        (&record["exit"], &record["undelivered"]),
-        (&json!(0), &Value::Null),
-        "the record left at the name"
-    );
-    let (status, result) = checked(run.state.path());
-    assert_eq!(status, 0);
-    assert_eq!(result.expect("the line")["ok"], true);
-}
-
 /// The checker requires both arms of a candidate record to print at least one line. If either arm is withheld with `lines` beside a whole other arm, the checker returns `judged:lines` even when the withheld arm has empty `targets` and `owed`.
 #[test]
 fn an_arm_withheld_with_lines_beside_an_empty_owed_reads_judged_lines() {
@@ -2496,7 +2458,7 @@ fn an_arm_withheld_with_lines_beside_an_empty_owed_reads_judged_lines() {
         record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
         record["arms"] = json!({"none": none, "capture": capture});
         record["measures"] = lines.into();
-        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        put(state, &record);
         let (exit, result) = checked(state);
         let result = result.expect("a RESULT line");
         (exit, result["ok"].clone(), result["reason_code"].clone())
@@ -2522,7 +2484,6 @@ fn a_targets_sha256_that_is_neither_null_nor_a_digest_is_refused_beside_either_c
         changed(state, &|record| {
             if exit != 0 {
                 record["exit"] = exit.into();
-                record["undelivered"] = "BrokenPipe".into();
             }
             record["class"] = class.clone();
             record["targets_sha256"] = targets.clone();
@@ -2594,7 +2555,7 @@ fn shared(change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Value)>) {
     let dir = Dir::new();
     let mut record: Value = serde_json::from_str(&SHARED).unwrap();
     change(&mut record);
-    std::fs::write(dir.path().join(RECORD), format!("{record}\n")).unwrap();
+    put(dir.path(), &record);
     let (exit, result) = checked(dir.path());
     let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
     (exit, result.map(read))
@@ -2897,9 +2858,8 @@ fn a_capture_cut_of_null_beside_a_pass_ended_that_is_a_text_is_refused_at_every_
         record["arms"]["capture"] = arm_stated(Some("judge"), &[], Some(&OWED_CAPTURE));
         record["capture"]["judge"] = "made: refused".into();
     };
-    let undelivered = |record: &mut Value| {
+    let failed = |record: &mut Value| {
         record["exit"] = 1.into();
-        record["undelivered"] = "BrokenPipe".into();
     };
     let judge = changed(state, &|record| refused_judge(record));
     assert_eq!(judge, reads("judged:lines"), "a refused capture judge");
@@ -2908,10 +2868,10 @@ fn a_capture_cut_of_null_beside_a_pass_ended_that_is_a_text_is_refused_at_every_
         record["capture"]["pass"]["ended"] = EARLY.into();
     });
     assert_eq!(judge, (1, None), "exit 0: an early end beside no cut");
-    let exit = changed(state, &|record| undelivered(record));
+    let exit = changed(state, &|record| failed(record));
     assert_eq!(exit, reads("judged:cut"), "a record of exit 1");
     let exit = changed(state, &|record| {
-        undelivered(record);
+        failed(record);
         record["capture"]["pass"]["ended"] = EARLY.into();
     });
     assert_eq!(exit, (1, None), "exit 1: an early end beside no cut");
@@ -3026,7 +2986,6 @@ fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_a_capture_open_of_c
     let ended = |record: &mut Value, exit: u64| {
         if exit != 0 {
             record["exit"] = exit.into();
-            record["undelivered"] = "BrokenPipe".into();
         }
     };
     let ok = (0, Some((json!(true), json!("Unloadable"))));
@@ -3124,7 +3083,6 @@ fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_an_open_that_is_fre
     let ended = |record: &mut Value, exit: u64| {
         if exit != 0 {
             record["exit"] = exit.into();
-            record["undelivered"] = "BrokenPipe".into();
         }
     };
     let ok = (0, Some((json!(true), json!("Unloadable"))));
@@ -3179,7 +3137,6 @@ fn an_arm_relays_ids_of_its_owed_list_alone_but_the_arm_none_with_no_targets_fil
         changed(state, &|record| {
             if exit != 0 {
                 record["exit"] = exit.into();
-                record["undelivered"] = "BrokenPipe".into();
             }
             if sealed {
                 record["class"] = "candidate".into();
@@ -3253,7 +3210,6 @@ fn an_arm_s_relayed_ids_are_ids_of_measures_of_the_kind_and_none_stands_twice() 
         changed(state, &|record| {
             if exit != 0 {
                 record["exit"] = exit.into();
-                record["undelivered"] = "BrokenPipe".into();
             }
             let ids = record["arms"][arm]["targets"].as_array_mut().unwrap();
             ids.push(id.into());
@@ -3277,7 +3233,6 @@ fn an_arm_s_relayed_ids_are_ids_of_measures_of_the_kind_and_none_stands_twice() 
     assert_eq!(
         changed(state, &|record| {
             record["exit"] = 1.into();
-            record["undelivered"] = "BrokenPipe".into();
         }),
         cut,
         "premise: a record of exit 1"
@@ -3370,10 +3325,9 @@ fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_
         let mut record = base.clone();
         if exit != 0 {
             record["exit"] = exit.into();
-            record["undelivered"] = "BrokenPipe".into();
         }
         change(&mut record);
-        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        put(state, &record);
         let (exit, result) = checked(state);
         let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
         (exit, result.map(read))

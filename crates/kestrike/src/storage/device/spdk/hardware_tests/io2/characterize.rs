@@ -122,8 +122,8 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
                              type proc of this process's mount list, /proc/self/mountinfo, which
                              fio-run refuses as well, to a regular file with an execute bit of at most
                              268435456 bytes, outside the names the cell keeps in the state directory
-                             and outside the name of the measure case's capture samples there, which no
-                             shared input stands at either; it is read under the command's limit, which
+                             and outside the names of the measure case's capture samples and receipt there,
+                             at which no shared input stands either; it is read under the command's limit, which
                              the read asks ahead of each block: a limit that has passed at such an
                              asking refuses the command by KESTRIKE_CELL_LIMIT_S with exit 2 and no
                              RECORD, and one that passes behind the read's last asking ends no read: a
@@ -178,7 +178,7 @@ Two of the reserved entries end the run ahead of this comparison: where cell-own
 in the directory the lock holds, the run is refused by KESTRIKE_CELL_STATE, so an input or a fio program
 that reaches one of the two under another spelling than the state path's is refused by that variable and
 not by its own.
-The reserved entries of the state directory are cell-record, cell-samples, cell-samples-capture,
+The reserved entries of the state directory are cell-record, cell-samples, cell-samples-capture, cell-receipt,
 cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, cell-discard,
 soak-store, soak-store.kept, soak-store.removed, soak-store.retiring and soak-store.keeping, each also with
 .tmp behind its name; mappings, mappings.tmp and
@@ -367,7 +367,7 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8 with no `=` that resolves outside procfs, or where the process's mount list cannot be read, is longer than the bound of its read or is no regular file ([`fio_named`]), where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
+/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8 with no `=` that resolves outside procfs, or where the process's mount list cannot be read, is longer than the bound of its read or is no regular file ([`fio_named`]), where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below a name the module's measure case publishes its capture samples or its receipt under there, which that case's next run removes as an earlier run's, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -388,7 +388,7 @@ pub(super) fn fio_of(
     }
 }
 
-/// Whether fio's program at `path` stands clear of the state directory `state`: at or below no name the cell's run writes there, which that check holds as taken where it cannot read it, and at or below neither name of the measure case's capture samples, by the entry of any level of the path or of a link's target it leads through. A path that is not clear is refused by fio's variable, and a state directory that cannot be resolved by the state's. The driver asks it of the state path ahead of the lock and again of the directory the lock holds.
+/// Whether fio's program at `path` stands clear of the state directory `state`: at or below no name the cell's run writes there, which that check holds as taken where it cannot read it, and at or below no name of the measure case's capture samples or receipt, by the entry of any level of the path or of a link's target it leads through. A path that is not clear is refused by fio's variable, and a state directory that cannot be resolved by the state's. The driver asks it of the state path ahead of the lock and again of the directory the lock holds.
 pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     let named = std::fs::canonicalize(state).map_err(|error| unresolved(state, error.kind()))?;
     let refused = |rule: &str| Err(refused("FIO", &path.display().to_string(), rule));
@@ -401,13 +401,13 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
             error.kind()
         )),
         Ok(false) if reserved(state, path) => refused(
-            "a path at or below neither name of the measure case's capture samples in the state directory",
+            "a path at or below no name of the measure case's capture samples or receipt in the state directory",
         ),
         Ok(false) => Ok(()),
     }
 }
 
-/// `aliased` checks shared inputs first, then `fio`, against reserved entries present in `held` and in the cell's device directory at lookup time. [`aliased_input`] compares each level of the input's path, and of each link's target it leads through, with those entries by device and inode, so an input that is a reserved entry or lies below a reserved directory is refused. The reserved entries are the ones [`aliased_input`] reads, each name of the state directory with its `.tmp` form: the record, the samples, the capture samples, the identity record, the bind's mappings file, the custody mark, the owner file, its scope, the release's handoff directory with the three entries that the release unlinks inside that directory, the soak store with its kept and removed forms and the records inside each of the three, the store's two markers, and every entry of the device directory. A missing input passes; on a match or other input lookup error, `aliased` returns the input's variable (`FIO` for `fio`).
+/// `aliased` checks shared inputs first, then `fio`, against reserved entries present in `held` and in the cell's device directory at lookup time. [`aliased_input`] compares each level of the input's path, and of each link's target it leads through, with those entries by device and inode, so an input that is a reserved entry or lies below a reserved directory is refused. The reserved entries are the ones [`aliased_input`] reads, each name of the state directory with its `.tmp` form: the record, the samples, the capture samples, the receipt, the identity record, the bind's mappings file, the custody mark, the owner file, its scope, the release's handoff directory with the three entries that the release unlinks inside that directory, the soak store with its kept and removed forms and the records inside each of the three, the store's two markers, and every entry of the device directory. A missing input passes; on a match or other input lookup error, `aliased` returns the input's variable (`FIO` for `fio`).
 pub(super) fn aliased(
     var: &dyn Fn(&str) -> Option<OsString>,
     inputs: &Inputs,
@@ -574,7 +574,7 @@ pub(super) fn timed_s((steady_s, saturation_s): (u64, u64)) -> u128 {
     u128::from(steady_s) * 3 + u128::from(saturation_s) * 2
 }
 
-/// The limit a run needs to pass: the seconds of the raw run's five timed sections, as [`timed_s`] gives them. The job that fills the span ahead of them has no stated length, and the admission and the judge take time of their own, so a limit above this floor can still end the run: the check ahead of `fio-run` reads what is left. A limit at or below the floor leaves no time beside the timed sections and is refused by its variable behind the signal's setting, the step gate, the reads of the workload, the shared input checks, the admission of the class, the check of the capture samples' names and the form of fio's variable, and ahead of the state directory's creation, the guard, the owner lock, every tool's start and every write, since a limit that ends `fio-run` can leave the fio it started running. The sum and the comparison are of 128 bits, so a sum above the greatest limit refuses every limit.
+/// The limit a run needs to pass: the seconds of the raw run's five timed sections, as [`timed_s`] gives them. The job that fills the span ahead of them has no stated length, and the admission and the judge take time of their own, so a limit above this floor can still end the run: the check ahead of `fio-run` reads what is left. A limit at or below the floor leaves no time beside the timed sections and is refused by its variable behind the signal's setting, the step gate, the reads of the workload, the shared input checks, the admission of the class, the check of the names of the capture samples and the receipt and the form of fio's variable, and ahead of the state directory's creation, the guard, the owner lock, every tool's start and every write, since a limit that ends `fio-run` can leave the fio it started running. The sum and the comparison are of 128 bits, so a sum above the greatest limit refuses every limit.
 pub(super) fn limit_admitted(limit_s: u64, spans: (u64, u64)) -> Result<(), String> {
     let timed_s = timed_s(spans);
     match u128::from(limit_s) > timed_s {
@@ -1358,7 +1358,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
         ..
     } = checked(var)?;
     class_admitted(&inputs.class)?;
-    // The measure case of this module removes its capture samples' names as an earlier run's output, so no input of this run stands there, as none of that case's does.
+    // The measure case of this module removes its capture samples and its receipt as an earlier run's output, so no input of this run stands there, as none of that case's does.
     if let Some(name) = reserved_input(var, &inputs) {
         return Err(name.to_owned());
     }

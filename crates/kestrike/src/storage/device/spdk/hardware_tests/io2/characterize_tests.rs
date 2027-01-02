@@ -1541,7 +1541,7 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     let refused =
         |path: &Path, rule: &str| Err(format!("KESTRIKE_CELL_FIO: {}: {rule}", path.display()));
     let kept = "a path at or below no name the cell's run writes in the state directory";
-    let captured = "a path at or below neither name of the measure case's capture samples in the state directory";
+    let captured = "a path at or below no name of the measure case's capture samples or receipt in the state directory";
     let whole =
         "a regular file with an execute bit of at most 268435456 bytes that the command reads";
     let unset = Err("KESTRIKE_CELL_FIO is not set".to_owned());
@@ -2887,7 +2887,7 @@ fn fio_s_program_below_a_capture_samples_name_or_behind_a_link_to_one_is_refused
     let held = state.path().join(".");
     let refused = |path: &Path| {
         Err(format!(
-            "KESTRIKE_CELL_FIO: {}: a path at or below neither name of the measure case's capture samples in the state directory",
+            "KESTRIKE_CELL_FIO: {}: a path at or below no name of the measure case's capture samples or receipt in the state directory",
             path.display()
         ))
     };

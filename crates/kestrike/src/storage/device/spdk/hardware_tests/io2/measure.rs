@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::super::cell::binding::{self, Binder, HeldLog, Host, Manifest, OwnerLock, Recorded};
 use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
@@ -27,7 +27,7 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::cell_form::{self, device, guarded, removed_as_read, tenures};
+use super::cell_form::{self, device, guarded, tenures};
 use super::relay::{
     CAPTURED, Copied, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copy_of, owed_of,
     renamed,
@@ -38,6 +38,9 @@ use crate::storage::warm_cycle;
 
 /// The name of the capture tenure's samples file in the state directory.
 pub(super) const CAPTURE_SAMPLES: &str = "cell-samples-capture";
+
+/// The name of a run's completion receipt in the state directory ([`receipt`]). A run lodges it behind the delivery of its last output line, and the checker takes a record of exit 0 only beside it.
+pub(super) const COMPLETION_RECEIPT: &str = "cell-receipt";
 
 const NOTE: &str = "\
 The shared usage text names the case of kind ebs. This entry measures a workload of kind io2 on one Multi-Attach
@@ -56,27 +59,29 @@ cold open, a load of the same population, then the steady rows whose key lies be
 saturation rows, with one capture pass in flight that publishes nothing: inside the two spans it writes its
 checkpoint units no closer than one pace, and behind the saturation it writes the units left with no pace.
 The arm none is that text's five phases. The capture tenure's samples file is cell-samples-capture in
-the state directory: an input at or below that name there is refused as one at a name of that text's run is,
-and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
-no regular file stands at the name. An admitted run whose identity claim cannot be read, the entry at
+the state directory, and the run's receipt is cell-receipt there: an input at or below one of the two names is
+refused as one at a name of that text's run is. An admitted run removes the two files of an earlier run ahead of
+the bind, the receipt ahead of every other file, and is refused where an entry that is no regular file stands
+at one of the two names. An admitted run whose identity claim cannot be read, the entry at
 cell-identity or at cell-identity.tmp in the state directory, is refused by KESTRIKE_CELL_STATE ahead of that
-removal and of the bind, with exit 2. An admitted run that cannot read the entries at its three output names
-behind that removal, cell-record, cell-samples and cell-samples-capture, is cut ahead of the bind: it binds
-nothing, runs no arm, hands back what stands and ends with exit 1 and a RECORD whose cut states
+removal and of the bind, with exit 2. An admitted run that cannot read the entries at its four output names
+behind that removal, cell-record, cell-samples, cell-samples-capture and cell-receipt, is cut ahead of the bind:
+it binds nothing, runs no arm, hands back what stands and ends with exit 1 and a RECORD whose cut states
 KESTRIKE_CELL_STATE, that the entries at the run's output names were not read, and the kind of the read's
 error, as NotADirectory; a name with no entry is read as absent and cuts no run. A run cut as
 identity-unsynced where the state directory's identity record
 is not read as the run's own removes no file of an earlier run, binds nothing, releases no binding that stands,
 publishes nothing in that directory and ends with exit 1. An earlier record of the same run and cycle then
-stays at its name, and the case judged reads the record that stands, whichever measure published it: a caller
-takes its RESULT for a measure only where that measure exited 0 and its MEASURE and RECORD lines were captured.
+stays at its name with its receipt, and the case judged reads the two that stand, whichever measure left them: a
+caller takes its RESULT for a measure only where that measure exited 0 and its MEASURE and RECORD lines were
+captured.
 A clearing of the state directory or of its identity record from outside the cell's commands during a run is
 not guarded. Behind its admission a run reads the identity record and its identity claim once, behind the
 tenure and ahead of the publication of its samples: a clearing ahead of that read withholds the run's own
 output, while the run's tenure retires and zeroes in that directory, and a clearing of the identity record
 behind that read withholds nothing. A clearing of the directory's other entries behind that read is not
-guarded: the run still publishes both samples files and its record into that directory behind the read and
-judges no samples without their sealed copy, so an entry cleared there can withhold the run's output.
+guarded: the run still publishes both samples files, its record and its receipt into that directory behind
+it and judges no samples without their sealed copy, so an entry cleared there can withhold the run's output.
 Over the start form of the cell, whose own measure takes no lifecycle lock, the one guard is that an operator
 runs one command at a time on a state directory.
 Beside the checks of an input's spelling, a run compares the device and inode of each level of each input
@@ -86,8 +91,8 @@ An input that is such an entry, lies below one or is reached through a link that
 variable with exit 2, whatever spelling leads there: a hard link, another mount of the state directory and a
 link at a staging name read the same numbers. The check runs under the owner lock ahead of the device's read,
 and again ahead of the removal of an earlier run's files. The reserved entries of the state directory are
-cell-record, cell-samples, cell-samples-capture, cell-identity, mappings, cell-unstopped, cell-owner,
-cell-owner-scope, cell-release, cell-discard, soak-store, soak-store.kept, soak-store.removed,
+cell-record, cell-samples, cell-samples-capture, cell-receipt, cell-identity, mappings, cell-unstopped,
+cell-owner, cell-owner-scope, cell-release, cell-discard, soak-store, soak-store.kept, soak-store.removed,
 soak-store.retiring and soak-store.keeping, each also with .tmp behind
 its name; mappings, mappings.tmp and bind.lock inside cell-release; every entry inside soak-store,
 soak-store.kept and soak-store.removed, the store's records; and every entry whose name ahead of its
@@ -157,36 +162,21 @@ step, and owed states the ids of the judge step's seal alone. A run cut between 
 judge step's seal states owed as null for both arms, though its preflight sealed the arm none's copy.
 The lines that the arm none relays beside its rows in a run with no targets file stand among
 its targets. arms states
-what the run's end selected ahead of the final seal: a record whose unsynced or undelivered is not null, or
-whose exit is not 0, delivered no whole output, whatever arms reads.
+what the run's end selected ahead of the final seal: a record whose unsynced is not null, whose exit is not 0
+or beside which no receipt stands shows no whole output, whatever arms reads.
 A run that ends with no lock to seal under, a standing mappings record behind a failed release among its
 causes, prints unsynced as WouldBlock and publishes no record, so unsynced there names no holder of the lock;
 the release's own failure stands under release.
-RECORD's undelivered is null where the run's lines and RECORD were written to standard output. Where a write of
-a line or of RECORD failed behind the record's publication, the command's status is 1 and the run replaces the
-published record by one with exit 1, a measures of 0, a verdict of null and, under undelivered, the kind of
-the error. It renames no file over the record's name and unlinks nothing by that name: it opens the entry
-once, removes it only as the file whose bytes it read as the published record, and installs the amended
-record only on a vacant name. An entry of other bytes, an entry that is no regular file and a name with no
-entry stay as they stand, and so does an entry that another writer puts at the name behind the byte read,
-ahead of the removal or between the removal and the install; one that arrives inside the removal, between its
-check of the entry and its taking aside, is taken aside and returned to the name, and stays at the aside name,
-a name of this process in the state directory, where its return fails. An entry of equal bytes that another
-writer put there ahead of the read is not told from the run's own. Where the removal returned no error and the
-amended record was not
-installed, since an entry stood at the name by then or the install returned an error, the name holds that
-entry, no record of the run, or the amended one where the error followed its link, and the
-command says so in one line on its error stream. A record that the seal amended for a
-failed publication states exit 1 and its unsynced already and stays as it stands, with undelivered null. A
-regular file at the record's name that the run cannot read, or cannot take aside, stays as well: the removal
-returns an error, the amended record is not installed over it, and the command says in one line on its error
-stream that a record of exit 0 can stand at that name. It says that line wherever the removal returns an
-error, the amended record is not installed and the name is not then read as vacant or as an entry that is no
-regular file. Where the name is then read so, it says the line of a record that was removed and whose amended
-record was not installed: behind a removal whose unlink ran and whose directory sync returned the error, and
-for an entry that is no regular file, where the removal returns an error. A record of exit 0 also
-stands where the process is ended between the record's publication and the end of this repair. The
-cell's runner holds such a run to its exit status and its lines.
+RECORD's attempt names the run's own process: the boot id, the process id and one reading of the boot's
+monotonic clock. The run publishes its record ahead of its lines, so a record of exit 0 at cell-record does not
+show that the run ended whole. Its receipt shows it, the file cell-receipt in the state directory: one JSON
+object, which states the record's attempt and, under record_sha256, the SHA-256 of the bytes of cell-record, and
+a line feed. The run writes it behind the write and the flush of its last line, and only where the command
+would end with exit 0. Where an entry stands at the name by then or the receipt's write
+returns an error, the command exits with 1, says so in one line on its error stream and leaves the name as it
+stands; behind such an error the receipt can stand there and not be known to be on the disk. A run whose process
+ended in its middle, whose output failed or whose record's first publication failed leaves no receipt, whatever
+record it leaves, and the case judged refuses a record of exit 0 with no receipt of its own.
 first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
 from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
 name: a run with a targets file states null for both, since the
@@ -449,26 +439,25 @@ pub(super) fn shed_capture(
     copy
 }
 
-/// The entry at the capture samples' name in the held state directory `held`: `Ok` where a regular file stands there or nothing does, and the refusal of every other entry by the name.
-fn capture_named(held: &Path) -> Result<bool, String> {
-    match std::fs::symlink_metadata(held.join(CAPTURE_SAMPLES)) {
+/// The entry at `name` in the held state directory `held`: `Ok` where a regular file stands there or nothing does, and the refusal of every other entry by the name.
+fn file_named(held: &Path, name: &str) -> Result<bool, String> {
+    match std::fs::symlink_metadata(held.join(name)) {
         Ok(entry) if entry.is_file() => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Ok(_) => Err(format!("{CAPTURE_SAMPLES}: no regular file")),
-        Err(error) => Err(format!("{CAPTURE_SAMPLES}: {:?}", error.kind())),
+        Ok(_) => Err(format!("{name}: no regular file")),
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
     }
 }
 
-/// Removes the capture samples that an earlier run left in the held state directory `held`. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there. The check and the removal each go by the name, so an entry that takes the name between the two is the one removed; the cell's seal of its record removes by name in the same way behind a publication that was replaced.
-pub(super) fn stale(held: &Path) -> Result<(), String> {
-    if !capture_named(held)? {
+/// Removes the file that an earlier run left at `name` in the held state directory `held`, and syncs the directory. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there. The check and the removal each go by the name, so an entry that takes the name between the two is the one removed; the cell's seal of its record removes by name in the same way behind a publication that was replaced.
+pub(super) fn stale(held: &Path, name: &str) -> Result<(), String> {
+    if !file_named(held, name)? {
         return Ok(());
     }
-    state::remove(held, CAPTURE_SAMPLES)
-        .map_err(|error| format!("{CAPTURE_SAMPLES}: {:?}", error.kind()))
+    state::remove(held, name).map_err(|error| format!("{name}: {:?}", error.kind()))
 }
 
-/// Retires what an earlier run left in the held state directory `held`, as the cell's `begun` does for its record and samples, with that run's capture samples beside them. The entry at the capture samples' name is held to a regular file or to nothing ahead of every removal, so a run refused for that entry has removed nothing. The cell's retirement runs next, and the capture samples go only behind it: a retirement that the cell refuses leaves the earlier run's capture samples with its record and samples. `left` is what the admission left unsynced of the identity record ([`Unsynced`]), and two of its states reach the retirement: `Nothing`, and `Own`, an identity left unsynced in a directory whose record is the run's own, which refuses the run behind the retirement as it does in `begun`. The third, `Elsewhere`, an identity left unsynced in a directory that states no record of the run, reaches no removal: that directory is not the run's to retire in, so every entry in `held` stays, the sweep reads as one that did not run, and the run is refused with the same `identity-unsynced` cut ahead of the admission's reason. `standing` is what the refusal leaves standing of the bind. Beside the run's refusal it returns whether the sweep itself ran whole: a run that the unsynced identity refuses behind a whole sweep has retired the earlier run's files all the same, and reads as one that did.
+/// Retires what an earlier run left in the held state directory `held`, as the cell's `begun` does for its record and samples, with that run's receipt and capture samples beside them. The receipt goes first, ahead of each check of another name and of the cell's retirement: a run that is then refused leaves an earlier record with no receipt, which the checker refuses. An entry at the receipt's name that is no regular file, or one that cannot be removed, refuses the run with every other name as it stood. The entry at the capture samples' name is held to a regular file or to nothing next, so a run refused for that entry has removed the receipt alone. The cell's retirement follows, and the capture samples go only behind it: a retirement that the cell refuses leaves the earlier run's capture samples with its record and samples. `left` is what the admission left unsynced of the identity record ([`Unsynced`]), and two of its states reach the retirement: `Nothing`, and `Own`, an identity left unsynced in a directory whose record is the run's own, which refuses the run behind the retirement as it does in `begun`. The third, `Elsewhere`, an identity left unsynced in a directory that states no record of the run, reaches no removal: that directory is not the run's to retire in, so every entry in `held` stays, the sweep reads as one that did not run, and the run is refused with the same `identity-unsynced` cut ahead of the admission's reason. `standing` is what the refusal leaves standing of the bind. Beside the run's refusal it returns whether the sweep itself ran whole: a run that the unsynced identity refuses behind a whole sweep has retired the earlier run's files all the same, and reads as one that did.
 ///
 /// For `Elsewhere`, `retired_earlier` preserves the existing binding during hand-back.
 ///
@@ -494,9 +483,10 @@ pub(super) fn retired_earlier(
             );
         }
     };
-    let swept = capture_named(held)
+    let swept = stale(held, COMPLETION_RECEIPT)
+        .and_then(|()| file_named(held, CAPTURE_SAMPLES))
         .and_then(|_| retired(held, boot))
-        .and_then(|()| stale(held));
+        .and_then(|()| stale(held, CAPTURE_SAMPLES));
     let whole = swept.is_ok();
     let ended = match (left, swept) {
         (None, swept) => swept.map_err(|why| (why, standing)),
@@ -548,7 +538,7 @@ fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
     })
 }
 
-/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links ([`walked`]). Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The check compares paths and not directories, so an input that reaches the entry at the name by another spelling passes it: through a second mount of the state directory, by a name the directory folds onto this one, or as a hard link. A run compares each level of each input with the reserved entries by their numbers, inside its admission's probe and again ahead of the retirement ([`aliased_input`]).
+/// Whether the input at `path` stands at or below the name of the capture samples or of the receipt in `state`, or one of the two with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links ([`walked`]). Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and these two are none of them. The check compares paths and not directories, so an input that reaches the entry at such a name by another spelling passes it: through a second mount of the state directory, by a name the directory folds onto it, or as a hard link. A run compares each level of each input with the reserved entries by their numbers, inside its admission's probe and again ahead of the retirement ([`aliased_input`]).
 pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     let Some(state) = resolved(state) else {
         return true;
@@ -556,7 +546,8 @@ pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     let own = |entry: &Path| {
         let first = (entry.strip_prefix(&state).ok()).and_then(|below| below.components().next());
         (first.and_then(|first| first.as_os_str().to_str()))
-            .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == CAPTURE_SAMPLES)
+            .map(|name| name.strip_suffix(".tmp").unwrap_or(name))
+            .is_some_and(|name| [CAPTURE_SAMPLES, COMPLETION_RECEIPT].contains(&name))
     };
     resolved(path).is_none_or(|path| own(&path)) || walked(path, 40, &own)
 }
@@ -621,7 +612,7 @@ const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
 type Reserved = std::collections::HashSet<(u64, u64)>;
 
-/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. The numbers are a set, since a store can hold thousands of records and a caller compares each level of each input with them. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; `cell-discard`, to which the cell's discard moves the mappings record and which it unlinks; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here, and `cell-discard` is spelled because the start commit's cell holds no constant for it. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. The cleanup unlinks each record by its name in the store, so every entry of the listing of the store and of its `.kept` and `.removed` directories is read as well, each through one descriptor of the directory opened with no link followed: an input that is a hard link of a record has that record's numbers. A name of the three that holds a file or a link has no entry to read. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it, and in a candidate's executor its acquisition sets the mode of a lock file that stands to 0600, where the start form's acquisition sets no mode on a lock file that stands: a run compares its inputs with the entry at that name ahead of its first acquisition of the lock ([`locked_input`]), and its admission takes that lock through the guarded directory, in which the comparison was made ([`AdmittedDir::admitting`]), so the inventory does not hold it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
+/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. The numbers are a set, since a store can hold thousands of records and a caller compares each level of each input with them. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `COMPLETION_RECEIPT`, which the retirement removes and the run's end links anew; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; `cell-discard`, to which the cell's discard moves the mappings record and which it unlinks; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here, and `cell-discard` is spelled because the start commit's cell holds no constant for it. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. The cleanup unlinks each record by its name in the store, so every entry of the listing of the store and of its `.kept` and `.removed` directories is read as well, each through one descriptor of the directory opened with no link followed: an input that is a hard link of a record has that record's numbers. A name of the three that holds a file or a link has no entry to read. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it, and in a candidate's executor its acquisition sets the mode of a lock file that stands to 0600, where the start form's acquisition sets no mode on a lock file that stands: a run compares its inputs with the entry at that name ahead of its first acquisition of the lock ([`locked_input`]), and its admission takes that lock through the guarded directory, in which the comparison was made ([`AdmittedDir::admitting`]), so the inventory does not hold it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
 fn reserved_numbers(held: &Path, device: &Path) -> std::io::Result<Reserved> {
     reserved_numbers_by(held, device, &|dir| std::fs::read_dir(dir))
 }
@@ -644,6 +635,7 @@ pub(super) fn reserved_numbers_by(
         record::RECORD,
         SAMPLES,
         CAPTURE_SAMPLES,
+        COMPLETION_RECEIPT,
         record::IDENTITY,
         crate::bind::MAPPINGS_NAME,
         "cell-unstopped",
@@ -1105,7 +1097,7 @@ pub(super) fn held_apart(guard: &AdmittedDir, device: &Path) -> Result<(), Strin
 
 /// The owner lock of the directory the run was admitted in, taken again behind a tenure that released its own. The lock is taken through the admitted directory's own descriptor, by the held form of `admitted` ([`AdmittedDir::held`]), and not by the state directory's name: the lock file is made and the lock taken in the admitted directory, whatever stands at the name, so no other directory has a lock taken or a lock file made in it. The run seals nothing in each of three outcomes, which the code meets in this order: where the numbers of `admitted` cannot be read, no lock is asked for and none is taken; where the acquisition then fails, the run holds no lock, as with a lock that another descriptor holds (`WouldBlock`) and with an admitted directory that was removed, in which no lock file can be made (`NotFound`); and only behind a lock taken is the name `state` read, with no link followed at the name, and held to the admitted directory by its numbers before the lock is returned, as is the lock's own directory, and there the lock is released where the name leads to another directory or to none, or the lock's own directory reads other numbers.
 ///
-/// The run's guard excludes runs of this entry alone, so a run of the cell's own measure, or another of its commands, can write in the admitted directory while this run holds no owner lock. `retired` says that this run retired an earlier run's record, samples and capture samples at its admission. It has published under none of those names since, so under the lock taken again an entry at one of them was published by another, and a mappings record is another's bind or one that this run's own release, or an earlier run's, left standing: the lock is then released and the run seals nothing, with each entry left as it stands ([`unwritten`]). A mappings record that this run's own release left cannot be told from another's, so such a run seals nothing either. A run whose retirement failed or was refused left some of those names as the earlier run's, and its seal is held to those entries in place of their absence. `outputs` is the snapshot of the three names that the run took under its admission's lock behind the retirement attempt ([`Outputs`]), and every run's seal is held to it: where a name holds another entry than the pinned one, or an entry where the snapshot read none, the lock is released and each entry stays as it stands. A snapshot that was not read releases the lock as well.
+/// The run's guard excludes runs of this entry alone, so a run of the cell's own measure, or another of its commands, can write in the admitted directory while this run holds no owner lock. `retired` says that this run retired an earlier run's record, samples, capture samples and receipt at its admission. It has published under none of those names since, so under the lock taken again an entry at one of them was published by another, and a mappings record is another's bind or one that this run's own release, or an earlier run's, left standing: the lock is then released and the run seals nothing, with each entry left as it stands ([`unwritten`]). A mappings record that this run's own release left cannot be told from another's, so such a run seals nothing either. A run whose retirement failed or was refused left some of those names as the earlier run's, and its seal is held to those entries in place of their absence. `outputs` is the snapshot of the four names that the run took under its admission's lock behind the retirement attempt ([`Outputs`]), and every run's seal is held to it: where a name holds another entry than the pinned one, or an entry where the snapshot read none, the lock is released and each entry stays as it stands. A snapshot that was not read releases the lock as well.
 pub(crate) fn resealed(
     state: &Path,
     admitted: &AdmittedDir,
@@ -1130,12 +1122,10 @@ pub(super) fn resealed_by(
     (here && unchanged && (!retired || unwritten(&lock))).then_some(lock)
 }
 
-/// Whether the directory the owner lock `lock` holds has no entry at a name a run of this entry or of the cell's own measure publishes under behind its admission: the record's, the samples' and the capture samples'. An entry of any kind at one of them counts, with no link followed, and so does a name that cannot be read.
+/// Whether the directory the owner lock `lock` holds has no entry at a name a run of this entry or of the cell's own measure publishes under behind its admission: the record's, the samples', the capture samples' and the receipt's. An entry of any kind at one of them counts, with no link followed, and so does a name that cannot be read.
 pub(super) fn unpublished(lock: &OwnerLock) -> bool {
     let held = binding::held_state(lock);
-    [record::RECORD, SAMPLES, CAPTURE_SAMPLES]
-        .into_iter()
-        .all(|name| absent(held.join(name)))
+    (Outputs::NAMES.iter()).all(|name| absent(held.join(name)))
 }
 
 /// Whether nothing stands at `entry`, read with no link followed; a name that cannot be read counts as standing.
@@ -1221,20 +1211,20 @@ fn same_entry(then: &Option<std::fs::File>, now: &Option<std::fs::File>) -> bool
 }
 
 /// `Outputs` pins each present output entry by device and inode, including a final symlink. The run takes the snapshot under its admission lock after the retirement attempt, so each name the sweep unlinked appears absent even if the sweep later failed. `stands` succeeds only when each absent name remains absent and each present name still identifies its pinned entry. In-place writes preserve entry identity and pass the check.
-pub(crate) struct Outputs([Option<std::fs::File>; 3]);
+pub(crate) struct Outputs([Option<std::fs::File>; 4]);
 
 impl Outputs {
-    const NAMES: [&'static str; 3] = [record::RECORD, SAMPLES, CAPTURE_SAMPLES];
+    const NAMES: [&'static str; 4] = [record::RECORD, SAMPLES, CAPTURE_SAMPLES, COMPLETION_RECEIPT];
 
-    /// The pin of the three names in the directory `lock` holds, read through the lock's descriptor ([`read`](Self::read)).
+    /// The pin of the four names in the directory `lock` holds, read through the lock's descriptor ([`read`](Self::read)).
     pub(super) fn under(lock: &OwnerLock) -> std::io::Result<Self> {
         Self::read(&binding::held_state(lock))
     }
 
     /// `read` pins missing entries as absent and returns the first other open error in `Self::NAMES` order. On error, [`pin_read`] stops the run before binding.
     pub(super) fn read(held: &Path) -> std::io::Result<Self> {
-        let [record, samples, capture] = Self::NAMES.map(|name| entry_at(held, name));
-        Ok(Self([record?, samples?, capture?]))
+        let [record, samples, capture, receipt] = Self::NAMES.map(|name| entry_at(held, name));
+        Ok(Self([record?, samples?, capture?, receipt?]))
     }
 
     pub(super) fn stands(&self, lock: &OwnerLock) -> bool {
@@ -1247,7 +1237,7 @@ impl Outputs {
 pub(crate) const OUTPUTS_UNREAD: &str =
     "KESTRIKE_CELL_STATE: the entries at the run's output names were not read";
 
-/// After the retirement attempt, [`Outputs::under`] reads the three output names under the admission lock. A successful read lets the run continue even when all three names are empty. A read error cuts the run before the limit check and bind. `pin_read` returns the cut, [`OUTPUTS_UNREAD`] followed by the I/O error kind, with the standing for `step`. The run records the cut in its `RECORD` and exits with status 1.
+/// After the retirement attempt, [`Outputs::under`] reads the four output names under the admission lock. A successful read lets the run continue even when all four names are empty. A read error cuts the run before the limit check and bind. `pin_read` returns the cut, [`OUTPUTS_UNREAD`] followed by the I/O error kind, with the standing for `step`. The run records the cut in its `RECORD` and exits with status 1.
 pub(super) fn pin_read(
     outputs: Result<&Outputs, &std::io::Error>,
     step: Binding,
@@ -1864,9 +1854,12 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         unproven: false,
     };
     let held = binding::held_state(&lock);
+    // The name of this process's run, which its record and its receipt state. It is made ahead of the retirement, and no file of an earlier run states it. A reading that failed counts as 0: the boot id and the process id still tell the run from every process that lives.
+    let (pid, begun_us) = (std::process::id(), clock_us().unwrap_or_default());
+    let attempt = format!("{}.{pid}.{begun_us}", device.boot);
     let (retired, earlier) = retired_earlier(&held, &device.boot, left, standing_of(device.step));
     let outputs = Outputs::under(&lock);
-    // Behind a sweep that ran whole the run publishes under none of the retired names ahead of its seal, also where the unsynced identity refuses the run behind that sweep. A run whose pin of the three names was not read is cut here, ahead of the limit's check and the bind: every seal is held to the pin, so it could publish nothing behind its arms.
+    // Behind a sweep that ran whole the run publishes under none of the retired names ahead of its seal, also where the unsynced identity refuses the run behind that sweep. A run whose pin of the four names was not read is cut here, ahead of the limit's check and the bind: every seal is held to the pin, so it could publish nothing behind its arms.
     let Concluded {
         ran,
         released,
@@ -1958,7 +1951,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     // The run seals only in the directory it was admitted in. A lock in custody is the tenure's own, which the tenure held to that directory at its bind; a tenure with every stop proven released its lock, so the lock is taken again through the admitted directory's descriptor, where the name still leads there and no other run wrote a retired name or a mappings record in between.
     let custody =
         custody.or_else(|| resealed(&inputs.state, &admitted, (retired, outputs.as_ref())));
-    // The lock the run ends with stays with it to its end. The run publishes under it only where the three names stand as pinned, none of the names it retired stands and the directory still states this run: a lock in custody was taken again behind the bind's release, as the lock taken again here was behind the tenure's.
+    // The lock the run ends with stays with it to its end. The run publishes under it only where the four names stand as pinned, none of the names it retired stands and the directory still states this run: a lock in custody was taken again behind the bind's release, as the lock taken again here was behind the tenure's.
     let sealing = custody;
     let pinned = untouched(sealing.as_ref(), outputs.as_ref());
     let publishing = publishing_as(pinned, retired, &line, &claim);
@@ -2000,87 +1993,24 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
         }
     };
-    let exit = finished_sealed(&sealed_in, ended, locked, &mut Printed, hold);
+    let exit = finished_sealed(&sealed_in, (ended, &attempt), locked, &mut Printed, hold);
     parted(sealing, unstopped);
     exit
 }
 
-/// A writer over `out` that keeps, in `failed`, the kind of the first error that a write or a flush of `out` returned: whether a line the run's end handed it was not delivered.
-struct Delivering<'o, W> {
-    out: &'o mut W,
-    failed: &'o std::cell::Cell<Option<std::io::ErrorKind>>,
-}
-
-impl<W> Delivering<'_, W> {
-    /// `result` as it was returned, with the kind of its error kept where it is the first.
-    fn kept<T>(&self, result: std::io::Result<T>) -> std::io::Result<T> {
-        if let (Err(error), None) = (&result, self.failed.get()) {
-            self.failed.set(Some(error.kind()));
-        }
-        result
-    }
-}
-
-impl<W: std::io::Write> std::io::Write for Delivering<'_, W> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let written = self.out.write(bytes);
-        self.kept(written)
-    }
-
-    /// The whole write goes through `out`'s own, so its error is kept also where `out` took no byte and returned none.
-    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        let written = self.out.write_all(bytes);
-        self.kept(written)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        let flushed = self.out.flush();
-        self.kept(flushed)
-    }
-}
-
-/// The repair of the published record of a run whose lines or `RECORD` were not delivered: `record` is the record the run's seal was handed, and `kind` the kind of the error that the write returned. It renames no file over the record's name and unlinks nothing by that name. [`removed_as_read`] opens the entry at the record's name once and removes it only as the file whose bytes it read as the published record, at the name and again behind its taking aside, over each of the two cells the module is built with; an entry of other bytes and a name with no entry stay as they stand, and the repair ends there with no line said; an entry that is no regular file stays as well, and the removal returns an error for it. The amended record, with `exit` 1, `measures` 0, `verdict` null and `undelivered` with `kind`, is then installed by [`state::lodged`], which links it only onto a vacant name, so an entry that another writer puts at the name behind the byte read is neither unlinked there nor written over, ahead of the removal as between the removal and the install. One that arrives between the removal's check of the entry and its taking aside is taken aside in the record's place and returned to the name; where its return fails it stays at the aside name, the removal returns an error, and the amended record is installed where the name is then vacant, with no line said. An entry of equal bytes that another writer put there ahead of the read is not told from the run's own. Where the removal returned no error and the install did not complete, the name holds the entry that stood there by then, no record of the run, or the amended record where the install's error followed its link, and the command says in one line on its error stream that the record was removed and its amended record was not installed. Where the removal returned an error and a regular file still stands at the name, one that the run could not read or take aside among them, the amended record is not installed over it, and the line says that a record of exit 0 can stand at that name. Where the removal returned an error, the amended record is not installed and the name then reads as vacant or as an entry that is no regular file, no record of exit 0 stands at the name, and the command says the line of a record that was removed and whose amended record was not installed: a removal whose unlink ran and whose directory sync returned the error, behind which the install fails ahead of its link, ends so, with no record of the run at the name, and so does a removal that met an entry that is no regular file, which the install then finds at the name. So the command says one of the two lines wherever the removal removed the record or returned an error and the amended record is not installed. Two limits of the removal and the install stand: the removal takes the entry aside to a name of this process in the state directory and unlinks it there behind its second read, so a file that another writer puts at that aside name between the check of the entry there and the unlink is unlinked in the entry's place; and where the removal returned an error behind its taking aside and the install returned one behind its link, the name holds the amended record and the line is given all the same, on the side of the warning.
-fn undelivered(state: &Path, mut record: Value, kind: std::io::ErrorKind) {
-    let published = format!("{record}\n");
-    let own = |bytes: &[u8]| bytes == published.as_bytes();
-    let removed = removed_as_read(state, record::RECORD, state::TEXT_LIMIT, own);
-    if matches!(removed, Ok(false)) {
-        return;
-    }
-    record["exit"] = 1.into();
-    record["measures"] = 0.into();
-    record["verdict"] = Value::Null;
-    record["undelivered"] = format!("{kind:?}").into();
-    let amended = format!("{record}\n");
-    let uninstalled = match state::lodged(state, record::RECORD, amended.as_bytes()) {
-        Ok(true) => return,
-        Ok(false) => "an entry stands at that name".to_owned(),
-        Err(error) => format!("{:?}", error.kind()),
-    };
-    let name = state.join(record::RECORD);
-    let cleared = || match std::fs::symlink_metadata(&name) {
-        Ok(entry) => !entry.is_file(),
-        Err(unread) => unread.kind() == std::io::ErrorKind::NotFound,
-    };
-    match removed {
-        Err(unremoved) if !cleared() => said::said(format_args!(
-            "measure: {}: the record of a run whose lines were not delivered was neither amended nor removed, {:?}: a record of exit 0 can stand at that name",
-            record::RECORD,
-            unremoved.kind()
-        )),
-        _ => said::said(format_args!(
-            "measure: {}: the record of a run whose lines were not delivered was removed and its amended record was not installed, {uninstalled}",
-            record::RECORD
-        )),
-    }
+/// The completion receipt of `record`, which the run lodges and the checker compares with: the one serialization of an object of two members, and a line feed. `attempt` is the record's own, and `record_sha256` the SHA-256 of the record's text as the cell publishes it, its one serialization and a line feed.
+pub(super) fn receipt(record: &Value) -> String {
+    let record_sha256 = sha256_of(format!("{record}\n").as_bytes());
+    let receipt = json!({"attempt": record["attempt"], "record_sha256": record_sha256});
+    format!("{receipt}\n")
 }
 
 /// The run's end through the cell's `finished_held`, with the final seal kept off an entry at the record's name that is no regular file. The cell's seal publishes the record under the owner lock and, where its publications fail, removes the entry at the record's name. Its publication refuses an entry there that is no regular file ahead of any write, so that removal would unlink an entry the seal never wrote: one that the retirement of an earlier run's files refused and left for its writer. Where such an entry stands at the name in `sealed_in`'s state directory, or the name cannot be read, the seal runs as one that holds no lock: it writes nothing and removes nothing, and the printed record states the end as unsynced, in the word of a seal with no lock, though the run holds one. The entry is read once, ahead of the seal: one that another writer puts at the name between that read and the seal's own is not seen. A regular earlier record is replaced by the run's record, as the cell's seal replaces it, also where the retirement was refused for another name.
 ///
-/// The cell's end publishes the record and then prints the lines and `RECORD`, so the published record is written ahead of the output's delivery. The record states `undelivered` as null, and the cell's end is handed a writer that keeps whether a write of a line or of `RECORD` failed ([`Delivering`]). Where one failed and the run published its record, [`undelivered`] replaces the published record, directly behind the print and ahead of `hold`, by one amended to exit 1 with the error's kind under `undelivered`: it removes the entry as the file whose bytes it read as the published record and installs the amended record on a vacant name, and keeps an entry of other bytes and one that another writer puts at the name, within the limits its own doc states. A run whose lines and `RECORD` were delivered publishes its record once. A regular file at the name that [`undelivered`] cannot read or cannot take aside stays: the removal returns an error, the amended record is not installed over it, and the command reports in one line on its error stream that a record of exit 0 can stand at the name. A record of exit 0 with `undelivered` null also stands where the process is ended between the record's publication and the end of that repair. The cell's runner holds such a run to its exit status and its lines.
+/// The cell's end publishes the record and then prints the lines and `RECORD`, so a record of exit 0 can stand behind a run that did not deliver its output, and behind a seal whose end reads exit 1. The record therefore states `attempt`, the text that names this process's run, and the run states that it ended whole by its receipt ([`receipt`]), which it lodges at [`COMPLETION_RECEIPT`] behind the cell's end, under the caller's owner lock, and only where that end returned 0: for a run that ended with exit 0, sealed under its lock with no error of its first publication, and wrote and flushed every line. [`state::lodged`] links the receipt onto a vacant name. Where an entry stands there, or the lodge returns an error, the command returns 1, says so in one line on its error stream, tries no second time and removes nothing. Such an error can follow the link: the receipt then stands, and what it states is true.
 pub(super) fn finished_sealed(
     sealed_in: &Inputs,
-    mut ended: Ended,
+    (mut ended, attempt): (Ended, &str),
     locked: bool,
     out: &mut impl std::io::Write,
     hold: impl FnOnce(),
@@ -2091,22 +2021,22 @@ pub(super) fn finished_sealed(
         Ok(entry) => entry.is_file(),
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     };
-    let sealing = locked && free;
-    ended.record["undelivered"] = Value::Null;
-    let record = ended.record.clone();
-    let failed = std::cell::Cell::new(None);
-    let mut delivering = Delivering {
-        out,
-        failed: &failed,
+    ended.record["attempt"] = attempt.into();
+    let receipt = receipt(&ended.record);
+    let exit = finished_held(sealed_in, ended, locked && free, out, hold);
+    if exit != 0 {
+        return exit;
+    }
+    let why = match state::lodged(&sealed_in.state, COMPLETION_RECEIPT, receipt.as_bytes()) {
+        Ok(true) => return 0,
+        Ok(false) => "an entry stands at that name".to_owned(),
+        Err(error) => format!(
+            "{:?}: the receipt may stand at that name and is not known to be on the disk",
+            error.kind()
+        ),
     };
-    let held = || {
-        // A seal that holds no lock published nothing, so there is no record to amend.
-        if let (Some(kind), true) = (failed.get(), sealing) {
-            undelivered(&sealed_in.state, record, kind);
-        }
-        hold();
-    };
-    finished_held(sealed_in, ended, sealing, &mut delivering, held)
+    said::said(format_args!("measure: {COMPLETION_RECEIPT}: {why}"));
+    1
 }
 
 /// The standing that a refusal ahead of the bind leaves, by the step the mappings file asks of the bind.
