@@ -34,7 +34,7 @@ use references::{
 };
 use workflow::{
     ACTION, BASE_REF_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
-    read, root, spaced,
+    read, regular, root, spaced,
 };
 
 /// Kilo's review service loads at most this many characters of `REVIEW.md`.
@@ -1973,6 +1973,44 @@ fn a_workflow_behind_a_linked_directory_is_refused_by_the_directorys_name() {
     }
 }
 
+/// A step's body can write without end into a file that a case reads behind it. Each of the three readers
+/// that refuse a link takes a file of 512 KiB whole and refuses one that holds a byte more by an error that
+/// names the bound.
+#[cfg(target_os = "linux")]
+#[test]
+fn each_reader_that_refuses_a_link_takes_a_file_at_the_bound_whole_and_refuses_one_byte_more() {
+    type Reader = fn(&Path) -> Vec<u8>;
+    let readers: [(&str, Reader); 3] = [
+        ("regular", |path| {
+            regular(path).unwrap_or_else(|error| panic!("{error}"))
+        }),
+        ("regular_below", |path| {
+            let root = path.parent().expect("the file stands in a directory");
+            workflow::regular_below(root, path).unwrap_or_else(|error| panic!("{error}"))
+        }),
+        ("recorded", |path| {
+            children::recorded(path).expect("the file stands")
+        }),
+    ];
+    let scratch = Tree::new();
+    let (at, past) = (scratch.path().join("at"), scratch.path().join("past"));
+    let whole = "x".repeat(524_288);
+    write(&at, &whole);
+    write(&past, &format!("{whole}x"));
+    for (name, reader) in readers {
+        assert!(
+            reader(&at) == whole.as_bytes(),
+            "{name}: a file at the bound"
+        );
+        let refused = panic_of(|| reader(&past));
+        let refused = refused.unwrap_or_else(|| panic!("{name} took a file past the bound"));
+        assert!(
+            refused.ends_with(" holds more than 524288 bytes"),
+            "{name}: {refused}"
+        );
+    }
+}
+
 /// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
 /// checkout and of every step that reads the pull request's commit or asks the code host. The
 /// step's keys are `name`, `env` and `run` alone: the job skips a step whose `if` reads false, and
@@ -3052,10 +3090,11 @@ fn length_counts_utf16_units() {
 ///
 /// # Panics
 ///
-/// `agent_rules` panics on a read error or invalid UTF-8.
+/// `agent_rules` panics where [`regular`] fails or on invalid UTF-8.
 fn agent_rules() -> String {
     let path = root().join("AGENTS.md");
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    let bytes = regular(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    String::from_utf8(bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 /// `rules` returns each list item at the left margin of `text` as its size in bytes and its first

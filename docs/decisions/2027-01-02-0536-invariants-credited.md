@@ -80,10 +80,26 @@ what the change says stands in its file under `verification/intake/`:
 - `s3-nvme-shared-namespace-refuses` and `s3-hdd-shared-namespace-refuses`, 6
   December, two hours behind the record's first form: **not said.** Their record,
   `single-reach-label-decides-every-open`, went on to change until 29 December,
-  **both ways.** One start more opens: since 27 December a cold start on a shared
-  volume takes the higher of two valid roots with two names and resets the lower,
-  where every cold start of such a volume was refused. No such start serves an
-  entry of either.
+  **both ways.** More starts open than under the record's first form. Four of
+  them, the first three on a kind of these rows:
+  - since 14 December, one that meets at another root position a block whose
+    header, checksum and index verify and whose payload is no root;
+  - since 26 December, under a committed label, a cold and a warm one that take
+    the label's root above a strictly lower root of another name on the same
+    device;
+  - since 26 and 27 December, one of `kestrike-soak` on an `nvme` and on an `st1`
+    volume in every build, where outside the tests only a build with the feature
+    `measure` attached them;
+  - since 27 December, a cold one on a shared volume over two valid roots with two
+    names. A root's generation carries the shard record's in its upper half. Where
+    both roots carry the record's own there, both lie below the session and one is
+    strictly higher as a whole, the start takes that root and resets the other, and
+    serves an entry of neither. Two roots of one equal whole generation stay
+    refused whatever their root sequences, and so does this pair under
+    `kestrike-soak`.
+
+  For the whole of each change, read the files under `verification/intake/` that
+  name the record, whatever their own names begin with.
 
 Of 13 further rows the own sentence stands, and the record that it comes from or
 that the row names changed in other sentences. Three of them are **narrower by
@@ -130,9 +146,21 @@ said". Where a row names several records that changed, each is told:
   rows `i5-nvme-superseded-device-refused` and `i5-hdd-superseded-device-refused`
   come from that record too. `single-reach-successor-write-exact-version`, 24 to
   28 December: the one clause that the row names came over word for word, and
-  elsewhere the record **refuses more.** A receipt that records another volume than
-  its caller names, a stored volume record that names no shard and a volume with
-  fewer than six journal blocks are refused, where each went on before.
+  elsewhere the record changed **both ways.** Among the cases that went on before
+  and are refused since: a receipt that records another volume than its caller
+  names; a stored volume record that names no shard; a displaced volume that names
+  another shard; an attach over a held receipt; a `latch` over an unheld receipt
+  that names its evidence; a shard write that read the shard record ahead of a
+  claim's hold; and a new volume of one to five journal blocks, while a stored
+  record of such a volume is still read. Three refusals left the record on 26
+  December, when a caller stopped naming the successor's volume, generation and
+  host. A volume name that another record holds is still refused, at the create
+  and at the shard's write, and so is a late generation. Another host is refused
+  no more: a shard may go on with a disk of another host, empty and with its
+  invalidations kept. Since 28 December a claim, for a held receipt that records
+  its created volume, and a `latch`, for a held one, write the shard record back.
+  For the whole of each change, read the files under `verification/intake/` that
+  name the record, whatever their own names begin with.
 - `i5-ebs-state-of-an-earlier-generation-is-refused`, 22 December: **not said.**
   The reads of a second form of the checkpoint's unit came.
 - `i3-ebs-deposed-page-write-withdraws`, 29 December: **the promise stands.**

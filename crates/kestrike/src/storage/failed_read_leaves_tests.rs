@@ -1,4 +1,5 @@
 use super::budget::WorkBudget;
+use super::device::identify_fixture::{EBS, Fields, facts_sized};
 use super::device::sim::{Captured, Fault, SimControl};
 use super::device::{AttachFacts, AttachShape, CommandToken, DeviceStatus, Operation};
 use super::hit_tests::published;
@@ -882,6 +883,307 @@ fn a_changed_sector_at_rest_fails_one_get_and_the_object_leaves_on_every_kind() 
             drop((other, again));
             settle(&mut dev.volume, &dev.control);
         }
+    }
+}
+
+/// The bytes a record of 8,192 payload bytes takes from the device where its last 116 bytes stand in memory.
+const FRONT: u32 = 8_192;
+
+/// The facts of a drive of kind `nvme` whose logical block is one unit.
+fn nvme_with_blocks_of_a_unit(facts: &mut AttachFacts) {
+    let fields = Fields {
+        lbads: 12,
+        awupf: 0,
+        nsfeat: 0,
+        nawupf: 0,
+        nabo: 0,
+        nabspf: 0,
+        vendor: None,
+        limits: facts.identify.transfer(),
+        ..EBS
+    };
+    *facts = facts_sized(fields, facts.identity.capacity / 512);
+    of_kind(facts, DeviceKind::Nvme);
+}
+
+/// The first byte and the length of each read command the device took since the capture was last cleared.
+fn read_ranges(control: &SimControl) -> Vec<(u64, u32)> {
+    let capture = control.capture();
+    assert!(!capture.overflow);
+    (capture.events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some((device.start(), device.byte_len())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A hit that takes its record's last bytes from memory leaves the bytes of its buffer's last use behind them. The
+/// longer object, read ahead of each GET, puts its own there. The rows of no places read every unit from the device.
+/// A command ends at a whole block, so blocks of a unit put more old bytes behind the record than blocks of 512 bytes.
+#[test]
+fn a_changed_sector_at_rest_fails_one_get_of_an_object_whose_last_bytes_stand_in_memory() {
+    const BODY: usize = 8_192;
+    const LONGER: usize = 12_000;
+    for (kind, block, whole) in [
+        (DeviceKind::Ebs, 512, 8_704),
+        (DeviceKind::Nvme, 512, 8_704),
+        (DeviceKind::Nvme, 4_096, 12_288),
+    ] {
+        for (places, place) in [
+            (0, Place::Header),
+            (0, Place::Chunk(0)),
+            (8, Place::Header),
+            (8, Place::Chunk(0)),
+        ] {
+            let row = format!("{kind} {block} {places} {place:?}");
+            let mut config = wide_config(8, 128);
+            config.volume.maintenance = Some(watermarks(64, 1));
+            config.volume.kept_tails = places;
+            let storage = wide_from(2, &config);
+            let buffers = arena();
+            let _kind = match block {
+                512 => held(kind),
+                _ => Some(OfKind::hold(nvme_with_blocks_of_a_unit)),
+            };
+            let mut dev = Device::new(&storage, &buffers);
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(BODY, 1));
+            let first = start(&storage, lease.id().slot_index());
+            let longer = published(&storage, &mut dev, &key(2), 0, &bytes(LONGER, 2));
+            let extent = held_units(&storage, lease.id());
+            let kept = storage.live_pool().unwrap().kept().len(lease.id());
+            assert_eq!(kept, (places > 0).then_some(116), "{row}: premise");
+            change(&storage, &dev.control, lease.id().slot_index(), place);
+            drop(lease);
+            let (mut failed, mut commands) = (0, 0);
+            for _ in 0..4 {
+                assert_eq!(dev.read(&longer), bytes(LONGER, 2), "{row}");
+                let mut reader = storage.register().unwrap();
+                let Ok(lease) = lookup(&mut reader, &key(1), 3) else {
+                    break;
+                };
+                let before = (reads(&dev.control).len(), dev.volume.report().reads_kept);
+                dev.control.clear_capture();
+                dev.volume.read(lease, u64::MAX).unwrap();
+                let ends = granted(&mut dev);
+                let asked = if places > 0 { FRONT } else { whole };
+                assert_eq!(
+                    read_ranges(&dev.control),
+                    [(first, asked), (first, whole)],
+                    "{row}: the second read asks for the whole command"
+                );
+                match place {
+                    Place::Chunk(index) => {
+                        assert_eq!(ends, [ReadStatus::ChunkMismatch { index }], "{row}");
+                    }
+                    _ => assert!(
+                        matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+                        "{row}: {ends:?}"
+                    ),
+                }
+                failed += 1;
+                commands += reads(&dev.control).len() - before.0;
+                assert_eq!(
+                    dev.volume.report().reads_kept - before.1,
+                    u64::from(places > 0),
+                    "{row}: premise: the source of the record's last bytes"
+                );
+                maintain(&storage);
+            }
+            assert_eq!(
+                (failed, commands),
+                (1, 2),
+                "{row}: GETs the changed sector failed, and their commands"
+            );
+            assert!(missing(&storage, 1), "{row}");
+            settle(&mut dev.volume, &dev.control);
+            for _ in 0..8 {
+                maintain(&storage);
+            }
+            let (holds, units) = write_holds(&storage);
+            assert_eq!(
+                (holds, units),
+                (vec![(extent.0, u64::from(extent.1))], u64::from(extent.1)),
+                "{row}: the object's place stays out of the pool"
+            );
+            drop(longer);
+            settle(&mut dev.volume, &dev.control);
+        }
+    }
+}
+
+/// A command that the device failed gives no sum to compare, so its second read asks for the last unit as well and
+/// meets the sector there that the device cannot read.
+#[test]
+fn an_unreadable_sector_under_kept_last_bytes_is_found_by_the_second_read_of_a_failed_command() {
+    for (fault, status) in [
+        (Fault::Status(OF_THE_PATH[0]), ReadStatus::DeviceError),
+        (Fault::Short { units: 1 }, ReadStatus::Short),
+    ] {
+        let mut config = wide_config(8, 128);
+        config.volume.maintenance = Some(watermarks(64, 1));
+        config.volume.kept_tails = 8;
+        let storage = wide_from(2, &config);
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(8_192, 1));
+        let extent = held_units(&storage, lease.id());
+        let first = start(&storage, lease.id().slot_index());
+        let sector = first + 8_192;
+        dev.control.clear_capture();
+        dev.volume.read(lease, u64::MAX).unwrap();
+        let (mut struck, mut out) = (Vec::new(), Vec::with_capacity(16));
+        let mut ranges = read_ranges(&dev.control);
+        afflict(&dev.control, &[sector], &mut struck);
+        assert!(
+            struck.is_empty(),
+            "premise: the hit leaves its last unit out"
+        );
+        let command = *reads(&dev.control).last().unwrap();
+        dev.control.fault(command, fault);
+        for _ in 0..8 {
+            step(&mut dev.volume, &dev.control, &mut out);
+            ranges.extend(read_ranges(&dev.control));
+            afflict(&dev.control, &[sector], &mut struck);
+        }
+        assert!(
+            matches!(out[..], [ReadEvent::Done { status: end, .. }] if end == status),
+            "{status:?}: {out:?}"
+        );
+        assert_eq!(struck, [0], "the second read covers the last unit");
+        assert_eq!(
+            ranges,
+            [(first, FRONT), (first, 8_704)],
+            "{status:?}: the second read asks for the whole command"
+        );
+        for _ in 0..8 {
+            maintain(&storage);
+        }
+        assert!(missing(&storage, 1));
+        let units = u64::from(extent.1);
+        assert_eq!(write_holds(&storage), (vec![(extent.0, units)], units));
+    }
+}
+
+/// The second read of a failed check is longer than a first read that left its last unit out. A fault of the path that
+/// strikes reads of the first one's length alone repeats no damage over sound bytes, and hides none from the second.
+#[test]
+fn a_fault_of_the_first_reads_length_alone_removes_no_sound_object_and_hides_no_damage() {
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme] {
+        for damaged in [false, true] {
+            let row = format!("{kind} {damaged}");
+            let mut config = wide_config(8, 128);
+            config.volume.maintenance = Some(watermarks(64, 1));
+            config.volume.kept_tails = 8;
+            let storage = wide_from(2, &config);
+            let buffers = arena();
+            let _kind = held(kind);
+            let mut dev = Device::new(&storage, &buffers);
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(8_192, 1));
+            let extent = held_units(&storage, lease.id());
+            let first = start(&storage, lease.id().slot_index());
+            if damaged {
+                change(
+                    &storage,
+                    &dev.control,
+                    lease.id().slot_index(),
+                    Place::Header,
+                );
+            }
+            let (from, control) = (reads(&dev.control).len(), dev.control.clone());
+            control.clear_capture();
+            dev.volume.read(lease, u64::MAX).unwrap();
+            let ends = run(&mut dev, from, |at| {
+                let struck = read_ranges(&control)[at].1 == FRONT;
+                match damaged {
+                    false => struck.then_some(Fault::CorruptSuccess),
+                    true => (struck && at > 0).then_some(Fault::Status(OF_THE_PATH[0])),
+                }
+            });
+            assert!(
+                matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+                "{row}: {ends:?}"
+            );
+            let ranges = read_ranges(&control);
+            for _ in 0..8 {
+                maintain(&storage);
+                settle(&mut dev.volume, &dev.control);
+            }
+            assert_eq!(missing(&storage, 1), damaged, "{row}: the object left");
+            let units = u64::from(extent.1);
+            let held = match damaged {
+                true => (vec![(extent.0, units)], units),
+                false => (Vec::new(), 0),
+            };
+            assert_eq!(write_holds(&storage), held, "{row}");
+            assert_eq!(ranges, [(first, FRONT), (first, 8_704)], "{row}");
+            if !damaged {
+                let mut reader = storage.register().unwrap();
+                let lease = lookup(&mut reader, &key(1), 3).expect("the object stays");
+                assert_eq!(dev.read(&lease), bytes(8_192, 1), "{row}");
+            }
+            settle(&mut dev.volume, &dev.control);
+        }
+    }
+}
+
+/// The header of a record of four units fails its check at rest, and the record's last 120 bytes stand in memory. One
+/// more bit is flipped on the device. In the last byte the first read asks for, and for that read alone, it makes other
+/// bytes come the second time. In the byte behind that one, and for good, it makes the kept byte in memory another than
+/// the device's, and the same bytes come twice.
+#[test]
+fn the_sums_of_a_failed_check_end_with_the_last_byte_the_first_read_took_from_the_device() {
+    const AHEAD: u32 = 12_288;
+    for (at, leaves) in [(AHEAD - 1, false), (AHEAD, true)] {
+        let mut config = wide_config(8, 128);
+        config.volume.maintenance = Some(watermarks(64, 1));
+        config.volume.kept_tails = 8;
+        let storage = wide_from(2, &config);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(AHEAD as usize, 1));
+        let extent = held_units(&storage, lease.id());
+        let slot = lease.id().slot_index();
+        let first = start(&storage, slot);
+        change(&storage, &dev.control, slot, Place::Header);
+        let control = dev.control.clone();
+        let flip = || {
+            let at = (first + u64::from(at)) as usize;
+            control.write_device(at, &[control.device(at, 1)[0] ^ 1]);
+        };
+        flip();
+        control.clear_capture();
+        dev.volume.read(lease, u64::MAX).unwrap();
+        control.execute(*reads(&control).last().unwrap());
+        if !leaves {
+            flip();
+        }
+        let ends = granted(&mut dev);
+        assert!(
+            matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+            "{at}: {ends:?}"
+        );
+        assert_eq!(
+            read_ranges(&control),
+            [(first, AHEAD), (first, AHEAD + 512)],
+            "{at}: premise: the first read leaves the last unit out"
+        );
+        for _ in 0..8 {
+            maintain(&storage);
+            settle(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(missing(&storage, 1), leaves, "{at}: the object left");
+        let units = u64::from(extent.1);
+        let held = match leaves {
+            true => (vec![(extent.0, units)], units),
+            false => (Vec::new(), 0),
+        };
+        assert_eq!(write_holds(&storage), held, "{at}: the places held");
     }
 }
 
