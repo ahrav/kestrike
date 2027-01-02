@@ -2366,8 +2366,8 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     );
 }
 
-/// An entered owner alone writes these records of its start, behind that start's tenure record: a gated owner ten
-/// of them, and the fixture owner its hold record. So an entry at such a name above the last start is of a tenure
+/// An entered owner writes these records of its start, the kinds of `ENTERED`, behind that start's tenure record:
+/// a gated owner each but the fixture owner's hold record. So an entry at such a name above the last start is of a tenure
 /// this history cannot place, empty or ending in a cut line. `none_above` refuses it by name, and stop returns that
 /// refusal whether it ended a unit now or not, in the place of the 0 that the last start's clean end gives where no
 /// such entry stands. The last start's own entry is none above it: beside that start's accepted open and clean

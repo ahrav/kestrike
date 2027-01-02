@@ -1185,9 +1185,13 @@ where its tenure record stands, and also where that record is gone and an entry 
 under the name of one of these records that only its owner writes, each behind the tenure record:
 `cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
 `cell-overwrite`, `cell-readback`, `cell-late`, `cell-instant`, `cell-loaded`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
-owner's record of its last status, `cell-status`, or the fixture owner's `cell-hold`. Such an
+owner's record of its last status, `cell-status`, the fixture owner's `cell-hold`, or one of the two records
+that the first owner of a planned handoff writes, `cell-handoff` and `cell-handoff-fault`. The command `handoff`
+publishes `cell-handoff` a second time, and only over that owner's record of its ask, so an entry at the name
+still shows the owner's write. Such an
 entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
-list for its admission of an owner holds the same seventeen. The cell's own readers count each of the seventeen
+list for its admission of an owner, `OWNED` of `cell/exercise.rs`, holds the same kinds. The cell's own readers
+count each kind of that list
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
 the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
@@ -1228,7 +1232,7 @@ it refuses the lookup as the other seven do, also where the record that is gone 
 restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
 cases" states. And `returned_start`, for the start it launched that left no `cell-returned`, reads the list
 of the cell's admission of an owner: it exits 1 only where no entry stands at the name of that start's
-tenure record or of one of the seventeen, and 3 where one stands or where the look at one of those names
+tenure record or of a record of that list, and 3 where one stands or where the look at one of those names
 fails. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
@@ -3584,7 +3588,7 @@ same names and bytes.
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
   open, and the shard record must still name that takeover's tenure. Each start between the two must look
   like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>` and no entry at any of the seventeen names of an owner's records that
+  `cell-tenure.<n>` and no entry at any of the names of an owner's records that
   [The writes record](#the-writes-record) lists. With no tenure record of the start, an entry at one of those
   names, whatever it holds, shows that an owner entered, and the restart is refused. So a
   caller may ask a start whose bind was refused again, and a

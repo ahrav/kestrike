@@ -7536,24 +7536,26 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, a gated owner twelve more: its endings record, its recording disk's five, its instant, loaded, successor,
-/// returned and gated records and its record of its last status; and the fixture owner one more, its hold record.
-/// No other command writes them. So one of them that stands at an earlier start with no tenure record is what is
+/// record, and so does a gated owner its endings record, its recording disk's five, its instant, loaded, successor,
+/// returned and gated records, its record of its last status and the handoff and handoff-fault records of a planned
+/// handoff's first owner, and the fixture owner its hold record.
+/// No other command writes one where its owner wrote none. So one of them that stands at an earlier start with
+/// no tenure record is what is
 /// left of a tenure whose own record is gone, and the first-tenure rule takes it as an entered tenure: the device
-/// may hold that tenure's writes. For each of the seventeen, standing alone, those of the gated owner and the fixture
+/// may hold that tenure's writes. For each of these kinds, standing alone, those of the gated owner and the fixture
 /// owner as an empty entry, and the status and hold records as one that ends in a cut line too: a start and an
 /// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
 /// is the same history with the entry away, which is admitted and replays: every fact of the reading passes, and the
-/// check then fails on the held unit alone, since these records state no hold ([`WHOLE`]). One kind of the
-/// seventeen reaches no reading at the check: the instant record is a crash exercise's, and the check exits 2
+/// check then fails on the held unit alone, since these records state no hold ([`WHOLE`]). One of these
+/// kinds reaches no reading at the check: the instant record is a crash exercise's, and the check exits 2
 /// with no line over a state directory that holds one.
 #[test]
 fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     use super::super::cell::commands::{refusal as refused_open, took_record};
     use super::super::cell::exercise::{Ended, end_record, open_record};
     use super::super::cell::units::ready_record;
-    const ROWS: usize = 19;
+    const ROWS: usize = 21;
     let left = |dir: &Path, ordinal: u64| -> [(&str, String); ROWS] {
         let base = base(dir);
         [
@@ -7576,6 +7578,8 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("status", "{\"form\":1,\"run\":\"made".to_owned()),
             ("hold", String::new()),
             ("hold", "{\"form\":1,\"run\":\"made".to_owned()),
+            ("handoff", String::new()),
+            ("handoff-fault", String::new()),
         ]
     };
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
