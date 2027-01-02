@@ -84,3 +84,54 @@ What the rule does not show:
 - The cases lay their records by hand, and one case takes its records from
   the wrapper over the simulated driver. No exercise on a device stands
   behind the rule.
+
+## 2027-01-02. What a completion that states `unsent` is evidence of
+
+The reader of `cell-writes` takes a `completed` line whose status is
+`{"unsent": true}`. The status states that the driver sent a prefix of the
+write's parts and withheld the rest (`PartEnd::Unsent` of
+`crates/kestrike/src/storage/device/parts.rs`). It states no extent: not how
+many parts were sent, and not whether the device failed one of them, since the
+driver gives `unsent` whatever status a sent part posted. `lined` and `folded`
+of `gated/reading.rs` take from the line what that leaves certain:
+
+- The write's last piece stands as it stood. The driver sends the parts in
+  order from the write's start, each part but the last is a whole number of
+  pieces, and the driver stops at the first part that it or the device
+  refuses. So the last part was never sent and begins at a piece's first
+  byte: no part of the write reached the write's last piece. That piece keeps
+  its settled image, the unresolved writes over it and its bytes under no
+  digest, and the write adds the count of bytes it names there and nothing
+  else. A reading holds the piece to what it stood as, and the write's own
+  image is none the piece may read as.
+- Each piece ahead of the last is opened, as a piece of a write that the
+  device failed and the profile does not qualify is: the device may have
+  taken the piece's part and failed it, and such a write may leave any bytes
+  until a successful completion. This holds whatever the write's line states
+  as `qualified`. The profile qualifies a length up to the device's unit,
+  which fits one command of the device, and the driver of an `hdd` attach
+  can cut a write above 65,536 bytes all the same. A write that went out as
+  more than one command lands by no rule of one.
+- The counts stay: the write is one a driver took and its completion is a
+  failed one, among the writes ahead of a hold and among the publications
+  ahead of a point's hold. No rule is laid on the write as a whole.
+- A write of one piece or less has no such status. It goes out as one part,
+  which the driver sends or refuses, so a line that states `unsent` for it is
+  none the wrapper wrote, and the record does not replay.
+
+Reason: this unit's first form read the status as a failed completion of the
+whole write and opened every piece the write names. A write of several parts
+whose last part the driver never sent then took the settled image away from a
+piece that no part of it can have touched, and a completed write that the
+device had lost there passed unseen. The rule turns two other readings of the
+line away as well: one that admits the write's own image at its last piece,
+which no part carried, and one that holds a qualified write to one unit, which
+fails the part that landed ahead of the part that was never sent.
+
+What the rule does not show: under a piece ahead of the last, an earlier
+completed write that the device lost is not seen, as it is not seen under a
+write that the device failed. A record that stated how many parts were sent
+would close that. Such a field is a change of the product's status and no part
+of this unit. The cases lay their records by hand, and one takes its record
+from the wrapper over the simulated driver; no exercise on a device stands
+behind the rule.

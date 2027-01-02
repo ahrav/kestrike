@@ -1236,15 +1236,24 @@ A reader takes the record by these rules.
   return the record states a refusal alone, in the write's `refused` line; a return that took the write has
   no line. So the record does not state that the device took the write, nor that the wrapper submitted
   it: the device may hold the write's bytes or not.
-- A `completed` line whose `ok` is false states a write the device failed or cut short. An `unsent`
-  status states one of which the device took only a prefix of the parts. Each rule that counts
-  completed writes takes a line of that status as a completed write that failed, as it takes a failed
-  `nvme` status: the pieces the write covers, the writes a driver took ahead of a hold, and the
-  publications ahead of a point's hold. For a write the
-  profile does not qualify it says nothing of which of the write's bytes the device holds. For a qualified
+- A `completed` line whose `ok` is false states a write the device failed or cut short. For a write the
+  profile does not qualify a failed `nvme` or `kernel` status says nothing of which of the write's bytes
+  the device holds. For a qualified
   write the cache's landing rule, stated at the head of `crates/kestrike/src/storage/device/profile.rs`,
   covers an error status as it covers a crash and a reset: such a write leaves all old or all new bytes in
   its range, and the reading holds its pieces to both images.
+- An `unsent` status states a write that went out as parts, in order from its start, of which the
+  driver withheld one part or more behind the first refusal of one. Each rule that counts
+  completed writes takes a line of that status as a completed write that failed, as it takes a failed
+  `nvme` status: the writes a driver took ahead of a hold, and the
+  publications ahead of a point's hold. Each part but the last is a whole number of pieces, so no part
+  reached the write's last piece: the reading holds that piece to what it stood as, and the write's own
+  image is none it may read as. A piece ahead of the last lies in a part that the device may have taken
+  and failed, which the status does not tell: it is read and judged by nothing, whatever the write's
+  `qualified` states, since the write went out as more than one command. Under such a piece a completed
+  write that the device lost is not seen, as it is not seen under a write that the device failed. A
+  record that stated how many parts were sent would close that, and this record states none. A write of
+  one piece or less goes out as one part, so no line states that status for it.
 - A `read` line states a submission, not that the device took the read. The gated attach starts the driver
   under the medium gate and makes no read of its own ahead of the cache, so each read of the cache's that
   starts in the root area has a line.
@@ -1257,8 +1266,8 @@ A reader takes the record by these rules.
   or `refused` line of one write, or one of a write the record does not state. So does a `completed` line
   whose `status`
   is none of the three forms, an `unsent` that is not true and a status of a second member among them,
-  or whose `ok` is not what that status states for its write's `len`, which is false beside `unsent`
-  at every length: the wrapper
+  whose `ok` is not what that status states for its write's `len`, which is false beside `unsent`
+  at every length, or whose status is `unsent` for a write of one piece or less: the wrapper
   writes no such line, and a reader that took one by its `ok` would open or settle pieces against the
   device's own word.
 - A hold's line is the record's last: the wrapper states nothing behind it and latches the record with it.
@@ -1643,11 +1652,15 @@ bytes. A write with a `completed` line whose `ok` is true settles the pieces it 
 write the device refused changes no piece. A write with no recorded terminal, neither a `completed` nor a
 `refused` line, leaves a settled piece under it settled, since the device may not have taken the write, and
 adds its own digest to what the piece may read as, since the device may have. A qualified write
-with a `completed` line whose `ok` is false is judged the same way, against both images: its failure states
+with a `completed` line whose `ok` is false and whose status is not `unsent` is judged the same way, against
+both images: its failure states
 no whole transfer, and the piece under it holds the bytes that stood or that write's. These two are the
 unresolved writes. Any other write with a `completed` line whose `ok` is false opens the pieces it covers
 at their full extent, since the record says nothing of which of those bytes the device holds; an open piece
-is compared with nothing. The reading then reads each piece from the device
+is compared with nothing. A write whose status is `unsent` opens each piece ahead of its last so, qualified
+or not, and leaves its last piece as it stood, with the image and the unresolved writes that stand there:
+no part of the write reached that piece, and the write's own digest is none the piece may read as. The
+reading then reads each piece from the device
 and holds its SHA-256 to the digests the record admits for it. A short read counts as a piece the device does
 not hold; a read is short where it gives fewer bytes than the longest image the record admits for the piece,
 so the shorter last piece of a completed write under a later write's whole piece is read at the whole piece.

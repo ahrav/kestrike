@@ -1700,7 +1700,7 @@ pub(crate) fn refuted(
     if !placed(instant, (delta, payload), held) {
         return Some("it lies outside the region its state names its write in");
     }
-    let completed = |fate: Fate| matches!(fate, Fate::Completed(_));
+    let completed = |fate: Fate| matches!(fate, Fate::Completed(_) | Fate::Unsent);
     if instant == Instant::RootSlotLanded {
         let taken = ahead.iter().filter(|(_, fate)| completed(*fate));
         let slots = taken.filter(|(range, _)| shaped(instant, *range) && range.1 == held.1);
@@ -1715,7 +1715,7 @@ pub(crate) fn refuted(
     for (number, (range, fate)) in ahead.iter().enumerate() {
         // Whether the hold is asked of the write, and whether it counts the write as one a driver took.
         let (asked, taken) = match fate {
-            Fate::Completed(_) => (true, true),
+            Fate::Completed(_) | Fate::Unsent => (true, true),
             Fate::Flying => (each, each),
             Fate::Refused => (each, false),
         };

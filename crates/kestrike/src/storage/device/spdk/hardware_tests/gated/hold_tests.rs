@@ -429,12 +429,13 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
 }
 
 /// A record that the wrapper writes replays where its driver withheld a part of a transfer. The device
-/// takes a write above one unit as parts of one unit each and refuses the second part of a write of two
-/// units, so that write ends with the status `unsent`. The wrapper states its completion as
-/// `{"unsent": true}` with `ok` false, beside the whole completions of a write ahead of it and of one
-/// behind it. The replay takes the record to its end: the two whole writes settle their pieces, and the
-/// write that ended `unsent`, which the profile does not qualify, opens the two pieces it names, which
-/// the replay counts as unjudged.
+/// takes a write above one unit as parts of one unit each and refuses the second part of a write of
+/// the units 10 and 11, so that write ends with the status `unsent`. The wrapper states its completion
+/// as `{"unsent": true}` with `ok` false, beside the whole completions of a write of unit 11 ahead of
+/// it and of one behind it. The replay takes the record to its end: the two whole writes settle their
+/// pieces, and the write that ended `unsent` opens its first piece, which the replay counts as
+/// unjudged, and leaves its last, whose part the driver never sent, under the image that the write
+/// ahead of it settled there. A replay that opened both pieces would hold unit 11 to nothing.
 #[test]
 fn a_record_of_a_transfer_whose_driver_withheld_a_part_replays_to_its_end() {
     let arena = arena();
@@ -450,7 +451,7 @@ fn a_record_of_a_transfer_whose_driver_withheld_a_part_replays_to_its_end() {
         reason: RefusalReason::QueueFull,
         code: None,
     };
-    for (number, (at, count)) in [(9, 1), (10, 2), (13, 1)].into_iter().enumerate() {
+    for (number, (at, count)) in [(11, 1), (10, 2), (13, 1)].into_iter().enumerate() {
         if count == 2 {
             control.refuse_part(1, full);
         }
@@ -484,8 +485,8 @@ fn a_record_of_a_transfer_whose_driver_withheld_a_part_replays_to_its_end() {
     let settled: Vec<_> = (compared.iter())
         .map(|piece| (piece.start, piece.settled.as_ref().map(|image| image.write)))
         .collect();
-    assert_eq!(settled, [(9 * UNIT, Some(0)), (13 * UNIT, Some(2))]);
-    assert_eq!(unjudged, 2, "the two pieces of the withheld transfer");
+    assert_eq!(settled, [(11 * UNIT, Some(0)), (13 * UNIT, Some(2))]);
+    assert_eq!(unjudged, 1, "the first piece of the withheld transfer");
 }
 
 #[test]

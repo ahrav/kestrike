@@ -209,7 +209,8 @@ pub(crate) struct Judged {
     /// no completed write stands under: any bytes pass there beside the unit's settled pieces as they stood.
     pub(crate) settled: Option<Settled>,
     /// The pieces of the unresolved writes that cover this piece behind `settled`: each a
-    /// write with no recorded terminal, or a qualified one whose completion states a failure.
+    /// write with no recorded terminal, or a qualified one whose completion states a failure of another
+    /// status than `unsent`.
     /// The device may hold any of them in the settled bytes' place. Several stand here only where they are
     /// identical writes of one unit, where each states the settled image, or where each is a qualified
     /// write of this one piece: the piece is then held to the set of the settled image and theirs.
@@ -227,7 +228,8 @@ pub(crate) struct Judged {
     pub(crate) unqualified: bool,
     /// For a piece the record holds no image of, the most bytes a write of the record named there: a piece
     /// under unresolved writes that no completed write stands under, outside a judged unit, a piece that
-    /// an unqualified write failed over and opened, and a piece under two or more unresolved writes of which
+    /// an unqualified write failed over and opened, a piece ahead of the last of a write that ended
+    /// `unsent`, and a piece under two or more unresolved writes of which
     /// one is not qualified and one states another image than the piece stood as. The record names such a
     /// piece under a write the device took or may have taken, so
     /// the reading reads it, and judges it by nothing: its bytes fail no verdict, and a read that does not
@@ -276,9 +278,14 @@ pub(crate) enum Fate {
     Flying,
     Refused,
     /// A `completed` line, with its `ok`: a driver took the write, and the device completed it whole or
-    /// failed it. A status of `unsent` states a failed completion whatever the write's length, as a failed
-    /// `nvme` status does, so each rule that counts completed writes counts its write as one that failed.
+    /// failed it.
     Completed(bool),
+    /// A `completed` line whose status is `unsent`: a driver took the write, sent its parts in order from
+    /// its start and withheld one part or more behind the first refusal of one. Each rule that counts
+    /// completed writes counts its write as one that failed. Each part but the last is a whole number of
+    /// pieces, so no part reached the write's last piece, and each piece ahead of that one lies in a part
+    /// that the device may have taken and failed, which the status does not tell ([`folded`]).
+    Unsent,
 }
 
 struct Stated {
@@ -406,8 +413,9 @@ fn ranged(stated: &serde_json::Map<String, Value>) -> Option<DeviceRange> {
 /// object of the record's table, for a line of the record's arming of another form than
 /// [`armed_by`] takes, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
-/// device's or whose `ok` is not what that status
-/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
+/// device's, whose `ok` is not what that status
+/// states for its write's length or whose status is `unsent` for a write of one piece or less, which
+/// goes out as one part and has no part withheld, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
 /// of another form than a hold's ([`parked`]), for an `unheld` line that names no instant, states no
 /// reason or states a range the device cannot take, and for an attach's
 /// line out of the record's numbering of its attaches, whose facts are not of the form
@@ -483,8 +491,19 @@ fn lined(
         if line["ok"].as_bool()? != whole {
             return None;
         }
+        // The driver cuts a write at whole pieces from its start and states `unsent` behind a part it
+        // sent and a part it withheld. A write of one piece or less is one part: a line that states
+        // the status for it is none of the wrapper's, and taken, it would excuse what the range holds.
+        let unsent = device == DeviceStatus::Unsent;
+        if unsent && write.len <= PIECE as u64 {
+            return None;
+        }
+        let fate = match unsent {
+            true => Fate::Unsent,
+            false => Fate::Completed(whole),
+        };
         let stated = writes.len();
-        fated(writes, &line["completed"], Fate::Completed(whole))?;
+        fated(writes, &line["completed"], fate)?;
         let number = usize::try_from(line["completed"].as_u64()?).ok()?;
         writes.get_mut(number)?.done = Some((stated, completions));
         return Some(());
@@ -674,7 +693,7 @@ fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
             Fate::Refused => continue,
             Fate::Flying => true,
             Fate::Completed(false) => write.qualified,
-            Fate::Completed(true) => false,
+            Fate::Completed(true) | Fate::Unsent => false,
         };
         for (index, sha256) in write.digests.iter().enumerate() {
             // `lined` admitted a start and a length whose sum fits, with one digest for each piece.
@@ -705,6 +724,10 @@ fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
                         named,
                     }
                 }
+                // No part of a write that ended `unsent` reached its last piece, which keeps all that it
+                // stood as: its settled image, the unresolved writes over it and its bytes under no
+                // digest. The write's own image is none the piece may read as.
+                Fate::Unsent if index + 1 == write.digests.len() => {}
                 // An unresolved write's piece lies over the piece, its shorter last one too: a later write
                 // over the piece takes it out from under the write as it takes any other. A shorter piece
                 // over a longer settled one leaves the settled write's remaining bytes under no digest.
@@ -714,6 +737,9 @@ fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
                 }
                 // The same holds for the shorter piece of a write the device failed.
                 _ if shorter => stood.unheld = true,
+                // A write the device failed opens the piece where the profile does not qualify it, and so
+                // does a write that ended `unsent` at each piece ahead of its last, whatever the profile
+                // gives for the whole write: it went out as more than one command.
                 _ => {
                     cut.extend(units(stood));
                     *stood = Stood {
@@ -756,6 +782,16 @@ fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
 /// write with such a
 /// completion opens the pieces it covers at their full extent: the record says nothing of which of those
 /// bytes the device holds, and an open piece is read, judged by nothing and counted as unjudged.
+///
+/// A write whose completion states `unsent` went out as parts, in order from its start, and the driver
+/// withheld one part or more behind the first part it or the device refused. Each part but the last is a
+/// whole number of pieces, so no part of the write reached its last piece: that piece stands as it
+/// stood, with its settled image, the unresolved writes over it and its bytes under no digest, and the
+/// write's own image is none it may read as. Each piece ahead of the last is opened as a failed write's
+/// is, whatever the profile gives for the whole write: the status does not tell which parts the driver
+/// sent or whether the device failed one, and a write that went out as more than one command lands by no
+/// rule of one. So under a piece ahead of the last a completed write that the device lost is not seen, as
+/// it is not seen under a write that the device failed.
 ///
 /// An unresolved qualified write that covers a settled piece is judged as one unit with
 /// all of its pieces, those no completed write stands under among them. Unresolved qualified writes that
