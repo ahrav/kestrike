@@ -19,7 +19,8 @@
 //! each answer of the start, of the get and of the stop to the header's
 //! table "When the process may end": it keeps itself alive, or it ends
 //! with a status that says whether each call answered. The source case reads
-//! this crate's root: it opens with its import of the boundary and its
+//! this crate's root: it opens with the module of its assertions, its import
+//! of the boundary and its
 //! refusal of a build whose panics do not unwind, every exported item is one call
 //! of the boundary's
 //! guard around the boundary function of its own name with its own
@@ -419,7 +420,8 @@ fn declared(header: &str) -> Vec<Call> {
 
 /// The items `root`, the text of the crate's root, exports, each with its
 /// parameters' names in order, sorted by name, where
-/// the root holds its import of the boundary, its one refusal of a build
+/// the root holds the module of its assertions, under no condition, its
+/// import of the boundary, its one refusal of a build
 /// whose panics do not unwind, and exported items alone, each
 /// of the one closed form: an item with no parameter passes the boundary
 /// function of its name to the boundary's guard, and every other item
@@ -432,14 +434,14 @@ fn exported(root: &str) -> Result<Vec<Call>, String> {
     let lines: Vec<&str> = root.lines().map(str::trim).filter(code).collect();
     let text = lines.join(" ");
     let mut items = text.split("#[unsafe(no_mangle)] ");
-    let import = "use kestrike::native::hosted::boundary; ";
+    let import = "mod assertions; use kestrike::native::hosted::boundary; ";
     let refusal = "#[cfg(not(panic = \"unwind\"))] compile_error!(\"";
     let opening = items.next().unwrap_or_default();
     let words = (opening.strip_prefix(import))
         .and_then(|rest| rest.strip_prefix(refusal))
         .and_then(|rest| rest.strip_suffix("\"); "));
     if !words.is_some_and(|words| !words.contains('"')) {
-        let opens = "the root opens with more or less than its import of the boundary and its refusal of a build whose panics do not unwind";
+        let opens = "the root opens with more or less than the module of its assertions, its import of the boundary and its refusal of a build whose panics do not unwind";
         return Err(opens.to_owned());
     }
     let mut names = Vec::new();
@@ -705,7 +707,8 @@ mod interface {
     /// that declares a call with white space ahead of its parameter list
     /// declares it all the same. A root with no refusal of a build whose
     /// panics do not unwind, or with a refusal of the aborting strategy
-    /// alone, opens with less than the rule asks. A header whose constant
+    /// alone, opens with less than the rule asks, and so does a root with no
+    /// module of its assertions or with that module under a condition. A header whose constant
     /// of the fetch ladder is another number, is spelled with a leading
     /// zero, is not defined, or holds the engine's number only where no
     /// compiler reads it, is refused by both compilers under the ladder's
@@ -821,9 +824,17 @@ mod interface {
             .collect();
         assert_ne!(lacking, root, "the root's refusal is the planted item");
         let weaker = root.replacen(refusal, "#[cfg(panic = \"abort\")]", 1);
+        let module = "mod assertions;\n";
+        assert!(root.contains(module), "the root names `{module}`");
+        let gated = format!("#[cfg(debug_assertions)]\n{module}");
         for (defect, planted) in [
             ("no refusal of a build whose panics do not unwind", lacking),
             ("a refusal of the aborting strategy alone", weaker),
+            ("no module of its assertions", root.replacen(module, "", 1)),
+            (
+                "a module of its assertions that a build leaves out",
+                root.replacen(module, &gated, 1),
+            ),
         ] {
             let opening = exported(&planted).expect_err(defect);
             assert!(

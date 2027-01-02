@@ -70,7 +70,9 @@ fn one_more_export_is_an_extra_definition() {
     for file in ["Cargo.toml", "Cargo.lock"] {
         fs::copy(workspace.join(file), own.0.join(file)).unwrap();
     }
-    fs::copy(original.join("build.rs"), copy.join("build.rs")).unwrap();
+    for file in ["build.rs", "src/assertions.rs"] {
+        fs::copy(original.join(file), copy.join(file)).unwrap();
+    }
     // Keep the release profile and the crate's link recipe. Only its relative
     // dependency path moves: the unmodified cache crate stays in the checkout.
     let manifest = fs::read_to_string(original.join("Cargo.toml")).unwrap();

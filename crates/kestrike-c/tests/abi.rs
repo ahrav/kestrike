@@ -34,6 +34,22 @@
 //! representation by the lint its row denies, and the crate's root,
 //! [`root`], this target's own build of the exported items.
 //!
+//! This target's own build is not the release build, so its Rust readings
+//! do not measure the library that ships. The release build holds the
+//! committed rows and each call's type itself: the root's module
+//! `assertions` states them as constant items that every build of the
+//! crate evaluates. On aarch64 a build in which a record's size, its
+//! alignment, a member's offset or a member's width is another than its
+//! committed row does not compile, and on every target one in which an
+//! exported item's type is another than its call's. A case here holds that
+//! module, behind its text, to the committed rows and to [`CALLS`] byte for
+//! byte, and the case of [`pins::EXCHANGED`], one more stored patch, builds
+//! a copy of the crate in which two members of a record change places in
+//! the release build alone and reads that build stop at the member's row.
+//! A member's type, the header's text and each value of the table stay
+//! this target's own readings: no assertion of the release build holds
+//! them.
+//!
 //! The cases need `cc`, `c++`, `nm`, `readelf`, `sha256sum` and `git` beside
 //! the native install, and have no skip: a host without one of them fails
 //! the case that starts it, with the tool's name in the failure.
@@ -48,6 +64,7 @@ use std::fmt::Debug;
 use std::fs;
 use std::io::ErrorKind;
 use std::mem::offset_of;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -737,15 +754,20 @@ trait Spelled {
     fn spelled() -> String;
 }
 
-/// Spells each Rust type as the header's type of the same layout.
+/// Spells each Rust type as the header's type of the same layout, and
+/// lists each type's Rust name, as the list writes it, beside the header's.
 macro_rules! spelled {
-    ($($rust:ty => $header:literal,)*) => {$(
-        impl Spelled for $rust {
-            fn spelled() -> String {
-                $header.to_owned()
+    ($($rust:ty => $header:literal,)*) => {
+        $(
+            impl Spelled for $rust {
+                fn spelled() -> String {
+                    $header.to_owned()
+                }
             }
-        }
-    )*};
+        )*
+
+        const SPELLINGS: &[(&str, &str)] = &[$((stringify!($rust), $header)),*];
+    };
 }
 
 spelled! {
@@ -823,6 +845,158 @@ macro_rules! items {
 }
 
 items! { () (A B) (A B C) (A B C D) (A B C D E) (A B C D E F G) }
+
+/// The lines of the crate's module `assertions` ahead of its two blocks, as
+/// they should stand: its imports, the function that reads a member's width
+/// and the two macros the blocks call, each assertion of a macro with the
+/// numbers it holds. This copy is what holds those lines: a macro that
+/// asserts less, or under a condition, is another text.
+const ASSERTING: &str = r#"
+use std::mem::offset_of;
+
+use kestrike::native::hosted::boundary;
+
+const fn width<Record, Member>(_: fn(&Record) -> &Member) -> usize {
+    size_of::<Member>()
+}
+
+macro_rules! committed {
+    ($(
+        struct $name:ident size $size:literal alignment $alignment:literal as $record:path;
+        $(field $of:ident $member:ident offset $offset:literal width $width:literal;)*
+    )*) => {$(
+        const _: () = {
+            assert!(
+                size_of::<$record>() == $size && align_of::<$record>() == $alignment,
+                concat!("struct ", stringify!($name), " size ", $size, " alignment ", $alignment)
+            );
+            $(assert!(
+                offset_of!($record, $member) == $offset
+                    && width(|record: &$record| &record.$member) == $width,
+                concat!(
+                    "field ", stringify!($of), " ", stringify!($member),
+                    " offset ", $offset, " width ", $width
+                )
+            );)*
+        };
+    )*};
+}
+
+macro_rules! calls {
+    ($($name:ident($($parameter:ty),*) -> $answer:ty;)*) => {
+        $(const _: unsafe extern "C" fn($($parameter),*) -> $answer = super::$name;)*
+    };
+}
+"#;
+
+/// The crate's module `assertions` behind its module text, as it should
+/// stand: [`ASSERTING`]; the rows' block under its architecture, with one
+/// line for each line of `rows`, the committed rows' text, a struct's row
+/// with its record's Rust name behind it and a member's row without its
+/// type; and the calls' block, with one line for each row of `calls`, the
+/// call's name, its parameters' Rust types and its result's. Each type's
+/// Rust name is the one [`SPELLINGS`] holds.
+fn asserting(rows: &str, calls: &[&str]) -> String {
+    let rust = |spelled: &str| {
+        let (pointer, named) = match spelled.strip_suffix(" *") {
+            Some(pointee) => match pointee.strip_prefix("const ") {
+                Some(pointee) => ("*const ", pointee),
+                None => ("*mut ", pointee),
+            },
+            None => ("", spelled),
+        };
+        let held = SPELLINGS.iter().find(|(_, header)| *header == named);
+        let (rust, _) = held.unwrap_or_else(|| panic!("`{named}` is no type of the list"));
+        format!("{pointer}{rust}")
+    };
+    let row = |line: &str| {
+        let row = line.split_once(" type ").map_or(line, |(row, _)| row);
+        let record = row.strip_prefix("struct ");
+        match record.and_then(|sized| sized.split(' ').next()) {
+            Some(record) => format!("    {row} as {};\n", rust(record)),
+            None => format!("    {row};\n"),
+        }
+    };
+    let call = |row: &&str| {
+        let (answer, rest) = row.split_once(' ').unwrap_or_default();
+        let (name, list) = rest.split_once('(').unwrap_or_default();
+        let list = list.trim_end_matches(')').split(", ");
+        let list: Vec<String> = list.filter(|kind| *kind != "void").map(rust).collect();
+        format!("    {name}({}) -> {};\n", list.join(", "), rust(answer))
+    };
+    let rows: String = rows.lines().map(row).collect();
+    let calls: String = calls.iter().map(call).collect();
+    let rows = format!("#[cfg(target_arch = \"aarch64\")]\ncommitted! {{\n{rows}}}\n");
+    format!("{ASSERTING}\n{rows}\ncalls! {{\n{calls}}}\n")
+}
+
+/// `source`, a module's text, behind its module text: from the first line
+/// that opens with no `//!`.
+fn behind(source: &str) -> &str {
+    let text = source.lines().take_while(|line| line.starts_with("//!"));
+    let text: usize = text.map(|line| line.len() + 1).sum();
+    &source[text.min(source.len())..]
+}
+
+/// The file of the cache crate that holds the boundary's records, below the
+/// workspace's directory of crates.
+const RECORDS: &str = "kestrike/src/native/hosted/boundary/abi.rs";
+
+/// Makes `to` a copy of the directory `from` for a build that changes
+/// `file`, a path below `from`: a link for each entry but the one on the way
+/// to `file`, which is made as a directory in the same way, and `file`
+/// itself, which is copied.
+fn mirrored(from: &Path, to: &Path, file: &Path) {
+    fs::create_dir(to).expect("the copy's directory is made");
+    let mut rest = file.components();
+    let head = rest.next().expect("a path below the directory");
+    for entry in fs::read_dir(from).expect("the directory is listed") {
+        let entry = entry.expect("an entry of the directory");
+        let (name, path) = (entry.file_name(), entry.path());
+        let copy = to.join(&name);
+        match (name == head.as_os_str(), rest.as_path()) {
+            (false, _) => symlink(&path, &copy).expect("an entry is linked"),
+            (true, rest) if rest.as_os_str().is_empty() => {
+                fs::copy(&path, &copy).expect("the file is copied");
+            }
+            (true, rest) => mirrored(&path, &copy, rest),
+        }
+    }
+}
+
+/// Runs the release build of the crate alone, the command that builds the
+/// library that ships, on a private copy of what the build needs, made in
+/// `own`: the workspace's manifest and lock, a link for each crate, and the
+/// cache crate mirrored down to [`RECORDS`], a copy that `plant`, a stored
+/// patch, changes where one is named. The build's directory stands in `own`
+/// as well. Returns whether the build passed and what it wrote on its error
+/// stream.
+fn rebuilt(own: &Path, plant: Option<&str>) -> (bool, String) {
+    let top = fs::canonicalize(shipped::crate_dir().join("../..")).expect("the checkout's top");
+    let (tree, target) = (own.join("tree"), own.join("target"));
+    fs::create_dir_all(&tree).expect("the copy's directory is made");
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        fs::copy(top.join(file), tree.join(file)).expect("the manifest and the lock are copied");
+    }
+    let (crates, records) = (top.join("crates"), Path::new(RECORDS));
+    mirrored(&crates, &tree.join("crates"), records);
+    if let Some(plant) = plant {
+        let plant = shipped::crate_dir().join("tests/abi/plants").join(plant);
+        let mut apply = Command::new("git");
+        apply.arg("apply").arg(plant).current_dir(&tree);
+        shipped::output(apply.env("GIT_CEILING_DIRECTORIES", own));
+    }
+    let manifest = tree.join("crates/kestrike-c/Cargo.toml");
+    let mut build = Command::new(env!("CARGO"));
+    build.args(["build", "--locked", "--release", "-p", "kestrike-c"]);
+    build.arg("--manifest-path").arg(manifest);
+    build.env("CARGO_TARGET_DIR", &target);
+    build.env("CARGO_BUILD_BUILD_DIR", &target);
+    build.current_dir(shipped::crate_dir());
+    let run = build.output().expect("Cargo starts");
+    let written = String::from_utf8_lossy(&run.stderr).into_owned();
+    (run.status.success(), written)
+}
 
 /// The row of each exported item of the crate's root, by the item's own
 /// types, in the order of [`EXPORTS`]. An item is named with a place for
@@ -989,8 +1163,9 @@ mod pins {
     use std::process::Command;
 
     use super::{
-        EXPORTS, LANGUAGES, Row, STRICT, alike, compiled, declared, defined, digest, exported,
-        header, kept, object, printed, probe, reading, rows, rust, shipped, uncommented, written,
+        CALLS, EXPORTS, LANGUAGES, Row, STRICT, alike, asserting, behind, compiled, declared,
+        defined, digest, exported, header, kept, object, printed, probe, reading, rebuilt, rows,
+        rust, shipped, uncommented, written,
     };
 
     /// The stored plants, each beside the case of this target that reads it
@@ -1011,13 +1186,32 @@ mod pins {
         ),
     ];
 
-    /// The committed rows, read from the checkout under test, which are of
+    /// One more stored patch, of the cache crate, which no reader applies to
+    /// the checkout: under it the counters' members `busy` and
+    /// `late_results` change places in a build without debug assertions
+    /// alone, so this target's own build lays the record out as committed.
+    /// Its case applies it to a private copy of what the release build
+    /// needs.
+    const EXCHANGED: &str = "two-members-exchanged-in-the-release-build-alone.patch";
+
+    /// The committed rows' text, read from the checkout under test.
+    fn stored() -> String {
+        let table = shipped::crate_dir().join("tests/abi/layout.aarch64");
+        fs::read_to_string(table).expect("the committed rows")
+    }
+
+    /// The committed rows, which are of
     /// the closed form, and the structs they lay out, each member under its
     /// committed type.
     fn committed() -> (Vec<Row>, super::Structs) {
-        let table = shipped::crate_dir().join("tests/abi/layout.aarch64");
-        let table = fs::read_to_string(table).expect("the committed rows");
-        rows(&table).expect("the committed rows are of the one closed form")
+        rows(&stored()).expect("the committed rows are of the one closed form")
+    }
+
+    /// The text of the crate's module `assertions` in the checkout under
+    /// test, which every build of the crate compiles.
+    fn assertions() -> String {
+        let module = shipped::crate_dir().join("src/assertions.rs");
+        fs::read_to_string(module).expect("the module of assertions")
     }
 
     /// The layout pin. Each compiler's probe prints its reading of the
@@ -1114,14 +1308,16 @@ mod pins {
     }
 
     /// Each stored plant applies to the checkout under test or stands
-    /// applied in it, so a reader can plant it, and the plants' directory
-    /// holds the table's patches and no other file.
+    /// applied in it, so a reader can plant it, [`EXCHANGED`] applies to it
+    /// as well, and the plants' directory holds the table's patches, that
+    /// one and no other file.
     #[test]
     fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
         let plants = shipped::crate_dir().join("tests/abi/plants");
         let top = fs::canonicalize(shipped::crate_dir().join("../..")).expect("the checkout's top");
         let above = top.parent().expect("a directory above the checkout");
-        for (patch, _) in PLANTS {
+        let patches = PLANTS.iter().map(|(patch, _)| *patch).chain([EXCHANGED]);
+        for patch in patches.clone() {
             let applies = |reversed: Option<&str>| {
                 let mut apply = Command::new("git");
                 apply
@@ -1142,7 +1338,7 @@ mod pins {
         let name = |entry: std::io::Result<fs::DirEntry>| entry.expect("an entry").file_name();
         let mut stored: Vec<_> = stored.map(name).collect();
         stored.sort();
-        let mut named = PLANTS.map(|(patch, _)| std::ffi::OsString::from(patch));
+        let mut named: Vec<_> = patches.map(std::ffi::OsString::from).collect();
         named.sort();
         assert_eq!(stored, named);
     }
@@ -1347,6 +1543,80 @@ mod pins {
             let refused = inside.expect_err("a line inside a prototype");
             assert!(refused.starts_with(&format!("a `{}` in the header", &line[..2])));
         }
+    }
+
+    /// What every build of the crate asserts, the release build among them,
+    /// is the committed rows and the table's calls. Behind its module text
+    /// the module `assertions` is, byte for byte, what this target renders:
+    /// its own copy of the lines ahead of the blocks, the rows' block from
+    /// the committed rows' text and the calls' block from [`CALLS`]. So no
+    /// row and no call stands without its line, and no line, condition or
+    /// macro stands there that this target does not state. Where the module
+    /// differs, the case prints the text as it should stand.
+    #[test]
+    fn the_module_of_assertions_holds_each_committed_row_and_each_call_of_the_table() {
+        let rendered = asserting(&stored(), &CALLS);
+        assert!(
+            behind(&assertions()) == rendered,
+            "behind its module text the module `assertions` should read:\n{rendered}"
+        );
+    }
+
+    /// The comparison of the module of assertions fails on a module with
+    /// one number of a row changed, with one row left out, with one
+    /// parameter of a call retyped, with one call left out, with a second
+    /// condition laid on the rows' block and with a macro that asserts no
+    /// alignment; and on the module as it stands once a committed row
+    /// changed a number.
+    #[test]
+    fn control_the_assertions_comparison_fails_on_a_changed_line_a_condition_and_a_lesser_macro() {
+        let (source, rendered) = (assertions(), asserting(&stored(), &CALLS));
+        assert!(behind(&source) == rendered);
+        let row = "    field kestrike_counters_record busy offset 8 width 8;\n";
+        let call = "    kestrike_now_us(boundary::HandleToken, *mut u64) -> i32;\n";
+        let block = "#[cfg(target_arch = \"aarch64\")]\n";
+        let aligned = " && align_of::<$record>() == $alignment";
+        for (stated, planted) in [
+            (row, row.replacen("offset 8", "offset 16", 1)),
+            (row, String::new()),
+            (call, call.replacen("u64", "u32", 1)),
+            (call, String::new()),
+            (block, format!("{block}#[cfg(debug_assertions)]\n")),
+            (aligned, String::new()),
+        ] {
+            assert!(source.contains(stated), "the module holds `{stated}`");
+            let planted = source.replacen(stated, &planted, 1);
+            assert!(behind(&planted) != rendered, "a module without `{stated}`");
+        }
+        let moved = stored().replacen("busy offset 8 ", "busy offset 16 ", 1);
+        assert!(behind(&source) != asserting(&moved, &CALLS), "a moved row");
+    }
+
+    /// The case of [`EXCHANGED`]. The release build of a private copy of
+    /// the crate under that patch stops, and its error stream holds the row
+    /// of `busy` as the failed assertion's message; the same build of a
+    /// copy without the patch passes, by its own status. Both are the
+    /// command that builds the library that ships, and each writes below
+    /// the case's own directory alone. The two builds run at once, so the
+    /// host holds the memory of two release builds of the crate while the
+    /// case runs, and of a third where the helper's own build of the
+    /// library runs in the same minutes.
+    #[test]
+    fn the_release_build_stops_at_its_row_where_two_members_change_places_in_it_alone() {
+        let own = shipped::own_dir("abi");
+        let (plain, planted) = std::thread::scope(|builds| {
+            let planted = builds.spawn(|| rebuilt(&own.join("planted"), Some(EXCHANGED)));
+            let plain = rebuilt(&own.join("plain"), None);
+            (plain, planted.join().expect("the planted copy's build"))
+        });
+        assert!(plain.0, "the copy with no plant: {}", plain.1);
+        let row = "panicked: field kestrike_counters_record busy offset 8 width 8\n";
+        assert!(
+            !planted.0 && planted.1.contains(row),
+            "the planted copy: {}",
+            planted.1
+        );
+        fs::remove_dir_all(&own).expect("the copies' directory is removed");
     }
 }
 
