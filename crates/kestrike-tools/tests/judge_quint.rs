@@ -148,6 +148,10 @@ fn a_word_outside_the_fourteen_and_a_word_without_its_arguments_exit_2() {
             "judge-quint: error: trees needs its arguments; see the usage",
         ),
         (
+            vec!["trees", "--node", "n", "--modules", ""],
+            "judge-quint: error: trees needs its arguments; see the usage",
+        ),
+        (
             vec![
                 "installed",
                 "--node",
@@ -267,13 +271,16 @@ fn trees_digests_the_two_staged_trees_and_refuses_another_tree_with_one_line() {
     );
 }
 
+/// An option of another word is no concern of this one, also where it is empty.
 #[test]
 fn host_run_prints_one_name_that_the_judge_reads_as_minted() {
-    let ended = ran(&["host-run"], &[]);
-    assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
-    let name = ended.out.strip_suffix('\n').expect("one line");
-    assert!(!name.contains('\n'), "{name}");
-    assert!(minted(&Text::from(name)).is_some(), "{name}");
+    for words in [&["host-run"][..], &["host-run", "--modules", ""]] {
+        let ended = ran(words, &[]);
+        assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+        let name = ended.out.strip_suffix('\n').expect("one line");
+        assert!(!name.contains('\n'), "{name}");
+        assert!(minted(&Text::from(name)).is_some(), "{name}");
+    }
 }
 
 #[test]

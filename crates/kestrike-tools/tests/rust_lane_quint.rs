@@ -810,12 +810,14 @@ fn a_cached_quint_install_is_taken_under_a_pin_of_the_host_s_architecture_alone(
     let named = kept.lane.path("cpuinfo");
     fs::write(&named, "processor\t: 0\n").expect("the stand-in is written");
     let script = read(&top().join(SCRIPT));
-    let of_another = script.replace("/proc/cpuinfo", named.to_str().expect("a UTF-8 path"));
+    let read_by = |path: &str| format!("    {path})\n  [ -n \"$CPU\" ]");
+    let of_another = script.replace(&read_by("/proc/cpuinfo"), &read_by("\"$STUB_CPUINFO\""));
     assert_ne!(of_another, script);
     fs::write(&silent, of_another).expect("the script is written");
     let own = top().join(SCRIPT);
     for (word, script) in [("quinttools", &own), ("quint", &own), ("quint", &silent)] {
-        let command = quint_by(&kept.lane, &kept.root, script, &[word]);
+        let mut command = quint_by(&kept.lane, &kept.root, script, &[word]);
+        command.env("STUB_CPUINFO", &named);
         let (step, starts) = kept.run_as(command);
         assert_eq!(step.code, Some(1), "{word}: {}", shown(&step));
         assert!(
@@ -873,25 +875,33 @@ fn a_quint_install_is_compared_behind_its_fetch_and_takes_the_place_of_an_entry_
     }
 }
 
-/// The archive's sum holds and the tree that came out of it differs, so `npm` does not start.
+/// The sums of the archives hold in each row, and one tree differs behind them: Node.js as it was unpacked, of
+/// which nothing starts, and the packages that its `npm` installed. Neither install is published.
 #[test]
-fn a_node_tree_that_differs_behind_its_unpacking_is_refused_with_nothing_of_it_started() {
-    let kept = cached(None, "node");
-    executable(&kept.lane.bin().join("curl"), FETCHED);
-    executable(&kept.lane.bin().join("tar"), UNPACKED);
-    let (step, starts) = kept.run("quinttools");
-    assert_eq!((step.code, starts), (Some(1), None), "{}", shown(&step));
-    assert_eq!(
-        kept.lane.read("evidence/failure.txt"),
-        "nodetree failed; see nodetree.txt in the evidence\n"
-    );
-    let refused = format!(
-        "judge-quint: the staged node tree digests to {}, declared {}\n",
-        manifest("bin/node", true),
-        manifest("bin/node", false)
-    );
-    assert_eq!(kept.lane.read("evidence/nodetree.txt"), refused);
-    assert!(absent(&kept.entry), "{}", shown(&step));
+fn a_staged_tree_that_differs_ends_the_quint_install_at_its_comparison() {
+    for (tool, step_name, tree, program, npm_starts) in [
+        ("node", "nodetree", "node", "bin/node", false),
+        ("quint", "trees", "node_modules", ".bin/quint", true),
+    ] {
+        let kept = cached(None, tool);
+        executable(&kept.lane.bin().join("curl"), FETCHED);
+        executable(&kept.lane.bin().join("tar"), UNPACKED);
+        let (step, starts) = kept.run("quinttools");
+        assert_eq!(step.code, Some(1), "{tool}: {}", shown(&step));
+        assert_eq!(starts.is_some(), npm_starts, "{tool}: {}", shown(&step));
+        assert_eq!(
+            kept.lane.read("evidence/failure.txt"),
+            format!("{step_name} failed; see {step_name}.txt in the evidence\n")
+        );
+        let refused = format!(
+            "judge-quint: the staged {tree} tree digests to {}, declared {}\n",
+            manifest(program, true),
+            manifest(program, false)
+        );
+        let said = kept.lane.read(&format!("evidence/{step_name}.txt"));
+        assert_eq!(said, refused);
+        assert!(absent(&kept.entry), "{tool}: {}", shown(&step));
+    }
 }
 
 #[test]

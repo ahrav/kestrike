@@ -3006,8 +3006,9 @@ when the step's test selection or the nightly pin changes.
   ahead of `npm ci`, the first start of a program in it.
   The lane first fails where the cache entry's name is not 12 lowercase
   hexadecimal digits of each of the five declared digests, or where the declared
-  Apalache version gives no one directory name. The fetch takes no credential;
-  a failure ahead of the end of that install names the tree that differed. A
+  Apalache version gives no one directory name. The fetch takes no credential.
+  The cache-name guards precede removal. If a cached comparison failed, a
+  subsequent installation failure also reports that comparison. A
   process that rewrites the cache behind a comparison is outside it; the
   identity step digests the trees once more ahead of the models, and the judge
   holds that record to the declaration.

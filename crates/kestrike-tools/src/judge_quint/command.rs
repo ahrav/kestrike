@@ -348,7 +348,7 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed<(crate::args::Values, Str
     if needs(word.as_bytes())
         .iter()
         .any(|name| values.get(name).is_none_or(OsStr::is_empty))
-        || values.get("--modules").is_some_and(OsStr::is_empty)
+        || word == "trees" && values.get("--modules").is_some_and(OsStr::is_empty)
     {
         return reader.refuse(format!("{named} needs its arguments; see the usage"));
     }

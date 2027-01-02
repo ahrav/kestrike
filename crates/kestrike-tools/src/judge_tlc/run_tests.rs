@@ -175,11 +175,13 @@ fn the_declared_java_version_is_matched_by_its_code_points() {
     assert!(literal.starts_with("the runner ran under "), "{literal}");
 }
 
-/// A `null` in the registry equals what a record lacks, and names neither the jar nor the JDK's tree.
+/// A `null` in the registry equals what a record lacks, and names neither the jar nor the JDK's tree. Each other
+/// value stands on one side, beside the digest itself on the other.
 #[test]
 fn a_digest_that_is_no_digest_is_refused_by_its_name_on_either_side() {
     let (registry, record) = (surrogate(), identity_of(r"\ud800"));
     let digits = "not 64 lowercase hexadecimal digits";
+    let (capitals, letter) = ("A".repeat(64), format!("{}g", "a".repeat(63)));
     for (sha, comma, name) in [
         (JAR_SHA, ", ", "sha256 of the jar"),
         (TREE_SHA, "", "install digest of java"),
@@ -189,8 +191,15 @@ fn a_digest_that_is_no_digest_is_refused_by_its_name_on_either_side() {
         assert_ne!(without, record);
         let reason = format!("the declared {name} is None, {digits}");
         assert_eq!(judged(&without, &declared), Some(reason));
-        let reason = format!("the recorded {name} is '', {digits}");
-        assert_eq!(judged(&record.replace(sha, ""), &registry), Some(reason));
+        for value in ["", &capitals, &letter] {
+            for (side, ended) in [
+                ("declared", judged(&record, &registry.replace(sha, value))),
+                ("recorded", judged(&record.replace(sha, value), &registry)),
+            ] {
+                let reason = format!("the {side} {name} is '{value}', {digits}");
+                assert_eq!(ended, Some(reason));
+            }
+        }
     }
 }
 

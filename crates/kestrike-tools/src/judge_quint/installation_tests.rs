@@ -52,7 +52,7 @@ fn members(pairs: Vec<(&str, Value)>) -> Value {
 /// The digests of the rows below, each written as its first two digits.
 const DIGESTS: [&str; 6] = ["aa", "ab", "bb", "cc", "dd", "ee"];
 
-/// `parsed` writes each of [`DIGESTS`] out to its 64 digits, and [`worded`] takes them back.
+/// `parsed` writes each of [`DIGESTS`] out to its 64 digits.
 fn parsed(text: &str) -> Object {
     let whole = |text: String, two: &&str| {
         text.replace(&format!("\"{two}\""), &format!("\"{}\"", two.repeat(32)))
@@ -81,8 +81,7 @@ fn worded(error: &Error) -> String {
         Error::Os(_) => "os",
         other => panic!("another class: {other:?}"),
     };
-    let short = |text: String, two: &&str| text.replace(&two.repeat(32), two);
-    DIGESTS.iter().fold(format!("{class}: {error}"), short)
+    format!("{class}: {error}")
 }
 
 /// `checked` holds the record of the JSON text `record` to the registry `declared` and the listing
@@ -104,10 +103,18 @@ fn replaced(text: &str, from: &str, to: &str) -> String {
     text.replace(from, to)
 }
 
+/// A reason names a digest by its first two digits behind `sha256 `, and is compared with its 64.
 fn refuses(rows: &[(&str, &str, &str)]) {
+    let whole = |text: String, two: &&str| {
+        text.replace(
+            &format!("sha256 {two}"),
+            &format!("sha256 {}", two.repeat(32)),
+        )
+    };
     for (from, to, reason) in rows {
         let ended = checked(DECLARED, &replaced(RECORD, from, to));
-        assert_eq!(ended, Err((*reason).to_owned()), "{to}");
+        let reason = DIGESTS.iter().fold((*reason).to_owned(), whole);
+        assert_eq!(ended, Err(reason), "{to}");
     }
 }
 
@@ -136,11 +143,21 @@ fn a_record_that_matches_the_registry_passes() {
     }
 }
 
-/// A declaration and a record that hold the same value which is no digest name no tree. Each of the first four
-/// declarations holds a `null` where the record lacks its digest.
+/// A declaration and a record that hold the same value which is no digest name no tree. The first declaration of
+/// each tool holds a `null` where the record lacks its digest. Each other value stands on one side, beside the
+/// digest itself on the other.
 #[test]
 fn an_install_digest_that_is_no_digest_is_refused_by_its_name_on_either_side() {
     let digits = "not 64 lowercase hexadecimal digits";
+    let (capitals, letter) = ("A".repeat(64), format!("{}g", "a".repeat(63)));
+    let quoted = |text: &str| (format!("\"{text}\""), format!("'{text}'"));
+    let held = [
+        ("7".to_owned(), "7".to_owned()),
+        ("null".to_owned(), "None".to_owned()),
+        quoted("abcd"),
+        quoted(&capitals),
+        quoted(&letter),
+    ];
     for (tool, own) in [
         ("java", "aa"),
         ("node", "bb"),
@@ -148,17 +165,23 @@ fn an_install_digest_that_is_no_digest_is_refused_by_its_name_on_either_side() {
         ("quint", "dd"),
     ] {
         let install = format!(r#""install": "{own}""#);
+        let recorded = format!(r#""sha256": "{own}""#);
         let declared = replaced(DECLARED, &install, r#""install": null"#);
         let record = RECORD.replace(r#", "files": 3"#, "");
-        let record = replaced(&record, &format!(r#"{{"sha256": "{own}"}}"#), "{}");
+        let record = replaced(&record, &format!("{{{recorded}}}"), "{}");
         let reason = format!("refused: the declared install digest of {tool} is None, {digits}");
         assert_eq!(checked(&declared, &record), Err(reason));
-        for (held, shown) in [("7", "7"), (r#""abcd""#, "'abcd'"), ("null", "None")] {
-            let held = format!(r#""sha256": {held}"#);
-            let record = replaced(RECORD, &format!(r#""sha256": "{own}""#), &held);
-            let reason =
-                format!("refused: the recorded install digest of {tool} is {shown}, {digits}");
-            assert_eq!(checked(DECLARED, &record), Err(reason));
+        for (value, shown) in &held {
+            let declared = replaced(DECLARED, &install, &format!(r#""install": {value}"#));
+            let record = replaced(RECORD, &recorded, &format!(r#""sha256": {value}"#));
+            for (side, ended) in [
+                ("declared", checked(&declared, RECORD)),
+                ("recorded", checked(DECLARED, &record)),
+            ] {
+                let reason =
+                    format!("refused: the {side} install digest of {tool} is {shown}, {digits}");
+                assert_eq!(ended, Err(reason));
+            }
         }
     }
 }
