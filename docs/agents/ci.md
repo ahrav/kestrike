@@ -4885,11 +4885,10 @@ stands in DIR, which the judge names by its last component and opens following n
                              admits only one whose time is later than the abort mark's plus that difference, unless the
                              abort mark's detail opens with `no stop request was sent` and `; `: then it asks no fresh launch.
                              So `time` is the bound computed from the last launch and these marks, not a measurement of
-                             the first return. A launch ahead of the last one does not enter it. `time` is the abort
-                             mark's own where a stopped report stands, where the abort mark is the latest of the three
-                             marks, and where the last launch's time less that difference is no later than the abort
-                             mark, all three together. And behind a request that was never sent `time` may date no start
-                             at all.
+                             the first return. A launch ahead of the last one does not enter it. Where a stopped
+                             report stands and the abort mark is later than it, `restore` admits only a launch record
+                             whose time is later than the abort mark's plus that difference, and writes no mark for any
+                             other. And behind a request that was never sent `time` may date no start at all.
                              Where it ends observation, the cut lies at `time` less `clock_error_seconds`, whichever of
                              these times it is. The witness rows of a staging run date when the client sent each
                              GET, and this mark does not. Optional.
@@ -5462,10 +5461,12 @@ alarms from there on and that, where an alarm fires, the operator ends
 `watch` and follows GD-2's restoration steps before any start. The mark's time
 is the bound computed from the last launch and these marks, not a measurement of
 the first return, so it is not always the earliest time named above. It can lie
-behind a start: where a stopped report stands and an abort mark is later than
-the record's `LaunchTime` less `SKEW_SECONDS`, than the stop request and than
-the stopped report, `restore` does not hold the launch against the abort mark,
-so the mark's time is the abort mark's own. And it can
+behind a start: the record names the last launch alone, so a second start by
+hand hides the first one. Where a stopped report stands and an abort mark is
+later than it, `restore` holds the launch against the abort mark: it writes no
+mark for a launch dated not more than `SKEW_SECONDS` after that abort, and its
+line says that a second start by hand does not cure the record and that a new
+run takes the place of this one. And it can
 date no start: where no stopped report stands, only an abort mark whose `detail`
 opens with `no stop request was sent` and `; ` frees `restore` from asking a
 fresh launch, and the mark's time is then the latest of the stop request, the
@@ -5504,7 +5505,8 @@ through the directory it locked, and refuses evidence with no `stopped.json`
 or with a `watch.json`, a `restoration.json`, a `collected.json` or an
 `abort.json`. A record that dates no return (unread, of another state, without a
 `LaunchTime` in UTC, or one that shows no start after the stopped report or,
-where a stop request is open, after that request)
+where an abort mark is later than that report, after that abort or, where a
+stop request is open, after that request)
 ends `restore` with exit 1 and no mark; the judge reads the whole run window
 where no restoration stands, so that evidence is not to be judged as it
 stands. A stop request is open after an abort that left no `stopped.json`,

@@ -74,7 +74,7 @@ fn launch(case: &Case, launched: f64) {
 }
 
 /// `assert_open` expects `line` as the final diagnostic at the 15 s restore deadline.
-fn assert_open(case: &mut Case, path: &Path, line: &str, name: &str) {
+pub(crate) fn assert_open(case: &mut Case, path: &Path, line: &str, name: &str) {
     let calls = case.log().len();
     assert_eq!(case.restore(Some(path)), 1, "{name}: {}", case.output());
     assert!(!case.marks().contains_key("restoration"), "{name}");

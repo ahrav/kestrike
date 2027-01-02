@@ -40,6 +40,11 @@ struct Times {
     /// left. The abort path dates its mark after the stop call returns, so a launch that follows
     /// that time by more than [`SKEW_SECONDS`] follows the request.
     open_stop: Option<Number>,
+    /// `later_abort` holds the abort's time where a stopped report stands and the abort is later
+    /// than it. A launch dated up to [`SKEW_SECONDS`] after the abort can lie before it, and the
+    /// judge refuses a restoration dated before an abort, so a restoration for such a launch could
+    /// lie behind the start.
+    later_abort: Option<Number>,
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
@@ -172,6 +177,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             floor,
             stopped_at,
             open_stop: open.filter(|_| stopped_at.is_none()),
+            later_abort: aborted_at.filter(|at| stopped_at.is_some_and(|stopped| *at > stopped)),
         };
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
@@ -351,12 +357,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     }
 
     /// For the ready read at wall reading `at`, `dated` returns `Ok(Err(reason))` when the record
-    /// provides insufficient evidence to establish a restoration time. While `times.open_stop`
-    /// holds the abort's time, `dated` returns `Ok(Err(reason))` unless `launch` minus
-    /// [`SKEW_SECONDS`] compares later than that time: any other launch leaves a post-request
-    /// start unproven. When the record establishes
-    /// a time, `dated` returns `Ok(Ok(time))`, where `time` is the greater of `times.floor` and
-    /// the record's `LaunchTime` minus [`SKEW_SECONDS`].
+    /// provides insufficient evidence to establish a restoration time. While `times.open_stop` or
+    /// `times.later_abort` holds the abort's time, `dated` returns `Ok(Err(reason))` unless `launch`
+    /// minus [`SKEW_SECONDS`] compares later than that time: any other launch leaves a post-request
+    /// start unproven, or can lie before an abort that no restoration may precede. When the record
+    /// establishes a time, `dated` returns `Ok(Ok(time))`, where `time` is the greater of
+    /// `times.floor` and the record's `LaunchTime` minus [`SKEW_SECONDS`].
     fn dated(
         &mut self,
         instance: &Text,
@@ -380,13 +386,19 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             );
             return Ok(Err(Text::from(shown)));
         }
-        if let Some(aborted) = times.open_stop
+        if let Some(aborted) = times.open_stop.or(times.later_abort)
             && launch.minus(skew).partial_cmp(&aborted) != Some(Ordering::Greater)
         {
+            let after = if times.stopped_at.is_none() {
+                "stop request"
+            } else {
+                "abort; a second start by hand hides the first one and does not cure the record, and a \
+                 new run takes the place of this one"
+            };
             let shown = format!(
                 "the target's record dates its last launch at {launch}, not more than \
                  {SKEW_SECONDS} s after the abort at {aborted}, so it shows no start after the \
-                 stop request"
+                 {after}"
             );
             return Ok(Err(Text::from(shown)));
         }

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use kestrike_tools::gameday::observed;
 use kestrike_tools::host_stop::{Disk, Interrupted, LockError, Record, Signal, lock};
 use kestrike_tools::host_stop_controller::Halt;
 use kestrike_tools::host_stop_controller::{Command, entry};
@@ -18,6 +19,8 @@ use kestrike_tools::json::{Text, Value};
 use kestrike_tools::python::{hexdigest, repr_float};
 
 use super::after_stop::flip;
+use super::plane::string;
+use super::restore::shorten_bounds;
 use super::restoring::{digest, dumps};
 use super::sealing::{
     copy_tree, ends, held, indented_one, judged, mark_bytes, marks_in, parse, seal_signalled,
@@ -190,6 +193,7 @@ fn an_abort_after_the_stop_and_its_reviewed_restoration_read_halted() {
     assert_eq!(case.run(), 1, "{}", case.output());
     let names: Vec<String> = case.marks().keys().cloned().collect();
     assert_eq!(names, ["abort", "roles", "stop", "stopped"]);
+    case.plane.borrow_mut().t += 2.0 * SKEW;
     case.start_target(0);
     let path = case.scratch.0.join("reviewed.json");
     fs::write(&path, dumps(&case.review())).expect("the review is written");
@@ -204,6 +208,74 @@ fn an_abort_after_the_stop_and_its_reviewed_restoration_read_halted() {
         marks_in(&root),
         sealed_with(&["abort", "restoration", "roles", "stop", "stopped"])
     );
+}
+
+/// Whether the judge's observation keeps a record row at `at`, over a sealed copy of the case's marks, with `mark` in
+/// the place of its restoration where one is given.
+fn observation_keeps(case: &mut Case, mark: Option<&Value>, at: f64) -> bool {
+    let version = value(&format!(
+        r#"{{"time": {at}, "owner": "h3", "standby": "h4", "generation": 5, "volume": "vol-s5", "attempts": 2}}"#
+    ));
+    let root = case.copy(&[], &[("s5", vec![version])]);
+    if let Some(mark) = mark {
+        fs::write(root.join("injection/restoration.json"), dumps(mark))
+            .expect("the mark is written");
+    }
+    let evidence = case.sealed_load(&root);
+    let seen = observed(&evidence);
+    let Some(Value::Array(rows)) = seen.file("records/s5.jsonl") else {
+        panic!("the observation holds s5's records")
+    };
+    rows.iter().any(|row| time(row) == at)
+}
+
+/// A target that ran again between its stopped report and a later abort. Under a restoration dated at that abort,
+/// written here by hand, the judge's observation keeps a row that stands behind the possible start, so `restore`
+/// writes no restoration for such a launch.
+#[test]
+fn a_launch_between_the_stopped_report_and_a_later_abort_writes_no_restoration_behind_the_start() {
+    let mut case = Case::new("judged-later-abort");
+    let (stopped, aborted) = case.aborted_behind_its_stop();
+    let launched = stopped + SKEW + 1.0;
+    case.launched_at(launched);
+    let path = case.scratch.0.join("reviewed.json");
+    fs::write(&path, dumps(&case.review())).expect("the review is written");
+    assert_eq!(case.restore(Some(&path)), 1, "{}", case.output());
+    assert!(!case.marks().contains_key("restoration"));
+    let mut mark = value(r#"{"state": "running"}"#);
+    for (key, field) in [
+        ("instance", string(TARGET)),
+        ("time", Value::Float(aborted)),
+        ("reviewed_sha256", string(&digest(&path))),
+    ] {
+        set(&mut mark, &[key], field);
+    }
+    assert!(observation_keeps(&mut case, Some(&mark), launched));
+}
+
+/// The target's record names its last launch alone, so behind a second start by hand `restore` dates the restoration
+/// by that one, and the judge's observation keeps the rows from the first start on. The refusal of the first launch
+/// therefore says that a second start does not cure the record.
+#[test]
+fn a_second_start_by_hand_hides_the_first_and_the_observation_keeps_a_row_behind_the_first() {
+    let mut case = Case::new("judged-second-start");
+    let (stopped, aborted) = case.aborted_behind_its_stop();
+    let first = stopped + SKEW + 1.0;
+    case.launched_at(first);
+    let path = case.scratch.0.join("reviewed.json");
+    fs::write(&path, dumps(&case.review())).expect("the review is written");
+    shorten_bounds(&mut case, 15);
+    assert_eq!(case.restore(Some(&path)), 1, "{}", case.output());
+    let second = case.plane.borrow().t + 2.0 * SKEW;
+    case.launched_at(second);
+    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+    let restored = time(&case.marks()["restoration"]);
+    assert_eq!(restored, second - SKEW);
+    assert!(
+        first < aborted && aborted < restored && restored < window_end().0,
+        "{first} {aborted} {restored}"
+    );
+    assert!(observation_keeps(&mut case, None, first));
 }
 
 const KILLED: &str = "sealed::a_run_killed_during_the_observation_is_not_held";
@@ -1150,6 +1222,7 @@ fn the_seal_names_each_mark_and_the_judge_refuses_one_removed_after_it() {
     let mut case = Case::new("seal-marks");
     case.faulted(flip("gd2-guardrail-1", "ALARM"), false);
     assert_eq!(case.run(), 1, "{}", case.output());
+    case.plane.borrow_mut().t += 2.0 * SKEW;
     case.start_target(0);
     let path = case.scratch.0.join("reviewed.json");
     fs::write(&path, dumps(&case.review())).expect("the review is written");

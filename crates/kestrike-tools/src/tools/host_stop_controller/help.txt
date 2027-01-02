@@ -324,7 +324,11 @@ and then exits 1 when that time less the package's `clock_error_seconds` is befo
 the evidence while the unsealed mark stands. A record dates no return when it is unread, reads a state other than
 `running`, names no `LaunchTime` in
 the form the calls paragraph states, dates the launch more than SKEW_SECONDS before the stopped report (it shows no
-start after the stop) or more than SKEW_SECONDS after the ready read. The poll then goes on, and at its bound `restore`
+start after the stop) or more than SKEW_SECONDS after the ready read, or, where an abort mark is later than the stopped
+report, dates it not more than SKEW_SECONDS after that abort (the launch can lie before the abort, and the judge refuses
+a restoration dated before an abort, so a restoration could lie behind the start; a second start by hand hides the first
+one and does not cure the record, and a new run takes the place of this one). The poll then goes on, and at its bound
+`restore`
 exits 1 with no mark and says that the evidence is not to be judged as it stands, since the judge reads the whole run
 window where no restoration stands. Where no `stopped.json` stands, an abort whose stop was never shown, `restore` takes
 from the opening of the abort mark's detail whether a stop request left; the abort path writes one of three texts

@@ -12,7 +12,8 @@ use kestrike_tools::host_stop_controller::{Command, Context, entry};
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use super::plane::{Action, CHANGES, Plane, STATUS, State, string};
+use super::after_stop::flip;
+use super::plane::{ALARMS, Action, CHANGES, Plane, STATUS, State, string};
 use super::steps::{Steps, TakenLock};
 use super::stop_run::time;
 use super::{Case, Output, listing, steps};
@@ -105,6 +106,42 @@ impl Case {
         self.plane.borrow_mut().t += 2.0 * SKEW_SECONDS as f64;
         self.start_target(0);
         (self.scratch.0.join("reviewed.json"), self.review())
+    }
+
+    /// A run whose first guardrail alarm stands 10 s or more behind the stop it was shown, so its abort mark is later
+    /// than its stopped report by more than twice [`SKEW_SECONDS`]. Returns the two marks' times.
+    pub(crate) fn aborted_behind_its_stop(&mut self) -> (f64, f64) {
+        let mut shown = None;
+        {
+            let mut plane = self.plane.borrow_mut();
+            plane.call_seconds = 0.25;
+            plane.fault = Some(Box::new(move |state, op| {
+                if op != ALARMS || !state.shown() {
+                    return None;
+                }
+                let late = state.t >= *shown.get_or_insert(state.t) + 2.0 * SKEW_SECONDS as f64;
+                late.then(|| flip("gd2-guardrail-1", "ALARM"))
+            }));
+        }
+        assert_eq!(self.run(), 1, "{}", self.output());
+        self.plane.borrow_mut().fault = None;
+        let marks = self.marks();
+        let (stopped, aborted) = (time(&marks["stopped"]), time(&marks["abort"]));
+        assert!(
+            aborted > stopped + 2.0 * SKEW_SECONDS as f64,
+            "{stopped} {aborted}"
+        );
+        (stopped, aborted)
+    }
+
+    /// Starts the target `2 * SKEW_SECONDS` from now with both checks `ok` and a record that dates its launch at
+    /// `launched`.
+    pub(crate) fn launched_at(&self, launched: f64) {
+        self.plane.borrow_mut().t += 2.0 * SKEW_SECONDS as f64;
+        self.start_target(0);
+        let mut plane = self.plane.borrow_mut();
+        let target = plane.instances.get_mut(TARGET).expect("the target");
+        target.launched = launched;
     }
 
     /// A refused `restore` exits with code 2, includes `reason` in the output from that invocation,

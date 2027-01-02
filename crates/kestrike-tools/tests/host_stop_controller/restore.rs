@@ -14,7 +14,7 @@ use kestrike_tools::python::repr_float;
 
 use super::after_stop::flip;
 use super::late_reads::at_reading;
-use super::open_stop::open_end;
+use super::open_stop::{assert_open, open_end};
 use super::plane::{Action, CALLER, CHANGES, RECORD, STATUS, Shape, State, calendar, string};
 use super::restoring::{digest, replace_mark, restore_alone, write_json};
 use super::steps::{Step, TakenLock, errno, links};
@@ -1072,6 +1072,67 @@ fn a_restoration_reaches_a_stopped_report_dated_after_the_abort_mark() {
     write_json(&path, &case.review());
     assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
     assert_eq!(time(&case.marks()["restoration"]), stopped_at);
+}
+
+/// A launch no more than the skew behind an abort mark can lie ahead of it, and a restoration dated at the abort would
+/// then lie behind the start, so under a stopped report with a later abort `restore` writes none. A launch more than
+/// the skew behind the abort dates the restoration, and with no abort mark so does one that the stopped report admits.
+#[test]
+fn under_a_stopped_report_a_later_abort_admits_a_launch_more_than_the_skew_behind_it_alone() {
+    let rows: [(&str, Dating, bool); 4] = [
+        (
+            "a launch between the stopped report and the abort",
+            |stopped, _| stopped + SKEW + 1.0,
+            false,
+        ),
+        (
+            "a start in the second of the abort",
+            |_, aborted| aborted + 0.25,
+            false,
+        ),
+        (
+            "a launch the skew behind the abort",
+            |_, aborted| aborted + SKEW,
+            false,
+        ),
+        (
+            "a launch more than the skew behind the abort",
+            |_, aborted| aborted + SKEW + 0.25,
+            true,
+        ),
+    ];
+    for (name, launched, dated) in rows {
+        let mut case = Case::new("restore-later-abort");
+        let (stopped, aborted) = case.aborted_behind_its_stop();
+        let launched = launched(stopped, aborted);
+        case.launched_at(launched);
+        shorten_bounds(&mut case, 15);
+        let path = case.scratch.0.join("reviewed.json");
+        write_json(&path, &case.review());
+        if dated {
+            assert_eq!(case.restore(Some(&path)), 0, "{name}: {}", case.output());
+            let restored = time(&case.marks()["restoration"]);
+            assert_eq!(restored, launched - SKEW, "{name}");
+        } else {
+            let line = format!(
+                "host-stop-controller: the restoration was not shown within 15 s, so it is \
+                 unrecorded and the evidence is not to be judged as it stands: the target's record \
+                 dates its last launch at {}, not more than 5 s after the abort at {}, so it shows \
+                 no start after the abort; a second start by hand hides the first one and does not \
+                 cure the record, and a new run takes the place of this one\n",
+                repr_float(launched),
+                repr_float(aborted)
+            );
+            assert_open(&mut case, &path, &line, name);
+        }
+    }
+    let mut case = Case::new("restore-no-abort");
+    case.plane.borrow_mut().call_seconds = 0.25;
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let launched = time(&case.marks()["stopped"]) + SKEW;
+    case.launched_at(launched);
+    assert_eq!(case.restore(None), 0, "{}", case.output());
+    assert_eq!(time(&case.marks()["restoration"]), launched - SKEW);
 }
 
 #[test]
