@@ -64,7 +64,9 @@ const LEFT: &[Row] = &[
          either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
          the guard, `Torn::start` of that file starts through it in the one-case child of each \
          case that reads a listing again, and the two cases of `route_step_lock_tests.rs` that \
-         start through the second run in a one-case child. The namespace cases of \
+         start through the second run in a one-case child, as does its case of the low \
+         descriptor numbers, which calls the second for a file at each of descriptors 0 to 3 \
+         and starts through it at 3. The namespace cases of \
          `network_tests.rs` reach it where a route is replayed, in the one-case child that \
          `spawn_namespace` starts. The ignored release case of `group_hardware_tests.rs` \
          reaches it where its binding holds an ENI with routes to replay, alone in its process \

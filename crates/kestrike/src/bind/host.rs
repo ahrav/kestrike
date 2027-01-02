@@ -136,9 +136,9 @@ pub trait Kernel {
     /// The provided body answers every call alike and runs nothing, so a
     /// second call cannot succeed and there is nothing for it to repair.
     /// Its refusal is therefore told apart from a program's error by its
-    /// type (`HoldingUnstated`), and a release returns it as it stands,
-    /// with no lookup of the device and no second round of link and
-    /// address commands behind it (`Binder::restore_net`).
+    /// type (`HoldingUnstated`), and `Binder::restore_net` returns it as
+    /// it stands, with no lookup of the device and no second round of link
+    /// and address commands behind it.
     ///
     /// A started program's three standard streams stand at descriptors 0, 1
     /// and 2, so it can hold `held` at the caller's number only from
@@ -1256,11 +1256,12 @@ impl SysfsKernel {
     }
 
     /// Starts `program` as [`spawn`](Self::spawn) does, with the open file
-    /// `held` kept open in the program: the program's process holds a
-    /// descriptor of that file from its start to its exit, at the number
-    /// the caller's descriptor has. No other process the caller starts
-    /// takes one: the caller's own descriptor keeps its close-on-exec
-    /// flag, which the forked child clears in its own table alone.
+    /// `held` inherited by the program: the program's process has a
+    /// descriptor of that file across its exec, at the number the caller's
+    /// descriptor has, and the program may close it. No other process the
+    /// caller starts takes one: the caller's own descriptor keeps its
+    /// close-on-exec flag, which the forked child clears in its own table
+    /// alone.
     ///
     /// `held` stands at descriptor 3 or above. The forked child puts the
     /// program's three standard streams at descriptors 0, 1 and 2 ahead of
@@ -1384,7 +1385,7 @@ impl Kernel for SysfsKernel {
     }
 
     /// The program is started by [`spawn_holding`](Self::spawn_holding), so
-    /// it keeps `held` open until it exits, and a `held` at descriptor 0, 1
+    /// it inherits `held` across its exec, and a `held` at descriptor 0, 1
     /// or 2 is refused with no program started.
     fn run_holding(
         &self,

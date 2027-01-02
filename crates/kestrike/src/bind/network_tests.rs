@@ -1852,11 +1852,10 @@ impl Fed for Failing<'_> {
 }
 
 /// Whether `replayed` failed at its `network` step with the error a
-/// [`Partial`] batch ends with ([`CUT`]): the replay stopped at the cut. A
-/// replay that dropped that error and went on would end with another: a
-/// `Partial` refuses a route batch with the provided `run_holding`'s
-/// `Unsupported`.
-fn stopped_at_the_cut(replayed: &Result<(), BindError>) -> bool {
+/// [`Partial`] batch ends with ([`CUT`]): the replay returns the cut's
+/// error. What ran behind the cut is not read here; the cases read the
+/// namespace for it, which holds the batch's prefix alone.
+fn returned_the_cut_s_error(replayed: &Result<(), BindError>) -> bool {
     matches!(
         replayed,
         Err(BindError::Step {
@@ -1972,8 +1971,8 @@ fn a_namespace_converges_after_a_partial_batch_and_a_retry() {
             rebind("d0", "eth0");
             let cut = namespace.replay(Partial::keeping(1), &net, "eth0");
             assert!(
-                stopped_at_the_cut(&cut),
-                "the replay ends at its network step with the cut batch's error: {cut:?}"
+                returned_the_cut_s_error(&cut),
+                "the replay returns the cut batch's error as its network step's: {cut:?}"
             );
             assert_eq!(
                 fs::read_to_string(namespace.sys.join("class/net/eth0/mtu")).unwrap(),
@@ -1990,8 +1989,8 @@ fn a_namespace_converges_after_a_partial_batch_and_a_retry() {
             rebind("ens6", "ens6");
             let cut = namespace.replay(Partial::keeping(3), &net, "ens6");
             assert!(
-                stopped_at_the_cut(&cut),
-                "the replay ends at its network step with the cut batch's error: {cut:?}"
+                returned_the_cut_s_error(&cut),
+                "the replay returns the cut batch's error as its network step's: {cut:?}"
             );
             assert_eq!(
                 run("ip", &["-4", "-o", "addr", "show", "dev", "ens6"])
