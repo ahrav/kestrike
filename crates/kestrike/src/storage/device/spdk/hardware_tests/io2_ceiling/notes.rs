@@ -1,6 +1,6 @@
 //! What a characterization says to its operator: the note behind the cell's usage text, and what `RECORD` states of a writer or a mark that stays.
 
-/// What a refused run prints behind the cell's usage text: how the entry departs from that text, and what the operator keeps while a run or a fio it left can write. Its paragraph on the device quotes one line of the help of `measure-judge` and the name that `fio-run` hands fio; both are words of `crates/kestrike-tools/src/tools/measure_judge.rs` and change with them.
+/// What a refused run prints behind the cell's usage text: how the entry departs from that text, and what the operator keeps while a run or a fio it left can write.
 pub(super) const NOTE: &str = "\
 The shared usage text names the cell's own case. This entry characterizes the raw volume of the kind io2 under the
 ids of another measure: it measures no cache and binds no device. Run the ignored case that was started here in
@@ -9,7 +9,8 @@ with no KESTRIKE_CELL_TARGETS, and with no KESTRIKE_CELL_STEP, which is refused.
   KESTRIKE_CELL_ADMITTED_SERIAL
                              the serial of the volume to write, as the record that approved the volume states it
                              and not as the node shows it. The shared text calls it optional or names none, and
-                             this entry refuses a run without it
+                             this entry refuses a run without it. An EBS volume's serial is its id less the
+                             hyphen: the role that provisioned the volume to be overwritten by this run states it
   KESTRIKE_CELL_FIO          fio's program, an absolute path that holds no '=' and leads through no mount of
                              type proc, to a regular file with an execute bit of at most 268435456 bytes, outside
                              the names a run keeps in the state directory. Name fio 3.32 itself: measure-judge
@@ -23,31 +24,24 @@ stands on its mount. fio-run opens fio's path again by its name, so keep the pat
 are until the writers' end. The path of the workload file is not held so: RECORD's workload_sha256 says which bytes
 the run took.
 KESTRIKE_CELL_DEVICE is the volume's kernel node, with no binding on record and one block of 4096 bytes behind the
-span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. The
-node is then opened by its name again, and what stands at the name by then, another volume or a regular file, can be
-written: fio-run compares no serial, so exit 0 does not show that the volume written is the named one. The tools at
-KESTRIKE_CELL_TOOLS decide how long the name stays open to that. The run seals a copy of that file and states its
-digest, tools_sha256; it does not check how the copy hands --device to fio. So start a run only with tools whose
-fio-run hands fio the name of a descriptor that it holds of --device, and with none whose help does not say so. For
-such tools alone
-  \"$KESTRIKE_CELL_TOOLS\" \"$KESTRIKE_CELL_TOP\" measure-judge --help
-prints a line that opens with \"FILE and JOBFILE each read /proc/self/fd/0/N\". The help states what the tools are
-written to do and proves nothing of the file. Keep that file and its path unchanged from this check until the run
-has ended. Other tools hand fio the node's name: fio opens it itself, and what takes the name ahead of fio's own
-opens can be written. With the tools named here the name stays open to that up to fio-run's first open of it and no
-longer: fio's standard input is fio-run's own descriptor directory, the name that fio is handed is /proc/self/fd/0/N
-with N the held node's number in it, and a volume that takes the node's name later is not written through it. That
-rests on the kernel leading the descriptor's name to the held node, which fio-run does not check, and on two facts
-read of fio 3.32 alone: it keeps standard input as inherited, by processes and by threads, and opens a file name
-with open(2). Such a fio-run opens the node's name twice more and writes through neither open: directly ahead of
-fio's start and behind an exit 0 of fio. Where the name shows another file there or none, or is not read, it exits 1
-with no receipt. Neither that exit nor RECORD's cut shows whether fio wrote: at every end of this command but
-exit 2, take whatever could have stood at the name at the tools' first open of it as written. Unless the tools that
-ran are known to have handed fio the name of a descriptor that they held of --device, take whatever could have
-stood at the name at any of fio's own opens as written as well. No check reads the
-serial of what fio writes. A regular file at the tools' first open can be written, but its receipt is refused.
-Another volume that stood at the name for the tools' opens alone, with the named volume at the name again behind
-fio-run, can stay unseen, and the lines can then print.
+span. Its serial is compared with the named one ahead of fio-run, the last time under the number of the node that
+the run then holds open until it ends, and another volume is refused there. RECORD states that serial and that
+number under device. The run does not hand this name to the tools. It makes a block node of its own with the held
+number, cell-raw-node in the state directory, of mode 0600, and hands fio-run that one, which RECORD states under
+device.handed and which the receipt has to name with its number. The kernel gives the number to no other device
+while the run holds the volume open, so each open of that node in that time, by fio-run or by fio, reaches the named
+volume, whatever stands at KESTRIKE_CELL_DEVICE by then. The run is refused ahead of its mark where the state
+directory's mount is nodev, where the host makes no block node and where cell-raw-node stands already. It hands out
+the name in KESTRIKE_CELL_DEVICE in the place of the node at none of them.
+The run seals a copy of the file at KESTRIKE_CELL_TOOLS and states its digest, tools_sha256. It does not check what
+that copy opens, and no check reads the serial of what fio writes. So exit 0 shows that the volume written is the
+named one where the tools open the node that they are handed and nothing that runs as root puts another entry at its
+name. Keep the tools file and its path unchanged until the run has ended. Neither an exit 1 of fio-run nor RECORD's
+cut shows whether fio wrote: at every end of this command but exit 2, take the named volume as written. Where
+RECORD's cut says that the writes may have reached another device, take whatever could have stood at
+KESTRIKE_CELL_DEVICE or at cell-raw-node in that time as written as well.
+The name in KESTRIKE_CELL_DEVICE is looked at once more behind fio-run. Where that look fails, no line prints and
+RECORD's cut says that the writes may have reached another device.
 KESTRIKE_CELL_LIMIT_S lies above the seconds of the raw run's five timed sections, three of durations.steady_s
 and two of durations.saturation_s; the job that fills the span ahead of them takes its own time on top.
 The state directory is of mode 0700 and root's, and holds no cell-owner and no cell-identity: the cell's pass that
@@ -58,16 +52,17 @@ The entry runs as root in the host's PID namespace.
 The run writes the volume. It starts two commands of the sealed tools, each under the limit:
   measure-judge fio-run --workload W --device D --fio F --job J --output O --receipt R
   measure-judge fio --workload W --output P --receipt Q
-W, P and Q are sealed copies of the workload file, of O and of R. J, O and R are cell-raw-job, cell-raw-output and
-cell-raw-receipt in the state directory, each with a dot, the run's name, a dot and the cycle behind it. They stay
-there, and a second run of one run and cycle is refused until each of them that stands, and a .part file beside R
-where one stands, is moved away, which waits for the writers' end below. A receipt that stands is no sign of it.
+D is the run's own node. W, P and Q are sealed copies of the workload file, of O and of R. J, O and R are
+cell-raw-job, cell-raw-output and cell-raw-receipt in the state directory, each with a dot, the run's name, a dot
+and the cycle behind it. They stay there, and a second run of one run and cycle is refused until each of them that
+stands, and a .part file beside R where one stands, is moved away, which waits for the writers' end below. A receipt
+that stands is no sign of it.
 The writers' end is reached where this command has returned, fio-run and every fio it started have exited and no
 process holds the node. From ahead of the run until then, behind a timeout or an interruption as well, the operator
-keeps the state path, J, O, R, a .part file beside R, the node's name and fio's file unchanged, and keeps off the
-volume every other host, every command of another state directory, the cell's fill and check, and kestrike-bind with
-any state directory, which read no mark. Where the end cannot be shown, reboot this host: a search for a process's
-name or its session shows no end of a fio.
+keeps the state path, J, O, R, a .part file beside R, cell-raw-node, the name in KESTRIKE_CELL_DEVICE and fio's file
+unchanged, and keeps off the volume every other host, every command of another state directory, the cell's fill and
+check, and kestrike-bind with any state directory, which read no mark. Where the end cannot be shown, reboot this
+host: a search for a process's name or its session shows no end of a fio.
 Ahead of fio-run the entry cell-unstopped is written in the state directory with this boot's id. Under it every
 command of the kind and of the cell that is given this directory and binds the volume is refused in this boot. The
 run removes it where fio-run exited 0 and no process that it left in this PID namespace runs, and at a cut that it
@@ -85,15 +80,28 @@ remove it by hand behind the reset. One that cannot be read or is no regular fil
 find what put it there first. Run no pass that empties the directory while a fio of the run can live.
 unstopped also states a mark that this command could not confirm again, which may or may not stand: it keeps its
 lock and writes the mark until it is confirmed, so leave it running. And it states a removal that did not complete.
+The run removes cell-raw-node at each of its ends, and RECORD's cut says so where the removal failed. One that
+stands behind this command was left by such an end or by a kill, and it refuses every later run in the directory: a
+fio of that run can still write through it. Once the run no longer holds the volume, the kernel can give its number
+to another one, and what opens the node then writes that one: detach no volume from this host and attach none to it
+until the writers' end is reached. Keep to what stands above on cell-unstopped first, and remove the node by hand
+once the writers' end is reached. A removal ahead of that end stops no writer that has opened it.
 The run prints one MEASURE line for each id of its measure, with members.warm_install_run, and RECORD. A time stands
 as measure-judge fio printed it. A rate is in body bytes a second: fio's bytes a second times the classes' bodies
 over their whole blocks of 4096 bytes, at the workload's weights, rounded down; RECORD states both forms under
 raw.rates. The classes of one whole-block length hold a whole percent of the weights, and rates.miss_share is above 0.
+Both raw rates are taken with rates.concurrency requests in flight, and the writes' with one where rates.raw_flush is
+true, as raw.depth states: they are what the volume gives under that demand and no maximum of the volume.
+RECORD states the host's class and boot id under host, the volume's length under device, and the wall clock at the
+run's begin and end. This run reads nothing of the rate that its volume was provisioned with, so the sheet of the
+run states that rate from the provider's description.
 RECORD is printed on standard output alone, so keep that output. This entry writes no cell-record and removes none,
 so one that stands is of another run. RECORD holds this entry's own members and no other that the shared text names.
 Exit 0 with the lines and RECORD. Exit 1 with RECORD and no line for a run that a tool, a check or the limit ended,
 one that started no tool among them. Exit 1 with a line on standard error where standard output refuses a write,
-where it has not taken the whole print an hour behind the run and where no print starts: what it took is no result.
+where it has not taken the whole print an hour behind the run, where the time of the print's end is not read and
+where no print starts: what it took is no result. The print's end is the clock's reading behind its last write, so a
+print that ends past the hour is no result, also where standard output then holds every line of it.
 So take a RECORD as a result at exit 0 alone. The directory's locks are held until the print is taken or the hour is
 over, and are free behind it.
 Exit 2 with this text for a refusal ahead of the mark or at its install. In a build over the cell of the kind's start
