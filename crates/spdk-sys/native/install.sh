@@ -85,10 +85,11 @@
 # process, waits for the job, removes its scratch tree and exits with 128
 # plus the signal's number. A signal that arrives
 # during another step takes effect when that step ends. Where a step of that
-# job fails with no signal, `build` exits with the step's status and keeps the
-# scratch tree, which holds the logs that the steps wrote, as the one of
-# ISA-L's `configure` that SPDK names on the screen. The line that it prints
-# names the status, the tree and its size. The user removes the tree. The removal of the
+# job fails and the script itself took no signal, `build` exits with the step's
+# status and keeps the scratch tree, which holds the logs that the steps wrote,
+# as the one of ISA-L's `configure` that SPDK names on the screen. The line that
+# it prints names the status, the tree and, where `du` ends 0, its size. The user
+# removes the tree. The removal of the
 # scratch tree, and of the scratch directory of `record`, runs with HUP, INT
 # and TERM ignored. The copy into PREFIX ignores HUP, INT and TERM so those
 # signals cannot leave a partial copy.
@@ -99,10 +100,10 @@
 # must equal the install's headers' (native/header-digest.sh), taken with the
 # install's prefix replaced by the record's. The lineage is build.txt's
 # `Source` line and the `Patches` line of the install's measurement, and that
-# measurement must equal the one build.txt holds. `record` compares the
-# `Patches` line first: it is the digest of this checkout's patches, so where
-# it differs the checkout changed behind the build, and the line that stops
-# `record` says so. `record` asks `pkg-config`
+# measurement must equal the one build.txt holds. The `Patches` line alone is the
+# digest of this checkout's patches. Where it differs and no other line does, and
+# where the headers differ as well, the line that stops `record` states the two
+# patch digests and blames no install. `record` asks `pkg-config`
 # nothing itself: the word `answer` of the tool `native-install` starts each
 # query over the install's metadata and prints the words of its answer one a
 # line, as the crate's build takes them (the reader of that word), and `record`
@@ -117,9 +118,10 @@
 # and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
 # record without its lineage, so run it before `record` when the headers
 # change; `record` refuses a record whose header digest is other than the
-# install's. Where the install was made for `-march=native`, the refusal names
-# `--target-arch=x86-64-v2` in its place: the digest of such an install follows
-# the CPU it was built on, and the portable one's does not.
+# install's. Where the install was made for x86-64 with `-march=native`, the refusal
+# names `--target-arch=x86-64-v2` in its place, with `--enable-asan` for the
+# sanitized install: the digest of such an install follows the CPU it was built
+# on, and the one of the x86-64-v2 install does not.
 # An install without build.txt carries no controlled build, and
 # `record` refuses it, as it refuses a build.txt that resolves, through a
 # link, outside the resolved PREFIX and one of more than 1 MiB, the bound
@@ -245,7 +247,7 @@ plain() {
 }
 plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM LISTED TREE_NAME RECORD_BYTES_MAX \
   CONFIGURE MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS TOOL lock \
-  group stopped starting earlier tree work probes failed size
+  group stopped starting earlier tree work probes
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
 # to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
 # root. With the option off, every match of this script reads the bytes it names.
@@ -384,10 +386,10 @@ normalize_include_root() {
 }
 
 # `record` runs in a subshell, whose EXIT trap removes its scratch directory. `build` runs in the shell that calls
-# it, and that shell's EXIT trap removes the build's scratch tree.
+# it, and that shell's EXIT trap disposes of the build tree according to the job result.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice built
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice built other=
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
@@ -421,13 +423,6 @@ record() (
   [[ $source == "Source: "?* ]] || die "$build names an empty Source"
   [ "$source" = "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" ] \
     || die "$build names \`$source\`, not the pinned SPDK $SPDK_COMMIT and DPDK $DPDK_COMMIT"
-  # The patch set is this checkout's and every other line of the measurement is the install's. So another set is told
-  # ahead of the checks of the install, whose refusals would name an install that nothing changed. A record without
-  # the one line goes to those checks.
-  patchset=$("${TOOL[@]}" patches "$CRATE/native") || die "reading the patch set under $CRATE/native/patches failed"
-  built=$(printf '%s\n' "$snapshot" | sed -n 's/^Patches: //p') || die "reading $build"
-  [[ ! $built =~ ^[0123456789abcdef]{64}$ || $built = "$patchset" ]] \
-    || die "$prefix was built with other patches than $CRATE/native/patches holds now: build into another empty PREFIX"
   pc=$prefix/lib/pkgconfig
   target=$(uname -m)-unknown-linux-gnu
   # Each line of the word's answer is one word of `pkg-config`'s: a word holds no white space.
@@ -487,18 +482,29 @@ record() (
   # end, so it compares other bytes than the build reads.
   recorded=$("${TOOL[@]}" header-digest "$scratch/read") \
     || die "$install holds no header digest that the crate's build reads, so it stays as it is"
-  # The headers of an install made for `-march=native` name the features of the CPU it was built on, and so does the
-  # record of one: a regeneration would put this host's in the place of another's.
+  # The headers of an x86-64 install made for `-march=native` name the features of the CPU it was built on, and so
+  # does the record of one: a regeneration would put this host's in the place of another's.
   advice="run regenerate.sh against this install, then install.sh record $prefix"
-  [ "$core" != native ] \
-    || advice="an install made for -march=native holds the features of the CPU it was built on: build into another empty PREFIX with --target-arch=x86-64-v2"
+  [[ $target != x86_64-* || " ${cflags[*]} " != *" -march=native "* ]] \
+    || advice="an install made for -march=native holds the features of the CPU it was built on: build into another empty PREFIX with --target-arch=x86-64-v2${sanitizer:+ --enable-asan}"
+  # `Patches` is of this checkout and every other line of the measurement is of the install. So where the two patch
+  # digests differ, `other` states both, in the place of an advice to regenerate the record, and in the place of a
+  # refusal that names a changed install where no other line of the measurement differs.
+  patchset=$("${TOOL[@]}" patches "$CRATE/native") || exit
+  built=$(printf '%s\n' "$snapshot" | sed -n 's/^Patches: //p') || die "reading $build"
+  [[ ! $built =~ ^[0123456789abcdef]{64}$ || $built = "$patchset" ]] \
+    || other="$build records patch digest $built; the checkout measures $patchset"
+  [ -z "$other" ] || advice="$other: build into another empty PREFIX"
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest $recorded, and this install's headers digest $headers; $advice"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
-  printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" \
-    || die "$prefix measures other than its controlled build recorded in $build"
+  printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" || {
+    [ -z "$other" ] || ! printf '%s\n%s' "$source" "${measured/#"Patches: $patchset"/"Patches: $built"}" | cmp -s - "$text" \
+      || die "$advice"
+    die "$prefix measures other than its controlled build recorded in $build${other:+; $other}"
+  }
   [[ $measured =~ ^(Patches:\ [0-9a-f]{64})$'\n'Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$'\n' ]] \
     || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
   patchset=${BASH_REMATCH[1]}
@@ -543,13 +549,23 @@ record() (
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
 
+# `kept STATUS TREE` names the tree that a failed step of the build leaves, with its size where `du` ends 0. The line
+# goes to standard output where standard error does not take it. It assigns no name, so a start-up file that makes a
+# name read-only does not stop it.
+kept() {
+  set -- "$1" "$2" "$(du -sm -- "$2" 2>/dev/null && echo .)"
+  if [[ $3 =~ ^([0123456789]+)[[:blank:]].*$'\n'\.$ ]]; then set -- "$1" "$2" "${BASH_REMATCH[1]} MiB; "; else set -- "$1" "$2" ''; fi
+  set -- "install.sh: the build failed with status $1, and its tree $2 stays with the logs of its steps: $3remove it once you have read them"
+  echo "$1" >&2 || echo "$1" || :
+}
+
 # `group` holds the job's process group ID while the job runs, and `tree` holds the scratch tree's path or is empty.
-# `failed` holds the status of a step of the build's job that failed, and the tree stays for it unless a signal
-# arrived as well.
+# Where a step of the build's job failed, `starting` holds `failed` and `earlier` the step's status, and the tree stays
+# for it unless the script's own trap took a signal as well.
 # CONT lets stopped group members resume and handle TERM. `rm` inherits the ignored dispositions of HUP, INT and
 # TERM.
 stop_traps() {
-  work=$1 failed=
+  work=$1
   trap 'trap "" HUP INT TERM PIPE
     [ "$starting" != 1 ] || [ "${!-}" = "$earlier" ] || group=${!-}
     if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
@@ -562,9 +578,8 @@ stop_traps() {
       done
       ! kill -s 0 "$group" 2>/dev/null || wait "$group" 2>/dev/null || :
     fi
-    if [ -n "$failed" ] && [ -z "$stopped" ]; then
-      size=$(du -sm -- "$tree" 2>/dev/null) || :
-      echo "install.sh: the build failed with status $failed, and its tree $tree stays with the logs of its steps: ${size:+${size%%[!0123456789]*} MiB; }remove it once you have read them" >&2 || :
+    if [ "$starting" = failed ] && [ -z "$stopped" ]; then
+      kept "$earlier" "$tree"
       tree=
     fi
     [ -z "$tree" ] || rm -rf "$tree" || echo "install.sh: the scratch tree $tree stays, its removal failed" >&2 || :
@@ -695,7 +710,7 @@ build() {
   group=$! starting=
   set +m
   wait "$group" || status=$?
-  [ "$status" -eq 0 ] || { failed=$status; exit "$status"; }
+  [ "$status" -eq 0 ] || { starting=failed earlier=$status; exit "$status"; }
   group=
   (
     # `cp`, `measure` and each other command of the copy inherit the ignored dispositions of HUP, INT and TERM.

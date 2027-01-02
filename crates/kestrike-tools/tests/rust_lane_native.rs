@@ -2352,7 +2352,7 @@ fn the_native_scripts_unset_globsort_ahead_of_a_glob_and_hold_no_process_substit
 /// The statement by which the install script unsets its names stands ahead of the script's
 /// first assignment and holds each name the script assigns outside a function: by `NAME=` at
 /// the start of a line, and as the variable of a `for` on a line of no function, the arm of its
-/// last `case` among them. It also holds the ten names that the stop and `record` assign in a
+/// last `case` among them. It also holds the eight names that the stop and `record` assign in a
 /// function without `local`. A name left out keeps the attribute a start-up file gave it. The
 /// reading takes a function from the line that opens it to the closing brace or parenthesis at
 /// a first column.
@@ -2369,7 +2369,7 @@ fn the_install_script_unsets_each_name_it_assigns_outside_a_function() {
     let opens = Regex::new(r"^\w+\(\) [{(]$").expect("the pattern compiles");
     let assigned = Regex::new(r"^\s*(\w+)\+?=|\bfor (\w+)\b").expect("the pattern compiles");
     let mut inside = false;
-    let assigned_in_functions = "lock group stopped starting earlier tree work probes failed size";
+    let assigned_in_functions = "lock group stopped starting earlier tree work probes";
     let mut names: BTreeSet<&str> = assigned_in_functions.split(' ').collect();
     for (index, line) in install.iter().enumerate() {
         if inside {
@@ -2942,11 +2942,13 @@ impl Recorder {
     }
 
     #[track_caller]
-    fn refused_keeping(&self, reason: &str) {
+    fn refused_keeping(&self, reason: &str) -> String {
         let before = bytes(&self.record);
-        refused(&self.run(None), reason);
+        let step = self.run(None);
+        refused(&step, reason);
         let after = bytes(&self.record);
         assert!(after == before, "{reason}: the refusal changed the record");
+        step.stderr
     }
 
     fn source(&self) -> String {
@@ -3145,28 +3147,142 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     recorder.refused_keeping(reason);
 }
 
-/// The `Patches` line of a measurement is of the checkout, and every other line is of the install. An install
-/// that was recorded once is refused behind a further patch of the checkout by a line that says so and what
-/// helps, and no line calls the install another one. That holds as well where the change brought a record of
-/// other headers, whose refusal would advise to regenerate it.
+/// The `Patches` line of a measurement is of the checkout, and every other line is of the install. Behind a
+/// further patch of the checkout `record` states both patch digests and what helps, and neither calls the
+/// install another one nor asks to regenerate the record. That holds as well where the change brought a record
+/// of other headers. An install that changed beside the patches keeps its refusal, with both digests behind
+/// it, and a link in the record's place keeps its own.
 #[test]
 fn record_tells_another_patch_set_of_the_checkout_from_a_changed_install() {
     let recorder = Recorder::new();
-    recorder.receipt();
+    let digest_of = |measure: &str| {
+        let line = inputs_of(measure);
+        let digest = line.strip_prefix("Patches: ").map(str::trim_end);
+        digest.expect("one digest of the patches").to_owned()
+    };
+    let built = digest_of(&recorder.receipt());
     let step = recorder.run(None);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let patches = recorder.krate.join("native/patches");
-    written(&patches.join("0001-further.patch"), "--- a/f\n+++ b/f\n");
-    let resolved = fs::canonicalize(&patches).expect("the patches' directory resolves");
-    let reason = format!(
-        "{} was built with other patches than {} holds now: build into another empty PREFIX",
-        recorder.install.display(),
-        resolved.display()
+    let held = read(&recorder.record);
+    written(
+        &recorder.krate.join("native/patches/0001-further.patch"),
+        "--- a/f\n+++ b/f\n",
     );
-    recorder.refused_keeping(&reason);
+    let measure = lineage_of(&recorder.lane, &recorder.install, &recorder.script);
+    let stated = format!(
+        "{} records patch digest {built}; the checkout measures {}",
+        recorder.build().display(),
+        digest_of(&measure)
+    );
+    let helps = format!("{stated}: build into another empty PREFIX");
     let other = recorder.head.replace(HEADER_DIGEST, &"1".repeat(64));
-    written(&recorder.record, other);
-    recorder.refused_keeping(&reason);
+    for text in [held.clone(), other] {
+        written(&recorder.record, text);
+        let said = recorder.refused_keeping(&helps);
+        for blame in ["measures other than", "regenerate.sh"] {
+            assert!(!said.contains(blame), "{said}");
+        }
+    }
+    written(&recorder.record, &held);
+    rebuilt(&recorder.lane, &recorder.install.join("lib/librte_eal.a"));
+    recorder.refused_keeping(&format!(
+        "{} measures other than its controlled build recorded in {}; {stated}",
+        recorder.install.display(),
+        recorder.build().display()
+    ));
+    let aside = recorder.lane.path("aside");
+    fs::rename(&recorder.record, &aside).expect("the record is moved");
+    std::os::unix::fs::symlink(&aside, &recorder.record).expect("the link is made");
+    recorder.refused_keeping(" is a link; record rewrites a regular file of this checkout");
+}
+
+/// The launcher starts the tools' binary that Cargo builds, and fails where its `PATH` holds no toolchain. Each
+/// start of a word in `record` hands that status on, the one that reads the patch set among them.
+#[test]
+fn record_ends_at_the_status_of_a_launcher_that_cannot_start_a_word() {
+    for words in ["*", "patches"] {
+        let recorder = Recorder::new();
+        recorder.receipt();
+        let tool = recorder.krate.join("../../scripts/tool.sh");
+        let launcher = fs::canonicalize(&tool).expect("the scratch crate holds the launcher");
+        fs::remove_file(&tool).expect("the link leaves");
+        let failing = format!(
+            "#!/usr/bin/env bash\ncase $2 in {words}) echo 'tool.sh: no toolchain' >&2; exit 127 ;; esac\n\
+             exec bash {} \"$@\"\n",
+            shell_word(&launcher)
+        );
+        executable(&tool, &failing);
+        let step = recorder.run(None);
+        assert_eq!(step.code, Some(127), "{words}: {}", step.stderr);
+    }
+}
+
+/// The advice for other headers follows the install's target, its architecture option and its sanitizer. An
+/// x86-64 install made for the CPU of its host is pointed to the option whose install has a record, with the
+/// sanitizer's option beside it for a sanitized one. Each other install keeps the advice to regenerate.
+#[test]
+fn record_names_the_recorded_option_for_an_x86_64_install_of_its_host_s_cpu_alone() {
+    let native = "an install made for -march=native holds the features of the CPU it was built on: build into another \
+                  empty PREFIX with --target-arch=x86-64-v2";
+    let regenerate = "run regenerate.sh against this install, then install.sh record ";
+    for (machine, option, sanitized, advice) in [
+        ("x86_64", "-march=native", false, format!("{native}\n")),
+        (
+            "x86_64",
+            "-march=native",
+            true,
+            format!("{native} --enable-asan\n"),
+        ),
+        ("x86_64", "-march=x86-64-v2", false, regenerate.to_owned()),
+        ("aarch64", "-march=native", false, regenerate.to_owned()),
+        ("aarch64", "-mcpu=native", false, regenerate.to_owned()),
+    ] {
+        let recorder = Recorder::new();
+        recorder.receipt();
+        let bin = recorder.lane.bin();
+        executable(
+            &bin.join("uname"),
+            &format!("#!/usr/bin/env bash\necho {machine}\n"),
+        );
+        let flags = format!("-include rte_config.h {option} -mrtm");
+        let (asan, suffix, configuration) = if sanitized {
+            (" -lasan", "-asan", " Sanitizer: address.")
+        } else {
+            ("", "", "")
+        };
+        let root = shown(&recorder.install.join("include"));
+        let prefix = shown(&recorder.install);
+        let answers = format!(
+            "#!/usr/bin/env bash\ncase \" $* \" in\n  *' --variable=includedir libdpdk '*) echo {root} ;;\n  \
+             *' --variable=prefix libdpdk '*) echo {prefix} ;;\n  *' --cflags '*) echo '-I{root} {flags}' ;;\n  \
+             *' --static --libs libdpdk '*) echo '-L{prefix}/lib -l:librte_eal.a -lm{asan}' ;;\n  \
+             *) exit 1 ;;\nesac\n"
+        );
+        executable(&bin.join("pkg-config"), &answers);
+        let core = option.split_once('=').expect("an option with a value").1;
+        let record = recorder.krate.join(format!(
+            "src/generated/installs/{machine}-unknown-linux-gnu-{core}{suffix}"
+        ));
+        let held = format!(
+            "Target: {machine}-unknown-linux-gnu.{configuration} Flags: -I{root} {flags} -Inative\n\
+             Header digest: {}\nOutput: 0123456789abcdef\n",
+            "1".repeat(64)
+        );
+        written(&record, &held);
+        let step = recorder.run(None);
+        refused(&step, &format!("; {advice}"));
+        let other = if advice == regenerate {
+            "--target-arch"
+        } else {
+            "regenerate.sh"
+        };
+        assert!(
+            !step.stderr.contains(other),
+            "{machine} {option}: {}",
+            step.stderr
+        );
+        assert_eq!(read(&record), held, "the refusal changed the record");
+    }
 }
 
 #[test]
@@ -4722,9 +4838,7 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
 /// third install holds the first's headers at a prefix of its own with one further define
 /// changed. Digested with the first's prefix as the record's it has another digest than the
 /// record, the one computed here from its files, and `install.sh record` refuses it, names both
-/// digests and leaves the record's bytes as they were. The record is a `-native` one, which holds the
-/// features of the CPU that it was taken on, so the refusal names the option of a build for every
-/// x86-64 host and no regeneration of that record.
+/// digests and leaves the record's bytes as they were.
 #[test]
 fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused() {
     let lane = Lane::new();
@@ -4739,12 +4853,10 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
     written(&pair.record, &pair.head);
     let step = recorded(&lane, &pair.krate, &third, None);
     let reason = format!(
-        "records headers with digest {}, and this install's headers digest {other}; an install made for -march=native \
-         holds the features of the CPU it was built on: build into another empty PREFIX with --target-arch=x86-64-v2",
+        "records headers with digest {}, and this install's headers digest {other};",
         pair.digest
     );
     refused(&step, &reason);
-    assert!(!step.stderr.contains("regenerate.sh"), "{}", step.stderr);
     let kept = read(&pair.record);
     assert_eq!(kept, pair.head, "the refusal changed the record");
 }

@@ -168,16 +168,46 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
     }
 }
 
-/// The build's refusal of other headers names the option of the portable install for the two records of an
-/// install made for the CPU of its host, and for no other record.
+/// What the refusal of other headers says for an x86-64 install made for the CPU of its host, with the
+/// options `options` behind the new prefix.
+fn portable_advice(options: &str) -> String {
+    std::format!(
+        "an install made for -march=native holds the features of the CPU it was built on: build one with \
+         `crates/spdk-sys/native/install.sh build NEW_EMPTY_PREFIX {options}` and name it by \
+         SPDK_PKG_CONFIG_PATH=NEW_EMPTY_PREFIX/lib/pkgconfig"
+    )
+}
+
+const FALLBACK_ADVICE: &str = "install the pinned release or regenerate the bindings";
+
+/// The advice follows the record's target, its architecture option and its sanitizer. The last row's record is a
+/// local one of an Arm install made for the CPU of its host, for which the x86-64 option builds nothing.
 #[test]
 fn other_headers_than_a_native_record_s_call_for_the_portable_install() {
-    let portable: Vec<String> = installs()
-        .iter()
-        .filter(|install| other_headers(install).contains(" --target-arch=x86-64-v2`"))
-        .map(name)
-        .collect();
-    assert_eq!(portable, [NATIVE, NATIVE_ASAN]);
+    let installs = installs();
+    let of = |record: &str| {
+        let held = installs.iter().find(|install| name(install) == record);
+        held.unwrap_or_else(|| std::panic!("the checkout records {record}"))
+            .clone()
+    };
+    let arm = Install {
+        target: of(NATIVE).target.replacen("x86_64-", "aarch64-", 1),
+        ..of(NATIVE)
+    };
+    for (install, advice) in [
+        (of(NATIVE), portable_advice("--target-arch=x86-64-v2")),
+        (
+            of(NATIVE_ASAN),
+            portable_advice("--target-arch=x86-64-v2 --enable-asan"),
+        ),
+        (of(PORTABLE), FALLBACK_ADVICE.to_string()),
+        (of(PORTABLE_ASAN), FALLBACK_ADVICE.to_string()),
+        (of(GRAVITON3), FALLBACK_ADVICE.to_string()),
+        (of(GRAVITON4_ASAN), FALLBACK_ADVICE.to_string()),
+        (arm, FALLBACK_ADVICE.to_string()),
+    ] {
+        assert_eq!(other_headers(&install), advice, "{}", install.target);
+    }
 }
 
 /// The build script, compiled as cargo compiles it.
@@ -5031,6 +5061,11 @@ fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_
         let left = scratch_left(root);
         assert_eq!(left.len(), 1, "{case}: the scratch root holds {left:?}");
         let tree = root.join(&left[0]);
+        let archive = std::format!("stage{}/lib/libspdk_stub.a", prefix.display());
+        assert!(
+            tree.join(&archive).is_file(),
+            "{case}: the tree that stays lacks {archive}"
+        );
         assert!(
             built.stderr.contains(&kept_line(7, &tree)),
             "{case}: {}",
@@ -5050,47 +5085,80 @@ fn kept_line(status: i32, tree: &Path) -> String {
 
 /// A step can write its cause to a file of the build's tree alone and print that file's name, as the
 /// `configure` of the pinned SPDK does for ISA-L. The file can be read behind the build. The line names the
-/// tree's size and who removes it.
+/// tree, its size where `du` ends 0, and who removes it. It goes to standard output where standard error does
+/// not take it.
 #[test]
 fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
     let tree = Tree::new("install-failed-log");
     let root = &tree.0;
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    let failing = "head -c 3145728 /dev/zero > filled\n\
-                   echo 'the cause of the failure' > .step.log\n\
+    let failing = "echo 'the cause of the failure' > .step.log\n\
                    echo \"Configuring (logfile: $PWD/.step.log)...\"\nexit 5\n";
-    build_stubs(&stub, failing, HONORING_MAKE);
-    let built = built(root, "case", None);
-    if unlisted(root, &built.stderr) {
-        return;
+    for (case, size, closing, said) in [
+        (
+            "whole",
+            "printf '12\\t%s\\n' \"${@: -1}\"\n",
+            "",
+            "12 MiB; ",
+        ),
+        (
+            "partial",
+            "printf '12\\t%s\\n' \"${@: -1}\"\nexit 1\n",
+            "",
+            "",
+        ),
+        ("silent", "exit 0\n", "", ""),
+        (
+            "full",
+            "printf '12\\t%s\\n' \"${@: -1}\"\n",
+            "exec 2> /dev/full\n",
+            "12 MiB; ",
+        ),
+    ] {
+        build_stubs(&stub, failing, HONORING_MAKE);
+        executable(&stub, "du", size);
+        let startup = root.join("startup");
+        std::fs::write(&startup, closing).unwrap();
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        let under = [("BASH_ENV", startup.as_os_str())];
+        let start = Start {
+            variables: &under[..usize::from(!closing.is_empty())],
+            ..Start::plain()
+        };
+        let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+        if closing.is_empty() && unlisted(root, &built.stderr) {
+            return;
+        }
+        assert_eq!(built.code, Some(5), "{case}: {}", built.stderr);
+        let log = built
+            .stdout
+            .split_once("(logfile: ")
+            .and_then(|(_, rest)| rest.split_once(")..."))
+            .map(|(log, _)| Path::new(log))
+            .unwrap_or_else(|| std::panic!("{case}: the step names no log: {}", built.stdout));
+        assert_eq!(
+            read_if_present(log).as_deref(),
+            Some("the cause of the failure\n"),
+            "{case}: {}",
+            built.stderr
+        );
+        let left = scratch_left(root);
+        assert_eq!(left.len(), 1, "{case}: {left:?}");
+        let tree = root.join(&left[0]);
+        let line = std::format!(
+            "{}{said}remove it once you have read them",
+            kept_line(5, &tree)
+        );
+        let stream = if closing.is_empty() {
+            &built.stderr
+        } else {
+            &built.stdout
+        };
+        assert!(stream.lines().any(|held| held == line), "{case}: {stream}");
+        std::fs::remove_dir_all(&tree).unwrap();
     }
-    assert_eq!(built.code, Some(5), "{}", built.stderr);
-    let log = built
-        .stdout
-        .split_once("(logfile: ")
-        .and_then(|(_, rest)| rest.split_once(")..."))
-        .map(|(log, _)| Path::new(log))
-        .unwrap_or_else(|| std::panic!("the step names no log: {}", built.stdout));
-    assert_eq!(
-        read_if_present(log).as_deref(),
-        Some("the cause of the failure\n"),
-        "{}",
-        built.stderr
-    );
-    let left = scratch_left(root);
-    assert_eq!(left.len(), 1, "{left:?}");
-    let line = kept_line(5, &root.join(&left[0]));
-    let said = built
-        .stderr
-        .lines()
-        .find_map(|said| said.strip_prefix(&line));
-    assert!(
-        said.is_some_and(|rest| rest.starts_with("3 MiB") || rest.starts_with("4 MiB")),
-        "{}",
-        built.stderr
-    );
-    assert!(said.is_some_and(|rest| rest.ends_with("remove it once you have read them")));
 }
 
 /// Until `build` starts its job, `$!` names the startup file's child. The stand-in `git` fails at the clone,
@@ -6541,6 +6609,90 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             resampled(&stood) == stood,
             "{changed}: the refused run wrote a checked copy or the link plan"
         );
+    }
+}
+
+/// The build script's own refusal of other headers, on standard error, for a record of an install made for the
+/// CPU of its host, in either configuration, and for one of another install. Each run takes the archives of the
+/// install that this crate was built against, with the record's flags and target in the place of that install's.
+/// The digest script of the crate's copy answers one digest that no record holds, and a copy for another target
+/// needs no compiler for it: the refusal comes ahead of the shim's compile error.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
+    let tree = Tree::new("other-headers");
+    let (krate, stub) = (tree.0.join("crate"), tree.0.join("stub"));
+    crate_copy(&krate);
+    std::fs::create_dir(krate.join("native/patches")).unwrap();
+    std::fs::create_dir(krate.join("src")).unwrap();
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    copied_tree(
+        &manifest.join("src/generated"),
+        &krate.join("src/generated"),
+    )
+    .unwrap();
+    let other = "1".repeat(64);
+    executable(
+        &krate.join("native"),
+        "header-digest.sh",
+        &std::format!("echo {other}\n"),
+    );
+    std::fs::create_dir(&stub).unwrap();
+    for (record, advice) in [
+        (NATIVE, portable_advice("--target-arch=x86-64-v2")),
+        (
+            NATIVE_ASAN,
+            portable_advice("--target-arch=x86-64-v2 --enable-asan"),
+        ),
+        (PORTABLE, FALLBACK_ADVICE.to_string()),
+        (GRAVITON3, FALLBACK_ADVICE.to_string()),
+    ] {
+        let installs = installs();
+        let install = installs.iter().find(|install| name(install) == record);
+        let install = install.unwrap_or_else(|| std::panic!("the checkout records {record}"));
+        let (target, rest) = install.target.split_once(". ").unwrap();
+        let target = target.strip_prefix("Target: ").unwrap_or(target);
+        let (_, flags) = rest.split_once("Flags: ").unwrap();
+        let (_, flags) = flags.split_once(' ').unwrap();
+        let flags = flags.strip_suffix(" -Inative").unwrap();
+        let sanitized = recorded_sanitizer(install).is_some();
+        let answers = std::format!(
+            "PATH=${{PATH#*:}}\nreal=$(type -P pkg-config) || exit\ncase \"$*\" in\n  \
+             '--cflags libdpdk spdk_nvme spdk_env_dpdk') \
+             root=$(\"$real\" --variable=includedir libdpdk) && echo \"-I$root {flags}\"; exit ;;\n  \
+             '--static --libs libdpdk') libs=$(\"$real\" \"$@\") && echo \"$libs{}\"; exit ;;\n\
+             esac\nexec \"$real\" \"$@\"\n",
+            if sanitized { " -lasan" } else { "" }
+        );
+        executable(&stub, "pkg-config", &answers);
+        let out = tree.0.join(record);
+        std::fs::create_dir(&out).unwrap();
+        let inherited = std::env::var_os("PATH").unwrap();
+        let led = std::iter::once(stub.clone()).chain(std::env::split_paths(&inherited));
+        let run = Command::new(build_script())
+            .current_dir(&krate)
+            .env("CARGO_MANIFEST_DIR", &krate)
+            .env("OUT_DIR", &out)
+            .env("PROFILE", "debug")
+            .env("TARGET", target)
+            .env("HOST", target)
+            .env("RUSTC", env!("SPDK_SYS_RUSTC"))
+            .env("SPDK_PKG_CONFIG_PATH", install_metadata())
+            .env("PATH", std::env::join_paths(led).unwrap())
+            .env(
+                "CARGO_ENCODED_RUSTFLAGS",
+                if sanitized { "-Zsanitizer=address" } else { "" },
+            )
+            .env_remove("SPDK_SYS_BINDINGS_ONLY")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{record}: {stderr}");
+        let refusal = std::format!(
+            "the installed headers (digest {other}) differ from the ones src/generated/installs/{record} \
+             records; {advice}\n"
+        );
+        assert!(stderr.ends_with(&refusal), "{record}: {stderr}");
     }
 }
 

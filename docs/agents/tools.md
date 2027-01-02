@@ -7395,13 +7395,15 @@ scratch tree, prints `install.sh: the signal NAME stops the build` and exits wit
 143. A `sleep` that fails ends the grace, and the next probe that finds the group sends KILL.
 Where the removal of the scratch tree fails, `build` prints
 `install.sh: the scratch tree PATH stays, its removal failed` and keeps its exit status.
-Where `configure`, `make` or `make install` fails and no signal arrives, `build` keeps the scratch tree,
-since a step can write its cause to a file there alone. It prints
-`install.sh: the build failed with status N, and its tree PATH stays with the logs of its steps: SIZE MiB; remove it once you have read them`.
-The tree holds the SPDK clone and what was built, and the user removes it.
 A TERM of the script's
 process therefore ends the build it started before the script exits, and nothing is copied into
-PREFIX behind it. A job that fails takes the same road at the job's own exit status. The stop
+PREFIX behind it. A job that fails takes the same road at the job's own exit status.
+Where `configure`, `make` or `make install` fails and the script itself took no signal, `build` keeps the
+scratch tree, since a step can write its cause to a file there alone. It prints
+`install.sh: the build failed with status N, and its tree PATH stays with the logs of its steps: [SIZE MiB; ]remove it once you have read them`
+on standard error, or on standard output where standard error does not take the line. The size stands there where
+`du` ends 0. The tree holds the SPDK clone and what was built, and the user removes it.
+The stop
 reaches the recorded group: a process of the build that leads a group of its own, as a compile
 that Ninja starts, is ended by its starter. A starter that ignores TERM takes the stop's KILL,
 which ends it before it can stop what it started, so a process it started in another group runs
@@ -7550,11 +7552,12 @@ resolves PREFIX and the file, each link followed, and stops with
 where the file stands outside the resolved prefix, and with
 `install.sh: FILE holds more than 1048576 bytes; the controlled build writes about ten kilobytes`
 for a longer file. Both searches for the `Source` line read one snapshot of the file, of that
-bound and a byte at the most. Behind them `record` compares the file's `Patches` line with the patch set
-of the checkout and stops where they differ, ahead of every check of the install, with
-`install.sh: PREFIX was built with other patches than DIRECTORY holds now: build into another empty PREFIX`.
-That line alone of the measurement is of the checkout, so a pull that changed a patch ends there and
-names no fault of the install. Under `build` and called alone it requires that
+bound and a byte at the most. The file's `Patches` line alone of the measurement is of the checkout. Behind the
+checks of the record and of the install's flags `record` compares it with the checkout's patch set. Where the two
+differ, it states both in the place of the advice to run `regenerate.sh`, and in the place of the refusal of a
+changed install where no other line of the measurement differs:
+`FILE records patch digest P; the checkout measures Q: build into another empty PREFIX`. So a pull that changed a
+patch names no fault of the install. Under `build` and called alone it requires that
 the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
 stops with
 `install.sh: the install's pkg-config names the include root DIRECTORY, which is another directory than PREFIX/include`,
