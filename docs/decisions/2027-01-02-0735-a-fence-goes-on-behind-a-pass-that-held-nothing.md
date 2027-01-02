@@ -48,3 +48,35 @@ stands: the page function, the two formats a build reads and the one it
 writes, the table, `Withdraw::Placement` for every other such page, the
 rollout gate's refusal in both directions, and the remedy of a refused
 shard.
+
+**What is not kept.** Three older sentences stand whole and read NOT KEPT
+over a shard that holds a page stored in page format 1. In the record
+they are the page limit of the next pass and the charge of two store
+calls for each sixteen pages a pass carries. In
+[the reconciler guide](../agents/reconciler.md) they are the same two and
+the sentence that a table short of read capacity alone slows a start to
+the reads it admits. Each notice names the case that shows it. The record
+had made an exception of the first two behind the word "but". Reason: the
+hold stands word for word, a pass that read a page of format 1 writes no
+page until every page of the shard is fenced or was read in that pass.
+Under the hold and the older page limit a pass that may write offers
+every unfenced page, so a store that throttles a wide write call and
+commits a call of one page is never sent that call while two pages are
+unfenced, and the start ends with no page fenced. So over such a shard
+the fence reads every unfenced page in each pass and lets the limit bound
+its writes alone, and a table that never answers every unfenced page in
+one pass ends each start.
+
+Two other forms were played and turned away. A start that remembers the
+pages it read in earlier passes keeps the older page limit and charge. It
+can store one page in format 2 beside a page that refuses the shard where
+a write of format 1 commits late, and the case
+`a_late_format_1_write_behind_a_pass_that_fenced_no_page_refuses_the_shard_ahead_of_any_write`
+of `storage::cache::coverage::format_tests` is red for it. A pass that
+carries and writes by the older limit and reads every other unfenced page
+beside them keeps the letter of both sentences. It pays a read of every
+unfenced page for each page it fences, and ends refused at its limit over
+a large shard where this build ends fenced.
+
+The state ends for a shard with its first whole fence, which stores every
+page in format 2.

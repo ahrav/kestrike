@@ -2501,10 +2501,11 @@ one write call and 1 ms later. Where at least half of that pass's pages
 were held in one of those ways, the next pass
 carries at most as many pages as that one had answered, and one where it
 had answered none; where fewer were, the limit stays as it
-was. That limit bounds a pass's reads and its writes alike only while no
-page stored in page format 1 that a pass of the fence read stands
-unfenced. A pass that read such a page writes no page while a page of the
-shard is neither fenced nor read in it. While such a page stands
+was. That sentence is NOT KEPT over a shard that holds a page stored in
+page format 1. There the limit bounds a pass's reads and its writes alike
+only while no page stored in page format 1 that a pass of the fence read
+stands unfenced. A pass that read such a page writes no page while a page
+of the shard is neither fenced nor read in it. While such a page stands
 unfenced, each pass reads every page still unfenced, and the limit bounds
 the pages it writes, cut to sixteen for each store call the fence has
 left behind the pass's reads: the pages of format 1 it read ahead of the
@@ -2519,7 +2520,11 @@ a write answered. A pass kept from writing by a page neither fenced nor
 read in it, whether or not it carried that page, and a read that returned
 no value change it in no case. A pass that read every page still
 unfenced and left none stored in page format 1 unfenced ends this, and
-the fence carries by the page limit again.
+the fence carries by the page limit again. A case of
+`crates/kestrike/src/failover/fencing_tests.rs` shows the sentence
+broken: a fence over such pages whose first writes are all throttled
+reads every unfenced page in its second pass, where the limit is one page
+(`a_start_over_format_1_pages_reads_every_unfenced_page_and_writes_one_behind_throttled_writes`).
 Behind a pass that held a page in one of those ways the
 fence starts no further pass once 30 s have
 passed since the last pass that fenced a page, or since its first pass
@@ -2531,7 +2536,13 @@ inside each 30 s ends refused 600 s behind its first. A pass that held no
 page is
 followed by the next whatever the time, within the fence's count of store
 calls, which is four passes over every page at two calls for each sixteen
-pages (`fence_calls`). That holds over a shard with a page stored in page
+pages (`fence_calls`). The charge of two calls for each sixteen pages is
+NOT KEPT over a shard that holds a page stored in page format 1: a pass
+there is charged its read calls and the write calls it sent, as above, so
+a pass that reads such a shard in two store calls and writes in one is
+charged those three, where two calls for each sixteen pages are four
+(`a_pass_under_the_whole_read_is_charged_its_read_calls_and_the_write_calls_it_sent`
+of the same file). The next pass follows a pass that held no page over a shard with a page stored in page
 format 1 as well: a pass that held no page fenced a page or was charged,
 so the shard's pages and that count bound the passes that follow one
 another with no wait. A pass that a page neither fenced nor read in it
@@ -2576,7 +2587,14 @@ takes 100 read units a pass, one pass over 1,024 such pages 102,400 and
 one over 2,400 pages 240,000. A read the table throttles is a read that
 returned no value. The fence reads that page again in a later pass,
 behind the wait above, so a table short of read capacity alone slows a
-start to the reads it admits. A store that answers no read is asked every
+start to the reads it admits. That sentence is NOT KEPT over a shard that
+holds a page stored in page format 1: a pass that read such a page writes
+nothing while a page of the shard is neither fenced nor read in it, and
+the reads of two passes do not add up, so a table that answers fewer
+reads a pass than such a shard has unfenced pages ends each start with a
+page unfenced
+(`a_start_over_format_1_pages_with_a_page_unread_in_every_pass_writes_none_and_ends_unresolved`).
+A store that answers no read is asked every
 page once and then one page a pass until the 30 s have passed.
 
 A table therefore takes, for one start of its largest shard to end inside
