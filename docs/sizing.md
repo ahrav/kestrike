@@ -3816,7 +3816,7 @@ life, and the lowest one binds:
 - **The create's ceiling.** The creation of a shard record refuses pages
   that take more than 3,670,015 entries, whatever `B` and `C_page` give
   them (`coverage_ceiling` in `crates/kestrike/src/host/plan.rs`): `B` times
-  the entries of a full page, `(C_page - 19) / 48` rounded down, stays at
+  the entries of a full page, `(C_page - 21) / 48` rounded down, stays at
   or under it, so 2,400 pages hold at most 1,529 entries each.
 
 **The room, and what uses it.** A shard's room is the entries that its

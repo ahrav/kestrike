@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. A log failure escalated alongside a restore, or a disagreeing document escalated without opening a log step, has its own source on the escalation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -249,7 +249,7 @@ neither row fires. Both gauges are fields of the series' entry in the host repor
 ([reading a host report](README.md#reading-a-host-report)). The store's records give the same numbers as of
 their read ([reading a store record](README.md#reading-a-store-record)): the used value of
 `entries.coverage.largest` is the greatest byte count among the `entries:` lines of the shard's page records
-plus 19, the fixed bytes of a page, and its limit is the shard record's `page_cap:`; the used value of
+plus 21, the fixed bytes of a page, and its limit is the shard record's `page_cap:`; the used value of
 `entries.coverage.saturated` is the count of page records that print `saturated: true`, and its limit is the
 shard record's `pages:`.
 
