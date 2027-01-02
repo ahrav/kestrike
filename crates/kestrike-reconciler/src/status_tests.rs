@@ -5,7 +5,7 @@ use std::io;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -1133,12 +1133,12 @@ fn a_publish_that_fails_to_stage_leaves_the_previous_files() {
     }
 }
 
-/// Each directory sync of a publish answers with success, and what is asked behind it fails: the file of the rename, or
-/// the directory where a tick with no seal removed the old one. The publish is unconfirmed in that file's name. Behind
-/// the first of the two the old document still stands, and behind the second the new one does. A publish that takes the
-/// directory's answer alone succeeds.
+/// Each directory sync of a publish answers with success, and what is asked of the directory behind it fails. The
+/// publish is unconfirmed in the name of the file whose rename or removal that sync followed. Behind the first of the
+/// two the old document still stands, and behind the second the new one does. A publish that takes the directory
+/// sync's answer alone succeeds, and one that asks another file than the directory fails at the comparison.
 #[test]
-fn a_publish_whose_file_fails_behind_its_directory_s_sync_is_unconfirmed_in_that_file_s_name() {
+fn a_publish_whose_directory_fails_behind_its_sync_is_unconfirmed_in_the_changed_file_s_name() {
     let seal = Some(&b"sealed-2"[..]);
     for (seal, failing, name, tick) in [
         (seal, 1, SEALED, 1),
@@ -1149,8 +1149,11 @@ fn a_publish_whose_file_fails_behind_its_directory_s_sync_is_unconfirmed_in_that
             let scratch = Scratch::new("publish-unconfirmed");
             let directory = open(scratch.path());
             publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1")).unwrap();
+            let held = fs::metadata(scratch.path()).unwrap();
             let mut calls = 0;
-            let mut lost = |_: &fs::File| {
+            let mut lost = |asked: &fs::File| {
+                let asked = asked.metadata().unwrap();
+                assert_eq!((asked.dev(), asked.ino()), (held.dev(), held.ino()));
                 calls += 1;
                 match calls == failing {
                     true => Err(io::Error::from_raw_os_error(errno)),
@@ -1323,14 +1326,9 @@ fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
-/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2. Descriptor 0 alone is
-/// free then, and a duplicate takes none below 3. A tick with a seal fails for its second staged file ahead of its
-/// first change, so the old seal and the old document stand. A tick with no seal takes that one descriptor for the
-/// document's staged file and no other, so it succeeds.
-///
-/// With the limit one higher two are free, of which a duplicate takes the upper alone. A tick with a seal takes both
-/// for its two staged files, and each stays open until it is asked behind its directory's sync, so a duplicate for
-/// that sync fails with `EMFILE`.
+/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2.
+/// Each staged file opens at descriptor 0, so a publish that keeps one open beside the other fails. Duplication fails
+/// with `EMFILE` because `RLIMIT_NOFILE` equals the lowest free descriptor.
 #[test]
 fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
     const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";
@@ -1358,45 +1356,23 @@ fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicat
         0
     );
     let free = directory.as_fd().try_clone_to_owned().unwrap();
-    let upper = libc::rlim_t::try_from(free.as_raw_fd()).unwrap();
-    let [one, two] = [upper, upper + 1].map(|rlim_cur| libc::rlimit { rlim_cur, ..limit });
+    let full = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(free.as_raw_fd()).unwrap(),
+        ..limit
+    };
     drop(free);
     // SAFETY: The isolated case has exclusive use of descriptor 0 and releases it for the staged file.
     assert_eq!(unsafe { libc::close(0) }, 0);
-    // SAFETY: `one` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &one) }, 0);
-    let [refused, unsealed] = [Some(&b"sealed-2"[..]), None].map(|sealed| {
-        let answer = publish(&directory, &json!({ "tick": 2 }), sealed);
-        let between = [JSON, SEALED].map(|name| fs::read(scratch.path().join(name)).ok());
-        (answer.map_err(|error| error.to_string()), between)
-    });
-    // SAFETY: `two` is one initialized `rlimit`, and it stays inside this one-case process as well.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &two) }, 0);
-    let duplicates = [(); 2].map(|()| directory.as_fd().try_clone_to_owned());
-    let duplicates = duplicates.map(|made| made.map(drop).map_err(|error| error.raw_os_error()));
+    // SAFETY: `full` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &full) }, 0);
+    let duplicate = directory.as_fd().try_clone_to_owned().map(drop);
     let published = publish(&directory, &json!({ "tick": 2 }), Some(b"sealed-2"));
     // SAFETY: `limit` is one initialized `rlimit`.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
-    let emfile = io::Error::from_raw_os_error(libc::EMFILE);
-    let [former, next] =
-        [1, 2].map(|tick| Some(format!("{{\n  \"tick\": {tick}\n}}\n").into_bytes()));
     assert_eq!(
-        refused,
-        (
-            Err(format!("{SEALED}: {emfile}")),
-            [former, Some(b"sealed-1".to_vec())]
-        ),
-        "(a tick with a seal and one free descriptor: its answer, the document and the seal)"
-    );
-    assert_eq!(
-        unsealed,
-        (Ok(()), [next, None]),
-        "the same of a tick with no seal"
-    );
-    assert_eq!(
-        duplicates,
-        [Ok(()), Err(Some(libc::EMFILE))],
-        "premise: one descriptor is free for a duplicate, and a second duplicate finds none"
+        duplicate.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EMFILE)),
+        "premise: a duplicate finds no free descriptor"
     );
     assert_eq!(
         (

@@ -4869,8 +4869,10 @@ hold does not read the file and loads such a name warm, as before.
 
 The hold places a requirement on the owner's state directory, on the stack as mounted (its file system, its
 mount and the storage under it). The owner asks three calls in a row: a sync of the directory on a fresh
-descriptor, the setting of a modification time and a further sync. It takes an error of any of them as the
-sync's. For this mounted stack, require that every change that is not durable makes at least one of these three
+descriptor, the setting of a modification time and a further sync. A write of the hold does the last two on the
+hold's file. A read that finds no file, a release, and the exclusive write-back do them on the directory. The
+owner takes an error of any of them as the sync's. For this mounted stack, require in both forms that every
+change that is not durable makes at least one of these three
 calls fail. If that property is not established, do not rely on the hold; retain it and escalate to
 `{escalation_owner}`. A build that makes one sync still needs the former property of that one call: no success
 behind a failed metadata commit unless the change is durable. The first sync alone does not establish it: a source trace of Linux 6.18 shows journaled ext4 behind an aborted

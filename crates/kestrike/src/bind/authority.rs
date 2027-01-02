@@ -619,6 +619,9 @@ impl OwnerLock {
 
     /// If `name` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
     /// and returns `AdmissionError::DurableWrite`.
+    ///
+    /// The hold's file is closed behind its own sync, and behind the directory's sync the directory is asked in its
+    /// place. So the create takes one descriptor at a time, and it can still run where the staged write lacked a second.
     fn create_hold(&self, name: &OsStr, record: &LocalRecord) -> Result<(), AdmissionError> {
         use super::record_step::{StepWriter, step};
         use std::io::Write;
@@ -631,10 +634,9 @@ impl OwnerLock {
         .and_then(|file| {
             StepWriter(&file).write_all(&bytes)?;
             reached = RecordStep::FileSync;
-            step(RecordStep::FileSync, || file.sync_all())?;
-            Mappings::sync_in(self.directory())?;
-            super::record_step::sync_named(&file)
-        });
+            step(RecordStep::FileSync, || file.sync_all())
+        })
+        .and_then(|()| Mappings::sync_entries_in(self.directory()));
         written.map_err(|error| unwritten(UNCONFIRMED_PREFIX, failed_step(reached), &error))
     }
 

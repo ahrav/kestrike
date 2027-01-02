@@ -1323,9 +1323,10 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// path above it passes [`private_state_dir`], and the whole path passes
 /// [`private_state_dir`] afterwards. A `name/../` detour can lead the path
 /// above a missing level out of the nearest existing ancestor, so each
-/// level's own parent is checked. Behind each level that it creates it syncs
-/// the level's parent and opens the level for reading, so the caller must be
-/// able to read a directory that it makes under its umask.
+/// level's own parent is checked. Behind each level that it finds missing and
+/// then creates, it syncs the level's parent and opens the level for reading,
+/// so the caller must be able to read a directory that it makes under its
+/// umask.
 ///
 /// # Errors
 ///

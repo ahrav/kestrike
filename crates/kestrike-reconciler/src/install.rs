@@ -387,6 +387,8 @@ pub fn install(order: &Order<'_>, placing: &mut impl Placing) -> Result<Installe
             ));
         }
     }
+    // Given back here, so that the kept copy and the new file, which stand open together, need no descriptor more.
+    drop(candidate);
     let standing = place.standing();
     let copied = match &standing {
         Held::Absent => Ok(None),

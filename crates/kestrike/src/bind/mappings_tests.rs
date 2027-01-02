@@ -1899,7 +1899,10 @@ fn each_writer_refuses_a_foreign_entry_its_rename_installed_ahead_of_its_directo
 /// kernel refuses the sync of a pipe, so a form that makes no last sync, or drops its answer, fails there.
 #[test]
 fn sync_named_answers_its_first_error_and_makes_no_call_behind_it() {
-    use super::record_step::{BEHIND, Behind, sync_named};
+    use super::record_step::{
+        BEHIND, Behind, RecordStep, Scripted, scripted_run, sync_entries, sync_named,
+    };
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = scratch("sync-named");
     let file = fs::File::create(dir.join("record")).unwrap();
     let past = std::time::UNIX_EPOCH;
@@ -1925,6 +1928,20 @@ fn sync_named_answers_its_first_error_and_makes_no_call_behind_it() {
         Err(Some(libc::EINVAL)),
         "a pipe takes a time and no sync"
     );
+    let root = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open("/")
+        .unwrap();
+    for behind in Scripted::behind(libc::EIO) {
+        let fault = [(RecordStep::DirectorySync, behind)];
+        let (answer, _) = scripted_run(&fault, |_| {}, || sync_entries(&root));
+        assert_eq!(
+            answer.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EBADF)),
+            "the directory's own sync fails, and no fault of a call behind it stays for a later one"
+        );
+    }
 }
 
 #[test]

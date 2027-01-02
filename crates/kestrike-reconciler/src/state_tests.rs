@@ -122,7 +122,7 @@ fn joined(ended: thread::Result<io::Result<Output>>) -> Result<ExitStatus, Strin
 /// binary, started through [`spawned`] under a time limit, requires its pass there and returns false. No other case
 /// takes `SPAWNING` or holds a [`Counted`] in that process, so a note of the case's spawn is a wait of the case's
 /// own making, and a wait of the case that never ends fails at the limit.
-fn alone(id: &str) -> bool {
+pub(crate) fn alone(id: &str) -> bool {
     const MARK: &str = "KESTRIKE_RECONCILER_GUARD_CASE";
     if std::env::var(MARK).ok().as_deref() == Some(id) {
         return true;

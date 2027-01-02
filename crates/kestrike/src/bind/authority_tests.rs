@@ -5187,6 +5187,66 @@ fn a_release_whose_write_back_meets_an_entry_at_the_staging_name_creates_the_hol
     assert_eq!(local.held(&own), Ok(false));
 }
 
+/// The exclusive create takes one descriptor at a time: the hold's file is closed ahead of the directory's open. The
+/// limit takes hold as the staged write links its file, which an entry at the staging name refuses, and leaves room
+/// for that one file. So a create that keeps its file beside the directory's open ends there with `EMFILE`, and no
+/// sync of the directory covers the hold that it made. The release reports its own removal's error whatever the create
+/// answers, so the case reads the steps, and a fault of a call behind the create's directory sync that the create has
+/// to take.
+#[test]
+fn a_release_creates_its_hold_anew_and_confirms_it_with_one_free_descriptor() {
+    use std::os::fd::AsRawFd;
+    let id = "bind::authority_tests::a_release_creates_its_hold_anew_and_confirms_it_with_one_free_descriptor";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let setup = owner_setup();
+        let own = crate::failover::fresh::tests::local_record();
+        let path = hold_path(&setup, &own);
+        let mut staging = path.clone().into_os_string();
+        staging.push(".tmp");
+        fs::write(&staging, [0x5a; 64]).unwrap();
+        let mut local = owner_records(&setup);
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is writable for one record.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        for behind in Scripted::behind(libc::EIO) {
+            fs::write(&path, [0x5a; 64]).unwrap();
+            let free = fs::File::open(&setup.state).unwrap();
+            let one = libc::rlimit {
+                rlim_cur: libc::rlim_t::try_from(free.as_raw_fd()).unwrap() + 1,
+                ..limit
+            };
+            drop(free);
+            let lowered = move |step| {
+                if step == RecordStep::Link {
+                    // SAFETY: `one` is one initialized record; the lowered limit stays inside this one-case child.
+                    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &one) }, 0);
+                }
+            };
+            let faults = [Scripted::Errno(libc::EIO), behind];
+            let faults = faults.map(|outcome| (RecordStep::DirectorySync, outcome));
+            let (released, steps) = scripted_run(&faults, lowered, || local.release_hold(&own));
+            // SAFETY: `limit` is one initialized record.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+            let failed = unwritten(LocalEntry::Unconfirmed, LocalStep::Removal, libc::EIO);
+            assert_eq!(released, Err(failed), "{behind:?}");
+            let steps: Vec<RecordStep> = steps.iter().map(|(step, _)| *step).collect();
+            let tail = [&[RecordStep::Link][..], &EXCLUSIVE[..]].concat();
+            assert!(steps.ends_with(&tail), "{steps:?} ends with {tail:?}");
+            assert_eq!(
+                LocalRecord::decode(&fs::read(&path).unwrap()),
+                Ok(own.clone()),
+                "{behind:?}"
+            );
+        }
+    });
+}
+
 #[test]
 fn a_release_whose_removal_and_both_write_backs_fail_leaves_no_hold_and_a_later_hold_and_release_succeed()
  {

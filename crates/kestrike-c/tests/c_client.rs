@@ -1302,10 +1302,10 @@ mod program {
     /// A `serve` tells ready only behind a `ready` record of which each call
     /// answered with success. A sync or a close that fails while the file
     /// bears its staged name keeps the name `ready` from standing, and the
-    /// `end` record's goes the same way. Behind the rename the setting of
-    /// the times, the second sync and the last close each fail the record as
-    /// well, and its name is taken away. Where that fails too the name
-    /// stands, and the service names it on its error stream.
+    /// `end` record's goes the same way. Behind the rename the directory's
+    /// sync, the setting of its times and its second sync each fail the
+    /// record as well, and its name is taken away. Where that fails too the
+    /// name stands, and the service names it on its error stream.
     ///
     /// The stand-in fails a call by the name that the file bears at the
     /// call. So the case rejects a service that closes the file behind the
@@ -1313,9 +1313,9 @@ mod program {
     /// tells ready. It rejects one that renames all the same behind a close
     /// that failed and then takes the name away: where that removal fails
     /// too, the name stands. It rejects one that leaves out the directory's
-    /// sync, either call behind it, or the last close's answer, and one that
-    /// keeps a name to itself which it could not take away, the staged one
-    /// of an earlier start among them.
+    /// sync or either call behind it, and one that keeps a name to itself
+    /// which it could not take away, the staged one of an earlier start among
+    /// them.
     #[test]
     fn a_serve_tells_ready_only_where_each_call_of_its_ready_record_succeeded() {
         let built = Scene::made();
@@ -1326,14 +1326,9 @@ mod program {
             ("close:c_client.tmp", String::new(), &[]),
             ("close:c_client.tmp,unlinkat:ready", String::new(), &[]),
             ("fsync:state", String::new(), &[]),
-            ("futimens:ready", String::new(), &["end"]),
-            ("fsync:ready", String::new(), &["end"]),
-            ("close:ready", String::new(), &["end"]),
-            (
-                "close:ready,unlinkat:ready",
-                stands("ready"),
-                &["ready", "end"],
-            ),
+            ("futimens:state", String::new(), &[]),
+            ("again:state", String::new(), &[]),
+            ("again:state,unlinkat:ready", stands("ready"), &["ready"]),
             (EARLIER, stands("c_client.tmp").repeat(2), &["c_client.tmp"]),
         ] {
             let scene = Scene::made();
@@ -1362,18 +1357,21 @@ mod program {
     /// taken away, gives up the word that says so where its error stream
     /// takes none, and ends. The stand-in fills the pipe at the error stream
     /// at the start and makes a file at the stop. Nobody reads that pipe
-    /// until both processes are gone: the service, and a `stop` that runs
-    /// beside it from that file on and waits for the service's lock. A
+    /// until the service and a `stop` of its state directory are gone. A
     /// service that waits for a reader of its word, ahead of its stop or
-    /// behind it, holds the lock for as long and is up at the limit, and so
+    /// behind it, holds its lock for as long and is up at the limit, and so
     /// is the `stop`.
+    ///
+    /// The `stop` starts behind that file. The service can have ended by
+    /// then, and the `stop` then finds its lock free: that a `stop` waited
+    /// beside the word is not shown.
     #[test]
-    fn a_start_whose_error_stream_takes_no_word_gives_it_up_and_ends_with_a_stop_beside_it() {
+    fn a_start_whose_error_stream_takes_no_word_gives_it_up_and_ends_as_does_a_later_stop() {
         let scene = Scene::made();
         let service = scripted(&scene.own, RECORD);
         let called = scene.own.join("stopped");
         let scripts = [
-            ("KESTRIKE_SCRIPT_RECORD", "close:ready,unlinkat:ready"),
+            ("KESTRIKE_SCRIPT_RECORD", "again:state,unlinkat:ready"),
             (
                 "KESTRIKE_SCRIPT_FULL",
                 called.to_str().expect("the path is text"),

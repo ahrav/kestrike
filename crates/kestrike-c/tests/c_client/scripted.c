@@ -127,9 +127,11 @@
  * when the call is made. Such a call answers EIO. A `close` closes the
  * descriptor all the same, and an `unlinkat` fails only over an entry that
  * stands. So a case tells a close ahead of the rename from one behind it by
- * the name alone. There too, where KESTRIKE_SCRIPT_FULL names a file, the
- * start fills the pipe at the error stream and the stop makes that file, so
- * a case sees that the stop was called while no word can leave.
+ * the name alone. An `fsync` of the file whose times were set last is the
+ * call `again`, so a case tells the two syncs of one directory apart. There
+ * too, where KESTRIKE_SCRIPT_FULL names a file, the start fills the pipe at
+ * the error stream and the stop makes that file, so a case sees that the
+ * stop was called while no word can leave.
  *
  * Where the pipe could not be filled the stand-in ends the process with
  * SCRIPTED_UNFILLED, so the case reads no line as late that nothing held.
@@ -980,13 +982,20 @@ int close(int file)
 	return fails ? refused() : closed;
 }
 
+/* The descriptor whose times `futimens` set last, until its sync. */
+static int timed = -1;
+
 int fsync(int file)
 {
-	return recorded_open("fsync", file) ? refused() : (int)syscall(SYS_fsync, file);
+	const char *call = file == timed ? "again" : "fsync";
+
+	timed = -1;
+	return recorded_open(call, file) ? refused() : (int)syscall(SYS_fsync, file);
 }
 
 int futimens(int file, const struct timespec times[2])
 {
+	timed = file;
 	return recorded_open("futimens", file) ? refused() :
 						 (int)syscall(SYS_utimensat, file, NULL, times, 0);
 }

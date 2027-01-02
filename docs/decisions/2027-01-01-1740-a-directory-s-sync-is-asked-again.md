@@ -2,13 +2,22 @@
 
 A record that is written, removed or read as absent is confirmed by three
 calls in a row: the sync of the record's directory, a request to set a
-modification time to now, and one more sync. The last two go to the file
-that the record's writer still holds open (`sync_named` of
-`crates/kestrike/src/bind/record_step.rs`). Behind a removal and behind a
-name that is absent there is no such file, and they go to the directory
-itself (`sync_entries` beside it). An error of any of the three is an
-unconfirmed sync, with the meaning that a failed directory sync had at that
+modification time to now, and one more sync. The last two go to the file that
+the record's writer still holds open (`sync_named` of
+`crates/kestrike/src/bind/record_step.rs`). Behind a removal, behind a name
+that is absent, and for a file that its writer closed, they go to the
+directory itself (`sync_entries` beside it). An error of any of the three is
+an unconfirmed sync, with the meaning that a failed directory sync had at that
 place before.
+
+No act needs more free descriptors at once than it did with one sync. So three
+writers close their file behind its own sync, and ask the directory: the
+publication of `status.json` and its seal, the exclusive create by which a
+failed release makes its hold anew, and the C program's record. An install
+over a standing file keeps the copy of the former one open beside the new
+file, and gives back the descriptor of its candidate ahead of them. A case
+under a bound on descriptors holds the publication, the exclusive create and
+the install.
 
 The invariant: a caller is told that a publication or a removal succeeded
 durably only where none of the three calls failed. A report that an entry was
@@ -33,9 +42,10 @@ directory alone passed over some.
 
 A file's sync goes through the descriptor that wrote it. In the same count a
 sync through a descriptor that was opened behind the write succeeded over a
-lost block in some tries, and through the writer's own in none. These places
-sync a file through a descriptor of their own, and none of them takes a
-success as the proof of a write:
+lost block in some tries, and through the writer's own in none. A writer that
+closed its file has synced its bytes ahead of that, and the directory answers
+for the name. These places sync a file through a descriptor of their own, and
+none of them takes a success as the proof of a write:
 
 - The reload of a watermark log of format 2 syncs the log that it converts.
   It does not rewrite it. That first sync can refuse the conversion, and its
@@ -56,25 +66,28 @@ success as the proof of a write:
   copy, and it replaces no standing record. No such answer says that the
   record is on the disk.
 
-For a level that `prepare_state_dir` or `make_state_dir` made, the parent is
-synced, and then the directory found at the checked open is asked, opened for
-reading as a directory with no link followed. The parent can belong to
-another user. Where a call fails they try to remove the directory, and a next
-call makes it again only where the clean-up worked and the name is still
-free. Where the level remains, the success of a next call over the standing
-directory is no retry of the failed sync.
+For a level that `prepare_state_dir` or `make_state_dir` makes and hands to
+`named` of `crates/kestrike/src/bind/binder.rs`, the parent is synced, and
+then the directory found at the checked open is asked, opened for reading as a
+directory with no link followed. The parent can belong to another user. Where
+a call fails they try to remove the directory, and a next call makes it again
+only where the clean-up worked and the name is still free. Where the level
+remains, the success of a next call over the standing directory is no retry of
+the failed sync. One way leads around `named`: where each level stood at the
+look of `prepare_state_dir`, it asks for the whole path to be made all the
+same, and a level that is gone by then is made there with none of the three
+calls behind it.
 
-The C program follows the rule of `sync_named` by its own calls. It closes the
-descriptor that wrote a record ahead of the rename, and a close that reports a
-lost write keeps the name from standing. Behind the directory's sync the two
-file calls go over a duplicate of that descriptor, whose own close counts too.
-That one can fail over a name that is visible already, and the name's presence
-acknowledges nothing. A name that could not be taken away behind a failure is
-named on standard error, for the `ready` record behind the stop of its start, by
-one attempt: a stream that shows no room gets no word, since the program holds
-the lock for which a `stop` beside it waits. Publishing either C record needs
-one extra free descriptor. If only the stage can be opened, publication fails
-before rename.
+The C program follows the same rule by its own calls. It closes the descriptor
+that wrote a record ahead of the rename, and a close that reports a lost write
+keeps the name from standing. Behind the rename the three calls go to the
+state directory that it holds. A failure there can stand over a name that is
+visible already, and the name's presence acknowledges nothing. A name that
+could not be taken away behind a failure is named on standard error, for the
+`ready` record behind the stop of its start, by one attempt: a stream that
+shows no room gets no word, since the program holds the lock for which a
+`stop` beside it waits. The write itself has no bound where the stream shows
+room and can still block, as a file on a frozen file system does.
 
 A key or an assignment that `init` finds and keeps asks its directory's sync
 alone, as before. That directory can belong to root, or stand on a mount
@@ -83,21 +96,15 @@ would refuse each start of a healthy host there. The run that wrote the file
 asks all three. So a second run over a file whose first write was reported
 as failed does not show that its name is kept.
 
-What it costs: each confirmed write, removal and absence makes one request for a
-change of an inode and one sync more, for each directory step that confirms a
-publication, a removal or an absence. A record's reader that compares the file's
-times over its two reads (`contents` of
-`crates/kestrike-tools/src/fis_controller/mappings.rs`) can meet the change and
-refuse with `EBUSY`. A raise of a mark in place has no directory in it and is as
-it was. A publish of `status.json` with a seal holds one descriptor more than it
-did, and takes both before the first change of `status.sealed` or `status.json`;
-a staging entry can already have changed. So with one descriptor free alone it
-is refused with `EMFILE`, and both old files stand. It succeeded there before. A
-publish with no seal asks the directory through the descriptor that holds it,
-and one free descriptor is enough, as before. A bind or a release that finds no
-record in the directory of another owner asks for that directory's time to be
-set. That wants a mount that can be written, and a caller who owns the directory
-or has `CAP_FOWNER`.
+What it costs: each confirmed write, removal and absence makes one request for
+a change of an inode and one sync more, for each directory step that confirms
+a publication, a removal or an absence. A record's reader that compares the
+file's times over its two reads (`contents` of
+`crates/kestrike-tools/src/fis_controller/mappings.rs`) can meet the change
+and refuse with `EBUSY`. A raise of a mark in place has no directory in it and
+is as it was. A bind or a release that finds no record in the directory of
+another owner asks for that directory's time to be set. That wants a mount
+that can be written, and a caller who owns the directory or has `CAP_FOWNER`.
 
 Not shown: a device that loses a block and reports no error, a real drive,
 direct writes, a file that grows by its write, x86-64, and a made directory

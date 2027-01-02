@@ -1391,15 +1391,15 @@ static size_t lined(char *pairs)
  * program's own, an entry removed and then made anew so that no entry another
  * left there is written through, synced and renamed, and the directory
  * synced. A directory's sync can succeed over an entry that a failed device
- * lost, so behind it the file's times are set and the file synced once more,
- * through a duplicate of the descriptor that wrote it. The first descriptor
- * is closed ahead of the rename, so a close that reports a lost write keeps
- * the name from standing at all.
+ * lost, so behind it the directory's times are set and it is synced once
+ * more. It is asked itself, and not the record's file: the descriptor that
+ * wrote the file is closed ahead of the rename, so a close that reports a
+ * lost write keeps the name from standing at all, and a record takes that
+ * one descriptor and no second.
  *
- * Returns whether each of these calls succeeded, the duplicate's close among
- * them. A close that fails behind the rename is unconfirmed; the final name
- * may be visible. Its presence is not a readiness acknowledgment. Behind a
- * failure it tries to unlink the staged entry, or the record where the rename
+ * Returns whether each of these calls succeeded. Behind a failure the final
+ * name may be visible. Its presence is not a readiness acknowledgment. Then
+ * it tries to unlink the staged entry, or the record where the rename
  * went through. Where an unlink fails, that one or the one of an earlier
  * staged entry, `*left` is the name that may stand, and else NULL. It writes
  * no word of it: the caller may have a runtime to stop first.
@@ -1409,7 +1409,7 @@ static int recorded(int state, const char *name, const char *pairs, const char *
 	static const char staged[] = "c_client.tmp";
 	char text[RECORD + 1];
 	size_t length;
-	int file, kept, stood, written;
+	int file, written;
 
 	strcpy(text, pairs);
 	length = lined(text);
@@ -1421,12 +1421,9 @@ static int recorded(int state, const char *name, const char *pairs, const char *
 	file = openat(state, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (file < 0)
 		return 0;
-	kept = fcntl(file, F_DUPFD_CLOEXEC, 0);
-	written = kept >= 0 && write(file, text, length) == (ssize_t)length && fsync(file) == 0;
+	written = write(file, text, length) == (ssize_t)length && fsync(file) == 0;
 	written = close(file) == 0 && written && renameat(state, staged, state, name) == 0;
-	stood = written && fsync(state) == 0 && futimens(kept, NULL) == 0 && fsync(kept) == 0;
-	stood = (kept < 0 || close(kept) == 0) && stood;
-	if (stood)
+	if (written && fsync(state) == 0 && futimens(state, NULL) == 0 && fsync(state) == 0)
 		return 1;
 	name = written ? name : staged;
 	if (unlinkat(state, name, 0) != 0 && errno != ENOENT)
@@ -1438,8 +1435,11 @@ static int recorded(int state, const char *name, const char *pairs, const char *
  * Says on standard error which name of a failed record may stand, where
  * `recorded` gave one. It makes one attempt, and a stream that shows no room
  * gets no word: the caller holds the state directory's lock, for which a
- * `stop` beside it waits without a bound. Limit: another writer that fills
- * the stream between the look and the write is not seen.
+ * `stop` beside it waits without a bound. A pipe shows room only with a page
+ * of it free, which takes the whole line. Limit: the write itself has no
+ * bound where the stream shows room and can still block, as a file on a
+ * frozen file system does, or a stream that another writer fills between the
+ * look and the write.
  */
 static void left_standing(const char *left)
 {

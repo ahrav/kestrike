@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -297,6 +298,57 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
     expected.push(kept_name);
     expected.sort();
     assert_eq!(names, expected, "no staging name stays behind");
+}
+
+/// From its kept copy on, an install over a standing file holds four descriptors at most: its two locks, the kept copy
+/// and the new file. The candidate's goes ahead of them. The limit takes hold at the copy's sync and leaves room for
+/// four, so an install that keeps the candidate open beside both files ends at the new one with `EMFILE`.
+///
+/// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
+#[test]
+fn an_install_over_a_standing_file_holds_four_descriptors_at_most_from_its_kept_copy_on() {
+    const ID: &str = "install::tests::an_install_over_a_standing_file_holds_four_descriptors_at_most_from_its_kept_copy_on";
+    if !crate::state::tests::alone(ID) {
+        return;
+    }
+    let site = Site::new("install-descriptors");
+    let (candidate, digest) = site.candidate(raised);
+    let (former, next) = (
+        fs::read(&site.configured).unwrap(),
+        fs::read(&candidate).unwrap(),
+    );
+    let kept = site.kept(&site.configured, 0);
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for one `rlimit`.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let free = [(); 4].map(|()| File::open(&site.lock).unwrap());
+    let four = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(free[3].as_raw_fd()).unwrap() + 1,
+        ..limit
+    };
+    drop(free);
+    let mut placing = Recorded::hooked(move |call| {
+        if call == ORDER[0] {
+            // SAFETY: `four` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &four) }, 0);
+        }
+        Ok(())
+    });
+    let installed = site.install(&candidate, &digest, &Words::default(), &mut placing);
+    // SAFETY: `limit` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert_eq!(
+        installed.map(drop).map_err(|error| error.to_string()),
+        Ok(())
+    );
+    assert_eq!(fs::read(&site.configured).unwrap(), next);
+    assert_eq!(fs::read(&kept).unwrap(), former);
 }
 
 #[test]

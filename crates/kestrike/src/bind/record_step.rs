@@ -221,15 +221,23 @@ pub(crate) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> i
 /// `Ok` is no proof that the entries of `directory` stand behind the next
 /// boot: a file system whose device failed can answer so over a lost entry.
 /// A caller that holds the file it wrote asks again with [`sync_named`], and
-/// one behind a removal or an absence syncs with [`sync_entries`].
+/// one behind a removal or an absence, or one that closed its file, syncs
+/// with [`sync_entries`].
 #[inline(always)]
 pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
     admitted(RecordStep::DirectorySync, Some(directory))?;
-    directory.sync_all()
+    let synced = directory.sync_all();
+    // Nothing is asked behind a sync that failed.
+    #[cfg(test)]
+    if synced.is_err() {
+        BEHIND.take();
+    }
+    synced
 }
 
 /// Syncs `directory` and asks the directory itself once more
-/// ([`sync_named`]), for an entry that was removed or is absent.
+/// ([`sync_named`]), for an entry that was removed or is absent, or whose
+/// file its writer closed.
 ///
 /// # Errors
 ///
@@ -259,13 +267,14 @@ pub(crate) fn sync_entries(directory: &File) -> io::Result<()> {
 ///
 /// The rule for each caller: first sync the containing directory. Then set
 /// the time and sync the indicated inode, through the writer's open file
-/// description for a written file; for removal or absence, use the directory
+/// description for a written file that its writer still holds; for removal,
+/// for absence and for a file that its writer closed, use the directory
 /// itself. All three must succeed. This confirms the current state only on a
 /// stack that reports loss through these calls; it cannot recover an already
 /// lost rename.
 ///
-/// The time can equal the one that stood, or lie ahead of it, as under a
-/// clock that was set back. No caller relies on a newer one.
+/// The time can equal the one that stood, or precede it if the clock was
+/// set back. No caller relies on a newer one.
 ///
 /// # Errors
 ///
