@@ -11,7 +11,9 @@
 //! replaces the exit with [`Refusal::WarmLoad`] at the tenure, an exit that parks: the process releases its
 //! custody, issues role reads alone and leaves as [`Exit::parks`] states, at a changed role, at a role read
 //! that fails on a withdrawn client or unwinds, or at a stop request, and the process that follows it runs a
-//! whole next start. A read of a retired role keeps the park (`serve::wait`). A stop request that ended the
+//! whole next start. A read of a retired role keeps the park (`serve::wait`). The park behind a turn that unwound
+//! reads no role and ends at its stop request alone (UNPROVEN-PARK-READS-NOTHING in `incarnation`). A stop request
+//! that ended the
 //! bring-up itself stands at the park's first reading of it,
 //! so that park ends stopped ahead of every role read. One count judges every
 //! such end that returns its owner in custody: the decision reads the shard record and no field of the load's

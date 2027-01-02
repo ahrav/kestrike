@@ -69,6 +69,8 @@ impl Exit {
     /// [`Rerun::Records`] when a role read fails on a withdrawn store client, with [`Rerun::Unwound`] when a role
     /// read unwinds, and with [`Exit::Stopped`] on its stop request.
     /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
+    /// The park of [`Refusal::WarmLoad`] behind a bring-up whose turn unwound rereads no role and leaves on its
+    /// stop request alone (UNPROVEN-PARK-READS-NOTHING in `incarnation`).
     /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
     /// its result says whether a park ran (`incarnation::Ending::left`). The proof is the `Ok` of the caller's
     /// stop, which covers every device of the custody the stop was handed: behind a connect that returned an

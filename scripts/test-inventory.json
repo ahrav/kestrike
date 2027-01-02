@@ -6024,6 +6024,7 @@
             "host::incarnation::tests::held_warm::a_warm_load_held_at_every_start_parks_at_the_count_and_spends_nothing_through_the_park",
             "host::incarnation::tests::held_warm::a_cause_that_clears_under_the_count_loads_the_same_checkpoint_warm_at_the_next_start",
             "host::incarnation::tests::held_warm::each_end_short_of_live_parks_at_the_count_whatever_the_fallback_s_verdict",
+            "host::incarnation::tests::held_warm::the_park_behind_a_turn_that_unwound_reads_no_role_and_ends_at_the_stop_request_alone",
             "host::incarnation::tests::held_warm::the_start_behind_a_park_loads_warm_once_the_fault_cleared_and_parks_at_once_while_it_lasts",
             "host::incarnation::tests::held_warm::at_the_count_a_drop_the_store_refused_or_never_took_reruns_and_the_next_start_judges_the_record",
             "host::incarnation::tests::held_warm::at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_no_park",

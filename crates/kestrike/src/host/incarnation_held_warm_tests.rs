@@ -213,6 +213,25 @@ fn assert_unwinding_kept(ends: Ends, open: &Opening) {
     }
 }
 
+/// The lines among `sink`, the bytes an incarnation's sink took, that say a park at the bound began
+/// (`Composition::sink`).
+fn park_lines(sink: &[u8]) -> Vec<&str> {
+    let lines = std::str::from_utf8(sink).expect("the sink's lines are text");
+    let parks = lines.split_inclusive('\n');
+    parks
+        .filter(|line| line.starts_with("line=held-warm-park "))
+        .collect()
+}
+
+/// The store requests of a park of [`PERIODS`] view periods behind a start whose warm load ended as `ends`
+/// states: one role read a period, and none behind a turn that unwound, whose store cycle nobody proved.
+fn park_requests(ends: Ends) -> Vec<Request> {
+    match ends {
+        Ends::Unwinds => Vec::new(),
+        _ => role_reads(PERIODS),
+    }
+}
+
 /// The keys a start writes ahead of its caller's stop where its fallback asks for no drop: the shard record, once
 /// for the bump, and every coverage page, once for its fence.
 fn own_writes(record: &ShardRecord) -> Vec<Key> {
@@ -247,6 +266,7 @@ fn try_held_starts(world: &World, link: &Link, ends: Ends, starts: u32) -> Resul
         }
         assert_eq!(first_word(&ending.open), code, "{ends:?}: start {start}");
         assert_unwinding_kept(ends, &ending.open);
+        assert_eq!(park_lines(&ran.lines.1), [""; 0], "{ends:?}: start {start}");
         assert_eq!(spent(world), one_more(&before), "{ends:?}: start {start}");
     }
     Ok(())
@@ -259,7 +279,9 @@ fn held_starts(world: &World, link: &Link, ends: Ends, starts: u32) {
 /// The start at the count: one more start of the owner over `world` whose warm load ends as `ends` states, behind
 /// `COUNT - 1` such starts or more. It is held to the park: the exit parks, at the tenure of the start's own
 /// bump, the refused open keeps the code of the load's end,
-/// the caller's stop takes the driver ahead of the wait, the park ends at the caller's stop request behind
+/// the caller's stop takes the driver ahead of the wait, the sink takes the park's one line behind that stop and
+/// ahead of the park's first period, naming the shard, the volume and the run and, behind a turn that unwound,
+/// the cycle that nobody proved, the park ends at the caller's stop request behind
 /// [`PERIODS`] view periods whose store requests are role reads alone, and behind the park the record, the
 /// coverage pages and the reservation table stand as the start's own sequence left them. The writes ahead of the
 /// stop are that sequence's alone, so the count's decision writes nothing, a value equal to the stored one
@@ -297,6 +319,27 @@ fn try_parked_start(
     );
     assert_eq!(ran.custody, Some(Handed::Driver), "{ends:?}: no device");
     assert_unwinding_kept(ends, &ending.open);
+    let cycle = match ends {
+        Ends::Unwinds => " cycle=unproven",
+        _ => "",
+    };
+    let line = format!(
+        "line=held-warm-park shard={} volume={} pid={} incarnation={}{cycle}\n",
+        shard().get(),
+        ran.volume.as_str(),
+        run(2).0,
+        ran.numbered.get()
+    );
+    assert_eq!(park_lines(&ran.lines.1), [&line[..]], "{ends:?}");
+    let place = |name: &str| ran.order.iter().position(|entry| *entry == name);
+    let said = ran.order.iter().rposition(|entry| *entry == "sink");
+    let said = said.expect("a call of the sink");
+    assert!(
+        place("stop").is_some_and(|stop| stop < said)
+            && place("park").is_none_or(|park| said < park),
+        "{ends:?}: the line stands behind the stop and ahead of the park's first period: {:?}",
+        ran.order
+    );
     let mut written: Vec<Key> = (ran.before_stop.iter())
         .filter_map(|request| match request {
             Request::Write(key, _) => Some(*key),
@@ -443,7 +486,9 @@ fn a_cause_that_clears_under_the_count_loads_the_same_checkpoint_warm_at_the_nex
 /// recovery clock that reads untrusted and a turn that unwinds each end four starts with their process's end
 /// and park the fifth, whatever the fallback came to ahead of the count: a hold on the load's cause, or nothing
 /// for a turn that unwound, which takes no verdict. A decision that counted held exits alone would rerun the
-/// unwound turn for ever.
+/// unwound turn for ever. The park behind a held load reads its role once a view period; the park behind a turn
+/// that unwound sends the store nothing, since a store call can stand behind that unwinding that no tally
+/// counted. A park that read its role behind an unwound turn fails the last row.
 #[test]
 fn each_end_short_of_live_parks_at_the_count_whatever_the_fallback_s_verdict() {
     for (ends, fallen) in [
@@ -454,10 +499,70 @@ fn each_end_short_of_live_parks_at_the_count_whatever_the_fallback_s_verdict() {
         let (world, link) = (captured(false), Link::default());
         held_starts(&world, &link, ends, COUNT - 1);
         let ran = parked_start(&world, &link, ends, Drive::plain());
-        assert_eq!(ran.recorder.take(), role_reads(PERIODS), "{ends:?}");
+        assert_eq!(ran.recorder.take(), park_requests(ends), "{ends:?}");
+        let periods = ran.events.iter().filter(|event| **event == "park");
+        assert_eq!(periods.count(), PERIODS as usize, "{ends:?}");
         let ending = ran.ending.expect("the parked start's end");
         assert_eq!(ending.fallback, Some(Fell::Back(fallen)), "{ends:?}");
     }
+}
+
+/// UNPROVEN-PARK-READS-NOTHING of `host::incarnation`. The fifth start's first turn unwinds, and its park's first
+/// period rewrites the shard record as a takeover's write does: another host owns the shard at the next attempt.
+/// The park of a held load ends at its next role read on such a record. This park reads no role: it waits
+/// through its four view periods with no store request, ends stopped at the caller's stop request, and its line
+/// on the sink, written behind the stop of its custody, ends ` cycle=unproven`. The refused open the caller was
+/// told ahead of that stop names the unwinding. A park that read the role behind the unwinding would end
+/// `Rerun::RoleChanged` at the second period and would show its read to the store.
+#[test]
+fn the_park_behind_a_turn_that_unwound_reads_no_role_and_ends_at_the_stop_request_alone() {
+    let (world, link) = (captured(false), Link::default());
+    held_starts(&world, &link, Ends::Unwinds, COUNT - 1);
+    let mut taken = false;
+    let mut takeover = || {
+        if !std::mem::replace(&mut taken, true) {
+            rewrite(&world.store, |record| ShardRecord {
+                owner: c_host(),
+                attempts: record.attempts + 1,
+                standby: None,
+                ..record
+            });
+        }
+    };
+    let drive = Drive {
+        park: &mut takeover,
+        ..Drive::plain()
+    };
+    let (drive, _plant) = drive_of(&world, Ends::Unwinds, drive);
+    let ran = incarnation(&world, &link, drive);
+    let record = shard_now(&world.store);
+    assert_eq!(record.owner, c_host(), "the takeover's write stands");
+    let own = Target {
+        owner: inputs().holder().host,
+        attempts: record.attempts - 1,
+        ..Target::of(&record)
+    };
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let unwound = Cause::Exit(Exit::Rerun(Rerun::Unwound));
+    assert_eq!(
+        (ending.exit, ending.left, ending.open),
+        (
+            Exit::Refused(Refusal::WarmLoad(own)),
+            Some(Exit::Stopped),
+            Opening::Refused(unwound)
+        )
+    );
+    assert_eq!(ran.recorder.take(), Vec::new(), "behind the stop");
+    let periods = ran.events.iter().filter(|event| **event == "park");
+    assert_eq!(periods.count(), PERIODS as usize, "{:?}", ran.events);
+    let line = format!(
+        "line=held-warm-park shard={} volume={} pid={} incarnation={} cycle=unproven\n",
+        shard().get(),
+        ran.volume.as_str(),
+        run(2).0,
+        ran.numbered.get()
+    );
+    assert_eq!(park_lines(&ran.lines.1), [&line[..]]);
 }
 
 /// A read fault that outlasts the count parks the owner with the checkpoint named, and the park ends at the

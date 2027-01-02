@@ -43,7 +43,11 @@ unwinds, or at a stop request, and the process that follows runs a whole
 next start with its own Report, bump, Preempt-and-Abort, second Report
 and page fences. Where the record names no standby, the stop is an
 operator's act, step P1 of
-`docs/runbooks/failover/RB-blocker.md`.
+`docs/runbooks/failover/RB-blocker.md`. The park behind a turn that
+unwound reads no role and is left at a stop request alone; the decision
+of the same day on that park
+(`2027-01-02-0517-held-warm-park-says-one-line-and-reads-no-role-behind-an-unwinding.md`)
+says why.
 
 Reason: each rerun of such a load spends one epoch and one fence of
 every coverage page and never serves. Five stands above every history

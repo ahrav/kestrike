@@ -2356,7 +2356,9 @@ and blocks ended stands in no line and in no report.
 
 A warm bring-up that ends short of `Live` with the shard record still naming its checkpoint, held or with a turn
 that unwound, ends its process, and the supervisor reruns it
-([RB-activation](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying) step 1). Each rerun spends
+([RB-activation](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying) step 1). On a lab host
+that holds for a held end alone: a `run` whose turn unwound, as one whose store cycle ended for another cause,
+ends with status 9, and behind that status the supervisor starts none until an operator has made the `reset`. Each rerun spends
 one epoch and one fence of every coverage page, and on a shard of shared reach one Preempt-and-Abort, before it
 loads the same checkpoint. The
 cold fallback bounds those reruns by one count, read from the shard record alone (`fall_back` and
@@ -2388,7 +2390,10 @@ nothing to the store: no epoch, no fence and no device command follow the start 
 ends the park. It ends when the role changes, which a standby's takeover of the same active volume brings, when a
 role read fails on a withdrawn store client or unwinds, or on a stop request, and the process that follows runs a
 whole next start. A role read that finds the volume retired, or no longer the shard's active volume, keeps the
-process parked (`wait` in `host/serve.rs`).
+process parked (`wait` in `host/serve.rs`). The park behind a turn that unwound is of another kind: a store call
+can stand behind that unwinding that nobody proved ended, so this park reads no role and sends the store nothing
+(UNPROVEN-PARK-READS-NOTHING in `host/incarnation.rs`). It ends at its stop request alone: no changed role and
+no takeover of its shard ends it, and the process stays, with no device, until it is stopped.
 
 The park publishes nothing, so what the host reports through it is what the start handed over ahead of it. The
 reports carry an entry of that start only once the host agent took its status, while that agent keeps running and
@@ -2436,7 +2441,9 @@ once the role has had none for `RESTART_GRACE_US`.
 With no standby named this shard turns the health bit false in none of the three cases and no takeover follows:
 the park lasts until
 step P1's act, until a role read fails on a withdrawn store client or unwinds, or until a standby is enrolled
-and takes the shard over. A successor that takes the shard over from a parked owner loads the same checkpoint.
+and takes the shard over. A successor that takes the shard over from a parked owner loads the same checkpoint;
+the owner's park ends at its next role read, but for the park behind a turn that unwound, which stays until its
+process is stopped.
 Where the cause lay in the first host,
 it loads warm and serves. Where the cause lies in the volume or in its saved state, or another one meets its load,
 its first end short of `Live` parks it, at a figure above the count, unless its own fallback attempted a drop.
@@ -2501,16 +2508,29 @@ among them, is no hold: the supervisor reruns it, and its bump raises the figure
   handed over ahead of the stop of the start's custody, and behind a stop that is not proven no park runs: the
   process ends, and removes neither its files nor the mark of the boot, where its configuration lists its host
   as one that may run with no IOMMU and its start read no IOMMU that contains its devices, and on every other
-  host it keeps its process and its custody. The read that shows this
-  process's custody stopped and its park entered reads
-  `TBD - BLOCKS EXECUTION`: while it is unread, make no stop and escalate to `{escalation_owner}`. No longer wait,
+  host it keeps its process and its custody. The line that shows this
+  process's custody stopped and its park entered is
+  `line=held-warm-park shard=<s> volume=<id> pid=<pid> incarnation=<n>`, which ends ` cycle=unproven` behind a
+  turn that unwound: the process writes it once to its standard
+  error, behind the stop of its custody that was proven and ahead of the park's first role read
+  (`Composition::sink`, module `host::incarnation`), and the journal of the owner's unit holds it beside each line
+  that the run wrote to standard error. The line is this process's where its `shard=` and `volume=` are the
+  record's, its `pid=` is the process that stands now and its `incarnation=` is that of the newest `start` line
+  that `kestrike-owner status` prints, with no `end` line of that incarnation. The access of that read on the
+  owner's host: `TBD - BLOCKS EXECUTION`. While no such line of this process is read, make no stop and escalate to
+  `{escalation_owner}`. No longer wait,
   no further read of the record and no missing line on standard error stands for it. A process whose standard error
   says that it keeps its custody, or that it ends and removes nothing more, is not
   parked: this step makes no stop for it, and its act is that line's, in
   [RB-hold-device](RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of). A record that cannot be read or decoded: escalate and make
   no stop. Where the two reads differ or the record counts fewer than five attempts, the owner is not shown
   parked: make no stop and return to step 2.
-- **Action:** decide by the end read, in this order. An entry that step C1 of
+- **Action:** decide by the park's line first and then by the end read, in this order. A line that ends
+  ` cycle=unproven`: the bring-up's turn unwound, the process's store cycle is not proven, and its park reads no
+  role, so no takeover and no changed record ends it. Make no rerun under this step: a lab `run` that is stopped
+  there ends with status 9, and behind that status the supervisor starts none until an operator has made the
+  `reset`, which empties the store's records ([RB-activation](RB-activation.md) states what follows status 9).
+  Escalate with the line and the refused open. An entry that step C1 of
   [RB-route-recovery](RB-route-recovery.md#a-warm-load-refused-unrestorable) names an inconsistent report: make no
   rerun and escalate with the fields that differ. An end whose entry reads `collided` or `metadata-failed` is
   read from that entry and not from its open: it is escalated by
@@ -2534,9 +2554,7 @@ among them, is no hold: the supervisor reruns it, and its bump raises the figure
   rerun only behind step C1 of [RB-route-recovery](RB-route-recovery.md#a-warm-load-refused-unrestorable) that
   reads the recovery clock trusted. That reading is the condition of one trial and does not show that the refusal
   has passed: a pair the clock withholds can refuse the next load under a trusted reading as well; where the start
-  parks again, escalate with `entries.clock_class` and the candidates step C1 leaves. An open refused for a turn
-  that unwound names no
-  cause: one rerun shows whether the cause stands. Any other end: make no rerun and escalate. Each escalation is to
+  parks again, escalate with `entries.clock_class` and the candidates step C1 leaves. Any other end: make no rerun and escalate. Each escalation is to
   `{escalation_owner}`. To rerun the owner, stop the parked owner
   process and start it again. The command reads `TBD - BLOCKS EXECUTION`; it would set the stop request that
   ends the park `Exit::Stopped` (`wait` in `host/serve.rs`) and start the next incarnation. That start runs a

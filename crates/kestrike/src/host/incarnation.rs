@@ -118,6 +118,13 @@
 //!   with no refusal ahead of its stage's account, a turn that unwound, a hold that is no refusal of the load
 //!   and hands over no EARLY-END status,
 //!   and a hand-over the cell refused on every try, whose status waits unpublished for the park's end.
+//! - UNPROVEN-PARK-READS-NOTHING: the park of HELD-WARM-PARK behind a bring-up whose turn unwound issues no
+//!   request on the store client, a role read among them, and no device command: a store call can stand behind
+//!   that unwinding that no tally counted (CYCLE-NEEDS-PROOF in [`turns`](super::turns)). The custody's release
+//!   and the caller's stop stand ahead of it as ahead of every park, and the refused open the caller is told
+//!   ahead of that stop names the unwinding as its cause, as does the park's line on the sink, which ends
+//!   ` cycle=unproven` ([`Composition::sink`]). That park waits for the stop request alone and ends
+//!   [`Exit::Stopped`]: no changed role, and no takeover of its shard, ends it, and it ends with its process.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
 //!   (`set_capturing`, `set_rolling`, `set_requesting` and `set_linked`, which the by-value builders wrap). A
@@ -1550,6 +1557,17 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// ```text
     /// line=connect-wait shard=<s> volume=<id> pid=<pid> incarnation=<n> wait_s=<seconds>.<microseconds>
     /// ```
+    ///
+    /// Where the park of HELD-WARM-PARK (in [`fallback`](super::fallback)) begins, [`incarnate`] calls `write`
+    /// once, behind the caller's stop that returned `Ok` and ahead of the park's first reading of the stop
+    /// request and its first role read. That park publishes no status, so this line alone says that the custody
+    /// of the start passed its stop and that the process stands parked. Behind a bring-up whose turn unwound the
+    /// line ends ` cycle=unproven`: a store call can stand behind that unwinding that no tally counted
+    /// (CYCLE-NEEDS-PROOF in [`turns`](super::turns)), and that park reads no role ([`incarnate`]).
+    ///
+    /// ```text
+    /// line=held-warm-park shard=<s> volume=<id> pid=<pid> incarnation=<n>[ cycle=unproven]
+    /// ```
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -2261,7 +2279,7 @@ where
             status: cell,
             recovery: *recovery,
             tries,
-            sink,
+            sink: &mut *sink,
         };
         // A stop request during the bring-up withdraws the attachment's storage once, which is how [`bring_up`]
         // is stopped; every other phase reads the bare clock. The flag is read behind the caller's clock, so a
@@ -2554,11 +2572,31 @@ where
     let mut unpublished = unpublished;
     let left = match (client.as_mut(), parking) {
         (Some(client), Some(role)) if exit.parks() && proven => {
+            // The park at the bound of held warm ends publishes nothing: its line says that the stop is proven
+            // and the park begins, and whether the bring-up's turn unwound (`Composition::sink`).
+            let warm = matches!(exit, Exit::Refused(Refusal::WarmLoad(_)));
+            let unwound = Opening::Refused(Cause::Exit(Exit::Rerun(Rerun::Unwound)));
+            let unproven = warm && open == unwound;
+            if warm {
+                let (pid, started) = (run.0, run.1.get());
+                let (shard, volume) = (shard.get(), holder.volume.as_str());
+                let cycle = if unproven { " cycle=unproven" } else { "" };
+                let line = format!(
+                    "line=held-warm-park shard={shard} volume={volume} pid={pid} incarnation={started}{cycle}\n"
+                );
+                let _ = contain(|| drop(sink.write(line.as_bytes())));
+            }
             let status = parks_on.map(|status| status.parked(&exit));
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);
             let waiting = (role, repairable);
-            let (left, published) = parked(gate, publishing, waiting, client, stopping, park);
+            // UNPROVEN-PARK-READS-NOTHING: behind a turn that unwound a store call can stand that no tally
+            // counted, so that park issues no request on the client, a role read among them: it waits for the
+            // stop request alone.
+            let (left, published) = match unproven {
+                true => (unread(stopping, &mut park), None),
+                false => parked(gate, publishing, waiting, client, stopping, park),
+            };
             let left = match left {
                 Exit::Rerun(Rerun::RoleChanged) => Exit::Rerun(Settling::new(unsettled).changed()),
                 left => left,
@@ -2649,6 +2687,17 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
             parking: None,
         }
     }
+}
+
+/// The park of a warm bring-up whose turn unwound, at the bound of held warm ends (UNPROVEN-PARK-READS-NOTHING):
+/// it reads `stop` ahead of each call of `park`, calls `park` with one status period and ends [`Exit::Stopped`]
+/// at the first `stop` it reads. It reads no role and issues no store request, so no changed role ends it: it
+/// ends with its process.
+fn unread(stop: &AtomicBool, mut park: impl FnMut(u64) -> bool) -> Exit {
+    while !stop.load(Ordering::Acquire) {
+        let _ = park(STATUS_US);
+    }
+    Exit::Stopped
 }
 
 /// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status
