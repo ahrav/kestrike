@@ -627,14 +627,22 @@ fn at_the_marker_of(label: &str, meanwhile: &Meanwhile, logged: bool) -> Marked 
     lane.boot.clone_from(&place.boot);
     let ended = lane.end(&mut served.supervised, &mut served.entry);
     assert!(ended.is_ok(), "{ended:?}");
-    Marked {
+    let marked = Marked {
         pid,
         status,
         entry: served.entry.clone(),
         markers: place.markers(),
         kinds: kinds(&place.observer),
         held: lane.held().to_vec(),
+    };
+    if matches!(meanwhile, Meanwhile::GroupEnds) {
+        // The lane sent no kill, since the group had ended at its read: the fence stays, and
+        // a sweep of another episode that then asks admission is refused for it.
+        let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
+        let unsent = "the lane sent no kill at the case's kill point";
+        crate::hardware_run::sweep::tests::fenced_at(root, Some(unsent));
     }
+    marked
 }
 
 /// The control arm of the two cases below: with nothing done during the marker's write, the group

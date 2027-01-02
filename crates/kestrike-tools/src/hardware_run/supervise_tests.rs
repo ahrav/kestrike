@@ -3309,6 +3309,9 @@ fn a_hold_that_finds_a_running_leader_s_group_gone_lets_the_ending_step_reap_it(
                      claimed";
     assert!(custody.contains(unclaimed), "{custody}");
     assert_eq!(entry.get("custody"), None);
+    // A sweep of another episode that then asks admission is refused for the fence.
+    let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
+    crate::hardware_run::sweep::tests::fenced_at(root, Some(unclaimed));
 }
 
 #[test]
@@ -4200,7 +4203,8 @@ fn a_panic_behind_the_start_s_reading_keeps_the_seconds_for_the_ending_step() {
 /// error and reads nothing of the case's end. The case then gives the cue: the leader exits
 /// 0 by itself, the ending step
 /// reaps it and passes, and the fence stays with the watch's error as its cause, under its
-/// row of group 0: an exit that the watch did not read shows no stop.
+/// row of group 0: an exit that the watch did not read shows no stop. A sweep of another
+/// episode that then asks admission is refused for the fence.
 ///
 /// The case rejects an end that lifts the fence of each case for which no close and no
 /// containment was attempted where the ending step passes: the role then holds no row, and
@@ -4260,6 +4264,16 @@ fn a_case_whose_watch_failed_keeps_its_fence_behind_a_leader_that_exits_0() {
         [format!("{pid}.json"), fence()],
         "the fence stands beside the group's marker"
     );
+    // A sweep of another episode that then asks admission is refused for the fence, whose
+    // file holds the cause of the lane's row.
+    let head = "unknown: the stop of the case's device functions is unproven: ";
+    let tail = "; no mappings file names its port; the host is left for an operator";
+    let why = custody
+        .strip_prefix(head)
+        .and_then(|rest| rest.strip_suffix(tail));
+    let why = why.unwrap_or_else(|| panic!("the row names its cause: {custody}"));
+    let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
+    crate::hardware_run::sweep::tests::fenced_at(root, Some(why));
 }
 
 #[test]
