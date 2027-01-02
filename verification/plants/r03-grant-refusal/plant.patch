@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/net/serve.rs b/crates/kestrike/src/net/serve.rs
-index 7793cb8d5..d294b3dc3 100644
+index c7afa33961..8b872fcbf3 100644
 --- a/crates/kestrike/src/net/serve.rs
 +++ b/crates/kestrike/src/net/serve.rs
-@@ -864,23 +864,7 @@ impl ServeCore {
+@@ -1400,24 +1400,7 @@ impl ServeCore {
              fingerprint,
              deadline_us,
          };
@@ -11,6 +11,7 @@ index 7793cb8d5..d294b3dc3 100644
 -        }
 -        if header.grant > session.caps.window {
 -            // The refusal settles a fresh identity, so no GET under this request ID is admitted after its ERROR. A retransmission is refused again, and the same ID with another grant conflicts with the retained row.
+-            self.leave(session.peer, id, Some(now_us), now_us);
 -            requests.settle(
 -                session.peer,
 -                id,

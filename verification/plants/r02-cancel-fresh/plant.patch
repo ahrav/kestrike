@@ -1,12 +1,12 @@
 diff --git a/crates/kestrike/src/net/serve.rs b/crates/kestrike/src/net/serve.rs
-index d6a1341c10..992860d819 100644
+index c7afa33961..6033b7ff5f 100644
 --- a/crates/kestrike/src/net/serve.rs
 +++ b/crates/kestrike/src/net/serve.rs
-@@ -2068,7 +2068,6 @@ impl ServeCore {
+@@ -2489,7 +2489,6 @@ impl ServeCore {
          let active = match requests.route(session.peer, id, Operation::Get) {
              Route::Same { active, .. } => active,
              Route::Fresh => {
 -                requests.settle(session.peer, id, None);
-                 self.leave(session.peer, id, true);
+                 self.leave(session.peer, id, Some(passed_us), now_us);
                  return;
              }
