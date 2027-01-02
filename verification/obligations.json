@@ -38159,6 +38159,7 @@
       "job": "workspace",
       "tests": [
         "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name",
+        "verify_receipts_replay::pointer::a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them",
         "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
         "verify_receipts::pointer_tests::a_row_is_compared_whole_without_its_status_member_by_member",
         "verify_receipts::pointer_tests::two_lists_of_items_differ_at_the_first_place_that_holds_another_item"
@@ -38169,7 +38170,7 @@
           "violation": "a row names a record the catalog lacks: exit 0"
         }
       ],
-      "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the literal intent references, rows and lists of items of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, over the case's repository, which holds no list verification/ledgers.txt, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's statement of its refusal, with no ledger read; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table; the planted run departs from the row's statement in its exit status as well, so the exit status alone is enough to reject it, and the control shows the lost refusal and not the comparison of a refusal's code, entry and reason"
+      "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the case of a tree whose ledgers are not named, which holds the built tool's exit status and both its streams, over a tree whose list verification/ledgers.txt is absent and over one whose list is empty, to those of the same tree without its ledgers, with a base and without one; the literal intent references, rows and lists of items of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, over the case's repository, which holds no list verification/ledgers.txt, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's statement of its refusal, with no ledger read; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table; the planted run departs from the row's statement in its exit status as well, so the exit status alone is enough to reject it, and the control shows the lost refusal and not the comparison of a refusal's code, entry and reason"
     },
     {
       "id": "the-running-file-word-names-each-file-by-digest-and-starts-none",

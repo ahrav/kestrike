@@ -588,6 +588,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "tools::measure_compare::record::tests::a_record_whose_member_is_unknown_or_of_another_type_or_off_its_runs_is_refused",
     "tools::measure_compare::record::tests::negative_control_a_reader_that_defaults_a_missing_member_takes_the_record",
     "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name",
+    "verify_receipts_replay::pointer::a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them",
     "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
     "verify_receipts::pointer_tests::a_row_is_compared_whole_without_its_status_member_by_member",
     "verify_receipts::pointer_tests::two_lists_of_items_differ_at_the_first_place_that_holds_another_item",
