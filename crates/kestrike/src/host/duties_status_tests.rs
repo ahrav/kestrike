@@ -628,7 +628,7 @@ fn a_command_submitted_thirty_seconds_behind_its_turn_s_sample_is_dated_by_a_lat
                 let paused = !submitted.get() && held_read(&control).is_some();
                 submitted.set(submitted.get() || paused);
                 let step = now + if paused { THIRTY_S } else { 0 };
-                let exit = duties.turn_reading(owner, now, &mut || step);
+                let exit = duties.turn_reading(owner, now, &mut || Some(step));
                 if let Some(entry) = link.status.take().and_then(|status| status.entry) {
                     let count = (submitted.get(), entry.unanswered);
                     counts.borrow_mut().push(count);

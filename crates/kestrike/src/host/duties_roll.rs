@@ -93,7 +93,11 @@
 //!   request is built on the receipt. Where it finds a machine that has not withdrawn, it reads the clock once:
 //!   the deadline is judged on that reading, and the machine takes no other time in that turn. For a withdrawn
 //!   transfer it reads no clock. So a withdrawal can follow the deadline by the rest of the roll's step behind
-//!   that reading, any suspension inside it included, and by none of the turn's work ahead of the step. The start
+//!   that reading, any suspension inside it included, and by none of the turn's work ahead of the step. The end of
+//!   the 60 seconds of REQUEST-AGAIN is stamped from the reading that judged a restart's deadline passed. A clock
+//!   that gives the step no reading judges nothing: the request is not received, and the roll's step does not run,
+//!   so an accepted request, a machine that has not withdrawn and a due bound roll stand as they stood, and the
+//!   duties return no exit for it. The start
 //!   conditions of ROLL-START, the retry of a refused start and an awaited admission read the turn's sample and can
 //!   come one turn late (TURN-SAMPLE in `duties.rs`). The deadline bounds the decision to withdraw; a transfer
 //!   that commits after the withdrawal is the outcome the driver reads next.
@@ -209,7 +213,8 @@ impl std::fmt::Display for StoppedFills {
 }
 
 /// A tenure with a roll deadline qualifies for a stopped-fill roll if it is at least one hour old when it first
-/// observes stopped fills.
+/// observes stopped fills, on a reading of the turn clock at that step (STEP-READING in `duties.rs`). The answer
+/// stands for the tenure.
 const KEPT_LEAST_US: u64 = 3_600_000_000;
 
 /// Owners whose storages stop fills together stagger their roll requests over ten minutes.
@@ -239,7 +244,8 @@ const _: () = assert!(
 );
 
 /// REQUEST-AGAIN applies to a restart request received less than `AGAIN_US` after a requested restart of the
-/// tenure resumed `deadline`, counted from the sample of the resuming turn (TURN-SAMPLE in `duties.rs`).
+/// tenure resumed `deadline`, counted from the reading of the turn clock that judged that deadline passed
+/// (STEP-READING in `duties.rs`).
 const AGAIN_US: u64 = 60_000_000;
 
 /// The capture pass a roll asked for.
@@ -438,20 +444,35 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         }
     }
 
+    /// The one election of a tenure whose storage stopped its fills, and the rise of `roll_due` at the time it
+    /// drew. The first call that gets a reading of `clock` elects: a tenure under a roll deadline that the reading
+    /// shows at least [`KEPT_LEAST_US`] behind its open's start asks for its roll at `now` plus its drawn wait, and
+    /// every other tenure asks for none. The answer is kept, and no later call reads `clock` or elects again. A
+    /// call whose clock gives no reading elects nothing.
     pub(super) fn kept_place_roll<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
+        clock: &mut dyn FnMut() -> Option<u64>,
     ) {
-        let aged = (self.open_from).is_some_and(|from| now >= from.saturating_add(KEPT_LEAST_US));
-        let capped = (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some());
-        let tenure = owner.tenure();
-        let at = *self
-            .kept_roll_at
-            .get_or_insert_with(|| match aged && capped {
-                true => now.saturating_add(kept_wait_us(tenure.shard().get(), tenure.get())),
-                false => u64::MAX,
-            });
+        let at = match self.kept_roll_at {
+            Some(at) => at,
+            None => {
+                // STEP-READING: the tenure's age is judged on the clock at this step, once.
+                let Some(read) = clock() else {
+                    return;
+                };
+                let aged =
+                    (self.open_from).is_some_and(|from| read >= from.saturating_add(KEPT_LEAST_US));
+                let capped =
+                    (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some());
+                let tenure = owner.tenure();
+                *self.kept_roll_at.insert(match aged && capped {
+                    true => now.saturating_add(kept_wait_us(tenure.shard().get(), tenure.get())),
+                    false => u64::MAX,
+                })
+            }
+        };
         self.roll_due |= now >= at;
     }
 
@@ -659,7 +680,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> Option<u64>,
     ) {
         let mut delivered = std::mem::take(&mut self.delivered);
         for bytes in delivered.drain(..) {
@@ -681,7 +702,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         bytes: &crate::host::link::Request,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> Option<u64>,
     ) {
         let Some((key, _)) = self.rolling.as_ref().and_then(|roll| roll.requests) else {
             return;
@@ -704,9 +725,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some((_, cap)) = roll.requests.filter(|_| binding == Binding::Accept) else {
             return;
         };
+        // STEP-READING: the request's deadline counts from this reading, its receipt. A clock that gives none
+        // dates no receipt: the tracker records nothing of the request and no exit is accepted.
+        let Some(received_us) = clock() else {
+            return;
+        };
         owner.exit_received(request.request().operation);
-        // STEP-READING: the request's deadline counts from this reading, its receipt.
-        roll.accepted = Some((request, clock(), self.views, cap));
+        roll.accepted = Some((request, received_us, self.views, cap));
         self.view_at = self.view_at.min(now);
     }
 
@@ -942,7 +967,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> Option<u64>,
     ) -> Option<Exit> {
         let roll = self.rolling.as_ref()?;
         let starting = roll.planned.is_none();
@@ -1253,19 +1278,22 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         roll: &mut Roll,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> Option<u64>,
     ) -> Option<Exit> {
         if let Some((request, received_us, views, cap)) = roll.accepted {
             // The capped deadline runs from the receipt under the cap in force at the acceptance, so a request whose
             // first view comes late, or a restart that waits past it, resumes before any drain stage, whatever cap a
-            // later builder call sets. STEP-READING: the deadline is judged on the clock at this step.
+            // later builder call sets. STEP-READING: the deadline is judged on the clock at this step. A clock that
+            // gives no reading judges nothing: the request stands accepted as it stood.
             let deadline_us = cap.of(Some(request.request().deadline_us));
             let restarts = ExitKind::from(request.request().kind) == ExitKind::Restart;
-            let waited_us = clock().saturating_sub(received_us);
+            let read = clock()?;
+            let waited_us = read.saturating_sub(received_us);
             if waited_us >= deadline_us {
                 (roll.accepted, roll.kept) = (None, None);
                 if restarts {
-                    roll.again_until = Some(now.saturating_add(AGAIN_US));
+                    // STEP-READING: REQUEST-AGAIN counts from the reading that judged the deadline passed.
+                    roll.again_until = Some(read.saturating_add(AGAIN_US));
                 }
                 return self.perform(roll, Step::Resume(Resume::Deadline), owner, now);
             }
@@ -1369,7 +1397,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     Ok(false) if kept.is_some() && !transfers(&planned) => {
                         let left_us = deadline_us - waited_us;
                         match self.outlasts(owner, &record, (again, kept), left_us) {
-                            Ok(true) => step = Step::Resume(Resume::Deadline),
+                            Ok(true) => {
+                                // STEP-READING: the reading that judged the time left stamps REQUEST-AGAIN.
+                                roll.again_until = Some(read.saturating_add(AGAIN_US));
+                                step = Step::Resume(Resume::Deadline);
+                            }
                             Err(CaptureError::Unavailable) => return None,
                             Ok(false) | Err(_) => {}
                         }
@@ -1406,6 +1438,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             roll.start_at = now.saturating_add(retry_us);
             return None;
         }
+        // STEP-READING: the roll's cap counts from this reading, its start. A clock that gives none starts no
+        // roll: the ledger, the attempt count and the viewed record stand as they stood.
+        let start = clock()?;
         let ledger = roll
             .ledger
             .get_or_insert_with(|| Ledger::new(owner.tenure()));
@@ -1417,8 +1452,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         super::roll_tests::started(crate::failover::planned::ExitKind::Roll { publish });
         roll.attempt += 1;
         (roll.dropping, roll.kept) = (None, None);
-        // STEP-READING: the roll's cap counts from this reading, its start.
-        let mut planned = Planned::roll(publish, owner.tenure(), clock(), deadline);
+        let mut planned = Planned::roll(publish, owner.tenure(), start, deadline);
         let step = planned.step(Input::Record(record));
         roll.planned = Some(planned);
         self.perform(roll, step, owner, now)
@@ -1430,7 +1464,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         roll: &mut Roll,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> Option<u64>,
     ) -> Option<Exit> {
         if let Some(exit) = self.withdrawn_turn(roll, owner, now) {
             return exit;
@@ -1451,8 +1485,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 true
             }
         };
-        // STEP-READING: the machine's time for this turn, on which it judges the exit's deadline.
-        let read = clock();
+        // STEP-READING: the machine's time for this turn, on which it judges the exit's deadline. A clock that
+        // gives no reading judges nothing: the machine takes no input on this turn and stands as it stood.
+        let read = clock()?;
+        let restarts =
+            (roll.planned.as_ref()).is_some_and(|planned| planned.kind() == ExitKind::Restart);
         for at in 0..9 {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
@@ -1548,6 +1585,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 step => step,
             };
+            if restarts && step == Step::Resume(Resume::Deadline) {
+                // STEP-READING: REQUEST-AGAIN counts from the reading that judged the deadline passed.
+                roll.again_until = Some(read.saturating_add(AGAIN_US));
+            }
             if let Some(exit) = self.perform(roll, step, owner, now) {
                 return Some(exit);
             }
@@ -1674,12 +1715,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         None => ledger.roll_resumed(),
                     }
                 }
-                let restarted = (roll.planned.as_ref())
-                    .is_some_and(|planned| planned.kind() == ExitKind::Restart);
-                let again_until = match restarted && reason == Resume::Deadline {
-                    true => Some(now.saturating_add(AGAIN_US)),
-                    false => roll.again_until,
-                };
+                // The caller whose reading judged a restart's deadline passed has stamped REQUEST-AGAIN from it
+                // (STEP-READING): the window stands as the roll holds it, and `start_at` is due on the sample.
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
                     least_us: roll.least_us,
@@ -1693,7 +1730,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     seen: roll.seen,
                     requests: roll.requests,
                     ledger,
-                    again_until,
+                    again_until: roll.again_until,
                     ..Roll::new()
                 };
             }

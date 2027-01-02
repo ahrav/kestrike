@@ -9,7 +9,7 @@ use super::capture_tests::policy_every;
 use super::step_tests::{
     Choices, Held, NEVER, Reached, cycle, run_cycle, step_duties, warm_objects,
 };
-use crate::failover::planned::{Deadline, ExitKind};
+use crate::failover::planned::{Deadline, ExitKind, State as PlannedState};
 use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord, Suffix};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
@@ -398,6 +398,134 @@ fn rolled_tenure(
         );
         served.exit
     })
+}
+
+/// What [`roll_to_its_last_turn`] read of one turn of a bound roll: the turn's count from one, the exit the
+/// duties returned, the authority's state behind it, the machine's state ahead of the turn and behind it, whether
+/// the roll still holds the record of the latest view, which a start takes, the reason a roll resumed for, and
+/// whether the turn left the exit that the owner's report shows as it stood.
+#[derive(Debug, PartialEq, Eq)]
+struct RollTurn {
+    turn: u32,
+    exit: Option<Exit>,
+    state: State,
+    stage: (Option<PlannedState>, Option<PlannedState>),
+    viewed: bool,
+    resumed: Option<Resume>,
+    shown: bool,
+}
+
+/// The bound roll of [`rolled_tenure`], with what two of its turns left: the turn that started the roll's machine
+/// and the turn that ended the run. Each turn reads the turn clock at its sample, but the turn that `unread`
+/// counts: its clock gives no reading, as an incarnation's turn clock gives none from the boot clock's first
+/// failed reading on. The run ends with that turn, as the serving loop ends a tenure on the stop that clock raised,
+/// and otherwise with the turn whose duties returned an exit.
+fn roll_to_its_last_turn(unread: Option<u32>) -> (Option<u32>, RollTurn) {
+    reset();
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+        let storage = stage.storage;
+        let (mut turn, mut started, mut last) = (0_u32, None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if last.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                turn += 1;
+                duties.roll_due |= duties.open() == super::Open::Opened;
+                let shown = |duties: &CaptureDuties<'_>, owner: &TestOwner<'_>| {
+                    let entry = owner.report_entry(now, &duties.observed());
+                    entry.and_then(|entry| entry.exit)
+                };
+                let before = (duties.planned_state(), shown(&duties, owner));
+                let exit = match unread == Some(turn) {
+                    true => duties.turn_reading(owner, now, &mut || None),
+                    false => duties.turn(owner, now),
+                };
+                if started.is_none() && duties.roll_active() {
+                    started = Some(turn);
+                }
+                if exit.is_some() || unread == Some(turn) {
+                    let roll = duties.rolling.as_ref().expect("duties that roll");
+                    last = Some(RollTurn {
+                        turn,
+                        exit: exit.clone(),
+                        state: owner.authority_report().state,
+                        stage: (before.0, duties.planned_state()),
+                        viewed: roll.viewed.is_some(),
+                        resumed: resumed_reason(),
+                        shown: shown(&duties, owner) == before.1,
+                    });
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                exit
+            },
+        );
+        let last = last.expect("the run reached the turn that ends it");
+        assert_eq!(served.exit, last.exit.clone().unwrap_or(Exit::Stopped));
+        (started, last)
+    })
+}
+
+/// A turn whose clock gives no reading judges no bound (STEP-READING). The control runs a bound roll to the turn
+/// that withdraws the authority and restarts as planned. The same roll, handed no reading on that turn, as behind
+/// two failed readings of the boot clock in a row, one at the turn's sample and one at the roll's step, does not
+/// run its step: the duties return no exit, the authority still serves, and the machine and the exit that the
+/// owner's report shows stand as they stood, with nothing resumed, so the serving loop ends the tenure on the stop the
+/// failed clock raised. An owner that judged the deadline on that clock's step past its last value would withdraw
+/// and restart as planned in that turn, ahead of the stop.
+#[test]
+fn a_roll_with_one_turn_left_whose_clock_gives_no_reading_withdraws_nothing_and_stands_as_it_stood()
+{
+    let (_, planned) = roll_to_its_last_turn(None);
+    assert_eq!(
+        (&planned.exit, planned.state),
+        (
+            &Some(Exit::Rerun(crate::host::Rerun::Planned)),
+            State::Withdrawn
+        ),
+        "the control: with a reading on each turn the roll withdraws and restarts as planned"
+    );
+    let (_, unread) = roll_to_its_last_turn(Some(planned.turn));
+    assert!(
+        planned.stage.0.is_some(),
+        "the control's machine ran: {planned:?}"
+    );
+    assert_eq!(
+        (unread.turn, &unread.exit, unread.state, unread.resumed),
+        (planned.turn, &None, State::Serving, None),
+        "the turn that would withdraw, with no reading of the turn clock: {unread:?}"
+    );
+    assert_eq!(
+        (unread.stage, unread.shown),
+        ((planned.stage.0, planned.stage.0), true),
+        "the machine and the report's exit stand as they stood ahead of that turn: {unread:?}"
+    );
+}
+
+/// The bound roll's start is the stamp its cap counts from, so a turn whose clock gives no reading starts no roll:
+/// the control's starting turn, handed no reading, leaves no machine and counts no start.
+#[test]
+fn a_due_roll_whose_starting_turn_gets_no_reading_of_the_clock_does_not_start() {
+    let (started, _) = roll_to_its_last_turn(None);
+    let started = started.expect("the control's roll started");
+    assert_eq!(starts(), 1, "the control starts its one roll");
+    let (unstarted, unread) = roll_to_its_last_turn(Some(started));
+    assert_eq!((unstarted, starts()), (None, 0));
+    assert_eq!(
+        unread,
+        RollTurn {
+            turn: started,
+            exit: None,
+            state: State::Serving,
+            stage: (None, None),
+            viewed: true,
+            resumed: None,
+            shown: true,
+        },
+        "the starting turn, with no reading of the turn clock: no machine, and the viewed record not taken"
+    );
 }
 
 const SUCCESSOR_LEAST_US: u64 = 400_000;
@@ -2442,7 +2570,7 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
                     }
                     assert!(!duties.roll_starts(&roll, owner, now), "{case:?}");
                     duties.rolling = Some(roll);
-                    assert_eq!(duties.roll(owner, now, &mut || now), None);
+                    assert_eq!(duties.roll(owner, now, &mut || Some(now)), None);
                     assert_eq!(starts(), 0, "{case:?}: the driver started a roll");
                     assert!(!duties.roll_active(), "{case:?}: a roll runs");
                     assert_eq!(owner.draining(), None, "{case:?}: a drain stage began");
@@ -3216,6 +3344,88 @@ fn the_line_of_stopped_fills_names_its_cause_the_kept_units_and_what_ends_the_te
         assert!(line.contains("until the volume attaches again"), "{line}");
         assert!(line.ends_with(end), "{line}");
     }
+}
+
+/// The hour of the stopped fills' election, as the guides state it.
+const KEPT_HOUR_US: u64 = 3_600_000_000;
+
+/// Runs `elect` once, on an opened tenure whose duties roll under [`deadline`], with the start of its open.
+fn stopped_fills_elected<T>(
+    elect: impl FnOnce(&mut CaptureDuties<'_>, &TestOwner<'_>, u64) -> T,
+) -> T {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+        let (mut elect, mut elected) = (Some(elect), None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let from = duties
+                    .open_from
+                    .filter(|_| duties.open() == super::Open::Opened);
+                let (Some(from), Some(elect)) = (from, elect.take_if(|_| from.is_some())) else {
+                    return exit;
+                };
+                elected = Some(elect(&mut duties, owner, from));
+                Some(Exit::Stopped)
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        elected.expect("the tenure opened")
+    })
+}
+
+/// The age of a tenure whose storage stopped its fills is judged on a reading of the clock at the step that first
+/// sees them (STEP-READING). The turn here samples the clock one microsecond short of the tenure's hour and its
+/// step reads at the hour: the tenure is elected, asks for its roll at its drawn wait behind the turn's sample and
+/// raises `roll_due` once a turn's sample reaches that time. An election judged on the turn's sample reads the
+/// tenure younger than the hour and never asks. A step whose clock gives no reading elects nothing, and the next
+/// step's reading elects.
+#[test]
+fn a_tenure_that_reaches_its_hour_between_the_sample_and_the_step_that_sees_its_fills_stopped_asks_for_its_roll()
+ {
+    stopped_fills_elected(|duties, owner, from| {
+        use super::roll::kept_wait_us;
+        let sample = from + KEPT_HOUR_US - 1;
+        duties.kept_place_roll(owner, sample, &mut || None);
+        assert_eq!(duties.stopped_fills(owner), None, "no reading, no election");
+        let mut reads = 0;
+        duties.kept_place_roll(owner, sample, &mut || {
+            reads += 1;
+            Some(sample + 1)
+        });
+        let rolls = duties.stopped_fills(owner).map(|stopped| stopped.rolls);
+        assert_eq!((rolls, reads), (Some(true), 1), "elected on one reading");
+        let tenure = owner.tenure();
+        let asks_at = sample + kept_wait_us(tenure.shard().get(), tenure.get());
+        assert_eq!(duties.kept_roll_at, Some(asks_at));
+        let unread = &mut || -> Option<u64> { panic!("the election is made once") };
+        duties.kept_place_roll(owner, asks_at - 1, unread);
+        assert!(!duties.roll_due, "one microsecond ahead of the drawn time");
+        duties.kept_place_roll(owner, asks_at, unread);
+        assert!(duties.roll_due, "at the drawn time");
+    });
+}
+
+/// The election is made once. A tenure one microsecond short of its hour at the step that first sees its fills
+/// stopped asks for no roll, and a later turn, with the tenure two hours old at its sample and its step, reads no
+/// clock, elects nothing and raises no `roll_due`: a younger tenure asks for none, also once it is an hour old.
+#[test]
+fn a_tenure_short_of_its_hour_at_the_step_that_sees_its_fills_stopped_stays_unelected_once_it_is_an_hour_old()
+ {
+    stopped_fills_elected(|duties, owner, from| {
+        let sample = from + KEPT_HOUR_US - 2;
+        duties.kept_place_roll(owner, sample, &mut || Some(sample + 1));
+        let rolls = |duties: &CaptureDuties<'_>| {
+            let stopped = duties.stopped_fills(owner);
+            stopped.map(|stopped| stopped.rolls)
+        };
+        assert_eq!(rolls(duties), Some(false));
+        let later = from + 2 * KEPT_HOUR_US;
+        let unread = &mut || -> Option<u64> { panic!("the election is made once") };
+        duties.kept_place_roll(owner, later, unread);
+        assert_eq!((rolls(duties), duties.roll_due), (Some(false), false));
+    });
 }
 
 /// Which turn of [`roll_held_to_its_deadline`] pauses between its sample and its steps.

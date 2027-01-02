@@ -666,10 +666,11 @@ fn tenure(
                 let (early, at) = (now < duties.step_at, duties.step_at);
                 if plan.aged && asked.is_none() && storage.kept_units() != 0 {
                     let from = duties.open_from.expect("a tenure that fills is open");
-                    duties.kept_place_roll(owner, from + HOUR_US - 1);
+                    let under = from + HOUR_US - 1;
+                    duties.kept_place_roll(owner, under, &mut || Some(under));
                     let younger = duties.kept_roll_at.take();
                     assert_eq!(younger, Some(u64::MAX), "one microsecond under the hour");
-                    duties.kept_place_roll(owner, from + HOUR_US);
+                    duties.kept_place_roll(owner, from + HOUR_US, &mut || Some(from + HOUR_US));
                     let at = duties.kept_roll_at.expect("the request's time");
                     let tenure = owner.tenure();
                     asked = Some(([from + HOUR_US, at], (tenure.shard().get(), tenure.get())));

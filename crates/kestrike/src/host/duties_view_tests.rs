@@ -1292,6 +1292,83 @@ fn a_listing_submitted_behind_a_pause_counts_its_deadline_from_its_submission() 
     });
 }
 
+/// A step whose clock gives no reading takes no stamp and does not run (STEP-READING). A turn with a listing due
+/// and no reading of the turn clock sends none, and neither does a turn whose pass of the serving clock gets no
+/// reading, since that clock stepped back: the next turn, whose clocks read, sends it. A turn with no reading
+/// adopts no listing that came back, and a view submitted on such a turn carries no listing that was adopted
+/// before it.
+#[test]
+fn a_turn_whose_clock_gives_no_reading_sends_no_listing_adopts_none_and_views_without_one() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let serving_clock = Rc::clone(&stage.rounds.now);
+        let mut step = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let unread = &mut || None;
+                let exit = match step {
+                    0 => {
+                        let exit = duties.turn(owner, now);
+                        if duties.open != Open::Opened || duties.plane.is_none() {
+                            return exit;
+                        }
+                        assert!(duties.listed.is_some(), "a prompt listing is read");
+                        (duties.listed, duties.listing_at) = (None, now);
+                        duties.view_at = u64::MAX;
+                        exit
+                    }
+                    1 => {
+                        let exit = duties.turn_reading(owner, now, unread);
+                        assert!(duties.plane.is_some(), "no reading of the turn clock");
+                        exit
+                    }
+                    2 => {
+                        serving_clock.set(now - 1);
+                        let exit = duties.turn(owner, now);
+                        assert!(duties.plane.is_some(), "no sample of the serving clock");
+                        exit
+                    }
+                    3 | 5 => {
+                        duties.listing_at = now;
+                        let exit = duties.turn(owner, now);
+                        assert!(
+                            duties.plane.is_none(),
+                            "both clocks read: the listing goes out"
+                        );
+                        exit
+                    }
+                    4 => {
+                        let exit = duties.turn_reading(owner, now, unread);
+                        assert!(
+                            duties.plane.is_some() && duties.listed.is_none(),
+                            "the completion came back and is not adopted"
+                        );
+                        exit
+                    }
+                    6 => {
+                        let exit = duties.turn(owner, now);
+                        assert!(duties.listed.is_some(), "a reading adopts the next one");
+                        (duties.listing_at, duties.view_at) = (u64::MAX, now);
+                        exit
+                    }
+                    7 => {
+                        let exit = duties.turn_reading(owner, now, unread);
+                        let carried = duties.viewing.as_ref().map(|view| view.1.is_some());
+                        assert_eq!(carried, Some(false), "the view goes out with no listing");
+                        exit
+                    }
+                    _ => return Some(Exit::Stopped),
+                };
+                step += 1;
+                exit
+            },
+        );
+        assert_eq!((served.exit, step), (Exit::Stopped, 8));
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GoneMark {
     AfterTheRead,
@@ -1349,6 +1426,19 @@ fn stalled_view(
 
 fn stalled_view_adopted_behind_a_pause(
     pause_us: u64,
+    row: (u64, GoneMark, Stall),
+    lists_again: bool,
+    bump: bool,
+) -> Stalled {
+    stalled_view_behind_pauses((0, pause_us), row, lists_again, bump)
+}
+
+/// [`stalled_view_adopted_behind_a_pause`] over a listing whose request goes out behind a pause too: the owner's
+/// thread stands still for `sent_behind_us` between the deadline sample of the turn that sends the tenure's first
+/// listing and that turn's duties, so the serving clock and the turn clock both stand that much later at the
+/// request, and the next turn samples them behind the pause.
+fn stalled_view_behind_pauses(
+    (sent_behind_us, pause_us): (u64, u64),
     (age_us, mark, stall): (u64, GoneMark, Stall),
     lists_again: bool,
     bump: bool,
@@ -1366,6 +1456,9 @@ fn stalled_view_adopted_behind_a_pause(
             stage.registry.clone(),
             stage.media.clone(),
         );
+        let serving_clock = Rc::clone(&stage.rounds.now);
+        let sent_behind = Cell::new(0);
+        let mut sent = sent_behind_us == 0;
         let judged_at = Cell::new(None::<u64>);
         let pausing = Cell::new(false);
         let mut sampled_ahead_of_the_pause = None::<u64>;
@@ -1376,6 +1469,7 @@ fn stalled_view_adopted_behind_a_pause(
         let mut cause = None;
         let (served, _) = stage.serve_until(
             |rounds, turn, _| {
+                rounds.skip.set(rounds.skip.get() + sent_behind.take());
                 if pausing.replace(false) {
                     rounds.skip.set(rounds.skip.get() + pause_us);
                 }
@@ -1392,6 +1486,22 @@ fn stalled_view_adopted_behind_a_pause(
             |owner, now| {
                 if landed.is_some_and(|(views, _)| duties.views >= views + 4) {
                     return Some(Exit::Stopped);
+                }
+                if !sent && duties.plane.is_some() {
+                    sent = true;
+                    serving_clock.set(now + sent_behind_us);
+                    sent_behind.set(sent_behind_us);
+                    // The turn submits no view: a view's submission takes a deadline sample of its own, which
+                    // would stand between the pause and the listing's request.
+                    let view_at = std::mem::replace(&mut duties.view_at, u64::MAX);
+                    let (exit, _) = turn_behind_a_pause(&mut duties, owner, now, sent_behind_us);
+                    duties.view_at = view_at;
+                    assert!(
+                        duties.plane.is_none() && duties.viewing.is_none(),
+                        "the turn sends the tenure's first listing behind its pause, and no view"
+                    );
+                    last_turn = now;
+                    return exit;
                 }
                 let idle = duties.open == Open::Opened && duties.viewing.is_none();
                 let adopted = idle && duties.listed.is_some() && duties.plane.is_some();
@@ -1529,6 +1639,37 @@ fn a_listing_dequeued_behind_an_owner_pause_ages_from_its_request() {
         let row = stalled_view_adopted_behind_a_pause(pause_us, row, false, false);
         assert_eq!(
             (row.exit, row.cause, row.stalled_views_listing),
+            (Exit::Stopped, None, Enumeration::Unlisted),
+            "{mark:?}: the view's read lands the hold behind the listing's request"
+        );
+    }
+}
+
+/// A listing's hold counts from a sample of the serving clock taken at its request (STEP-READING). The owner's
+/// thread stands still here for a listing deadline between the deadline sample of the turn that sends the listing
+/// and the request, and the view's read lands less than the hold behind the request: the listing is judged, and
+/// the foreign attachment it names retires the tenure. A hold counted from that turn's deadline sample, which lies
+/// the pause ahead of the request, drops the listing inside its hold, and the attachment reads unlisted. The
+/// control: a view whose read lands the hold behind the listing's adoption leaves the listing unjudged.
+#[test]
+fn a_listing_sent_behind_an_owner_pause_is_held_from_the_serving_clock_s_sample_at_its_request() {
+    let sent_behind_us = LISTING_HOLD_US - HOLD_LESS_A_DEADLINE_US;
+    for mark in [GoneMark::AtTheRead, GoneMark::BeforeTheRead] {
+        let row = (HOLD_LESS_A_DEADLINE_US - 1, mark, Stall::TurnsStop);
+        let inside = stalled_view_behind_pauses((sent_behind_us, 0), row, false, false);
+        assert!(
+            matches!(inside.exit, Exit::Retire(_)),
+            "{mark:?}: {inside:?}"
+        );
+        assert_eq!(
+            (inside.cause, inside.stalled_views_listing),
+            (Some(Cause::Attachment), Enumeration::Foreign),
+            "{mark:?}: a listing requested less than the hold ahead of the view's read is judged"
+        );
+        let row = (LISTING_HOLD_US, mark, Stall::TurnsStop);
+        let past = stalled_view_behind_pauses((sent_behind_us, 0), row, false, false);
+        assert_eq!(
+            (past.exit, past.cause, past.stalled_views_listing),
             (Exit::Stopped, None, Enumeration::Unlisted),
             "{mark:?}: the view's read lands the hold behind the listing's request"
         );
@@ -2913,7 +3054,7 @@ fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
                         true => leaves(),
                         false => register(&registry, stranger()),
                     }
-                    let exit = duties.turn_reading(owner, now, &mut || now + history.hold_us);
+                    let exit = duties.turn_reading(owner, now, &mut || Some(now + history.hold_us));
                     if duties.viewing.is_none() {
                         unmet.push("the duties sent a view on the recovery's turn");
                     }

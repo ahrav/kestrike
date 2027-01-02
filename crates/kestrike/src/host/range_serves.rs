@@ -767,7 +767,7 @@ where
         );
         let now_us = || {
             let mut read = clock.take().unwrap_or_default();
-            let now = turns.turn(reading(&mut read), &word, given.pause);
+            let now = turns.turn(reading(&mut read), &word, given.pause).value();
             clock.set(Some(read));
             now
         };

@@ -1,5 +1,9 @@
 //! - OWN-STOP-IS-A-FAULT: [`Turns::ended`] maps each [`Exit::Stopped`] to `Exit::Fault(CLOCK.to_owned())` if
 //!   [`Turns::turn`] changed `stop` from `false` to `true` on the first failed reading.
+//! - STEPS-ARE-NO-READINGS: from the first failed reading on, [`Turns::turn`] answers [`TurnTime::Stepped`],
+//!   whatever the clock reads later, and [`TurnTime::Read`] only for a reading of a clock that never failed. A
+//!   wait and a turn go on at either value ([`TurnTime::value`]); a step that judges a bound takes
+//!   [`TurnTime::reading`], which holds none for a step of the failed clock.
 //! - CYCLE-NEEDS-PROOF: [`Cycle::read`] returns [`Cycle::Whole`] exactly when `tallied` is `Some(None)`, `seen` is
 //!   `None`, `panicked` is `false`, and neither exit matches `Exit::Rerun(Rerun::Unwound)`.
 
@@ -26,6 +30,39 @@ pub fn reading(clock: &mut dyn ServingClock) -> Option<u64> {
     })
 }
 
+/// One answer of an incarnation's turn clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnTime {
+    /// A reading of the clock, never below the answer before it.
+    Read(u64),
+    /// The clock gave no reading: the answer before it and one step more, which is a reading of nothing.
+    Stepped(u64),
+}
+
+impl TurnTime {
+    /// The time a wait or a turn goes on at, of either kind.
+    pub fn value(self) -> u64 {
+        match self {
+            Self::Read(at) | Self::Stepped(at) => at,
+        }
+    }
+
+    /// The clock's reading, or `None` for a step of a clock that gave none.
+    pub fn reading(self) -> Option<u64> {
+        match self {
+            Self::Read(at) => Some(at),
+            Self::Stepped(_) => None,
+        }
+    }
+}
+
+/// A clock that answers a plain time gave a reading at each call.
+impl From<u64> for TurnTime {
+    fn from(at: u64) -> Self {
+        Self::Read(at)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Turns {
     last: Cell<u64>,
@@ -34,19 +71,24 @@ pub struct Turns {
 }
 
 impl Turns {
-    pub fn turn(&self, read: Option<u64>, stop: &AtomicBool, pause: impl FnOnce(Duration)) -> u64 {
+    pub fn turn(
+        &self,
+        read: Option<u64>,
+        stop: &AtomicBool,
+        pause: impl FnOnce(Duration),
+    ) -> TurnTime {
         let now = match read.filter(|_| !self.failed.get()) {
-            Some(now) => now.max(self.last.get()),
+            Some(now) => TurnTime::Read(now.max(self.last.get())),
             None => {
                 let stood = stop.swap(true, Ordering::AcqRel);
                 if !self.failed.replace(true) && !stood {
                     self.own.set(true);
                 }
                 pause(Duration::from_micros(STEP_US));
-                self.last.get().saturating_add(STEP_US)
+                TurnTime::Stepped(self.last.get().saturating_add(STEP_US))
             }
         };
-        self.last.set(now);
+        self.last.set(now.value());
         now
     }
 

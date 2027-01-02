@@ -186,7 +186,7 @@ pub(crate) fn turn_behind_a_pause<'w, S: Store, L: WatermarkLog, D: Disk>(
     let mut reads = 0;
     let exit = duties.turn_reading(owner, now, &mut || {
         reads += 1;
-        now + pause_us
+        Some(now + pause_us)
     });
     (exit, reads)
 }
