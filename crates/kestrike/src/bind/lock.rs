@@ -243,7 +243,8 @@ use kept_threads::{Kept, forget_payload};
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, ReadStep,
+    canonical_bdf, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -1109,6 +1110,14 @@ impl OwnerLock {
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Mappings, MappingsError> {
         Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
+    }
+
+    /// [`mappings_of`](Self::mappings_of) with the step of the read that refused the entry beside the error `mappings_of` returns for it, for a caller that names its refusal by what failed.
+    pub(crate) fn mappings_told(
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Mappings, (ReadStep, MappingsError)> {
+        Mappings::read_pinned_told(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 
     /// `mappings_digested_of` returns the record that `pin` holds and the SHA-256 digest of the exact bytes it

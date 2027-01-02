@@ -77,7 +77,7 @@ use super::lock::{Ending, Report};
 use super::trust::{client_record, elsewhere, owned, pinned, private, trust};
 use super::worded::{Worded, short_of};
 use crate::bind::{
-    BootMarkRefusal, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock,
+    BootMarkRefusal, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock, ReadStep,
 };
 use crate::net::driver::rekey_slot::{Decided, Rekey};
 use crate::net::driver::table::{Started, Work};
@@ -705,8 +705,8 @@ where
         ruled
     };
     let mappings = pin
-        .map_err(MappingsError::Io)
-        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
+        .map_err(|error| (ReadStep::Read, MappingsError::Io(error)))
+        .and_then(|pin| OwnerLock::mappings_told(&pin, admit));
     if !ruled {
         let rule =
             "is to be a regular file that root or this user owns and no other user can write";
@@ -715,21 +715,20 @@ where
             format!("{:?} {rule}", config.mappings),
         ));
     }
-    let mappings = mappings.map_err(|error| {
+    let mappings = mappings.map_err(|(step, error)| {
         let path = &config.mappings;
-        // A record of another format gets no word of the binder: its sentence says that no bind follows on this boot.
+        // The read names the step that refused the entry, since one error stands for an entry that is no regular file, for a file the read refuses and for bytes that are no text.
+        let kind = match step {
+            ReadStep::File => MappingsKind::File,
+            ReadStep::Read => MappingsKind::Unread,
+            ReadStep::Decode => MappingsKind::Format,
+        };
         match error {
+            // A record of another format gets no word of the binder: its sentence says that no bind follows on this boot.
             MappingsError::OtherVersion { .. } => {
                 mappings_refused(MappingsKind::OtherFormat, format!("{path:?}: {error}"))
             }
-            MappingsError::Io(_) => mappings_refused(
-                MappingsKind::Unread,
-                format!("{path:?}: {error}; {BIND_WRITES}"),
-            ),
-            _ => mappings_refused(
-                MappingsKind::Format,
-                format!("{path:?}: {error}; {BIND_WRITES}"),
-            ),
+            _ => mappings_refused(kind, format!("{path:?}: {error}; {BIND_WRITES}")),
         }
     })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.

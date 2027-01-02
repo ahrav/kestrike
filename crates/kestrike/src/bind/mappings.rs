@@ -52,7 +52,7 @@ use super::canonical_number;
 use super::eni::{
     Eni, NetState, format_mac, is_eni_id, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
-use super::held_directory::{HeldDirectory, reopened_regular};
+use super::held_directory::{HeldDirectory, Unopened, reopened_regular_told};
 use super::host::{InstanceMark, STATUS_BYTES, serial_of, volume_id_of};
 use super::identity::{IDENTITIES, format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -765,6 +765,17 @@ impl std::fmt::Display for MappingsError {
 }
 
 impl std::error::Error for MappingsError {}
+
+/// The step of a pinned record's read that refused the entry. The error beside it does not say: an `Io` of kind `InvalidData` stands for an entry that is no regular file, for a file the read itself refuses and for bytes that are no UTF-8 alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadStep {
+    /// The check of the entry's type: the entry is a symbolic link, a directory or another entry that is no regular file.
+    File,
+    /// The open and the read: the entry's status did not read, its open failed or gave another file than the pin's, the caller's `accept` refused the opened file's metadata, the file is longer than a record may be, or its bytes did not read or read short of its first length.
+    Read,
+    /// The decoder: the bytes read are no UTF-8, or no record of a format this build reads.
+    Decode,
+}
 
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read, or, behind the publication of a write with a file read, no entry. The write
@@ -2528,9 +2539,31 @@ impl Mappings {
         pin: &File,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<(Self, String), MappingsError> {
-        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        Self::read_digested_told(name, pin, accept).map_err(|(_, refused)| refused)
+    }
+
+    /// [`read_pinned`](Self::read_pinned) with the step that refused the entry beside the error `read_pinned` returns for it.
+    pub(crate) fn read_pinned_told(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, (ReadStep, MappingsError)> {
+        Self::read_digested_told(name, pin, accept).map(|(record, _)| record)
+    }
+
+    /// The three steps of a pinned record's read, each of which names itself beside the error it refuses with.
+    fn read_digested_told(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Self, String), (ReadStep, MappingsError)> {
+        let file = reopened_regular_told(name, pin, false).map_err(|unopened| match unopened {
+            Unopened::NoFile(error) => (ReadStep::File, MappingsError::Io(error)),
+            Unopened::Io(error) => (ReadStep::Read, MappingsError::Io(error)),
+        })?;
         let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
-        Self::decoded_held(bytes.map_err(MappingsError::Io)?)
+        let bytes = bytes.map_err(|error| (ReadStep::Read, MappingsError::Io(error)))?;
+        Self::decoded_held(bytes).map_err(|refused| (ReadStep::Decode, refused))
     }
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,

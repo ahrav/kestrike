@@ -811,22 +811,42 @@ pub(crate) fn past_pin(step: &'static str) -> impl Fn(io::Error) -> io::Error {
 ///
 /// `reopened_regular` propagates errors from [`Opened::read`] for `pinned.metadata()` and from [`reopened`].
 pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
+    reopened_regular_told(name, pinned, write)
+        .map_err(|(Unopened::NoFile(error) | Unopened::Io(error))| error)
+}
+
+/// Why [`reopened_regular_told`] gave no file. Each holds the error [`reopened_regular`] returns for it.
+#[derive(Debug)]
+pub(crate) enum Unopened {
+    /// The check of the entry's type refused it: the entry is a symbolic link, a directory or another entry that is no regular file.
+    NoFile(io::Error),
+    /// The entry's status did not read, or its open failed or gave another file than the pin's.
+    Io(io::Error),
+}
+
+/// [`reopened_regular`] with its refusal of an entry that is no regular file told apart from a read or an open that failed. The errors alone do not tell the two: a caller's own read returns `InvalidData`, the error of an entry that is no regular file, for a file it refuses as well.
+pub(crate) fn reopened_regular_told(
+    name: &OsStr,
+    pinned: &File,
+    write: bool,
+) -> Result<File, Unopened> {
     #[cfg(test)]
     let failed = UNEXAMINED.take().map(io::Error::from_raw_os_error);
     #[cfg(not(test))]
     let failed = None;
     let examined = || failed.map_or_else(|| pinned.metadata(), Err);
-    let kind = Opened::Named(name).read("fstat", examined)?.file_type();
+    let kind = Opened::Named(name).read("fstat", examined);
+    let kind = kind.map_err(Unopened::Io)?.file_type();
     if kind.is_symlink() {
-        return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        return Err(Unopened::NoFile(io::Error::from_raw_os_error(libc::ELOOP)));
     }
     if kind.is_dir() && write {
-        return Err(io::Error::from_raw_os_error(libc::EISDIR));
+        return Err(Unopened::NoFile(io::Error::from_raw_os_error(libc::EISDIR)));
     }
     if !kind.is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Err(Unopened::NoFile(io::ErrorKind::InvalidData.into()));
     }
-    reopened(Path::new(name).file_name().unwrap_or(name), pinned, write)
+    reopened(Path::new(name).file_name().unwrap_or(name), pinned, write).map_err(Unopened::Io)
 }
 
 /// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`
