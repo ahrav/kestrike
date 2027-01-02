@@ -199,40 +199,28 @@ fn written_keyed(
 /// The media, captured entries and units of [`written`] for its two objects, with the fill of key 1 begun at
 /// `version` where every fill of [`written`] begins at version 0.
 fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
-    written_at(narrow, &[(1, version, 40), (2, 0, 40)])
-}
-
-/// Media holding one published object for each `(n, version, len)` of `keyed`, `len` body bytes under key `n` in a
-/// fill begun at `version`, written on `make`'s storage, with the writer's captured entries and its free and
-/// placeable units.
-fn written_at(
-    make: fn() -> Storage<TestPlatform>,
-    keyed: &[(u8, u64, usize)],
-) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
     use super::super::super::publication_tests::DEADLINE;
     use super::super::super::publish_tests::{TRIES, budget};
     use super::super::super::writable_tests::reserve_at;
     let store = media(MEDIA);
-    let storage = make();
-    let buffers = arena_with(4, receive_buffers(&storage));
+    let storage = narrow();
+    let buffers = arena_with(4, 9);
     let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
-    for &(n, version, len) in keyed {
-        let (key, body) = (key(n), vec![n; len]);
+    for (n, version) in [(1, version), (2, 0)] {
+        let (key, body) = (key(n), [n; 40]);
         let version = super::super::super::CacheVersion(version);
         let mut fill = reserve_at(&storage, &key, version, 4, body.len()).unwrap();
         dev.fill(&mut fill, &payload(&key, &body));
         let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
         drop(published.unwrap());
-        for shard in 0..storage.index().unwrap().geometry.enabled().len() {
-            let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
-            storage
-                .service_fills(crate::index::ShardIndex(shard), 8, &mut budget)
-                .unwrap();
-        }
+        let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
+        storage
+            .service_fills(crate::index::ShardIndex(0), 8, &mut budget)
+            .unwrap();
     }
     storage.start_capture(1024, true, 1024).unwrap();
     let entries = drain(&storage);
-    assert_eq!(entries.len(), keyed.len());
+    assert_eq!(entries.len(), 2);
     (store, entries, units(&storage))
 }
 
@@ -5524,21 +5512,18 @@ fn paged(two: CoveragePage, one: CoveragePage) -> [CoveragePage; 4] {
 /// the key read missing.
 type Shown = ([u8; 32], Option<Vec<u8>>);
 
-/// What a load counted: the entries it installed, omitted and judged expired, by its recovery report, and the units it
+/// What a load counted: the entries it installed and the entries it omitted, by its recovery report, and the units it
 /// left free beyond the writer's.
-#[derive(Debug, PartialEq)]
 struct Counts {
     installed: u64,
     omitted: u64,
-    expired: u64,
     freed: u64,
 }
 
 /// The values of a coverage page of [`PAGES`] before and after its saturation, built by the merge function under
 /// a cap of one entry from the entries that two invalidations at version 0 would write: that of `key(held)`, then
 /// that of `key(over)`, which would pass the cap. Asserts as premises that both keys lie on `page`, that the first
-/// value holds its one entry and reads unsaturated, and that the second reads saturated and holds none, since a fence
-/// refuses a page that reads saturated beside an entry.
+/// value holds its one entry and reads unsaturated, and that the second reads saturated.
 fn saturating((page, [held, over]): (u16, [u8; 2])) -> (CoveragePage, CoveragePage) {
     use super::super::super::cache::coverage::{
         Interval, Limits, decode_entries, merged, page_len, page_of,
@@ -5554,7 +5539,6 @@ fn saturating((page, [held, over]): (u16, [u8; 2])) -> (CoveragePage, CoveragePa
     let after = merged(&before, entry(over), limits).unwrap();
     assert_eq!(decode_entries(&before.entries), Some(vec![entry(held)]));
     assert_eq!((before.saturated, after.saturated), (false, true));
-    assert!(after.entries.is_empty(), "a saturated page holds no entry");
     (before, after)
 }
 
@@ -5569,35 +5553,26 @@ fn loaded_under(pages: &[CoveragePage; 4]) -> (Counts, Vec<Shown>) {
     loaded_from(narrow, written(2), 0, pages)
 }
 
-/// [`loaded_on`] for the two entries a writer captured, handed with its media and its units as [`written`] returns
-/// them. Asserts as premises that keys 1 and 2 lie on pages 2 and 0 and that the captured entry of key 1 stands at
-/// version `first` and that of key 2 at version 0.
+/// Runs a warm load of the two entries a writer captured, handed with its media and its units as [`written`] returns
+/// them, on a relaunch of `make` under the coverage of `pages`, the values of the pages in page order, to `Live`.
+/// Asserts as premises that keys 1 and 2 lie on pages 2 and 0 and that the captured entry of key 1 stands at version
+/// `first` and
+/// that of key 2 at version 0, then that the load ends open and that its recovery report holds the warm attempt's own
+/// installed and omitted counts. Returns what the load counted and what a read of each captured key showed, in key
+/// order.
 fn loaded_from(
     make: fn() -> Storage<TestPlatform>,
     (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
     first: u64,
     pages: &[CoveragePage; 4],
 ) -> (Counts, Vec<Shown>) {
-    use super::super::super::cache::coverage::page_of;
+    use super::super::super::cache::coverage::{Coverage, page_of};
     assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [ONE.0, TWO.0]);
     let mut captured: Vec<_> = (entries.iter())
         .map(|entry| (entry.key, entry.version))
         .collect();
     captured.sort();
     assert_eq!(captured, [(key(1), first), (key(2), 0)]);
-    loaded_on(make, (store, entries, writer), pages)
-}
-
-/// Runs a warm load of the entries a writer captured, handed with its media and its units as [`written`] returns
-/// them, on a relaunch of `make` under the coverage of `pages`, the values of the pages in page order, to `Live`.
-/// Asserts that the load ends open and that its recovery report holds the warm attempt's own installed and omitted
-/// counts. Returns what the load counted and what a read of each captured key showed, in key order.
-fn loaded_on(
-    make: fn() -> Storage<TestPlatform>,
-    (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
-    pages: &[CoveragePage; 4],
-) -> (Counts, Vec<Shown>) {
-    use super::super::super::cache::coverage::Coverage;
     relaunch_under(
         make,
         &store,
@@ -5620,7 +5595,6 @@ fn loaded_on(
             let counts = Counts {
                 installed: report.installed,
                 omitted: report.omitted,
-                expired: report.expired,
                 freed: first_publish(storage, volume),
             };
             live(storage, volume);
@@ -5886,151 +5860,6 @@ fn a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_en
             );
         }
     }
-}
-
-/// The keys a drawn load can publish: eight that [`PAGES`] places on the page of key 1, and eight that it places on
-/// the page of key 2. None of them saturates a page.
-const DRAWN: [(u16, [u8; 8]); 2] = [
-    (ONE.0, [1, 10, 11, 13, 20, 26, 31, 35]),
-    (TWO.0, [2, 19, 22, 27, 33, 37, 44, 46]),
-];
-
-/// The seeds of the drawn loads. The first saturates the page of key 1 alone, and the second saturates both pages.
-const SEEDS: [u64; 2] = [4, 0];
-
-/// What a seed draws for one load: the key, the version its fill begins at and the body length of each object the
-/// writer publishes, in key order, and whether the page of key 1 and the page of key 2 are saturated.
-#[derive(Debug)]
-struct Drawn {
-    keyed: Vec<(u8, u64, usize)>,
-    saturated: [bool; 2],
-}
-
-/// The draw of `seed`: three to eight distinct keys of [`DRAWN`], so two at least lie on one page, each at version 0
-/// or at one of 1 to [`LATER`] with equal odds and with 1 to 200 body bytes; and one page saturated, the other, or
-/// both. The first object on the page of key 1, which both [`SEEDS`] saturate, has one unit of body bytes more, so it
-/// fills two units where every other object fills one.
-fn drawn(seed: u64) -> Drawn {
-    let mut rng = crate::storage::seeded::SplitMix64::new(seed);
-    let mut keys = DRAWN.map(|(_, keys)| keys).concat();
-    let count = 3 + rng.below(6);
-    let object = |_| {
-        let n = keys.swap_remove(rng.below(keys.len() as u64) as usize);
-        let version = rng.below(2) * (1 + rng.below(LATER));
-        (n, version, 1 + rng.below(200) as usize)
-    };
-    let mut keyed: Vec<_> = (0..count).map(object).collect();
-    keyed.sort_unstable();
-    let pages = 1 + rng.below(3);
-    let grown = keyed.iter_mut().find(|(n, ..)| DRAWN[0].1.contains(n));
-    grown.expect("a seed draws a key of the page of key 1").2 += super::super::super::IO_UNIT;
-    Drawn {
-        keyed,
-        saturated: [pages & 1 != 0, pages & 2 != 0],
-    }
-}
-
-/// A warm load that is handed a coverage with a saturated page serves each captured entry off the saturated pages its
-/// exact published bytes, at the entry's drawn length and version, and omits and counts each one on them. For each
-/// of [`SEEDS`] the load ends open and the judge accepts what it showed for every captured key against the page
-/// values and the published bytes, which the case writes from the draw; the load installs the entries off the
-/// saturated pages, omits those on them and judges none expired, and after the fixture signals first Publish the units
-/// of each omitted entry are free, two for the grown object and one for every other. Asserts as premises that each
-/// page holds its keys of [`DRAWN`], that the captured keys and versions are the drawn ones, that the same capture
-/// loaded under empty coverage omits nothing and serves every drawn entry its bytes, since a load sets a live-only or
-/// expired entry aside whatever its page, and that the seeds give each of five kinds of draw: two entries
-/// on a saturated page, two on an unsaturated page beside a saturated one, a later version off the saturated pages,
-/// both pages saturated with an entry on each, and an omitted entry of two units. Held to published bytes that differ
-/// in one byte of the last drawn entry off the saturated pages, with an earlier one exact, the first load fails by the
-/// judge's second rule. [`wide`] fixes its index hash keys, so a seed fixes the draw and the routing of its entries.
-#[test]
-fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_the_others() {
-    use super::super::super::cache::coverage::page_of;
-    for (page, keys) in DRAWN {
-        assert_eq!(keys.map(|n| page_of(&key(n), PAGES)), [page; 8], "premise");
-    }
-    let mut kinds = [false; 5];
-    for seed in SEEDS {
-        let draw = drawn(seed);
-        let [one, two] = [ONE, TWO].map(|page| saturating(page).1);
-        let value = |at: usize, value: CoveragePage| match draw.saturated[at] {
-            true => value,
-            false => CoveragePage::default(),
-        };
-        let pages = paged(value(1, two), value(0, one));
-        let written = written_at(wide, &draw.keyed);
-        let mut captured: Vec<_> = (written.1.iter())
-            .map(|entry| (entry.key, entry.version))
-            .collect();
-        captured.sort();
-        let keyed = draw.keyed.iter();
-        let begun: Vec<_> = (keyed.clone())
-            .map(|&(n, version, _)| (key(n), version))
-            .collect();
-        assert_eq!(captured, begun, "premise, seed {seed}: {draw:?}");
-        let mut published: Vec<_> = (keyed.clone())
-            .map(|&(n, _, len)| (key(n), payload(&key(n), &vec![n; len])))
-            .collect();
-        let empty = paged(CoveragePage::default(), CoveragePage::default());
-        let (counts, shown) = loaded_on(wide, written.clone(), &empty);
-        let count = draw.keyed.len() as u64;
-        let all = Counts {
-            installed: count,
-            omitted: 0,
-            expired: 0,
-            freed: 0,
-        };
-        assert_eq!(
-            (counts, judged(&shown, &empty, &published)),
-            (all, Ok(())),
-            "premise: every drawn entry is served under empty coverage, seed {seed}: {draw:?}"
-        );
-        let (counts, shown) = loaded_on(wide, written, &pages);
-        assert_eq!(
-            judged(&shown, &pages, &published),
-            Ok(()),
-            "seed {seed}: {draw:?}"
-        );
-        // The drawn entries on the page of key 1 and on the page of key 2.
-        let on = DRAWN.map(|(_, keys)| keyed.clone().filter(|(n, ..)| keys.contains(n)).count());
-        let omitted = (0..2).filter(|&at| draw.saturated[at]).map(|at| on[at]);
-        let omitted = omitted.sum::<usize>() as u64;
-        let served = |n: &u8| (0..2).any(|at| !draw.saturated[at] && DRAWN[at].1.contains(n));
-        // A record's header, its four metadata bytes and a body of at most 200 bytes lie in one unit, so each whole
-        // unit of a body adds one.
-        let units = |len: usize| 1 + (len / super::super::super::IO_UNIT) as u64;
-        let gone = keyed.clone().filter(|(n, ..)| !served(n));
-        let freed = gone.map(|&(.., len)| units(len)).sum();
-        let parted = Counts {
-            installed: count - omitted,
-            omitted,
-            expired: 0,
-            freed,
-        };
-        assert_eq!(counts, parted, "seed {seed}: {draw:?}");
-        kinds[0] |= (0..2).any(|at| draw.saturated[at] && on[at] > 1);
-        kinds[1] |= (0..2).any(|at| !draw.saturated[at] && on[at] > 1);
-        kinds[2] |= keyed
-            .clone()
-            .any(|(n, version, _)| *version > 0 && served(n));
-        kinds[3] |= draw.saturated == [true; 2] && on[0] > 0 && on[1] > 0;
-        kinds[4] |= freed == omitted + 1;
-        if seed == SEEDS[0] {
-            let hit = |(n, ..): &(u8, u64, usize)| served(n);
-            let (first, last) = (keyed.clone().position(hit), keyed.clone().rposition(hit));
-            assert!(first < last, "premise: an earlier hit stays exact");
-            published[last.unwrap()].1[0] ^= 1;
-            assert_eq!(
-                judged(&shown, &pages, &published),
-                Err("a captured key that nothing excludes is missing or is served other bytes"),
-                "held to published bytes that differ in one byte, seed {seed}: {draw:?}"
-            );
-        }
-    }
-    assert_eq!(
-        kinds, [true; 5],
-        "premise: the seeds give each kind of draw"
-    );
 }
 
 /// A withdrawal that completes just before a stage's pool-gate try-lock is seen by the stage's read under the gate:

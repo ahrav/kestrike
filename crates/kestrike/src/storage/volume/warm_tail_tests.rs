@@ -37,6 +37,9 @@ use super::tests::{
 };
 use crate::failover::records::Suffix;
 
+#[path = "warm_drawn_load_tests.rs"]
+mod drawn_load_tests;
+
 fn sharing() -> Storage<TestPlatform> {
     prefixed_storage_with(|volume| volume.shared_tails = true)
 }
