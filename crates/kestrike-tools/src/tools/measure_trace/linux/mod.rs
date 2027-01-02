@@ -1,4 +1,4 @@
-//! An error from `trace::run` stands ahead of what the second read of the source trees finds: it can ask for a reboot of the host.
+//! An error from `trace::run` is printed ahead of the second read of the source trees, whose `tar` writes to the same error stream: it can ask for a reboot of the host.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
@@ -15,13 +15,19 @@ use super::NAME;
 const MEASURE: &str = "measure";
 const USAGE: &str = "usage: measure-trace CHECKOUT BINARY NEW_EVIDENCE_DIR SECONDS, BINARY the built \
                      kestrike-measure; SECONDS stays at or above KESTRIKE_CELL_LIMIT_S plus 300 \
-                     seconds, and where a signal or that bound ended the run, reboot the host, by a \
-                     platform reset and no kexec, before you bind its drive again; on the \
-                     measurement road this tool stands behind measure-host and ahead of \
-                     measure-judge: docs/agents/tools.md, section The measurement road.";
+                     seconds and at or below 604800, so the highest limit that can be traced is \
+                     604500; where a signal or that bound ended the run, or the run did not end at 0 \
+                     and nothing shows that no owner was left, reboot the host, by a platform reset \
+                     and no kexec, before you bind its drive again; on the measurement road this \
+                     tool stands behind measure-host and ahead of measure-judge: \
+                     docs/agents/tools.md, section The measurement road.";
 const LIMIT: &str = "KESTRIKE_CELL_LIMIT_S";
 /// `SLACK_S` is the distance that the usage text of `campaign-perf/bench/check/src/main.rs` asks between an owner's limit and the bound that kills it. That package stands in a workspace of its own and holds the number in that text alone.
 const SLACK_S: u64 = 300;
+/// `MOST_S` is the highest bound that this tool takes and the highest limit that the measured owner takes.
+const MOST_S: u64 = 604_800;
+/// `REFUSED` ends each run that is no passed one, whatever the lines ahead of it say of its parts.
+const REFUSED: &str = "measure trace refused";
 type Fault = Box<dyn std::error::Error>;
 
 struct Run {
@@ -75,14 +81,26 @@ impl Run {
         let [checkout, exe, out, seconds] = args else {
             return Err(USAGE.into());
         };
-        let whole = |text: &OsStr| text.to_str().and_then(|s| s.parse::<u64>().ok());
-        let seconds = whole(seconds)
-            .filter(|n| (1..=604_800).contains(n))
-            .ok_or("SECONDS must be in 1..=604800")?;
+        let whole = |text: &OsStr| {
+            let number = text.to_str().and_then(|text| text.parse::<u64>().ok());
+            number.filter(|number| (1..=MOST_S).contains(number))
+        };
+        let seconds = whole(seconds).ok_or_else(|| format!("SECONDS must be in 1..={MOST_S}"))?;
         let limit = std::env::var_os(LIMIT).ok_or_else(|| format!("{LIMIT} is unset"))?;
-        let limit = whole(&limit)
-            .ok_or_else(|| format!("{LIMIT} reads {limit:?}, no whole number of seconds"))?;
-        let least = limit.saturating_add(SLACK_S);
+        let digits = limit.as_encoded_bytes().iter().all(u8::is_ascii_digit);
+        let limit = whole(&limit).filter(|_| digits).ok_or_else(|| {
+            format!(
+                "{LIMIT} reads {limit:?}, no whole number of seconds in digits alone, 1 to {MOST_S}"
+            )
+        })?;
+        let least = limit + SLACK_S;
+        if least > MOST_S {
+            return Err(format!(
+                "{LIMIT} reads {limit}, and no bound serves it: SECONDS stays at or above it plus \
+                 {SLACK_S} seconds and at or below {MOST_S}"
+            )
+            .into());
+        }
         if seconds < least {
             return Err(format!(
                 "SECONDS stays at or above {LIMIT} plus {SLACK_S} seconds, here {least}, and reads {seconds}"
@@ -126,16 +144,28 @@ impl Run {
         self.close(&identity, &before, trace::run(&self))
     }
 
+    /// `close` prints the error of a run once, ahead of the second read, and returns what stands behind it.
     fn close(
         &self,
         identity: &evidence::Identity,
         before: &[String; 2],
         ran: Result<trace::Stops, Fault>,
     ) -> Result<(), Fault> {
-        let stops = both(ran, self.unchanged(before))?;
+        let ran = ran.map_err(|why| eprintln!("{NAME}: {why}"));
+        let closed = self.unchanged(before).and_then(|()| match &ran {
+            Ok(stops) => self.judged(identity, stops),
+            Err(()) => Ok(()),
+        });
+        if ran.is_ok() && closed.is_ok() {
+            return Ok(());
+        }
+        both(closed, Err(REFUSED.into()))
+    }
+
+    fn judged(&self, identity: &evidence::Identity, stops: &trace::Stops) -> Result<(), Fault> {
         let recorded = evidence::text(&self.out.join("stdout"))
             .and_then(|output| evidence::record(&output, identity));
-        let judged = match trace::judge(&self.out, &stops) {
+        let judged = match trace::judge(&self.out, stops) {
             Ok(()) if recorded.is_err() => Err("the trace itself passed its judgment".into()),
             judged => judged,
         };

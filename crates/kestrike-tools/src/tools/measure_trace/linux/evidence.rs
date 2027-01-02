@@ -1,7 +1,7 @@
 //! `record` requires exactly one `RECORD` line matching the checkout commit and the SHA-256 digests of `run.exe` and `run.tools`.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -89,9 +89,12 @@ impl Identity {
     }
 }
 
-/// `OWNER` stands in the place of Git's advice to name the checkout in the global configuration, which this tool's Git has no home to read from. As root, Git takes the owner that `SUDO_UID` names.
+/// `OWNER` stands in the place of Git's advice to name the checkout in the global configuration, which this tool's Git has no home to read from. Git takes the owner that `SUDO_UID` names where it runs as root, and for no other login.
 const OWNER: &str = "this tool gives Git no home, so start it with `sudo` from the login of the \
-                     checkout's owner, or set `SUDO_UID` to that owner";
+                     checkout's owner, or, where it runs as root, set `SUDO_UID` to that owner";
+
+/// `DUBIOUS` opens the line in which Git refuses a checkout of another owner. A path that holds these words stands behind another opening.
+const DUBIOUS: &str = "fatal: detected dubious ownership in repository at ";
 
 pub(super) fn head(
     git: &Path,
@@ -112,7 +115,7 @@ pub(super) fn head(
         let reason = &output.stderr[..output.stderr.len().min(REASON)];
         let reason = String::from_utf8_lossy(reason);
         let mut lines = reason.lines();
-        if let Some(line) = lines.find(|line| line.contains("dubious ownership")) {
+        if let Some(line) = lines.find(|line| line.starts_with(DUBIOUS)) {
             return Err(format!("git rev-parse: {}: {line}: {OWNER}", output.status).into());
         }
         return Err(format!("git rev-parse: {}: {}", output.status, reason.trim()).into());
@@ -175,20 +178,26 @@ pub(super) fn trees(run: &Run) -> Result<[String; 2], Fault> {
     Ok([tree(&run.checkout)?, tree(&run.top)?])
 }
 
+/// `CARGO_TAG` opens the `CACHEDIR.TAG` that Cargo writes into a build directory it makes.
+const CARGO_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
+                         # This file is a cache directory tag created by cargo.\n";
+
+/// `tree` leaves `.git` out of the digest, and `target` where that is a directory with Cargo's tag. It refuses a link that leads from the digested part into one left out, since the digest holds the link's text and nothing of what a build reads through it.
 pub(super) fn tree(root: &Path) -> Result<String, Fault> {
+    let target = root.join("target");
+    let built = fs::symlink_metadata(&target).is_ok_and(|entry| entry.is_dir())
+        && text(&target.join("CACHEDIR.TAG")).is_ok_and(|tag| tag.starts_with(CARGO_TAG));
+    let left: &[&str] = if built {
+        &[".git", "target"]
+    } else {
+        &[".git"]
+    };
     let mut tar = Command::new("/usr/bin/timeout")
         .args(["--kill-after=2s", "120s", "/usr/bin/tar", "-C"])
         .arg(root)
-        .args([
-            "--sort=name",
-            "--numeric-owner",
-            "--atime-preserve=system",
-            "--exclude=./.git",
-            "--exclude=./target",
-            "-cf",
-            "-",
-            ".",
-        ])
+        .args(["--sort=name", "--numeric-owner", "--atime-preserve=system"])
+        .args(left.iter().map(|name| format!("--exclude=./{name}")))
+        .args(["-cf", "-", "."])
         .env_remove("TAR_OPTIONS")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -199,7 +208,44 @@ pub(super) fn tree(root: &Path) -> Result<String, Fault> {
     if !status.success() {
         return Err(format!("tar of {root:?} exited {status}").into());
     }
-    Ok(read?.0)
+    let digest = read?.0;
+    apart(&root.canonicalize()?, left)?;
+    Ok(digest)
+}
+
+/// `apart` refuses the first link below `root`, outside the parts that `left` names, whose path passes through one of those parts or ends in one. `root` is canonical.
+fn apart(root: &Path, left: &[&str]) -> Result<(), Fault> {
+    let inside = |path: &Path| left.iter().any(|name| path.starts_with(root.join(name)));
+    let passes = |step: &Path| {
+        let place = step.parent().and_then(|parent| parent.canonicalize().ok());
+        place
+            .zip(step.file_name())
+            .is_some_and(|(place, name)| inside(&place.join(name)))
+    };
+    let mut directories = vec![root.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let (path, kind) = entry.and_then(|entry| Ok((entry.path(), entry.file_type()?)))?;
+            if inside(&path) {
+                continue;
+            }
+            if kind.is_dir() {
+                directories.push(path);
+            } else if kind.is_symlink() {
+                let leads = directory.join(fs::read_link(&path)?);
+                if leads.ancestors().any(passes)
+                    || leads.canonicalize().is_ok_and(|end| inside(&end))
+                {
+                    return Err(format!(
+                        "the link {path:?} leads to {leads:?}, which no digest of the source tree \
+                         {root:?} covers"
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn digest_reader(mut reader: impl Read) -> io::Result<(String, u64)> {
@@ -224,7 +270,8 @@ fn digest_reader(mut reader: impl Read) -> io::Result<(String, u64)> {
     Ok((hex, total))
 }
 
-pub(super) fn record(output: &str, id: &Identity) -> Result<(), Fault> {
+/// `sole` returns the object of the one `RECORD` line that `output` holds.
+fn sole(output: &str) -> Result<json::Object, Fault> {
     let mut records = output
         .lines()
         .filter_map(|line| line.strip_prefix("RECORD "));
@@ -232,9 +279,24 @@ pub(super) fn record(output: &str, id: &Identity) -> Result<(), Fault> {
     if records.next().is_some() {
         return Err("measure printed multiple RECORDs".into());
     }
-    let Value::Object(record) = parse_strict(first)? else {
-        return Err("RECORD is not an object".into());
-    };
+    match parse_strict(first)? {
+        Value::Object(record) => Ok(record),
+        _ => Err("RECORD is not an object".into()),
+    }
+}
+
+/// `returned` holds where the measure's own record states that its drive was given back. The measure prints the record behind the release. It fills `unstopped` where a driver's stop is unproven, `teardown` where a step behind the stop failed and `release` where the drive was not handed back, and `kernel_read` reads `ok` where the kernel's own driver then read a block of the drive.
+pub(super) fn returned(output: &str) -> bool {
+    sole(output).is_ok_and(|record| {
+        ["unstopped", "teardown", "release"]
+            .iter()
+            .all(|key| record.get(key) == Some(&Value::Null))
+            && matches!(record.get("kernel_read"), Some(Value::String(read)) if *read == "ok")
+    })
+}
+
+pub(super) fn record(output: &str, id: &Identity) -> Result<(), Fault> {
+    let record = sole(output)?;
     let names = [
         ("commit", &*id.commit),
         ("executable_sha256", &id.exe),

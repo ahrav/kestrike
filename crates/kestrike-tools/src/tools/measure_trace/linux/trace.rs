@@ -153,28 +153,48 @@ pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
     observe(run, &mut child)
 }
 
-/// `REBOOT` follows each end that leaves no proof that the owner's driver stopped: a killed owner's drive can still write to memory on a host with no IOMMU.
-const REBOOT: &str = ": a signal or the bound ended the run, so reboot the host, by a platform \
-                      reset and no kexec, before you bind its drive again";
+/// `RESET` follows each end that leaves no proof that the owner's driver stopped: a killed owner's drive can still write to memory on a host with no IOMMU.
+const RESET: &str = ", so reboot the host, by a platform reset and no kexec, before you bind its \
+                     drive again";
+const CUT: &str = ": a signal or the bound ended the run";
 
 /// `timeout` exits 124 where its bound struck. It and the tracer pass a signal on as their own end, or exit at 128 plus its number.
 fn cut(status: ExitStatus) -> bool {
     status.signal().is_some() || matches!(status.code(), Some(124 | 128..))
 }
 
+/// `unowned` holds where the evidence shows that a run with an end other than 0 left no owner. Either no process was traced: no trace file stands, and the status is one that the tracer (1) or `timeout` (125 to 127) gives ahead of a start, since the tracer makes a process's file ahead of its first exec. Or the measure's own record shows its drive given back.
+fn unowned(out: &Path, status: ExitStatus) -> bool {
+    let untraced = matches!(status.code(), Some(1 | 125..=127))
+        && traces(out).is_ok_and(|found| found.is_empty());
+    untraced || evidence::text(&out.join("stdout")).is_ok_and(|text| evidence::returned(&text))
+}
+
+/// `said` names an end of the run, the same for each look at it, and asks for the reset behind each end other than 0 that `unowned` does not hold for. Behind a signal or the bound it asks whatever the evidence shows.
+fn said(out: &Path, status: ExitStatus) -> String {
+    let asked = if status.success() {
+        None
+    } else if cut(status) {
+        Some(CUT)
+    } else if unowned(out, status) {
+        None
+    } else {
+        Some(": this run does not show that its owner stopped and gave its drive back")
+    };
+    let asked = asked.map_or_else(String::new, |why| format!("{why}{RESET}"));
+    format!("measure or tracer exited {status}{asked}")
+}
+
+fn stored(out: &Path, status: ExitStatus) -> Result<(), Fault> {
+    Ok(evidence::write(&out.join("exit"), format!("{status}\n"))?)
+}
+
 pub(super) fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
     let mut stops = BTreeMap::new();
-    let observed = (|| -> Result<(), Fault> {
+    let observed = (|| -> Result<ExitStatus, Fault> {
         loop {
             if let Some(status) = child.try_wait()? {
-                let written = evidence::write(&run.out.join("exit"), format!("{status}\n"));
-                let ended = if status.success() {
-                    Ok(())
-                } else {
-                    let asked = if cut(status) { REBOOT } else { "" };
-                    Err(format!("measure or tracer exited {status}{asked}").into())
-                };
-                return both(ended, written.map_err(Into::into));
+                return Ok(status);
             }
             for (pid, log) in traces(&run.out)? {
                 if let std::collections::btree_map::Entry::Vacant(slot) = stops.entry(pid)
@@ -187,18 +207,35 @@ pub(super) fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
             std::thread::sleep(Duration::from_millis(25));
         }
     })();
-    if let Err(why) = &observed
-        && child.try_wait().ok().flatten().is_none()
-    {
-        let pid = i32::try_from(child.id())?;
+    let status = match observed {
+        Ok(status) => status,
+        Err(why) => return both(Err(why), behind(run, child)),
+    };
+    let ended = if status.success() {
+        Ok(stops)
+    } else {
+        Err(said(&run.out, status).into())
+    };
+    both(ended, stored(&run.out, status))
+}
+
+/// `behind` looks at the child a second time, behind a fault of this tool's own, and kills a run that still stands. Its error holds the end of the run, an end at 0 among them, or why that end is unknown.
+pub(super) fn behind(run: &Run, child: &mut Child) -> Result<(), Fault> {
+    let status = match child.try_wait() {
+        Ok(Some(status)) => status,
         // SAFETY: the unreaped timeout child leads the private process group this command created.
-        if unsafe { libc::kill(-pid, libc::SIGKILL) } == 0 {
-            child.wait()?;
+        _ if unsafe { libc::kill(-child.id().cast_signed(), libc::SIGKILL) } == 0 => {
+            child.wait().map_err(|error| {
+                format!("no wait read the killed run's end: {error}{CUT}{RESET}")
+            })?
         }
-        return Err(format!("{why}{REBOOT}").into());
-    }
-    observed?;
-    Ok(stops)
+        _ => {
+            let error = io::Error::last_os_error();
+            let alive = "its owner can still be alive";
+            return Err(format!("the run took no kill: {error}: {alive}{RESET}").into());
+        }
+    };
+    both(Err(said(&run.out, status).into()), stored(&run.out, status))
 }
 
 /// `text` starts immediately after a strace field's opening quote. `quoted` splits it at the
