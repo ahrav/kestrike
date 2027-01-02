@@ -43,8 +43,9 @@ pub enum Outcome {
 /// quote.
 ///
 /// An anchor of a row of a TLA+ model on that model itself is the action's own: it quotes the action's
-/// name and records the digest of [`Definitions::reading`], the text that TLC reads for the action.
-/// `check` refuses a row of an action that records no such digest and each one that differs from it.
+/// name and records the digest of [`Definitions::reading`], the text of the action's definition and of each
+/// one of the same module that it reaches. `check` refuses a row of an action that records no such digest
+/// and each digest that differs from it.
 ///
 /// `check` combines coverage from unmodified cases whose expected exit status is zero.
 #[must_use]
@@ -230,8 +231,8 @@ fn on_its_model(row: &Row, held: &Object) -> bool {
         && matches!(held.get("path"), Some(Value::String(path)) if *path == row.model)
 }
 
-/// Holds the anchors of `row` on its own model to the text that TLC reads for the row's action, which
-/// `found` defines.
+/// Holds the anchors of `row` on its own model to the text of the action's definition, which `found` holds,
+/// and of each one of the same module that it reaches.
 fn recorded(label: &Text, row: &Row, found: &Definitions, own: &[(usize, &Object)]) -> Vec<Text> {
     let name = row.name.to_str();
     let reading = name.and_then(|name| found.reading(name));

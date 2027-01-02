@@ -122,6 +122,26 @@ fn an_anchor_on_the_row_s_model_quotes_the_name_of_its_action() {
     );
 }
 
+/// `Cap` stands defined above the action, whose record has a field of that name. A reader that takes each
+/// word of the body for a reach takes the definition in and refuses its change.
+#[test]
+fn a_field_named_as_a_definition_reaches_none() {
+    let tree = Tree::new("action-field");
+    tree.edit(MODEL, "\nInit ==", "\nCap == 1\n\nInit ==");
+    tree.edit(
+        MODEL,
+        "CSend(i) == o' = i /\\",
+        "CSend(i) == o' = [Cap |-> i].Cap /\\",
+    );
+    let reading = "CSend ( i ) == o ' = [ Cap |-> i ] . Cap /\\ UNCHANGED << stop , c >>";
+    own(&tree, "CSend", |anchor| {
+        anchor.insert("digest", string(&sha256(reading)));
+    });
+    assert_eq!(tree.check(), lines(&[]));
+    tree.edit(MODEL, "\nCap == 1\n", "\nCap == 2\n");
+    assert_eq!(tree.check(), lines(&[]));
+}
+
 /// The model defines `later` below the action whose quantifier binds that name, the one order in which
 /// TLA+ takes both. A walk that follows each name of the body takes the definition in and refuses its change.
 #[test]

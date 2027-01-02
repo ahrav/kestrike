@@ -67,9 +67,9 @@ impl Definitions {
         self.indices.get(name).map(|&at| &self.ordered[at])
     }
 
-    /// The text that TLC reads for the definition `name`: the definition and each definition of the same
-    /// module that it reaches by name, through any number of steps, in the order of their names. A module
-    /// without the definition gives `None`.
+    /// One text, made of the definition `name` and of each definition of the same module that it reaches by
+    /// name, through any number of steps, in the order of their names. A module without the definition gives
+    /// `None`.
     ///
     /// Comments drop, and so do the blanks that carry no meaning: each definition is written as its TLA+
     /// tokens with one blank between two. The layout of a list of conjuncts or disjuncts carries meaning, so
@@ -79,7 +79,9 @@ impl Definitions {
     /// TLA+ refuses a local binding of a name that stands defined or declared above it, and a use of a name
     /// above its definition unless a `RECURSIVE` line declares it. A name therefore reaches the definitions
     /// above the one that holds it and those that the module declares `RECURSIVE`; any other name is bound
-    /// locally, by a `LET`, a quantifier or a parameter, or is no definition of the module.
+    /// locally, as by a `LET`, a quantifier or a parameter, or is no definition of the module. The name of a
+    /// field, behind a `.` or ahead of a `|->`, reaches nothing, and neither does a name inside a string or
+    /// the field of `[f : S]`.
     pub fn reading(&self, name: &str) -> Option<String> {
         let root = self.get(name)?;
         let mut texts = BTreeMap::new();

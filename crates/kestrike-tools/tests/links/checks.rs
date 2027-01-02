@@ -162,6 +162,21 @@ fn row_without_anchor_or_abstraction() {
     );
 }
 
+/// The row keeps its anchor on the model, whose digest holds. That anchor names no code site.
+#[test]
+fn row_with_the_anchor_on_its_model_alone() {
+    row_case(
+        "own-alone",
+        "CSend",
+        |rows, at| {
+            object(&mut rows[at]).remove("abstraction");
+        },
+        &[
+            "tla/Lifecycle.tla action CSend: the row holds neither of an anchor and an abstraction text",
+        ],
+    );
+}
+
 #[test]
 fn row_with_anchor_and_abstraction() {
     row_case(
