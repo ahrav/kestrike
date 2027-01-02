@@ -1983,3 +1983,143 @@ fn a_timeout_behind_a_group_marker_that_was_not_written_keeps_the_condition_of_t
     );
     assert_eq!(holding(&bench), [line]);
 }
+
+/// The twentieth field behind the command of the kernel's record of `pid`: its start time.
+fn started_at(pid: u32) -> u64 {
+    let record = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the record reads");
+    let (_, fields) = record
+        .rsplit_once(") ")
+        .expect("the record holds a command");
+    let started = fields
+        .split(' ')
+        .nth(19)
+        .expect("the record holds a start time");
+    started.parse().expect("the start time is a number")
+}
+
+/// `moved_member` runs a role whose case starts a member that leaves the case's group for a
+/// session of its own and lives on. A helper thread writes the member into the group's
+/// marker, with its start time, as the census of the start records a member that stood in
+/// the group then. With `closing` false the leader then exits 0 by itself on a cue. With
+/// `closing` true the case is ready and closes on SIGTERM: a lane signal stops it, and the
+/// leader exits 0 inside its grace. On either road both reads of the group and the kernel's
+/// probe find the group empty behind the leader's end. It returns what the run left and the
+/// member's process ID; the caller ends the member.
+fn moved_member(label: &str, closing: bool) -> (Ran, Bench, u32) {
+    let declared = if closing {
+        profile(
+            r#"{"ready":"READY","closing":"CLOSING"}"#,
+            r#"{"closes_on_sigterm":true,"grace":5}"#,
+        )
+    } else {
+        profile("{}", "{}")
+    };
+    let bench = Bench::new(label, declared);
+    bench.set("out", "");
+    let root = bench.root();
+    let member = format!(
+        "/usr/bin/setsid /bin/sh -c 'while :; do /usr/bin/sleep 0.05; done' '{root}/exe' &\n\
+         echo $! > '{root}/member'\n"
+    );
+    let then = if closing {
+        format!("trap 'exit 0' TERM\n{member}echo READY\nwhile :; do /usr/bin/sleep 0.05; done\n")
+    } else {
+        format!("{member}read line < '{root}/cue'\nexit 0\n")
+    };
+    bench.set("then", &then);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let (place, cue, interrupt) = (&bench.place, &bench.cue, &bench.interrupt);
+    let (written, log) = (bench.at("member"), log(&bench));
+    let (ran, member) = thread::scope(|scope| {
+        let set = scope.spawn(move || {
+            until("the lane marks the case's group", || {
+                group_marker(&place.markers()).is_some()
+            });
+            let group = group_marker(&place.markers()).expect("the group's marker stands");
+            until("the leader writes its member's pid", || {
+                fs::read_to_string(&written).is_ok_and(|pid| pid.ends_with('\n'))
+            });
+            let member = fs::read_to_string(&written).expect("the member's pid reads");
+            let member: u32 = member.trim().parse().expect("the member's pid is a number");
+            until("the member leads a group of its own", || {
+                fs::read_to_string(format!("/proc/{member}/stat")).is_ok_and(|record| {
+                    record.rsplit_once(") ").is_some_and(|(_, fields)| {
+                        fields.split(' ').nth(2) == Some(member.to_string().as_str())
+                    })
+                })
+            });
+            let marker = place.custody.join(format!("{group}.json"));
+            let recorded = fs::read_to_string(&marker).expect("the group's marker reads");
+            let Value::Object(mut record) =
+                crate::json::parse(&recorded).expect("the group's marker is JSON")
+            else {
+                panic!("the group's marker is an object: {recorded}");
+            };
+            let Some(Value::Object(members)) = record.get_mut("members") else {
+                panic!("the group's marker records its members: {recorded}");
+            };
+            members.insert(
+                member.to_string().as_str(),
+                Value::Integer(Integer::from(started_at(member))),
+            );
+            let line = crate::json::line_sorted(&Value::Object(record)) + "\n";
+            fs::write(&marker, line).expect("the group's marker is written");
+            if closing {
+                until("the lane records the readiness", || {
+                    fs::read_to_string(&log).is_ok_and(|log| log.contains("\"ready\""))
+                });
+                interrupt.record(libc::SIGTERM);
+            } else {
+                cue.give();
+            }
+            member
+        });
+        let ran = run(&mut execution, &bench);
+        (ran, set.join().expect("the set-up ends"))
+    });
+    drop(execution);
+    (ran, bench, member)
+}
+
+/// A member that the start recorded and that left the case's group holds the host behind an
+/// end that would lift the fence: the leader's own exit 0 in the first row, a clean close in
+/// the second. Both reads of the group and the kernel's probe find the group empty. The
+/// lane gives the group's marker the judgment of an admission ahead of the release: the
+/// recorded member lives, under its recorded start time, in a group of its own. The marker
+/// stays, the lane holds a row for the group, the fence stays with its row under group 0,
+/// and a reading of the custody directory holds the host by both files.
+///
+/// The case rejects a lane that lifts the fence and removes the group's marker where its
+/// two reads of the group find it empty: the member then holds the case's memory with no
+/// file on the host.
+#[test]
+fn a_recorded_member_that_left_the_group_holds_the_host_behind_an_end_that_would_lift() {
+    const NAME: &str =
+        "a_recorded_member_that_left_the_group_holds_the_host_behind_an_end_that_would_lift";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
+    adopting();
+    for closing in [false, true] {
+        let (ran, bench, member) = moved_member("ending-moved-member", closing);
+        let group = group_marker(&ran.markers);
+        let bound = Group::late(member, &stand_in(&bench));
+        assert!(bound.is_some(), "closing {closing}: the member lives");
+        let held: Vec<u32> = ran.held.iter().map(|(group, _)| *group).collect();
+        let lines = holding(&bench);
+        drop(bound);
+        let group = group.unwrap_or_else(|| panic!("the marker stays: {:?}", ran.markers));
+        assert_eq!(
+            ran.markers,
+            [format!("{group}.json"), fence()],
+            "closing {closing}"
+        );
+        assert_eq!(held, [0, group], "closing {closing}: {:?}", ran.held);
+        assert_eq!(lines.len(), 2, "closing {closing}: {lines:?}");
+        assert!(
+            lines[0].starts_with(&format!("process group {group} of host-pair/owner")),
+            "closing {closing}: {lines:?}"
+        );
+    }
+}

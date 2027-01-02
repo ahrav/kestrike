@@ -3338,7 +3338,14 @@ fn member_gone_under_a_subreaper() {
     assert!(seen.get() >= 2, "the hold read the clock");
     assert_eq!(members.get(), 1, "the hook reaped the member");
     assert!(reaped.gone(), "the ending step reaped the leader");
-    assert!(lane.held().is_empty());
+    // The step's first read of the group found the member, and the hold that followed it
+    // found none: the step passes, and the member that it read once keeps the fence.
+    let rows = lane.held();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (group, custody) = (rows[0].0, rows[0].1.to_string());
+    assert_eq!(group, 0, "{rows:?}");
+    let read = "the ending step read a member of the case's group behind its leader's end";
+    assert!(custody.contains(read), "{custody}");
 }
 
 /// The lane's process table is the scratch one, which holds no record of the group, so the census

@@ -1931,6 +1931,11 @@ fn fence_line(place: &Place, custody: &str) -> String {
 /// the step fails or holds the group, for an entry that names no mappings file.
 const UNCONFIRMED: &str = "the stop of the case's device functions is unproven: the close read the ready case's exit 0 inside its grace behind SIGTERM and no other member of its group, and the ending step failed or held the group; no mappings file names its port";
 
+/// The sentence of a fence that the ending step leaves where it read a member of the case's
+/// group behind the leader's end that its hold of the group then did not find, for an entry
+/// that names no mappings file.
+const SEEN: &str = "the stop of the case's device functions is unproven: the ending step read a member of the case's group behind its leader's end; no mappings file names its port";
+
 /// A ready case exits 0 on SIGTERM inside its grace, and the close's census of the lane's
 /// built process table lists no member of its group, so the close reads clean: it asks no
 /// containment, leaves the fence as the start wrote it and holds no row. The ending step then
@@ -1939,7 +1944,11 @@ const UNCONFIRMED: &str = "the stop of the case's device functions is unproven: 
 /// the ending step holds the group. In the row `found` the leader left a member that the table
 /// never lists: the ending step reaps the leader, and its probe of the kernel finds the member
 /// and fails the step. In the row `clock` the group is gone and the ending step's one reading
-/// of the clock fails, so the step reaps the leader and returns the clock's error. On each
+/// of the clock fails, so the step reaps the leader and returns the clock's error. In the row
+/// `seen` a stopped member's record stands in the table at the ending step's first read of the
+/// group and is gone ahead of the last read of the step's hold: the hold takes no row, the
+/// step reaps the leader and passes, and the member that the step saw once is the cause for
+/// which the fence stays. On each
 /// road the ending step leaves the fence and holds its row under group 0, with the cause of
 /// the unconfirmed close, ahead of its return. In the rows `held` and `found` it writes that
 /// cause into the fence. In the row `clock` the boot identity that the fence is written
@@ -1964,7 +1973,7 @@ fn an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behin
     }
     let mut left = Vec::new();
     let mut asked = Vec::new();
-    for road in ["held", "found", "clock"] {
+    for road in ["held", "found", "clock", "seen"] {
         let place = Place::new("close-contradicted");
         let unread = place.scratch.0.join("no-identity");
         let token = Token::new(KEY);
@@ -2033,6 +2042,24 @@ fn an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behin
                 member
             }
             "found" => pid_at(token.place(), "member"),
+            "seen" => {
+                // A stopped member's record stands in the table at the step's first read of
+                // the group and is gone at the stop proof's reading of the clock, the
+                // step's second, ahead of the hold's last read of the group.
+                let member = pid + 1;
+                let planted = table.join(member.to_string());
+                fs::create_dir(&planted).unwrap();
+                let record = format!("{member} (case) T 1 {pid} {}4321 0", "0 ".repeat(16));
+                fs::write(planted.join("stat"), record).unwrap();
+                let reads = std::cell::Cell::new(0);
+                lane.clocks.before_read = Some(Box::new(move |_| {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 2 {
+                        fs::remove_dir_all(&planted).unwrap();
+                    }
+                }));
+                member
+            }
             _ => {
                 // The step's one reading of the clock fails, and the boot identity that the
                 // fence is written under reads no more, so the cause cannot be written.
@@ -2043,7 +2070,7 @@ fn an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behin
             }
         };
         let ended = lane.end(&mut handle, &mut entry);
-        let custody = device_custody(UNCONFIRMED);
+        let custody = device_custody(if road == "seen" { SEEN } else { UNCONFIRMED });
         let mut line = fence_line(&place, &custody);
         let mut rows = vec![(0, Text::from(custody.as_str()))];
         if road == "held" {
@@ -2052,6 +2079,13 @@ fn an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behin
                 format!("held: process group {pid} stopped until an operator contains it");
             rows.push((pid, Text::from(stopped)));
             fs::remove_dir_all(table.join(member.to_string())).unwrap();
+        } else if road == "seen" {
+            // The step passes: the hold found the group gone and took no row for it.
+            ended.unwrap();
+            assert!(
+                crate::process::tests::released(&cleanup.record),
+                "the leader is reaped"
+            );
         } else if road == "found" {
             let Err(Error::Process(found)) = &ended else {
                 panic!("the probe behind the reap finds the member: {ended:?}");

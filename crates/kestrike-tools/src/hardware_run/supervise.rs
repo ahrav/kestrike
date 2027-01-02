@@ -92,6 +92,10 @@ pub enum Ended {
 const UNMARKED: &str =
     "the write of the marker of the case's process group did not pass at the case's start";
 
+/// The cause of a fence that stays where a read of the ending step found a member of the
+/// case's group behind its leader's end, and the step's hold of the group then found none.
+const SEEN: &str = "the ending step read a member of the case's group behind its leader's end";
+
 /// Why a start made no process.
 enum Unstarted {
     /// A file in the custody directory holds the host, by this line.
@@ -129,6 +133,10 @@ pub struct Supervised {
     ended: Result<Ended, Error>,
     ending: Ending,
     in_custody: bool,
+    /// A read of the ending step found a member of the case's group behind its leader's end,
+    /// and the step's hold of the group took no row. The member was there once: no later
+    /// read that misses it shows that it ended, so the fence and the group's marker stay.
+    seen: bool,
     lane: u64,
 }
 
@@ -186,6 +194,13 @@ impl Supervised {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Whether the marker of the case's process group stays behind the ending step whatever
+    /// the step found at its end: a read of the step found a member of the group behind the
+    /// leader's end.
+    pub(super) fn keeps_marker(&self) -> bool {
+        self.seen
     }
 
     pub fn reaped(&mut self) -> Option<i32> {
@@ -399,6 +414,7 @@ impl<C: Clocks> Lane<'_, C> {
             ended,
             ending: Ending::Open,
             in_custody: false,
+            seen: false,
             lane: self.id,
         })
     }
@@ -942,7 +958,8 @@ impl<C: Clocks> Lane<'_, C> {
             .shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let settled = outcome.is_ok() && self.held.iter().all(|(group, _)| *group != pid);
+        let rowless = self.held.iter().all(|(group, _)| *group != pid);
+        let settled = outcome.is_ok() && rowless && !supervised.seen;
         let attempted = supervised.close_started.load(Ordering::Relaxed);
         let left = supervised
             .unproven
@@ -961,12 +978,52 @@ impl<C: Clocks> Lane<'_, C> {
                 Ok(()) => "no end of the case showed it".to_owned(),
             })),
         };
+        // An end that lifts the fence by what the lane read of the case's group: a clean
+        // close, or the leader's own exit. An acknowledgement and a kill marker that reads
+        // back lift it by what holds or contains the host from outside the group.
+        let lifts = open.is_none() && matches!(shown, Shown::Clean | Shown::Nothing);
         // The fence of a case whose group's marker the start did not write whole is what
-        // holds for the case's group. An end that would lift the fence leaves it there, as it
-        // stood before the fence outlasted the start; it leaves it with the lane's guard and
-        // a row, so the lane starts no next case over it and the role ends with the status
-        // of a held host.
-        let open = open.or_else(|| (!supervised.marked).then(|| UNMARKED.to_owned()));
+        // holds for the case's group. Such an end leaves it there, as it stood before the
+        // fence outlasted the start; it leaves it with the lane's guard and a row, so the
+        // lane starts no next case over it and the role ends with the status of a held host.
+        let mut open = open;
+        if lifts && !supervised.marked {
+            open = Some(UNMARKED.to_owned());
+        }
+        // Ahead of such an end, and behind an acknowledgement, the group's marker gets the
+        // judgment that an admission gives it. A member that the start recorded there and
+        // that lives under its recorded start time holds the case's memory, in whichever
+        // group it now stands, though each read of the group found it empty. The marker then
+        // stays with a row for the group, and so does the fence, which the acknowledgement
+        // alone lifts. A marker that cannot be judged holds as one that holds. Behind a sent
+        // kill the kill marker holds the host, and nothing in the lane lifts that.
+        let judged = supervised.marked && (lifts || shown == Shown::Acknowledged);
+        if judged && outcome.is_ok() && rowless {
+            let group = pid.to_string();
+            let holds = match held_marker(&self.directory, &group, &self.proc, &self.boot) {
+                Ok(None) => None,
+                Ok(Some(_)) => Some(format!(
+                    "the marker of process group {group} holds the host behind the group's \
+                     end, by the judgment of an admission: a member that the start recorded \
+                     there lives, or the marker does not read"
+                )),
+                Err(error) => Some(format!(
+                    "the marker of process group {group} cannot be judged behind the group's \
+                     end: {error}"
+                )),
+            };
+            if let Some(holds) = holds {
+                let custody = text!(
+                    "unknown: ",
+                    holds.as_str(),
+                    "; the group is left for an operator"
+                );
+                self.held.push((pid, with_device_stop(custody, entry)));
+                if lifts {
+                    open = Some(holds);
+                }
+            }
+        }
         let Some(why) = open else {
             if unmark_sentinel(&self.directory, &supervised.sentinel) {
                 self.guarded = None;
@@ -1097,6 +1154,12 @@ impl<C: Clocks> Lane<'_, C> {
             return self.reaped(&mut supervised.child);
         }
         let contained = self.hold_or_reap(supervised, entry);
+        // The read found a member, and the hold that followed it took no row and passed: the
+        // member was there once, and the read that misses it does not show that it ended.
+        if matches!(alive, Ok(true)) && contained.is_ok() && !supervised.in_custody {
+            supervised.seen = true;
+            supervised.leave(|| SEEN.to_owned());
+        }
         alive.map(drop).and(contained)
     }
 

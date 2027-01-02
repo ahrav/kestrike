@@ -115,7 +115,8 @@ impl Execution<'_> {
             entry.insert("reaped", super::case::integer(i64::from(read)));
         }
         let passed = acted.is_ok() && ended.is_ok();
-        if passed && lane.held().iter().all(|(group, _)| *group != pid) {
+        let rowless = lane.held().iter().all(|(group, _)| *group != pid);
+        if passed && rowless && !supervised.keeps_marker() {
             // The removal reads the file first: it takes away the marker that this process
             // wrote for this episode and case, and leaves every other file at that name.
             unmark_own_custody(&lane.directory, pid, &lane.marks.episode, &case.id);
