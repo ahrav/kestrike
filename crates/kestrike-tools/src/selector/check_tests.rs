@@ -9719,7 +9719,8 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 /// feed changes no name.
 ///
 /// The second table holds the line ends of both kinds of script. A row marked `true` stands
-/// in a copy of the lane script with a carriage return ahead of every line feed, and a row
+/// in a copy of the lane script with a carriage return ahead of every line feed, which its top's
+/// commit holds without the carriage return of each line's end, and a row
 /// marked `false` in the script as the checkout holds it, with line feeds alone. A row with a line
 /// feed at its end stands ahead of the dispatch of the lanes, and the one with none is the script's
 /// last line. A carriage
@@ -9818,6 +9819,103 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     assert_eq!(found, lists);
 }
 
+/// The carriage return that the reader takes off a line's end is one that a checkout put there. A
+/// script that its commit holds with a carriage return ahead of every line feed is the script that
+/// Bash reads, which keeps each one: the list on one line is a plain word there, so the keeper's
+/// name stands in no declaration and earns no placement. A checkout that Git converted under
+/// `core.autocrlf=true` from a commit that holds line feeds alone writes the same bytes, and there
+/// the list is a declaration, as it is in that commit. The two scripts differ in no byte of the
+/// checkout, so a reader that judges the checkout's text alone places the name in both, and one
+/// that refuses every script of such line ends refuses the converted checkout. A script of such
+/// line ends that no commit holds without them gets no carriage return taken off either: one
+/// whose repository's commit holds another file alone, as a script that no commit holds yet, and
+/// one in a top that is no repository.
+#[test]
+fn a_lane_script_committed_with_cr_lf_earns_no_placement_and_a_converted_checkout_does() {
+    let unread = format!(
+        "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+    );
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let refused = vec![unnamed, unread];
+    let rows = [
+        (
+            "the commit holds the carriage returns",
+            Held::Returns,
+            refused.clone(),
+        ),
+        ("Git converted the checkout", Held::Feeds, vec![]),
+        (
+            "the commit holds another file alone",
+            Held::Other,
+            refused.clone(),
+        ),
+        ("the top is no repository", Held::Nowhere, refused.clone()),
+    ];
+    let list = format!("TSAN_FILTERS+=({CHURN_CASE})\n");
+    let found = rows.clone().map(|(row, held, _)| {
+        let mut problems = witnessed(|script| {
+            put_ahead(script, &list);
+            let feeds = fs::read_to_string(script).expect("the script reads");
+            assert!(!feeds.contains('\r'), "{row}: the checkout's own script");
+            let returns = feeds.replace('\n', "\r\n");
+            match held {
+                Held::Returns => {
+                    fs::write(script, &returns).expect("the script is written");
+                    commit_alone(script, super::LANE_SCRIPT);
+                }
+                Held::Feeds => {
+                    commit_alone(script, super::LANE_SCRIPT);
+                    fs::remove_file(script).expect("the script is removed");
+                    let top = script.parent().and_then(Path::parent).expect("the top");
+                    let converting = ["-c", "core.autocrlf=true", "checkout", "--"];
+                    git_in(top, &[&converting[..], &[super::LANE_SCRIPT]].concat());
+                }
+                Held::Other => {
+                    fs::write(script, &returns).expect("the script is written");
+                    commit_alone(script, "scripts/test-registry.json");
+                }
+                Held::Nowhere => fs::write(script, &returns).expect("the script is written"),
+            }
+            let checkout = fs::read_to_string(script).expect("the script reads");
+            assert_eq!(checkout, returns, "{row}: the bytes the check reads");
+        });
+        // Where the carriage returns are the script's own, every list and every command of it ends
+        // in one, and the check refuses each name of the script: the row holds the keeper's two.
+        problems.retain(|problem| refused.contains(problem));
+        (row, held, problems)
+    });
+    assert_eq!(found, rows);
+}
+
+/// Where a commit holds the lane script of a case's scratch top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Held {
+    /// The one commit holds the script with a carriage return ahead of every line feed.
+    Returns,
+    /// The one commit holds the script with line feeds alone.
+    Feeds,
+    /// The one commit holds another file of the top and no lane script.
+    Other,
+    /// The top is no repository.
+    Nowhere,
+}
+
+/// `commit_alone` makes the scratch top of the lane script at `script` a repository whose one commit
+/// holds the top's file `path` alone, byte for byte as it stands.
+fn commit_alone(script: &Path, path: &str) {
+    let top = script.parent().and_then(Path::parent).expect("the top");
+    git_in(top, &["init", "-q"]);
+    git_in(top, &["add", "--", path]);
+    let author = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    let commit = ["commit", "-q", "-m", "one file"];
+    git_in(top, &[&author[..], &commit[..]].concat());
+}
+
 /// `defined` asserts that `file`, a source below `crates`, defines the `fn` that `name` ends in: a
 /// case that stands on a real test fails once the test leaves its file.
 fn defined(file: &str, name: &str) {
@@ -9862,7 +9960,9 @@ fn sole_line(line: &str) -> Vec<String> {
 
 /// `sole_lines` gives for `lines` what [`sole_line`] gives for a line. Where `converted` is true
 /// it first writes the scratch top's lane script with a carriage return ahead of every line
-/// feed, as a checkout that converts line endings writes it.
+/// feed, as a checkout that converts line endings writes it, and behind the lines it makes the top
+/// a repository whose one commit holds the script without the carriage return of each line's end,
+/// as the commit of such a checkout does.
 fn sole_lines(lines: &str, converted: bool) -> Vec<String> {
     witnessed(|script| {
         if converted {
@@ -9874,6 +9974,12 @@ fn sole_lines(lines: &str, converted: bool) -> Vec<String> {
             put_ahead(script, lines);
         } else {
             append_to(script, lines);
+        }
+        if converted {
+            let checkout = fs::read_to_string(script).expect("the script reads");
+            fs::write(script, checkout.replace("\r\n", "\n")).expect("the script is written");
+            commit_alone(script, super::LANE_SCRIPT);
+            fs::write(script, checkout).expect("the script is written");
         }
     })
 }

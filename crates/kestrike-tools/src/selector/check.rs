@@ -1005,22 +1005,15 @@ const CELL_DIRECTORY: &str = "crates/kestrike/src/storage/device/spdk/hardware_t
 const BASELINE_TOOL: &str = "crates/kestrike-tools/src/tools/baseline_executor/";
 const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
 
-/// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
-/// `GIT_` variables and reads global and system configuration from `/dev/null`, so only the checkout's
-/// own configuration reaches the listing.
+/// `tracked` lists Git-tracked paths under `top`, in the environment [`git_environ`] gives Git.
 fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
-    let mut environ: crate::environ::Environ = std::env::vars_os()
-        .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
-        .collect();
-    environ.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
-    environ.push(("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()));
     let args: [&std::ffi::OsStr; 4] = [
         "-C".as_ref(),
         top.as_os_str(),
         "ls-files".as_ref(),
         "-z".as_ref(),
     ];
-    let environ = crate::tools::record_places::top::bounded(top, &environ).map_err(fault)?;
+    let environ = git_environ(top)?;
     let output = crate::git::output(&environ, &args)
         .map_err(|error| fault(format!("git ls-files: {error}")))?;
     if !output.status.success() {
@@ -1032,6 +1025,35 @@ fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
         .filter(|path| !path.is_empty())
         .map(|path| OsString::from_vec(path.to_vec()))
         .collect())
+}
+
+/// `git_environ` is the environment of a Git that reads the checkout at `top`: the caller's except for
+/// `GIT_` variables, with global and system configuration read from `/dev/null`, so only the checkout's
+/// own configuration reaches the command, and with Git's search for a repository ended at `top`.
+fn git_environ(top: &Path) -> Result<crate::environ::Environ, Error> {
+    let mut environ: crate::environ::Environ = std::env::vars_os()
+        .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
+        .collect();
+    environ.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
+    environ.push(("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()));
+    crate::tools::record_places::top::bounded(top, &environ).map_err(fault)
+}
+
+/// `committed` returns the bytes of the blob that the commit the checkout at `top` stands at holds at
+/// `path`, and `None` where Git gives none: `top` is no repository of its own, it stands at no commit,
+/// or that commit holds no blob at the path. It is an `Error::Fault` where Git does not start.
+fn committed(top: &Path, path: &str) -> Result<Option<Vec<u8>>, Error> {
+    let blob = format!("HEAD:{path}");
+    let args: [&std::ffi::OsStr; 5] = [
+        "-C".as_ref(),
+        top.as_os_str(),
+        "cat-file".as_ref(),
+        "blob".as_ref(),
+        blob.as_ref(),
+    ];
+    let output = crate::git::output(&git_environ(top)?, &args)
+        .map_err(|error| fault(format!("git cat-file: {error}")))?;
+    Ok(output.status.success().then_some(output.stdout))
 }
 
 /// `regular_bytes` opens `path` once with `O_NOFOLLOW` and reads it whole where the opened entry is a
@@ -6846,8 +6868,11 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// return in the line. Glued behind a list's closing `)` or in a command's last word, it leaves
 /// Bash no list and another word, where the reader takes the list and the word without it;
 /// behind a backslash it is the text that the backslash takes for Bash, where the reader takes
-/// the backslash as left open. The reader does not tell a script that a checkout converted from
-/// one that its commit holds with CR LF at every line, and reads both so. Every other carriage
+/// the backslash as left open. That reading is a converted checkout's alone: it holds only where
+/// the commit the checkout stands at holds the script with a line feed that has no carriage
+/// return ahead of it ([`committed`]). A script that its commit holds with CR LF at every line, and
+/// one that no commit of the checkout holds, is the script Bash reads, and there each carriage
+/// return stays a character of its line. Every other carriage
 /// return is a character of its line, where it closes no quote and a `#` behind it starts no
 /// comment: one inside a line, a second one ahead of the line feed, one at the script's end with
 /// no line feed behind it, and each one of a script in which a line feed has none ahead of it.
@@ -6891,9 +6916,15 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
     let mut listing: Option<Listing> = None;
     let mut assigned = BTreeSet::new();
     let script = read(&top.join(LANE_SCRIPT))?;
-    let crlf = script
-        .match_indices('\n')
-        .all(|(at, _)| script[..at].ends_with('\r'));
+    let paired = |bytes: &[u8]| {
+        let mut lines = bytes.split(|byte| *byte == b'\n');
+        lines.next_back();
+        lines.all(|line| line.ends_with(b"\r"))
+    };
+    // A carriage return ahead of every line feed is a checkout's conversion only where the commit
+    // holds a line feed without one: the commit's own carriage returns are Bash's to read.
+    let crlf = paired(script.as_bytes())
+        && committed(top, LANE_SCRIPT)?.is_some_and(|blob| !paired(&blob));
     let lines = script.split(if crlf { "\r\n" } else { "\n" });
     let lines: Vec<LaneLine<'_>> = lines
         .map(|line| {
