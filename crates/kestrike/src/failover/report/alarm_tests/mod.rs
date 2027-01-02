@@ -2082,7 +2082,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 114);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 115);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2145,6 +2145,7 @@ const PAGING: &[&str] = &[
     "withdrawn-regression",
     "retirement-by-format",
     "hold-no-holder-serving",
+    "restart-relaid",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2513,6 +2514,9 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ),
         ("hold-no-holder-serving", "entries.phase", "closing".into()),
         ("hold-no-holder-serving", "entries.flip", true.into()),
+        ("restart-relaid", "entries.role", "standby".into()),
+        ("restart-relaid", "entries.recovery.kind", "takeover".into()),
+        ("restart-relaid", "entries.recovery.next", "hold".into()),
         ("record-uncompletable", "entries.phase", "held".into()),
         (
             "record-uncompletable",

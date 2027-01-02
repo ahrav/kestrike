@@ -374,7 +374,7 @@ pub(crate) struct Card {
     pub(crate) fault: Option<Fault>,
     /// The number of device commands that complete; every later command ends with no completion.
     pub(crate) stop_at: Option<usize>,
-    on_report: Option<Box<dyn FnOnce()>>,
+    pub(crate) on_report: Option<Box<dyn FnOnce()>>,
     /// The Report, counted from 1, after whose bytes `on_report` runs.
     on_report_at: usize,
     /// Runs before the Report's bytes are taken, so a sequence of another host may change the registration a

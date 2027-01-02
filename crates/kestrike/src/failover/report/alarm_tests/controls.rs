@@ -164,6 +164,24 @@ pub(crate) fn hold_store() -> Twin<Recovery> {
     }
 }
 
+/// The recovery part of a restart that a volume record read again under another layout than its step 1 admitted
+/// turned down behind its first Report: it asks for the flip with the store class `successor`, and the host parks
+/// that request and publishes its entry. The clean twin's is that of a restart that read the record again under
+/// the admitted layout and completed. The lineage arm's two forms of the turn-down read the check
+/// `recorded-holder` beside the same class and next step.
+pub(crate) fn restart_relaid() -> Twin<Recovery> {
+    let fault = refused(
+        RecoveryKind::Restart,
+        RecoveryCheck::Records,
+        RecoveryNext::Flip,
+        Some(StoreClass::Successor),
+    );
+    Twin {
+        fault,
+        clean: completed(),
+    }
+}
+
 /// A restart whose bump reply was lost holds with the unknown class.
 pub(crate) fn unknown_recovery_write() -> Twin<Recovery> {
     let store = Some(StoreClass::Unknown);
@@ -1081,7 +1099,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 114] = [
+    let rows: [(&'static str, Build); 115] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1818,6 +1836,23 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.serving = Some(State::Withdrawn);
                 e.withdrawal = withdrawn_regression().pick(f);
+            })
+        }),
+        ("restart_relaid", |row, f| {
+            // The control's entry is the park's, which acquired no tenure: the role, the park's phase, the label
+            // of the request and the refusal's recovery part, with every other field unobserved. The clean
+            // twin's is the serving entry of the tenure a restart acquired under the admitted layout.
+            entries(span(row), |_, e| {
+                e.recovery = restart_relaid().pick(f);
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        recovery: e.recovery,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Retire),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
             })
         }),
     ];

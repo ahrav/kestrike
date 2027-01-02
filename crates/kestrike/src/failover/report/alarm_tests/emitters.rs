@@ -184,7 +184,9 @@ fn a_force_detach_gives_the_retirement_request() {
 /// and `SuffixOnly` over a record that names a certified suffix and no checkpoint. `record-uncompletable`: it
 /// refuses `Named` over a record whose checkpoint lies at the layout's slot count, which gives the row's recovery
 /// part, and a page cap below the encoded empty page with the check `coverage` and the next step `hold`, the
-/// row's other label.
+/// row's other label. `restart-relaid`: a writer outside the product replaces the volume record during Report #1
+/// with one of a slot more, and the reread behind that Report turns the restart down `Records` of the layout's
+/// rule with the flip, which gives the row's recovery part.
 #[test]
 fn the_restart_refusals_give_the_hold_rows() {
     let completed = {
@@ -400,6 +402,18 @@ fn the_restart_refusals_give_the_hold_rows() {
     let capped = part(&refusal(narrow, restart_tests::volume_record(), &|_, _| {}));
     let (coverage, hold) = (RecoveryCheck::Coverage, RecoveryNext::Hold);
     assert_eq!((capped.check, capped.next), (Some(coverage), Some(hold)));
+    let replaced = |store: &crate::storage::store::sim::Shared, card: &mut Card| {
+        let writer = store.clone();
+        card.on_report = Some(Box::new(move || {
+            crate::failover::takeover::tests::rewrite_volume(&writer, |volume| {
+                volume.layout.slots += 1;
+            });
+        }));
+    };
+    let relaid = refusal(shard_record(4), restart_tests::volume_record(), &replaced);
+    let layout = StoreError::Successor(crate::failover::records::SuccessorRule::Layout);
+    assert_eq!(relaid.check, Check::Records(layout));
+    assert_eq!(twin(part(&relaid), completed), controls::restart_relaid());
 }
 
 /// `hold-recorded-holder` through the lineage arm's own hold: a handoff target whose Report #1 shows the predecessor's

@@ -343,7 +343,7 @@
    "words": {"document": "crates/kestrike/src/failover/report/alarms.json",
              "route": "store",
              "report": "report",
-             "report ids": ["coverage-page-near-cap", "coverage-saturated", "hold-store", "mutation-backlog-full",
+             "report ids": ["coverage-page-near-cap", "coverage-saturated", "hold-store", "mutation-backlog-full", "restart-relaid",
                             "store-instance-change", "store-refused-rate", "store-regression", "store-unavailable-rate",
                             "store-unknown-rate", "withdrawn-regression"],
              "sources": ["report", "status"],

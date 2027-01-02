@@ -827,6 +827,16 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "fn unhealthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct OperatorRelease",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -837,6 +847,7 @@
     "owner-stalled",
     "record-uncompletable",
     "recovery-stuck",
+    "restart-relaid",
     "shard-blocked",
     "shard-recovering"
    ],
@@ -1743,6 +1754,16 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "fn unhealthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct OperatorRelease",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1995,6 +2016,16 @@
     {
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "fn unhealthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct OperatorRelease",
      "sha256": null
     }
    ],
@@ -2302,6 +2333,11 @@
     {
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub const MAX_ENTRIES",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn flipped",
      "sha256": null
     }
    ],
@@ -3678,6 +3714,16 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "fn unhealthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct OperatorRelease",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3930,6 +3976,16 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "fn unhealthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct OperatorRelease",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -4181,6 +4237,16 @@
     {
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "fn unhealthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct OperatorRelease",
      "sha256": null
     }
    ],
