@@ -6297,7 +6297,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1/']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1/']",
+            "the build's library-test executable 'kestrike-1/' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of bad stderr before status and open",
@@ -6337,7 +6347,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1/']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1/']",
+            "the build's library-test executable 'kestrike-1/' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of one library",
@@ -6361,7 +6381,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of one library",
@@ -6385,7 +6415,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of none",
@@ -6661,7 +6701,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['.']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['.']",
+            "the build's library-test executable '.' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of directory",
@@ -6685,7 +6735,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['.']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['.']",
+            "the build's library-test executable '.' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of missing",
@@ -6709,7 +6769,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['absent']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['absent']",
+            "the build's library-test executable 'absent' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of missing",
@@ -6733,7 +6803,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['absent']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['absent']",
+            "the build's library-test executable 'absent' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of loop",
@@ -6757,7 +6837,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['loop']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['loop']",
+            "the build's library-test executable 'loop' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of loop",
@@ -6781,7 +6871,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['loop']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['loop']",
+            "the build's library-test executable 'loop' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of symlink",
@@ -6805,7 +6905,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['link']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['link']",
+            "the build's library-test executable 'link' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of symlink",
@@ -6829,7 +6939,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['link']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['link']",
+            "the build's library-test executable 'link' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of non-directory component",
@@ -6853,7 +6973,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0/child']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0/child']",
+            "the build's library-test executable 'kestrike-0/child' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of non-directory component",
@@ -6877,7 +7007,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0/child']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0/child']",
+            "the build's library-test executable 'kestrike-0/child' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of NUL",
@@ -6901,7 +7041,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['a\\x00b']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['a\\x00b']",
+            "the build's library-test executable 'a\\x00b' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of NUL",
@@ -6925,7 +7075,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['a\\x00b']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['a\\x00b']",
+            "the build's library-test executable 'a\\x00b' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of denied",
@@ -6949,7 +7109,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['denied/file']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['denied/file']",
+            "the build's library-test executable 'denied/file' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of denied",
@@ -6973,7 +7143,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['denied/file']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['denied/file']",
+            "the build's library-test executable 'denied/file' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of two before path type",
@@ -7045,7 +7225,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['./kestrike-0//.']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['./kestrike-0//.']",
+            "the build's library-test executable './kestrike-0//.' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of pure path",
@@ -7069,7 +7259,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['./kestrike-0//.']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['./kestrike-0//.']",
+            "the build's library-test executable './kestrike-0//.' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of text kind",
@@ -7093,7 +7293,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of text kind",
@@ -7117,7 +7327,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of object kind",
@@ -7141,7 +7361,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of object kind",
@@ -7165,7 +7395,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of short circuits",
@@ -7189,7 +7429,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of short circuits",
@@ -7213,7 +7463,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of message",
@@ -7525,7 +7785,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of membership ['other', 'lib']",
@@ -7549,7 +7819,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of membership binary",
@@ -7669,7 +7949,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of missing profile",
@@ -7693,7 +7983,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of missing target",
@@ -7717,7 +8017,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of missing target",
@@ -7741,7 +8051,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of missing kind",
@@ -7765,7 +8085,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of missing kind",
@@ -7789,7 +8119,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of unencodable",
@@ -7813,7 +8153,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['\\ud800']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['\\ud800']",
+            "the build's library-test executable '\\ud800' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of unencodable",
@@ -7837,7 +8187,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['\\ud800']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['\\ud800']",
+            "the build's library-test executable '\\ud800' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of escaped bytes",
@@ -7861,7 +8221,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['./\\udcc3\\udca9/']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['./\\udcc3\\udca9/']",
+            "the build's library-test executable './\\udcc3\\udca9/' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of escaped bytes",
@@ -7885,7 +8255,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['./\\udcc3\\udca9/']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['./\\udcc3\\udca9/']",
+            "the build's library-test executable './\\udcc3\\udca9/' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "artifact lines of full artifact",
@@ -7909,7 +8289,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "select lines of full artifact",
@@ -7933,7 +8323,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-0']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-0']",
+            "the build's library-test executable 'kestrike-0' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of build identity",
@@ -7973,7 +8373,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of unset LTO",
@@ -8006,7 +8416,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of empty LTO",
@@ -8041,7 +8461,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of empty features",
@@ -8081,7 +8511,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of unset rustflags and CI",
@@ -8116,7 +8556,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of environment bytes",
@@ -8156,7 +8606,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['./large']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['./large']",
+            "the build's library-test executable './large' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of git absent",
@@ -8196,7 +8656,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of git fails with id",
@@ -8236,7 +8706,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of invalid id",
@@ -8276,7 +8756,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of short id",
@@ -8316,7 +8806,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of digest before no revision",
@@ -8356,7 +8856,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1/']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1/']",
+            "the build's library-test executable 'kestrike-1/' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of empty feature argument",
@@ -8396,7 +8906,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of no file ahead of LTO",
@@ -8429,7 +8949,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['absent']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['absent']",
+            "the build's library-test executable 'absent' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of LTO ahead of features",
@@ -8462,7 +8992,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of features ahead of Git",
@@ -8502,7 +9042,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of escaped digest name",
@@ -8542,7 +9092,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['./\\udcc3\\udca9/']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['./\\udcc3\\udca9/']",
+            "the build's library-test executable './\\udcc3\\udca9/' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "identity lines of full profile",
@@ -8582,7 +9142,17 @@
         "text": "scan-barriers: refused: the build named 1 kestrike library-test executables: ['kestrike-1']\n"
       },
       "exit": 2,
-      "after": {}
+      "after": {},
+      "difference": {
+        "stated": "an executable that is no regular file is refused by its path, and the count is not",
+        "words": [
+          [
+            "the build named 1 kestrike library-test executables: ['kestrike-1']",
+            "the build's library-test executable 'kestrike-1' is no regular file on this host"
+          ]
+        ],
+        "outputs": []
+      }
     },
     {
       "name": "demangler suffix",

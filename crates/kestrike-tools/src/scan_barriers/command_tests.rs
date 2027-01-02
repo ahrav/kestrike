@@ -765,6 +765,26 @@ fn select_prints_the_bytes_of_a_path_that_is_no_utf_8() {
     assert_eq!((exit, out, err), (0, name, Vec::new()));
 }
 
+#[test]
+fn a_selected_executable_that_is_gone_is_refused_as_no_regular_file() {
+    let case = Case::new("barrier-gone");
+    let executable = case.0.0.join("kestrike-gone");
+    let (_, message) = artifact(&executable);
+    case.plant("build.json", format!("{message}\n").as_bytes());
+    let build = case.arg("build.json");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args = ["select", "--cargo-json", build.as_str()];
+    let exit = case.streams(&case.environ(&[]), &args, &mut out, &mut err);
+    let refused = format!(
+        "scan-barriers: refused: the build's library-test executable '{}' is no regular file on this host\n",
+        executable.display()
+    );
+    assert_eq!(
+        (exit, out, String::from_utf8(err).expect("the line is text")),
+        (2, Vec::new(), refused)
+    );
+}
+
 /// `identity` records the selected executable's path and SHA-256 digest alongside the CI run ID,
 /// attempt, and job. `revision` records the checkout's `HEAD` commit. `identity` refuses the build if
 /// `CARGO_PROFILE_DEV_LTO` is unset, `--target-features` is empty, or the pins contain invalid

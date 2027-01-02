@@ -432,7 +432,7 @@ const DECLARATION_BLOB: &str = "46d4efd1279c4142d5dbb8fb621af3a5971c9df8";
 /// the repository's top. The record holds each case's name beside the words, files and environment
 /// that the replay runs and the outputs it compares, so the one ID binds a name to its inputs. A
 /// change that states a difference of a case or adds a case states the new ID with it.
-const RECORD_BLOB: &str = "8634433a24732644f80e24abccede4114b084356";
+const RECORD_BLOB: &str = "70465bd3f1d95a22cdb526624565de894b68b738";
 
 /// The record names the base's script and declaration, counts as many cases as its sources state,
 /// and has the Git blob ID [`RECORD_BLOB`]. A record in which the case `demangler crlf` keeps its

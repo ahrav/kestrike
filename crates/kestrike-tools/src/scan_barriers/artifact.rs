@@ -155,6 +155,11 @@ pub(super) fn selected(lines: &[&str]) -> Result<Selected, End> {
             {
                 return Ok(Selected { message, pure });
             }
+            return Err(Refusal::new(format!(
+                "the build's library-test executable {} is no regular file on this host",
+                repr(value)
+            ))
+            .into());
         }
         names.push(message.remove("executable").expect("a counted executable"));
     }
@@ -175,7 +180,8 @@ pub(super) fn selected(lines: &[&str]) -> Result<Selected, End> {
 /// Non-depth parse errors skip a line. Excessive nesting faults with `RecursionError`; a non-object
 /// message, profile or target reached by the predicate faults with `AttributeError`. A scalar kind
 /// other than text faults with `TypeError`, as does a sole matching executable other than text.
-/// A count other than one, a name that designates no regular file or a failed lookup refuses.
+/// A count other than one, a name that designates no regular file or a failed lookup refuses. The refusal by
+/// count lists the names, and the one of a sole name that is no regular file names it alone.
 pub fn artifact(lines: &[&str]) -> Result<Object, End> {
     Ok(selected(lines)?.message)
 }
