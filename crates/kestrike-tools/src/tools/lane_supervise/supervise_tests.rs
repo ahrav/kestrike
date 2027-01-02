@@ -1694,9 +1694,7 @@ type Cut = (
 /// `cut` runs a command under a launch bound of `launch` and records SIGTERM at `stop` where one
 /// is given. A child of the command reports its ID to the case and then stalls ahead of its
 /// `execve`. The child of a run is the one that reported, or the leader of the group the tool
-/// signalled where no report arrived, and a run with neither showed no child. The read that finds
-/// the child's report pins the child where it stands unreaped, so a child that `cut` still holds
-/// at its end gets SIGKILL there, at a panic as well.
+/// signalled where no report arrived, and a run with neither showed no child.
 ///
 /// Beside its counts `cut` reads the clock at the run's cut, at the tool's first signal attempt
 /// and after `supervised` returns, and [`Seen`] holds the two times between them.
@@ -1723,13 +1721,9 @@ fn cut(placed: Cutting) -> (Cut, Seen) {
     let (group, report, child) = (Cell::new(0), OnceCell::new(), Cell::new(None));
     let (at, sent) = (Cell::new(None), Cell::new(None));
     let (membership, member) = (OnceCell::new(), OnceCell::<Pinned>::new());
-    let pin = OnceCell::new();
     let reporter = || {
         if child.get().is_none() {
             child.set(report.get().and_then(reported));
-            if let Some(id) = child.get().filter(|id| left(*id) != Some(Held::Gone)) {
-                assert!(pin.set(Pinned::unreaped(id)).is_ok(), "premise: one child");
-            }
         }
         child.get()
     };

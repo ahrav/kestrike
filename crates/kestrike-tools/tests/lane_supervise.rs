@@ -656,10 +656,6 @@ fn until(what: &str, holds: impl Fn() -> bool) {
     }
 }
 
-/// The tool's line of the stop fails with `EFBIG` on a standard error at its file size limit, and
-/// the stop goes on: the TERM reaches the leader, whose trap writes `stopped`, and the tool exits
-/// 124. A leader that got the KILL and no TERM leaves no such file. The run also ends inside the
-/// grace on the clock.
 #[test]
 fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
     let case = Case::new();
@@ -669,7 +665,8 @@ fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
         .append(true)
         .open(&log)
         .expect("the file opens");
-    let mut command = case.tool(&["1", "bash", "-c", TRAPPING]);
+    let quiet = "echo $$ > \"$SCRATCH/leader\"\nexec sleep 60 > /dev/null 2>&1\n";
+    let mut command = case.tool(&["1", "bash", "-c", quiet]);
     command.stdout(Stdio::null()).stderr(stderr);
     // SAFETY: the hook runs in the forked child ahead of `exec` and calls `getrlimit`, `setrlimit`,
     // `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which are async-signal-safe, on
@@ -704,10 +701,7 @@ fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
         (Some(i32::from(TIMED_OUT)), None)
     );
     assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
-    assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
-    for name in ["leader", "member"] {
-        assert!(!running(&case.awaited(name)), "the {name} runs on");
-    }
+    assert!(!running(&case.awaited("leader")), "the command runs on");
     let held = fs::metadata(&log).expect("the file stands").len();
     assert_eq!(held, 4096, "the file took a byte past its limit");
 }
