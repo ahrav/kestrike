@@ -1,6 +1,6 @@
-//! The kind of a refused mappings path on the public start's own path, over the scripted stages: each state a start refuses its mappings in is matched as a value, beside the sentence that states it.
+//! The kind of a refused mappings path on the public start's own path, over the scripted stages: a start that is refused in one of the states the cases make holds that state's kind as a value, beside the sentence that states it.
 //!
-//! The cases make each state in a directory of their own or over the scripted host, and write each kind and each sentence out here.
+//! The cases make their states in a directory of their own or over the scripted host, and write each kind and each sentence out here, whole. They take a sample of the states a start refuses: the kinds' own text names the rest.
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
@@ -18,6 +18,9 @@ use crate::bind::{Mappings, OwnerLock};
 /// The mark's name in the mappings' directory.
 const MARK: &str = "cell-unstopped";
 
+/// The sentence of a file that the read refuses as no regular file, as too long, as read short or as no UTF-8: one sentence for the four, so the kind alone tells a directory in the file's place from bytes that are no text.
+const NO_RECORD: &str = "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8";
+
 /// The refusal of a start that was refused as the configuration's own under its mappings: the kind and the sentence a caller holds.
 fn refusal(started: Result<Runtime, StartError>) -> MappingsRefusal {
     match started.err() {
@@ -26,15 +29,33 @@ fn refusal(started: Result<Runtime, StartError>) -> MappingsRefusal {
     }
 }
 
-/// A directory that holds no `mappings` file and a file of other text are two states of a refused path, and each is refused under a kind of its own: the first as `Unread`, a file that cannot be read, and the second as `Format`, a file that reads and is no inventory of a format this build reads. Both sentences end with the program that writes the file, so a caller that holds the sentence alone tells the two apart by its words.
+/// Asserts that `refusal` holds `kind` beside the whole of `sentence`.
+#[track_caller]
+fn holds(refusal: &MappingsRefusal, kind: MappingsKind, sentence: &str, what: &str) {
+    let held = (refusal.kind(), refusal.sentence());
+    assert_eq!(held, (kind, sentence), "the kind of {what}");
+}
+
+/// Asserts of each row, a state's name, the refusal a start made in it, and the kind and the sentence the case holds it to, that the refusal holds that kind beside the whole of that sentence. The rows are compared as one table, so a failure shows each row that differs.
+#[track_caller]
+fn hold(rows: &[(&str, MappingsRefusal, MappingsKind, String)]) {
+    let held = rows.iter();
+    let held = held.map(|(what, refusal, ..)| (*what, refusal.kind(), refusal.sentence()));
+    let wanted = rows.iter();
+    let wanted = wanted.map(|(what, _, kind, sentence)| (*what, *kind, sentence.as_str()));
+    assert_eq!(held.collect::<Vec<_>>(), wanted.collect::<Vec<_>>());
+}
+
+/// A directory that holds no `mappings` file, one that holds a directory at that name, and a file whose bytes are no UTF-8 are three states of a refused path, each under a kind of its own: `Unread`, a file that cannot be read; `File`, an entry that is no regular file; and `Format`, a file that reads and is no inventory this build reads. A file of other text is `Format` as well. The directory and the bytes that are no text read by one sentence at one path, so a caller tells them apart by the kind alone.
 ///
-/// The case rejects a start that names one kind for both states, and one that names either state by the other's kind.
+/// The case rejects a start that names one kind for two of the three states, as one that names every failed read `Unread`, and one that takes the kind from the error's number: the directory and the bytes that are no text fail with one number.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
-fn a_directory_with_no_file_and_a_file_of_other_text_are_refused_under_two_kinds() {
+fn a_missing_file_a_directory_in_its_place_and_bytes_that_are_no_text_are_refused_under_three_kinds()
+ {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("kinds-read");
@@ -47,31 +68,54 @@ fn a_directory_with_no_file_and_a_file_of_other_text_are_refused_under_two_kinds
     let file = empty.join("mappings");
     let mut config = bound.config();
     config.mappings = file.clone();
+    let refused = || refusal(scene.public(config.clone()).0);
     // The system's own words for a file that is not there, read by the case's own open of it.
     let no_file = std::fs::File::open(&file).expect_err("the directory holds no file");
-    let absent = refusal(scene.public(config.clone()).0);
-    assert_eq!(
-        absent.kind(),
-        MappingsKind::Unread,
-        "a directory with no file"
-    );
-    assert_eq!(
-        absent.sentence(),
-        format!("{file:?}: the file cannot be read: {no_file}; {BIND_WRITES}")
-    );
-    std::fs::write(&file, "no inventory\n").expect("the case's own file");
+    let absent = refused();
+
+    std::fs::create_dir(&file).expect("the case's own entry");
+    let closed = std::fs::set_permissions(&file, Permissions::from_mode(0o700));
+    closed.expect("the case's own entry");
+    let directory = refused();
+    std::fs::remove_dir(&file).expect("the case's own entry");
+
+    // Two bytes that open no UTF-8 sequence, in a file the rule of owner admits.
+    std::fs::write(&file, [0xff, 0xfe, b'\n']).expect("the case's own file");
     let closed = std::fs::set_permissions(&file, Permissions::from_mode(0o600));
     closed.expect("the case's own file");
-    let other_text = refusal(scene.public(config).0);
-    assert_eq!(
-        other_text.kind(),
-        MappingsKind::Format,
-        "a file of other text"
-    );
-    assert_eq!(
-        other_text.sentence(),
-        format!("{file:?}: the file holds no line of a format this build reads; {BIND_WRITES}")
-    );
+    let no_text = refused();
+
+    std::fs::write(&file, "no inventory\n").expect("the case's own file");
+    let other_text = refused();
+
+    let no_record = format!("{file:?}: {NO_RECORD}; {BIND_WRITES}");
+    let rows = [
+        (
+            "a directory with no file",
+            absent,
+            MappingsKind::Unread,
+            format!("{file:?}: the file cannot be read: {no_file}; {BIND_WRITES}"),
+        ),
+        (
+            "a directory in the file's place",
+            directory,
+            MappingsKind::File,
+            no_record.clone(),
+        ),
+        (
+            "bytes that are no text",
+            no_text,
+            MappingsKind::Format,
+            no_record,
+        ),
+        (
+            "a file of other text",
+            other_text,
+            MappingsKind::Format,
+            format!("{file:?}: the file holds no line of a format this build reads; {BIND_WRITES}"),
+        ),
+    ];
+    hold(&rows);
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
         0,
@@ -79,15 +123,15 @@ fn a_directory_with_no_file_and_a_file_of_other_text_are_refused_under_two_kinds
     );
 }
 
-/// Each state in which the public start refuses its mappings ahead of its function's claim is refused under the kind of that state, beside its sentence: a directory that does not stand and one another user can write, as `Directory`; a path through a proc file system, as `Proc`; a lock that a second holder has, as `Lock`; a file another user can write, as `File`; a record of an earlier build's format, as `OtherFormat`; and an inventory that records a storage controller, beside the interface or alone, as `Role`. The case makes each state in a directory of its own, as the user that runs it.
+/// States in which the public start refuses its mappings ahead of its function's claim, each under its kind and beside its whole sentence: a directory that does not stand, one another user can write and a regular file in the directory's place, as `Directory`; a path at or below `/proc`, which the walk refuses by its name, as `Proc`; a lock that a second holder has, as `Lock`; a lock's name that links a directory, as `LockStep`; a file another user can write, as `File`; a file whose one `format=` line names a format this build does not read, as `OtherFormat`; and an inventory that records a storage controller, beside the interface or alone, as `Role`. The case makes each state in a directory of its own, as the user that runs it.
 ///
-/// The case rejects a start that names one kind for two of these states, as one that names every refusal of the directory's walk `Directory` or every refusal of the read `Format`, and one whose refusal holds the kind of one state and the sentence of another.
+/// The case rejects a start that names one kind for two of these states, as one that names every refusal of the directory's walk `Directory` or every refusal of the read `Format`; one that names a failure ahead of the lock's first try, the duplication of a descriptor that is no directory's, as the lock's; one that names a lock entry no wait gives back as a held lock; and one whose refusal holds the kind of one state and the sentence of another.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
-fn each_state_the_start_refuses_ahead_of_its_claim_names_its_kind() {
+fn states_the_start_refuses_ahead_of_its_claim_name_their_kinds() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("kinds-ahead");
@@ -105,8 +149,8 @@ fn each_state_the_start_refuses_ahead_of_its_claim_names_its_kind() {
         moded.expect("the case's own directory");
         made
     };
-    let file = |directory: &Path, text: &str, mode: u32| {
-        let written = directory.join("mappings");
+    let file = |directory: &Path, name: &str, text: &str, mode: u32| {
+        let written = directory.join(name);
         std::fs::write(&written, text).expect("the case's own file");
         let moded = std::fs::set_permissions(&written, Permissions::from_mode(mode));
         moded.expect("the case's own file");
@@ -115,10 +159,20 @@ fn each_state_the_start_refuses_ahead_of_its_claim_names_its_kind() {
 
     let absent = bound.root.join("absent");
     let open = directory("open", 0o777);
-    let loose = file(&directory("loose", 0o700), "no inventory\n", 0o666);
-    let earlier = directory("earlier", 0o700);
-    let earlier = file(&earlier, "format=3\nan earlier build's record\n", 0o600);
-    // The walk refuses the first path it meets at or below `/proc`, by that path: here the directory as the case names it.
+    // A regular file where the path names the mappings' directory: the walk judges its owner and its mode, and the duplication of its descriptor as a directory's fails ahead of any lock entry.
+    let plain = file(&bound.root, "plain", "", 0o600);
+    // A directory at the lock's name: the lock's pin reads an entry that is no regular file, which no holder gives back.
+    let typed = directory("typed", 0o700);
+    std::fs::create_dir(typed.join("bind.lock")).expect("the case's own entry");
+    let loose = file(
+        &directory("loose", 0o700),
+        "mappings",
+        "no inventory\n",
+        0o666,
+    );
+    let other = directory("other", 0o700);
+    let other = file(&other, "mappings", "format=3\nany text\n", 0o600);
+    // The walk refuses a path at or below `/proc` by its name, ahead of any read of it: here the directory as the case names it.
     let proc = Path::new("/proc/self/cwd");
     let rows = [
         (
@@ -136,12 +190,24 @@ fn each_state_the_start_refuses_ahead_of_its_claim_names_its_kind() {
             ),
         ),
         (
-            "a path through a proc file system",
+            "a regular file in the directory's place",
+            refused(&plain.join("mappings")),
+            MappingsKind::Directory,
+            format!("the lock of {plain:?}: Not a directory (os error 20)"),
+        ),
+        (
+            "a path under /proc",
             refused(&proc.join("mappings")),
             MappingsKind::Proc,
             format!(
                 "the mappings' directory: {proc:?} is an entry of a proc file system, which names another directory to another process"
             ),
+        ),
+        (
+            "a lock's name that links a directory",
+            refused(&typed.join("mappings")),
+            MappingsKind::LockStep,
+            format!("the lock of {typed:?}: permission denied"),
         ),
         (
             "a file another user can write",
@@ -152,31 +218,26 @@ fn each_state_the_start_refuses_ahead_of_its_claim_names_its_kind() {
             ),
         ),
         (
-            "a record of an earlier build's format",
-            refused(&earlier),
+            "a file whose one format line names a format this build does not read",
+            refused(&other),
             MappingsKind::OtherFormat,
             format!(
-                "{earlier:?}: the file holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it"
+                "{other:?}: the file holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it"
             ),
         ),
     ];
-    for (what, refusal, kind, sentence) in rows {
-        assert_eq!(refusal.kind(), kind, "the kind of {what}");
-        assert_eq!(refusal.sentence(), sentence, "the sentence of {what}");
-    }
+    hold(&rows);
 
-    // The lock's own words for a second holder, read by the case's own second take of it.
+    // A second holder of the lock, and the standard library's own error of a lock that another open file holds: the case's own open of the lock's file and its own try, on no path of the start.
     let entry = bound.root.join("mappings");
     let holder = OwnerLock::acquire(&bound.root).expect("the case's own directory");
-    let held = OwnerLock::acquire(&bound.root).map(drop);
-    let held = held.expect_err("a second take of a held lock");
+    let second = std::fs::File::open(bound.root.join("bind.lock")).expect("the lock's file");
+    let held = second.try_lock().expect_err("a second lock of a held file");
+    let held = std::io::Error::from(held);
     let locked = refused(&entry);
     drop(holder);
-    assert_eq!(locked.kind(), MappingsKind::Lock, "the kind of a held lock");
-    assert_eq!(
-        locked.sentence(),
-        format!("the lock of {:?}: {held}", bound.root)
-    );
+    let sentence = format!("the lock of {:?}: {held}", bound.root);
+    holds(&locked, MappingsKind::Lock, &sentence, "a held lock");
 
     let controller = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
     let alone = Mappings {
@@ -192,9 +253,8 @@ fn each_state_the_start_refuses_ahead_of_its_claim_names_its_kind() {
     ];
     for (inventory, lines) in owners {
         inventory.write(&entry).expect("the case's own inventory");
-        let owner = refused(&entry);
-        assert_eq!(owner.kind(), MappingsKind::Role, "{lines}");
-        assert_eq!(owner.sentence(), format!("{entry:?}: {lines}"));
+        let sentence = format!("{entry:?}: {lines}");
+        holds(&refused(&entry), MappingsKind::Role, &sentence, &lines);
     }
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
@@ -218,8 +278,8 @@ fn claimed(
     refusal(started)
 }
 
-/// Asserts, for each state in which the public start refuses its mappings at its function's claim, at the mark of the boot or behind its bring-up's check of the host, that the refusal holds the kind of that state beside its sentence, with `plant` as the defect planted on each start's polling thread. A record written on another instance and one that names another boot are `NotCurrent`; a function that does not show the mark its record states is `OtherFunction`; a function on its kernel driver is `Claim`; a host whose boot ID does not read is `HostUnread`; a mark that holds the running boot's ID is `Marked`; and a mark's name that links no regular file is `MarkStep`.
-fn each_state_at_and_behind_the_claim_names_its_kind(plant: Option<Plant>) {
+/// Asserts, for states in which the public start refuses its mappings at its function's claim, at the mark of the boot or behind its bring-up's check of the host, that the refusal holds the kind of that state beside its whole sentence, with `plant` as the defect planted on each start's polling thread. A record written on another instance and one that names another boot, by a well-formed identity or by other text, are `NotCurrent`; a function that does not show the mark its record states is `OtherFunction`; a function on its kernel driver is `Claim`; a host whose boot ID does not read is `HostUnread`; a mark that holds the running boot's ID is `Marked`; and a mark's name that links a directory is `MarkStep`.
+fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("kinds-claimed");
@@ -227,11 +287,15 @@ fn each_state_at_and_behind_the_claim_names_its_kind(plant: Option<Plant>) {
     let file = bound.root.join("mappings");
     let mut other = mappings(false);
     other.instance = "i-0fffffffffffffff0".into();
+    // A boot identity of the kernel's form, another than the one the scripted host reads, and a text that is no boot identity: the check compares two texts.
+    let mut another = mappings(false);
+    another.boot = "8c1f0e7a-2b39-4d56-a4c0-17e9d3b5f682".into();
     let mut earlier = mappings(false);
     earlier.boot = "earlier".into();
     // A record that states a mark the scratch host's function does not show: the scripted claim is the production one over that host.
     let mut exchanged = mappings(false);
     exchanged.marks.eni = Some(crate::bind::InstanceMark::of(u64::MAX));
+    let differs = "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them";
     let records = [
         (
             "a record of another instance",
@@ -241,9 +305,15 @@ fn each_state_at_and_behind_the_claim_names_its_kind(plant: Option<Plant>) {
         ),
         (
             "a record of another boot",
+            another,
+            MappingsKind::NotCurrent,
+            differs.to_owned(),
+        ),
+        (
+            "a record whose boot identity is other text",
             earlier,
             MappingsKind::NotCurrent,
-            "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them".to_owned(),
+            differs.to_owned(),
         ),
         (
             "an exchanged function",
@@ -255,8 +325,7 @@ fn each_state_at_and_behind_the_claim_names_its_kind(plant: Option<Plant>) {
     for (what, inventory, kind, sentence) in records {
         inventory.write(&file).expect("the case's own inventory");
         let refusal = claimed(&scene, &bound, plant, |_| {});
-        assert_eq!(refusal.kind(), kind, "the kind of {what}");
-        assert_eq!(refusal.sentence(), format!("{file:?}: {sentence}"));
+        holds(&refusal, kind, &format!("{file:?}: {sentence}"), what);
     }
     let written = mappings(false).write(&file);
     written.expect("the case's own inventory");
@@ -264,67 +333,61 @@ fn each_state_at_and_behind_the_claim_names_its_kind(plant: Option<Plant>) {
     let unbound = claimed(&scene, &bound, plant, |script| {
         script.driver.set(Some("ena"));
     });
-    let kernel = "the kind of a function on its kernel driver";
-    assert_eq!(unbound.kind(), MappingsKind::Claim, "{kernel}");
-    assert_eq!(
-        unbound.sentence(),
-        format!("{file:?}: Inventory(\"binding\")")
-    );
+    let sentence = format!("{file:?}: Inventory(\"binding\")");
+    let what = "a function on its kernel driver";
+    holds(&unbound, MappingsKind::Claim, &sentence, what);
 
     let unread = claimed(&scene, &bound, plant, |script| {
         script.plant.set(Some(bringup_tests::Plant::Unidentified));
     });
-    let host = "the kind of a host whose boot ID does not read";
-    assert_eq!(unread.kind(), MappingsKind::HostUnread, "{host}");
-    assert_eq!(
-        unread.sentence(),
-        format!(
-            "{file:?}: the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot"
-        )
+    let sentence = format!(
+        "{file:?}: the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot"
     );
+    let what = "a host whose boot ID does not read";
+    holds(&unread, MappingsKind::HostUnread, &sentence, what);
 
     let mark = bound.root.join(MARK);
     std::fs::write(&mark, BOOT).expect("the case's own directory");
     let marked = claimed(&scene, &bound, plant, |_| {});
-    assert_eq!(marked.kind(), MappingsKind::Marked, "a mark of this boot");
-    assert_eq!(
-        marked.sentence(),
-        format!(
-            "{file:?}: {MARK} holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start"
-        )
+    let sentence = format!(
+        "{file:?}: {MARK} holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start"
+    );
+    holds(
+        &marked,
+        MappingsKind::Marked,
+        &sentence,
+        "a mark of this boot",
     );
     std::fs::remove_file(&mark).expect("the case's own mark");
 
-    // No regular file at the mark's name: the admission's read of it fails, which says nothing of a boot.
+    // A directory at the mark's name: the admission's read of the mark refuses an entry that is no regular file as invalid data, ahead of the entry's bytes, and says nothing of a boot.
     std::fs::create_dir(&mark).expect("the case's own directory");
     let unjudged = claimed(&scene, &bound, plant, |_| {});
-    let step = "the kind of a mark that does not read";
-    assert_eq!(unjudged.kind(), MappingsKind::MarkStep, "{step}");
-    let read = format!("{file:?}: {MARK}: read: ");
-    assert!(unjudged.sentence().starts_with(&read), "{unjudged}");
-    assert!(!unjudged.sentence().contains("reboot"), "{unjudged}");
+    let sentence = format!("{file:?}: {MARK}: read: invalid data");
+    let what = "a mark's name that links a directory";
+    holds(&unjudged, MappingsKind::MarkStep, &sentence, what);
 }
 
-/// The states a start meets at its function's claim, at the mark of the boot and behind its bring-up's check of the host are each refused under their own kind.
+/// States a start meets at its function's claim, at the mark of the boot and behind its bring-up's check of the host are refused under their own kinds, each beside its whole sentence.
 ///
-/// The case rejects a start whose refusals of an inventory name one kind for two states, as one that names every state the check of the running host refuses `NotCurrent`, and one that names a failed read of the mark as a standing mark, which would send an operator to a reboot that corrects nothing.
+/// The case rejects a start whose refusals of an inventory name one kind for two states, as one that names every state the check of the running host refuses `NotCurrent`, and one that names a failed read of the mark as a standing mark.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
-fn each_state_the_start_refuses_at_and_behind_its_claim_names_its_kind() {
-    each_state_at_and_behind_the_claim_names_its_kind(None);
+fn states_the_start_refuses_at_and_behind_its_claim_name_their_kinds() {
+    states_at_and_behind_the_claim_name_their_kinds(None);
 }
 
 /// The control of `hosted-start-names-the-kind-of-its-refused-mappings-path`: a start whose refusals of an inventory all name the kind of a record that is not current refuses an exchanged function as `NotCurrent`.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
 #[should_panic(expected = "the kind of an exchanged function")]
 fn negative_control_a_start_that_names_every_refused_inventory_not_current_misnames_an_exchanged_function()
  {
-    each_state_at_and_behind_the_claim_names_its_kind(Some(Plant::EveryInventoryNotCurrent));
+    states_at_and_behind_the_claim_name_their_kinds(Some(Plant::EveryInventoryNotCurrent));
 }

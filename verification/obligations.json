@@ -17958,9 +17958,9 @@
       "invariant": "each refusal of a mappings path that a hosted start or the configuration's check returns holds the kind of the state it met as a value (MappingsRefusal::kind in native/hosted/config.rs) beside the sentence that states it, and each place that builds a refusal names one kind: a path that is no absolute path of a mappings file is Path; a directory that does not stand and one another user can write are Directory; a path through a proc file system is Proc; a lock a second holder has is Lock; a file another user can write is File; a directory with no file is Unread; a file of other text is Format; a record of a format another build wrote is OtherFormat; an owner's inventory, a controller beside the interface or alone, is Role; a record of another instance and one of another boot are NotCurrent; a function that does not show the mark its record states is OtherFunction; a function on its kernel driver is Claim; a host whose boot ID does not read is HostUnread; a mark that holds the running boot's ID is Marked; and a mark's name that links no regular file is MarkStep; each refusal's sentence is the one its state reads in the line the configuration's error prints behind the field",
       "job": "workspace",
       "tests": [
-        "native::hosted::runtime_tests::mappings_kinds::a_directory_with_no_file_and_a_file_of_other_text_are_refused_under_two_kinds",
-        "native::hosted::runtime_tests::mappings_kinds::each_state_the_start_refuses_ahead_of_its_claim_names_its_kind",
-        "native::hosted::runtime_tests::mappings_kinds::each_state_the_start_refuses_at_and_behind_its_claim_names_its_kind"
+        "native::hosted::runtime_tests::mappings_kinds::a_missing_file_a_directory_in_its_place_and_bytes_that_are_no_text_are_refused_under_three_kinds",
+        "native::hosted::runtime_tests::mappings_kinds::states_the_start_refuses_ahead_of_its_claim_name_their_kinds",
+        "native::hosted::runtime_tests::mappings_kinds::states_the_start_refuses_at_and_behind_its_claim_name_their_kinds"
       ],
       "controls": [
         {
