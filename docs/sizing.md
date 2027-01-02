@@ -2584,6 +2584,46 @@ In simulation objects of one lifetime keep the rate of long-lived ones on a rota
 disk and on an `ebs` volume. Lifetimes that alternate between seconds and a day keep
 less of it on both, since two streams share a write command's bytes.
 
+The table's turn says when the loss comes. It is the time in which an owner's fills
+of new keys replace every object that rests on its volume: at most `keys_max` over
+those fills a second. Where nobody reads the objects, one whose lifetime is longer
+than the turn is evicted before it ends, and one whose lifetime is shorter ends in
+its place. A deadline stands in whole seconds
+([A put's life](agents/hosted-client.md#a-puts-life)), so an object can end up to one
+second ahead of its lifetime.
+
+In simulation owners of three counts of keys, whose every other key asked the shorter
+lifetime and the rest a day, read as follows. No device ran.
+
+- On `ebs` an owner whose shorter lifetime could end inside the turn kept less of the
+  rate: at each count of keys with objects of one unit, and at the least count with
+  objects of two and of three units. Each ended object leaves a hole between living
+  ones. The volume gives a fill the smallest free run that holds it
+  (`ExtentAllocator::search` in `crates/kestrike/src/storage/extent/allocator.rs`),
+  and a write joins only a run that it adjoins (`join_at` in
+  `crates/kestrike/src/storage/volume/write.rs`), so each fill leaves in a write
+  command of its own.
+- On `ebs` an owner of objects of one unit whose shorter lifetime stood well over the
+  turn, and whose fills did not pause, kept the rate of long-lived objects in the
+  cells that ran.
+- On `ebs` the loss stays. An owner there whose fills paused for longer than the
+  shorter lifetime kept less from then to the end of its run, also with a shorter
+  lifetime of four turns, under which no object ended again: the eviction takes the
+  objects in the order of their fills, and each leaves one hole as before. So count
+  the turn at the least rate of fills that an owner meets: a pause that outlasts the
+  shorter lifetime brings the loss. No run showed the rate come back.
+- On `hdd` an owner of objects of one unit whose volume held units for more than
+  twice its objects at rest lost nothing in the cells that ran: not with a shorter
+  lifetime inside the turn, and not behind a pause with one over it. Its records
+  follow one another in the order of place (`ExtentAllocator::next_fit`). An owner
+  whose volume held few units beyond those of its objects at rest lost far more than
+  an owner on `ebs`, both with a shorter lifetime well inside the turn and behind a
+  pause: its fills then wait for ended objects to leave, and few leave for each
+  answer of the disk.
+
+Other shares of short-lived keys, larger objects, gets beside the fills and a device
+were not run. For them the sentence on lifetimes that alternate stands as it is.
+
 ## The delta region of a volume
 
 A new volume lays out four delta blocks a key, at least 256, up to 16,384,
