@@ -11,7 +11,9 @@
 //! under its storage's prefix layout, whose delta region holds [`REGION`] blocks, and a case opens the tenure's
 //! suffix log under the volume's own pair and that layout, so the volume's delta writer writes each block the case
 //! seals. A case builds the log's state through the storage's suffix entry: it opens the log at a start, a reserved
-//! end and a floor, seals blocks as a flush does, and raises an end as a store step does.
+//! end and a floor, seals blocks as a flush does, and raises an end as a store step does. The table of the shard
+//! hold at the ends of an open log runs each row on a storage that admits an object of three extents and whose
+//! region holds [`WIDE`] blocks.
 //!
 //! A sealed block leaves the open block empty, so the record of a FILL ends in the block the head names, and the
 //! head's place against the log's ends decides what the log answers. At or past the tenure's bound the PREPARE ends
@@ -30,18 +32,21 @@ use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::super::put::{PutConfig, PutReport};
 use super::super::upload::UploadOutcome;
 use super::{
-    Scene, error, escrow, prepare, publish_upload, request, scene_over, three_extent_storage,
-    three_extents,
+    Scene, error, escrow, prepare, publish_upload, refusal_parts, request, scene_over,
+    three_extent_storage, three_extents,
 };
 use crate::failover::records::{Suffix, delta_blocks};
 use crate::index::ShardIndex;
 use crate::storage::checkpoint::SuffixLimits;
 use crate::storage::owner_fixture::{
-    BODY_CAP, CHUNK_LEN, FIXTURE, PUTS, storage_marked, storage_prefixed_as,
+    BODY_CAP, CHUNK_LEN, FIXTURE, PREFIX_UNITS, PUTS, Shape, TestPlatform, grow_prefix,
+    sequence_storage_changed, storage_marked, storage_prefixed_as,
 };
 use crate::storage::record::Crc32c;
 use crate::storage::volume_fixture::prefix_layout;
-use crate::storage::{CacheVersion, FillReserveError, Readiness, SuffixShort, WorkBudget};
+use crate::storage::{
+    CacheVersion, Decision, FillReserveError, Readiness, Storage, SuffixShort, WorkBudget,
+};
 
 /// The delta blocks of the scenes' layout: the tenure's bound lies this many blocks past the log's start, as no
 /// scene's log turns but the one that ends its ring.
@@ -91,13 +96,24 @@ fn log_scene(body: impl FnOnce(Scene<'_, '_>)) {
 pub(in crate::net) fn open(
     scene: &Scene<'_, '_>,
     limits: SuffixLimits,
+    ends: (u64, u64),
+    floor: u64,
+) {
+    open_over(scene, REGION, limits, ends, floor);
+}
+
+/// [`open`] on a scene whose layout holds a delta region of `region` blocks.
+fn open_over(
+    scene: &Scene<'_, '_>,
+    region: u64,
+    limits: SuffixLimits,
     (start, end): (u64, u64),
     floor: u64,
 ) {
     let layout = prefix_layout(scene.storage);
     assert_eq!(
         delta_blocks(&layout),
-        REGION,
+        region,
         "premise: the region's blocks"
     );
     let (shard, session) = (scene.storage.attached_pair()).expect("premise: an attached volume");
@@ -119,9 +135,15 @@ pub(in crate::net) fn open(
 pub(in crate::net) fn seal(scene: &mut Scene<'_, '_>) -> u64 {
     let head =
         (scene.storage.with_suffix(|log| log.seal_cut())).expect("premise: a free capture mutex");
+    written(scene, head);
+    head
+}
+
+/// Turns the scene until the volume's delta writer wrote every block below `head`.
+fn written(scene: &mut Scene<'_, '_>, head: u64) {
     for _ in 0..TURNS {
         if scene.storage.with_suffix(|log| log.durable()) == Ok(head) {
-            return head;
+            return;
         }
         scene.turns(1);
     }
@@ -140,6 +162,23 @@ fn spend(scene: &mut Scene<'_, '_>, blocks: u64) -> u64 {
             "premise: the log takes the record: {appended:?}"
         );
         head = seal(scene);
+    }
+    head
+}
+
+/// [`spend`] in no turn of the scene: the owner takes no poll meanwhile and no sealed block is written. Returns the
+/// head.
+fn spend_unwritten(scene: &Scene<'_, '_>, blocks: u64) -> u64 {
+    let mut head =
+        (scene.storage.with_suffix(|log| log.head())).expect("premise: a free capture mutex");
+    for _ in 0..blocks {
+        let appended = scene.storage.probe_append(1_000);
+        assert!(
+            matches!(appended, Some(Ok(_))),
+            "premise: the log takes the record: {appended:?}"
+        );
+        head = (scene.storage.with_suffix(|log| log.seal_cut()))
+            .expect("premise: a free capture mutex");
     }
     head
 }
@@ -810,6 +849,246 @@ fn a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold() {
         ready.extend(replies(&mut scene));
         assert_eq!(ready, [(Kind::PutReady, None)]);
     });
+}
+
+/// The delta blocks of the layout under the shard hold's table: room past the head for two records of the widest
+/// body, the one a PREPARE is admitted for and the one a fresh PREPARE is admitted for behind the step that ends a
+/// state.
+const WIDE: u64 = 2 * (SPAN + 1);
+
+/// The body of the object under the shard hold's table, which spans three extents of 253,952 bytes.
+const THREE_EXTENT_BODY: u32 = 2 * 253_952 + 1;
+
+/// A sequence storage of 768 units and eight slots whose caps admit a body of three extents, over a metadata
+/// prefix whose delta region holds [`WIDE`] blocks; with one placement's steps, the gate try plus the extent work
+/// bound.
+fn three_extent_storage_over_a_wide_region() -> (Storage<TestPlatform>, usize) {
+    let shape = Shape {
+        units: 768,
+        slots: 8,
+    };
+    let body = THREE_EXTENT_BODY as usize;
+    let limits = (4, PUTS, PUTS as usize);
+    let storage = sequence_storage_changed(body, shape, limits, (2, 1), |volume| {
+        grow_prefix(volume, PREFIX_UNITS - REGION + WIDE);
+    });
+    let Decision::Admit(admitted) = storage.decide_admission(Some(0), Some(body)) else {
+        panic!("premise: the caps admit the object");
+    };
+    assert_eq!(
+        admitted.extents(),
+        3,
+        "premise: the body spans three extents"
+    );
+    let steps = 1 + storage.pool_report().unwrap().extent_bound;
+    (storage, steps)
+}
+
+/// What a store step applies behind a refused shard hold.
+enum Step {
+    /// The sealed blocks are written, and the certified end stands at the head.
+    Certify,
+    /// A sample applies this floor, and the step extends the reserved end to this block.
+    Raise(u64, u64),
+}
+
+/// One state of an open log at the shard hold of an object of three extents.
+struct Hold {
+    state: &'static str,
+    /// The uncertified allowance the log opens under.
+    uncertified: u64,
+    /// The log's start and the reserved end it is opened with, over a settled floor of 0.
+    opened: (u64, u64),
+    /// The blocks spent behind the PREPARE, which carry the head to the end the state names.
+    spent: u64,
+    /// The storage's answer at the state.
+    cause: FillReserveError,
+    status: Status,
+    step: Step,
+    /// What a fresh PREPARE of the object draws behind the step.
+    fresh: Reply,
+}
+
+/// The refused reservations of the owner's PUT report: all of them, those under each pressure cause, those under a
+/// failed write, a bootstrap and each cause of the log, and those for want of the journal's room and of a class's.
+fn refused_counts(report: &PutReport) -> (u64, [u64; 4], [u64; 4], [u64; 2]) {
+    (
+        report.reserve_refused,
+        refusal_parts(report),
+        [
+            report.reserve_refused_writes_failed,
+            report.reserve_refused_bootstrapping,
+            report.reserve_refused_history_unready,
+            report.reserve_refused_history_full,
+        ],
+        [report.refused_journal, report.refused_class],
+    )
+}
+
+/// The shard hold of an object of several extents reads the log's whole plan, and the owner ends the PUT with the
+/// status of the storage's answer. Each row opens the log over a region of [`WIDE`] blocks with room for the PUT's
+/// PREPARE, which is admitted and whose placement waits for a turn, and then spends the log to one of its ends in
+/// no turn of the scene: a reserved end below the capacity, a certified end whose uncertified allowance is spent,
+/// the tenure's bound, and a capacity below the bound. The product reaches each state the same way: a placement
+/// holds no grant while it places, so the journal's room counts no record for it, and other records spend the log
+/// in the turns it takes. At the first two ends the placement ends `Contended` and at the last two
+/// `ObjectPressure`, in the turn of its shard hold: one PUT ERROR and no READY, one refused reservation under the
+/// cause of the log that the status names and under no other, no payload write, no live PUT and nothing in
+/// escrow, and service returns the extents it placed, so the pool's ledger reads as it did before the PREPARE.
+/// Behind the store step that ends a state, a higher reserved end, the written blocks certified, or a floor at the
+/// log's start and the end past it, a fresh PREPARE of the object reaches READY, the grant of its shard hold. No
+/// step ends the bound inside a tenure, and a later tenure does: under a higher floor and a higher end the fresh
+/// PREPARE ends `ObjectPressure` in the poll that takes it. The object spans its three extents by its body, where
+/// the object of the placement refused under a log that never opened spans them by its metadata: the fixture that
+/// takes a wider metadata prefix, and with it a delta region of [`WIDE`] blocks, holds objects of 64 metadata
+/// bytes, and the storage asserts the three extents as its premise. The owner runs with joins off, as that
+/// placement does.
+#[test]
+fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of_its_shard_hold() {
+    /// The blocks a log must hold past its head for a PREPARE to be admitted: one record of the widest body.
+    const ROOM: u64 = SPAN + 1;
+    let refused = |status| (Kind::PutError, Some(status));
+    let rows = [
+        Hold {
+            state: "a spent reserved end",
+            uncertified: LIMITS.uncertified,
+            opened: (0, ROOM),
+            spent: ROOM,
+            cause: FillReserveError::HistoryUnready,
+            status: Status::Contended,
+            step: Step::Raise(0, WIDE),
+            fresh: (Kind::PutReady, None),
+        },
+        Hold {
+            state: "a certified end whose allowance is spent",
+            uncertified: ROOM,
+            opened: (0, WIDE),
+            spent: ROOM,
+            cause: FillReserveError::HistoryUnready,
+            status: Status::Contended,
+            step: Step::Certify,
+            fresh: (Kind::PutReady, None),
+        },
+        Hold {
+            state: "the tenure's bound",
+            uncertified: LIMITS.uncertified,
+            opened: (0, WIDE),
+            spent: WIDE,
+            cause: FillReserveError::HistoryFull,
+            status: Status::ObjectPressure,
+            step: Step::Raise(WIDE, 2 * WIDE),
+            fresh: refused(Status::ObjectPressure),
+        },
+        Hold {
+            state: "the capacity",
+            uncertified: LIMITS.uncertified,
+            opened: (ROOM, WIDE),
+            spent: ROOM,
+            cause: FillReserveError::HistoryFull,
+            status: Status::ObjectPressure,
+            step: Step::Raise(ROOM, ROOM + WIDE),
+            fresh: (Kind::PutReady, None),
+        },
+    ];
+    for row in rows {
+        let state = row.state;
+        let (storage, steps) = three_extent_storage_over_a_wide_region();
+        let config = OwnerConfig {
+            lookup_work: steps,
+            follow: super::super::parked::FollowConfig::OFF,
+            ..OWNER
+        };
+        scene_over(storage, config, &PRINCIPALS, |mut scene| {
+            /// The owner's replies in the poll that takes a PREPARE of the object as request `generation`.
+            fn prepared(scene: &mut Scene<'_, '_>, generation: u64) -> Vec<Reply> {
+                let at = request(1, generation);
+                let serial = scene.begin(1, at, 10);
+                let shape = prepare(serial, THREE_EXTENT_BODY, 60_000);
+                let header = scene.frame(1, Kind::PutPrepare, at, 10, shape);
+                scene.inject(1, &header);
+                scene.polls(1);
+                replies(scene)
+            }
+            let limits = SuffixLimits {
+                uncertified: row.uncertified,
+                ..LIMITS
+            };
+            open_over(&scene, WIDE, limits, row.opened, 0);
+            let before = scene.owner.put_report();
+            let writes = scene.owner.volume_report().writes_submitted;
+            let ledger = scene.ledger();
+            assert_eq!(
+                (
+                    scene.storage.admits_prepare(3, 1),
+                    refused_counts(&before),
+                    prepared(&mut scene, 1),
+                    scene.live()
+                ),
+                (Ok(Ok(())), (0, [0; 4], [0; 4], [0; 2]), Vec::new(), 1),
+                "premise, {state}: the log admits the PREPARE, and its placement waits for a turn"
+            );
+            let head = spend_unwritten(&scene, row.spent);
+            assert_eq!(
+                (
+                    scene.storage.with_suffix(|log| log.is_open()),
+                    scene.storage.admits_fill_record(3)
+                ),
+                (Ok(true), Err(row.cause)),
+                "premise, {state}: the open log refuses the PUT's record at block {head}"
+            );
+            scene.polls(8);
+            assert_eq!(
+                replies(&mut scene),
+                [refused(row.status)],
+                "{state}: the shard hold's turn refuses the placement and grants nothing"
+            );
+            let after = scene.owner.put_report();
+            let unready = u64::from(row.cause == FillReserveError::HistoryUnready);
+            let full = u64::from(row.cause == FillReserveError::HistoryFull);
+            assert_eq!(
+                (
+                    refused_counts(&after),
+                    (after.failed_publish, after.published),
+                    scene.live(),
+                    escrow(&scene),
+                    scene.owner.volume_report().writes_submitted - writes
+                ),
+                (
+                    (1, [0; 4], [0, 0, unready, full], [0; 2]),
+                    (before.failed_publish, before.published),
+                    0,
+                    0,
+                    0
+                ),
+                "{state}: one refused reservation under the log's cause alone, and nothing of the PUT left: {after:?}"
+            );
+            scene.turns(SERVICE_TURNS);
+            assert_eq!(
+                scene.ledger(),
+                ledger,
+                "{state}: service returned the refused placement's extents"
+            );
+            if matches!(row.step, Step::Certify) {
+                written(&mut scene, head);
+            }
+            let stepped = scene.storage.with_suffix(|log| match row.step {
+                Step::Certify => log.certified(head),
+                Step::Raise(floor, end) => {
+                    log.covered(floor);
+                    log.extend(end);
+                }
+            });
+            stepped.expect("premise: a free capture mutex");
+            let mut fresh = prepared(&mut scene, 2);
+            scene.polls(40);
+            fresh.extend(replies(&mut scene));
+            assert_eq!(
+                fresh,
+                [row.fresh],
+                "{state}: a fresh PREPARE of the object behind the step"
+            );
+        });
+    }
 }
 
 /// The control of the guard at publication. A PUT is granted while the journal holds room for its record: six
