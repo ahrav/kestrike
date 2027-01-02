@@ -26,7 +26,9 @@ use kestrike_tools::genmc;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{Text, is_space, strip_str, words};
+use proc_macro2::{TokenStream, TokenTree};
 use regex::{Captures, Regex};
+use syn::ext::IdentExt;
 
 use crate::pre_push_checks::push::top;
 use crate::rust_lane_workflows::workflow::{ADDED_STEPS, WORKFLOW, lines, read, workflow_jobs};
@@ -2004,6 +2006,54 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     );
 }
 
+/// The constants named `REVISION` that the Rust source `text` declares: how often its tokens hold `const`,
+/// that name and a colon in a row, at any depth, a macro's tokens among them and a raw identifier read as its
+/// name; and, for each constant of that name that is an item of the source's top level, as the parser reads
+/// it, the source's text from its one attribute that is no doc comment to its semicolon, or `None` where it
+/// stands under none or under more than one. A comment and a string are no such tokens and no item, so what
+/// one spells counts nowhere.
+///
+/// # Panics
+///
+/// Where `text` is no Rust source file, with the parser's error.
+fn revisions(text: &str) -> (usize, Vec<Option<String>>) {
+    fn declared(tokens: TokenStream) -> usize {
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        let declares = |row: &&[TokenTree]| match row {
+            [
+                TokenTree::Ident(word),
+                TokenTree::Ident(name),
+                TokenTree::Punct(colon),
+            ] => word == "const" && name.unraw() == "REVISION" && colon.as_char() == ':',
+            _ => false,
+        };
+        let inner = trees.iter().map(|tree| match tree {
+            TokenTree::Group(group) => declared(group.stream()),
+            _ => 0,
+        });
+        trees.windows(3).filter(declares).count() + inner.sum::<usize>()
+    }
+    let tokens = text.parse::<TokenStream>();
+    let tokens = tokens.unwrap_or_else(|error| panic!("{error}"));
+    let file = syn::parse_file(text).unwrap_or_else(|error| panic!("{error}"));
+    let top = file.items.iter().filter_map(|item| match item {
+        syn::Item::Const(item) if item.ident.unraw() == "REVISION" => Some(item),
+        _ => None,
+    });
+    let texts = top.map(|item| {
+        let mut held = item
+            .attrs
+            .iter()
+            .filter(|attr| !attr.path().is_ident("doc"));
+        let (Some(attr), None) = (held.next(), held.next()) else {
+            return None;
+        };
+        let whole = attr.pound_token.span.join(item.semi_token.span)?;
+        whole.source_text()
+    });
+    (declared(tokens), texts.collect())
+}
+
 /// The lane case of the lab guard stands behind the lab step and ends the lane's commands under the lab cfg.
 /// Behind its last probe the lane appends one line to `lab-test.txt`, which says that each of the lane's lab
 /// commands returned 0, where the log's name
@@ -2046,13 +2096,16 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// behind the match the lab build's own
 /// refusal line with the lab module's status for a refused command line, where no arm answers. An `answered`
 /// whose arm takes a version option beside another word, or answers it otherwise than through that function,
-/// fails here. The case holds the definition of `REVISION` as well, once in the binary's root: the lab cfg's
-/// attribute and, directly below it, the one line that hands the `option_env!` of `KESTRIKE_SOURCE_REVISION`
-/// to the kernel crate's `version::revision` and ends the item. A definition that reads `None` always fails
-/// here, and so does one that takes the variable's text with no call of `revision`, under which a build with a
-/// value outside the revision's form compiles. The root's code, each line ahead of its comment, holds no
-/// second declaration of a constant of that name, whatever white space stands in one: a comment that names
-/// the constant is none, and neither is a constant whose name only opens with it.
+/// fails here. The case holds the definition of `REVISION` as well, as an item of the binary's root and not as
+/// a spelling ([`revisions`]): the root declares one constant of that name, at its top level, under the lab
+/// cfg's attribute alone beside its doc comments, and from that attribute to the item's semicolon its text is
+/// the attribute and, directly below it, the one line that hands the `option_env!` of
+/// `KESTRIKE_SOURCE_REVISION` to the kernel crate's `version::revision`. A definition that reads `None` always
+/// fails here, and so does one that takes the variable's text with no call of `revision`, under which a build
+/// with a value outside the revision's form compiles; each fails also where a comment or a string beside it
+/// holds the right lines, which count nowhere. A second declaration of a constant of that name fails at any
+/// depth and in any layout, a raw identifier included, and so does the right item under a further attribute,
+/// which can take it out of the build.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -2139,21 +2192,11 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     assert!(main.contains(first), "{main}");
     let revision = concat!(
         "#[cfg(kestrike_lab)]\n",
-        "const REVISION: Option<&str> = kestrike::version::revision(option_env!(\"KESTRIKE_SOURCE_REVISION\"));\n",
+        "const REVISION: Option<&str> = kestrike::version::revision(option_env!(\"KESTRIKE_SOURCE_REVISION\"));",
     );
-    // The root's code with no white space: of each line the text ahead of a `//`. A declaration of exactly
-    // `REVISION` holds the colon behind the name.
-    let code: String = main
-        .lines()
-        .filter_map(|line| line.split("//").next())
-        .flat_map(str::split_whitespace)
-        .collect();
     assert_eq!(
-        (
-            main.matches(revision).count(),
-            code.matches("constREVISION:").count()
-        ),
-        (1, 1),
+        revisions(&main),
+        (1, vec![Some(revision.to_owned())]),
         "{main}"
     );
     let whole = concat!(

@@ -24,12 +24,19 @@
 //! of its lines; behind a complete write of the line with `unrecorded` in the revision's place, it tries a line
 //! on standard error that names the variable; and where it cannot make its own handle of standard output, or
 //! the write on that handle fails, it tries a line on standard error that states that error in the other's
-//! place. The first and the third end are a recorded revision's as well, at status 1.
-//! With a word behind it, or behind another word, the option is read as any other word at that place, so it
-//! changes the answer of no command line. For an empty argument list, an unknown
+//! place. The first and the third end are a recorded revision's as well, at status 1. All of these are ends
+//! of a process that reached `main`: a lab build links the native install, whose processor check can end a
+//! start ahead of `main`, with its own refusal tried on standard error, its own status, 126, and neither the
+//! lab line nor a version line (`crates/spdk-sys/native/cpu.c`).
+//! With a word behind it, or behind another word, the option is read as any other word at that place: the
+//! entry chooses the module and hands it the words as it does with no option among them. One such command
+//! line can end otherwise for the option all the same: `start --config FILE -- PROGRAM -V`, where PROGRAM is
+//! this lab build by its absolute path, starts that program with `-V` as its one word, which answers it, and
+//! `start` goes by that program's status, as it does for every program of its caller. No word behind `--` is
+//! scanned for an option. For an empty argument list, an unknown
 //! first argument, a version option with a word behind it among them, or `format-set` with trailing arguments, it
-//! writes `UNANSWERED` to standard error and exits with
-//! status 2: the
+//! tries `UNANSWERED` on standard error and exits with
+//! status 2, whether that stream took the line or not: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
 //! both gates; a lab build's `supervise` makes a host gate as well, for the agent of its supervisor's shell
 //! (`supervised_agent` of `kestrike::bind`). The serving composition of `kestrike::host` stands
@@ -133,16 +140,19 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them";
 
 /// The source revision the build command recorded in `KESTRIKE_SOURCE_REVISION`, which a lab build writes for
-/// a version option: `None` where the command gave no value or the empty one. A nonempty value outside the
-/// kernel crate's REVISION-FORM fails the build here, in the constant's evaluation.
+/// a version option: `None` where the command gave no value or the empty one. A nonempty value that is text
+/// and stands outside the kernel crate's REVISION-FORM fails the build here, in the constant's evaluation. A
+/// value that is no text fails it one step ahead, at `option_env!`, the look-up of the variable.
 #[cfg(kestrike_lab)]
 const REVISION: Option<&str> = kestrike::version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
-/// writes `UNANSWERED` to standard error and exits with status 2. `--version` and `-V` are answered where one
+/// tries `UNANSWERED` on standard error and exits with status 2, whether that stream took the line or not.
+/// `--version` and `-V` are answered where one
 /// of them is the command line's one word, with the status of the kernel crate's `version::answer` for
 /// `REVISION` and no format: 0 behind a recorded revision's line that standard output took whole, and 1
-/// otherwise. At every other place each is a word like any other: ahead of further words an
+/// otherwise, at each end that the root's comment lists. At every other place each is a word like any
+/// other: ahead of further words an
 /// unknown first argument, behind `format-set` a trailing argument, and behind another lab word a word of
 /// the command line that word's module judges.
 ///

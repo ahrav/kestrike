@@ -1,5 +1,7 @@
-//! For `--version` and `-V`, a binary that calls [`answer`] prints its name, the source revision its build
-//! recorded and one line for each format it declares, the [`Format`]s it hands the call. `kestrike-bind`,
+//! For `--version` and `-V`, a binary that calls [`answer`] writes its name, the source revision its build
+//! recorded and one line for each format it declares, the [`Format`]s it hands the call, to standard output,
+//! where the process reached the call and that write succeeds. [`answer`] holds the ends of a write that
+//! fails, each at status 1. `kestrike-bind`,
 //! `kestrike-soak`, `kestrike-inspect`, `kestrike-client`, `kestrike-record`, `kestrike-reconciler` and
 //! `kestrike-end-to-end`, the end-to-end benchmark's program, call [`answer`]. A build of `kestrike-owner`
 //! under the lab cfg calls it as well, with no format, where one of the two options is its one word; a

@@ -29,10 +29,21 @@ declared set, and the rule of 2026-12-24 on format lines is for a
 shipped binary, which a lab build is not.
 
 With another word after either option, or either option after another
-word, neither `--version` nor `-V` changes dispatch: such a command line
-gets the answer it got before. A word of this program can open a device,
-and the meaning of a command line that opens one does not turn on an
-option inside it.
+word, neither `--version` nor `-V` changes dispatch: the entry chooses
+the module and hands it the words as it does with no option among them.
+A word of this program can open a device, and the meaning of a command
+line that opens one does not turn on an option inside it.
+
+One such command line can end otherwise than before all the same:
+`start --config FILE -- PROGRAM -V`, where PROGRAM is this lab build by
+its absolute path. `start` runs the program behind `--` with the words
+behind it as that program's own command line, so that process gets `-V`
+as its one word and answers it. `start` goes by that program's status,
+as it does for every program of its caller: it puts the status and the
+first line of the program's standard output into its `bind` line and,
+behind that line and status 0, asks for the unit. Before this entry
+that process refused the option at status 2. No word behind `--` is
+scanned for an option, and this entry adds no such scan.
 
 Reason: on a test host the owner is a lab build, and its two companions
 of the same build, `kestrike-bind` and `kestrike-inspect`, state their
@@ -84,6 +95,34 @@ says which commit a build says it is of. It does not show that the bytes
 came from that commit. The printed revision does not replace a build
 record relating the source tree to the built executable, or a comparison
 of that record's digest with the file that is to run.
+
+What no case observes: the built program started with a version option.
+The lab cases call the program's entry inside a child of their test
+program. They hold its status and both streams with the full device and
+with a pipe whose reader has gone in standard output's place, and no
+case starts the program over either. A start with standard output
+closed is not observed for this program: by the standard library's
+code, the runtime opens the null device at a closed standard descriptor
+ahead of `main`, so the write succeeds there and a recorded revision
+ends at 0. The rule of `docs/agents/code-style.md` that a case starts a
+program over `/dev/full`, a pipe whose reader has gone and a closed
+descriptor is therefore not met for the lab owner. The entries of
+2026-12-15 and 2026-12-17 give the lab cfg one setter, the lab step of
+the `workspace` lane. Its test command builds the owner's target as a
+test program and no owner program, and the lane's one start of the
+built program reads its status and one line of its standard error.
+
+A start that the native install's processor check ends ahead of `main`
+is outside every status above: that check tries its own refusal on
+standard error and exits with status 126, with no lab line and no
+version line (`crates/spdk-sys/native/cpu.c`).
+
+A row that stays open: the same rule of `docs/agents/code-style.md`
+asks that a program whose report standard output refuses writes one
+line on standard error that names the stream. `answer` writes the
+program's name, `the version text: ` and the system's error, and names
+no stream, for each of the eight programs that call it. A line that
+names the stream is a change of `answer` and of each of those answers.
 
 Rejected as the only on-host answer: a SHA-256 read cannot name a
 revision without the build record, and the new version answer does not

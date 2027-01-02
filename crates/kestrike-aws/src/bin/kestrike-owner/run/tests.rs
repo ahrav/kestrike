@@ -3302,7 +3302,8 @@ fn piped() {
 }
 
 /// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
-/// file's size: a write that would grow it is refused. Returns its path, the file and that size.
+/// file's size: a write that would grow it is refused. Returns its path, the file, opened for appending and
+/// for reading, and that size.
 pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     one_case_child();
     let stamp = std::time::SystemTime::now()
@@ -3311,6 +3312,7 @@ pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     let name = format!("kestrike-owner-{tag}-limit-{}-{stamp}", std::process::id());
     let path = std::env::temp_dir().join(name);
     let mut file = std::fs::OpenOptions::new()
+        .read(true)
         .append(true)
         .create_new(true)
         .open(&path)
@@ -3413,18 +3415,37 @@ fn unprotected() {
 /// and not `format-set`.
 const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them\n";
 
-/// What `act` returns, and what it writes to standard output and to standard error while a pipe of the
-/// child's own stands in the place of each: the return, standard output whole and standard error whole.
-fn over_pipes(act: impl FnOnce() -> Option<u8>) -> (Option<u8>, String, String) {
+/// What `act` returns, and what the process writes to standard output while `act` runs, whole: a pipe of the
+/// child's own stands in that stream's place. The process's buffer of standard output is written out ahead of
+/// the swap, so what stood in it leaves through the child's own stream, and once more behind `act`, while the
+/// descriptor still names the pipe. A byte that `act` left in that buffer, as a write with no line's end
+/// does, is read here; a reading of the descriptor alone would miss it and find an empty stream.
+fn printed_by<T>(act: impl FnOnce() -> T) -> (T, String) {
     let (printed, printing) = io::pipe().expect("a pipe");
-    let (said, saying) = io::pipe().expect("a pipe");
-    let answer = {
+    let emptied = io::stdout().flush();
+    emptied.expect("standard output's buffer is written out");
+    let done = {
         let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
+        let done = act();
+        let emptied = io::stdout().flush();
+        emptied.expect("the pipe takes standard output's buffer");
+        done
+    };
+    drop(printing);
+    (done, heard(printed))
+}
+
+/// What `act` returns, and what it writes to standard output and to standard error while a pipe of the
+/// child's own stands in the place of each: the return, standard output whole ([`printed_by`]) and standard
+/// error whole.
+fn over_pipes(act: impl FnOnce() -> Option<u8>) -> (Option<u8>, String, String) {
+    let (said, saying) = io::pipe().expect("a pipe");
+    let (answer, printed) = printed_by(|| {
         let _said = swapped(saying.as_fd(), io::stderr().as_fd());
         act()
-    };
-    drop((printing, saying));
-    (answer, heard(printed), heard(said))
+    });
+    drop(saying);
+    (answer, printed, heard(said))
 }
 
 /// What the binary's entry answers for `line`, with its standard output whole and its standard error whole
@@ -3434,9 +3455,19 @@ fn answered_over_pipes(line: &[OsString]) -> (Option<u8>, String, String) {
 }
 
 /// Runs `act` with the soft descriptor limit of this one-case child at the number its next descriptor would
-/// take, and sets the limit back behind it. Every number below that one is in use, so `act` opens and
-/// duplicates no descriptor: the kernel answers each attempt with `EMFILE`.
+/// take, and sets the limit back behind it, where `act` returns and where it unwinds. Every number below
+/// that one is in use, so `act` opens and duplicates no descriptor: the kernel answers each attempt with
+/// `EMFILE`.
 fn with_no_descriptor_left<T>(act: impl FnOnce() -> T) -> T {
+    /// The descriptor limit the child held, which the drop sets back.
+    struct Held(libc::rlimit);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            // SAFETY: the limit is the one the child held, and the call sets its soft limit back.
+            let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &self.0) };
+            assert_eq!(set, 0, "the soft descriptor limit is set back");
+        }
+    }
     one_case_child();
     let next = io::stdout().as_fd().try_clone_to_owned();
     let next = next.expect("a descriptor").as_raw_fd();
@@ -3455,11 +3486,8 @@ fn with_no_descriptor_left<T>(act: impl FnOnce() -> T) -> T {
     // one-case child alone.
     let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lowered) };
     assert_eq!(set, 0, "the soft descriptor limit is set");
-    let done = act();
-    // SAFETY: `limit` is the limit the child held, and the call sets its soft limit back.
-    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
-    assert_eq!(set, 0, "the soft descriptor limit is set back");
-    done
+    let _held = Held(limit);
+    act()
 }
 
 /// The full device, opened for writing with no entry created, no byte cut and no link followed, and held on
@@ -3482,7 +3510,9 @@ fn full_device() -> std::fs::File {
 
 /// A lab build's answers, as `main` gives them, in a child whose standard output and standard error are each
 /// a pipe that the child reads, but for the calls at the end, whose standard error is the full device and
-/// then a pipe whose reader has gone. Each answer that the child reads leaves standard output empty. For a
+/// then a pipe whose reader has gone. Each answer that the child reads leaves standard output empty, the
+/// process's buffer of that stream included ([`printed_by`]): a word that writes a byte there with no
+/// line's end ahead of its refusal fails here. For a
 /// first word that is none of the lab words, with a
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
@@ -3602,15 +3632,12 @@ fn unanswered() {
         };
         assert_eq!(answer, Some(2), "no word, over {named}");
         for line in &lines {
-            let (printed, printing) = io::pipe().expect("a pipe");
-            let answer = {
-                let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
+            let answer = printed_by(|| {
                 let _refusing = swapped(stream, io::stderr().as_fd());
                 crate::answered(line)
-            };
-            drop(printing);
+            });
             let refusal = (Some(2), String::new());
-            assert_eq!((answer, heard(printed)), refusal, "{line:?}, over {named}");
+            assert_eq!(answer, refusal, "{line:?}, over {named}");
         }
     }
 }
@@ -3635,7 +3662,9 @@ fn unanswered() {
 /// a regular file that its size limit lets grow by eight bytes ([`file_at_its_limit`], cut by eight), the
 /// answer of either build is status 1, the file holds the line's first eight bytes behind its own, and
 /// that line says that the file is too large: a write that takes a part of the line is no write of the
-/// line. The lab line is put together as [`unanswered`] puts it together.
+/// line. The file's name is taken away ahead of that answer and its bytes are read through its handle, so
+/// the file leaves with the child at every end of the case. The lab line is put together as [`unanswered`]
+/// puts it together.
 fn versioned() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
     let lab_line = format!("{}{pair}\n", crate::LAB);
@@ -3694,15 +3723,12 @@ fn versioned() {
     let line = format!("kestrike-owner {}\n", recorded.unwrap_or("unrecorded"));
     let status = u8::from(recorded.is_none());
     for (stream, _, named) in refusing {
-        let (printed, printing) = io::pipe().expect("a pipe");
-        let answer = {
-            let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
+        let answer = printed_by(|| {
             let _refusing = swapped(stream, io::stderr().as_fd());
             crate::answered(&words(&["--version"]))
-        };
-        drop(printing);
+        });
         assert_eq!(
-            (answer, heard(printed)),
+            answer,
             (Some(status), line.clone()),
             "`--version` with standard error over {named}"
         );
@@ -3726,8 +3752,16 @@ fn versioned() {
         "`--version` with no descriptor left for the answer's own handle"
     );
     let (path, file, size) = file_at_its_limit("version");
+    std::fs::remove_file(&path).expect("the case's file loses its name");
     file.set_len(size - 8).expect("the file's cut");
-    let mut held = std::fs::read(&path).expect("the file's bytes");
+    let filed = || {
+        use std::os::unix::fs::FileExt;
+        let length = file.metadata().expect("the file's size").len();
+        let mut bytes = vec![0; usize::try_from(length).expect("a length")];
+        file.read_exact_at(&mut bytes, 0).expect("the file's bytes");
+        bytes
+    };
+    let mut held = filed();
     held.extend(&line.as_bytes()[..8]);
     let (said, saying) = io::pipe().expect("a pipe");
     let answer = {
@@ -3736,13 +3770,11 @@ fn versioned() {
         crate::answered(&words(&["--version"]))
     };
     drop(saying);
-    let filed = std::fs::read(&path).expect("the file's bytes");
     assert_eq!(
-        (answer, filed, heard(said)),
+        (answer, filed(), heard(said)),
         (Some(1), held, unwritten(libc::EFBIG)),
         "`--version` over a file whose size limit takes the line's first bytes"
     );
-    std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
 /// Starts a child of this target while no case holds an owner lock.

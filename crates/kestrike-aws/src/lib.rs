@@ -13,12 +13,15 @@
 //! standard error refuses that write the status is 2 still, standard
 //! output stays empty and no complete line is owed: the stream holds
 //! none of it or a prefix of it. A build under
-//! the lab cfg prints a line that names it a lab build first; it answers
-//! fourteen words, `init`, `reset`, `format-set`, `retire`, `abandon`, `run`,
-//! `supervise`, `status`, `launch`, `start`, `kill`, `supervised-restart`,
-//! `stop` and `page`, answers `--version` or `-V`, where one of them is
-//! its one word, with the source revision its build command recorded, and
-//! refuses every other invocation behind that line.
+//! the lab cfg first tries a line on standard error that names it a lab
+//! build. It answers fourteen words, `init`, `reset`, `format-set`,
+//! `retire`, `abandon`, `run`, `supervise`, `status`, `launch`, `start`,
+//! `kill`, `supervised-restart`, `stop` and `page`. Started with
+//! `--version` or `-V` as its one word, it writes `kestrike-owner` and the
+//! source revision its build command recorded to standard output where
+//! its start and that write succeed; the binary's root comment states the
+//! statuses and the ends of a start or a write that fails. It refuses
+//! every other invocation behind the lab line.
 //! The serving composition of `kestrike::host` stands behind
 //! the host gate and the standby gate, whose lab constructors compile under
 //! the lab cfg alone; this library names that cfg nowhere. Naming either lab
