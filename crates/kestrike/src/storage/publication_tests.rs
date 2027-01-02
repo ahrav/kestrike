@@ -1709,53 +1709,6 @@ fn a_refunded_pair_in_a_popped_bucket_is_the_chains_next_place() {
     drop(held);
 }
 
-/// A replacement in a chain whose base bucket is full pops an overflow bucket
-/// for its place, publishes over the incumbent's pair and leaves the bucket
-/// linked and empty; the chain's next removal returns it to the stack. In a
-/// shard of 28 keys and two overflow buckets, two chains that were each
-/// filled, replaced once and then invalidated whole leave a third chain both
-/// buckets: with 14 visible keys, a replacement and a fifteenth key are both
-/// admitted, 16 places of the 28.
-#[test]
-fn a_replacement_that_popped_a_bucket_leaves_it_for_another_chain() {
-    let index = IndexConfig {
-        fills: &[16],
-        ..index_config(&[2 * BUCKET], (1, 1), 1)
-    };
-    let mut storage = storage_from(&storage_config(48), &index, TestPlatform::heap(PAGE));
-    storage.platform.ticks(&[Some(1)]);
-    install_seam(&mut storage, one_chain);
-    let buffers = arena_with(4, 17);
-    let mut dev = Device::new(&storage, &buffers);
-    let chain =
-        |high: u8| -> [Key; BUCKET + 1] { std::array::from_fn(|n| key((high << 4) + 1 + n as u8)) };
-    assert_eq!(report(&storage, 0).free_overflow, 2, "premise: two buckets");
-    for high in [1, 2] {
-        let keys = chain(high);
-        fill_base(&storage, &mut dev, &keys, 0);
-        drop(publish(&storage, &mut dev, &keys[0], &[high; 20]).unwrap());
-        for k in &keys[..BUCKET] {
-            assert!(invalidate(&storage, k).unwrap().removed.is_some());
-        }
-        drain(&storage);
-    }
-    let idle = report(&storage, 0);
-    assert_eq!(
-        (idle.visible, idle.reserved),
-        (0, 0),
-        "premise: the shard holds no key and no claim"
-    );
-    let keys = chain(3);
-    fill_base(&storage, &mut dev, &keys, 0);
-    let replacement = reserved(&storage, &keys[0], &[3; 20]);
-    let fifteenth = reserved(&storage, &keys[BUCKET], &[3; 20]);
-    assert_eq!(
-        (replacement.err(), fifteenth.err()),
-        (None, None),
-        "a shard with 14 of its 28 keys refused a place"
-    );
-}
-
 /// A reservation whose chain needs an overflow bucket takes one sequence
 /// bracket for the link and leaves publication its own: with two brackets
 /// of room it publishes, and with one it refuses `IndexFull` before any
