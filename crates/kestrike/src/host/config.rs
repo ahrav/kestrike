@@ -182,8 +182,10 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let judged = private_held(above, user).map_err(FileError::Above)?;
     reached(above, Last::Followed, &judged).map_err(|_| FileError::Open)?;
     followed(path, Last::Unfollowed).map_err(|_| FileError::Open)?;
-    // The walk can end at an entry that is no directory, which holds no file.
+    // The walk can end at an entry that is no directory, which holds no file. The loader gives the walk's
+    // descriptor up, so it holds the directory once while it names and reads the file.
     let above = HeldDirectory::duplicate(judged.as_fd()).map_err(|_| FileError::Open)?;
+    drop(judged);
     let spelled = path.as_os_str().as_bytes();
     let last = path.file_name();
     let Some(name) = last.filter(|name| spelled.ends_with(name.as_bytes())) else {
