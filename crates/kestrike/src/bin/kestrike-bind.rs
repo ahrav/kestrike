@@ -1660,6 +1660,13 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
                  to {dir}/owner.7"
             ),
         ),
+        RootRule::Above => Slip::of(
+            format!(
+                "the state directory lies above {dir}, which --other-state-dir names as another owner's: \
+                 behind a record of this bind, a first bind in {dir} is refused; {kept}"
+            ),
+            "give a --state-dir that lies above no other owner's directory",
+        ),
     }
 }
 
@@ -8000,6 +8007,12 @@ mod tests {
                 "give a --state-dir outside /run/kb",
                 "/run/kb/owner.0 to /run/kb/owner.7",
             ],
+        );
+        assert_slip(
+            &bind_lines(&root("/run/kb/shard7", RootRule::Above), &bind, None),
+            "kestrike-bind: Root(Above) { state_dir: \"/run/kb/shard7\" }",
+            &["the state directory lies above /run/kb/shard7", kept],
+            &["give a --state-dir that lies above no other owner's directory"],
         );
         let sibling = BindError::OtherOwner {
             bdf: "0000:00:06.0".into(),

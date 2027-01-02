@@ -2110,7 +2110,7 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
 - `Root(<rule>) { state_dir: .. }`: at a bind, the state directory, its
   record or the command breaks a rule of a drive that several owners
   share, as stated below under the root of a shared drive. `<rule>` is
-  `DriveAlone`, `FunctionAlone` or `Inside`, and the line names the
+  `DriveAlone`, `FunctionAlone`, `Inside` or `Above`, and the line names the
   directory that breaks it. The bind took no device lock and wrote no
   driver file and no record.
 - `Network(<device>)`: at a release, no single network device with the
@@ -2561,6 +2561,10 @@ itself, named or not, ahead of every check of a device, and refuses:
   it, names a volume.
 - `Root(Inside)` for every other state directory inside one that holds a
   record, `owner.8` and `owner.0/owner.0` among them.
+- `Root(Above)` where a directory that `--other-state-dir` names lies
+  inside the bind's own state directory and is no `owner.<k>` of it.
+  `Root(Inside)` and `Root(Above)` refuse a bind without `--earlier-boot`
+  alone: a bind with the option goes over a record that stands already.
 - `OtherOwner` where another `owner.<k>` of the root records the same
   ENI, of this boot or of an earlier one.
 

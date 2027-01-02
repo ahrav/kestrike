@@ -2436,7 +2436,10 @@ What the read does not see:
     [a drive that several owners share](#the-root-of-a-drive-that-several-owners-share). The tool took no device lock
     and wrote no driver file and no record. `DriveAlone`: the root's record or the command names an interface beside
     the drive. `FunctionAlone`: an `owner.<k>` or the command for it names a volume. `Inside`: the state directory
-    lies inside the directory that the line names, which holds a record. Where `--state-dir` was mistyped, give the
+    lies inside the directory that the line names, which holds a record. `Above`: the state directory lies above the
+    directory that the line names, which the command gives as another owner's. A bind with `--earlier-boot` ends at
+    neither of the last two, since the record that it goes over stands already.
+    Where `--state-dir` was mistyped, give the
     operator file's; otherwise escalate to `{escalation_owner}` with the output.
   - Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver step,
     which prints the device's state: escalate to `{escalation_owner}` with the output.
@@ -3743,7 +3746,7 @@ The owners draw their queues' rings from one heap, so a process of several owner
   what the line names and run the bind again; where the line names the file or its place, give the operator file's.
   A bind that passed holds no page and no processor for the later start.
 - The bind reads the other records of the root itself, named or not (`bind/owners_root.rs`), and refuses with
-  `Root(DriveAlone)`, `Root(FunctionAlone)`, `Root(Inside)` or, for one ENI in two owners' directories, `OtherOwner`.
+  `Root(DriveAlone)`, `Root(FunctionAlone)`, `Root(Inside)`, `Root(Above)` or, for one ENI in two owners' directories, `OtherOwner`.
   Step 3's Deviation has their act. Two binds of one root at once can each miss the other's record.
 - A further client of owner k is a further `--peer`, which a bind alone records. Stop the process, release
   `owner.<k>` and bind it again with every peer. The other directories keep their records.

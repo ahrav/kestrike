@@ -2086,7 +2086,7 @@ impl<K: Kernel> Binder<K> {
             {
                 return Err(BindError::Request);
             }
-            owners_root::check(&self.host, lock, request)?;
+            owners_root::check(&self.host, lock, request, over.is_some())?;
             let checks = || -> Result<_, BindError> {
                 let controller = request
                     .device

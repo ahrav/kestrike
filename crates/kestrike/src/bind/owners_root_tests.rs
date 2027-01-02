@@ -175,6 +175,10 @@ impl Root {
     fn reboot(&self, owners: usize) {
         let mut directories = vec![self.drive()];
         directories.extend((0..owners).map(|index| self.owner(index)));
+        self.reboot_over(directories);
+    }
+
+    fn reboot_over(&self, directories: Vec<PathBuf>) {
         for directory in directories {
             let record = fs::read(mappings_path(&directory)).unwrap();
             self.release(directory.clone(), &[]).unwrap();
@@ -359,6 +363,57 @@ fn a_state_directory_inside_another_record_s_directory_is_refused() {
         assert!(!mappings_path(&state_dir).exists());
     }
     assert_eq!(root.driver(SECONDARY_BDF), "ena");
+}
+
+/// The later bind names no other directory, so nothing tells it of the record below its own.
+#[test]
+fn behind_a_reboot_a_record_below_a_later_bind_s_directory_and_the_later_one_each_bind_again() {
+    let root = Root::new();
+    let below = root.drive().join("shard7");
+    root.bind(below.clone(), (None, Some(0)), &[]).unwrap();
+    root.bind(root.drive(), (Some(VOLUME), None), &[])
+        .expect("premise: a bind that names no directory below its own");
+    let both = [root.drive(), below.clone()];
+    root.reboot_over(both.to_vec());
+    let first = root.bind(root.drive().join("shard8"), (None, Some(1)), &[]);
+    assert_eq!(
+        refused(first),
+        broken("Inside", &root.drive()),
+        "a first bind below a record"
+    );
+    for (directory, devices, bdf) in [
+        (below, (None, Some(0)), ENI_BDF),
+        (root.drive(), (Some(VOLUME), None), BDF),
+    ] {
+        let binder = root.binder(directory.clone());
+        let (bound, ..) = root.requested(devices, &both, |request| binder.bind_earlier(request));
+        let (boot, mappings) = bound.unwrap_or_else(|refusal| panic!("{directory:?}: {refusal}"));
+        assert_eq!((boot.as_str(), mappings.boot.as_str()), (BOOT, LATER_BOOT));
+        assert_eq!(root.driver(bdf), "vfio-pci", "{directory:?}");
+    }
+}
+
+#[test]
+fn a_first_bind_above_a_directory_that_its_command_names_is_refused_but_above_an_owner_s() {
+    let root = Root::new();
+    let below = root.drive().join("shard7");
+    root.bind(below.clone(), (None, Some(0)), &[]).unwrap();
+    owner_dir(root.owner(0)).unwrap();
+    let link = root.fixture.root.join("shard7-by-a-link");
+    std::os::unix::fs::symlink(&below, &link).unwrap();
+    for named in [&below, &link] {
+        let later = root.bind(
+            root.drive(),
+            (Some(VOLUME), None),
+            &[root.owner(0), named.clone()],
+        );
+        assert_eq!(refused(later), broken("Above", named), "{named:?}");
+        assert!(!mappings_path(&root.drive()).exists());
+        assert_eq!(root.driver(BDF), "nvme");
+    }
+    let own = [root.drive(), root.owner(0)];
+    root.bind(root.drive(), (Some(VOLUME), None), &own)
+        .expect("its own directory and an owner's of its drive");
 }
 
 #[test]

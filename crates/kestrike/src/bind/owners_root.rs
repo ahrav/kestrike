@@ -5,7 +5,9 @@
 //! - FUNCTION-ALONE: below a drive's record, `owner.<k>` names one network function alone.
 //! - ONE-DIRECTORY: two `owner.<k>` of one root record two different ENIs.
 //! - INSIDE-NO-OTHER: an ancestor may have a mappings entry only when the state directory is `owner.<k>` and
-//!   that ancestor is its parent with a controller record.
+//!   that ancestor is its parent with a controller record. A first bind is held to it from both sides: it takes no
+//!   directory below such an entry, and none above another owner's directory that its command names. A bind over
+//!   its own record of an earlier boot is held to neither, since that record stands whatever the bind answers.
 //! - ROOT-MARK: the process of a root's owners lays one mark of the boot, in the root. A bind and a release in
 //!   `owner.<k>` judge the marks of the directory above it as they judge their own, under the lock of
 //!   `owner.<k>` and whatever that directory records. A start that lays the root's mark and takes the lock of
@@ -39,7 +41,10 @@ use crate::storage::AttachShape;
 pub enum RootRule {
     DriveAlone,
     FunctionAlone,
+    /// The state directory lies inside the one that the refusal names, which holds a mappings entry.
     Inside,
+    /// The state directory lies above the one that the refusal names, which the command gave as another owner's.
+    Above,
 }
 
 pub struct OwnerPlace<'p> {
@@ -165,6 +170,9 @@ pub(super) fn unmarked(lock: &OwnerLock, boot: Option<&str>) -> Result<(), BindE
         })
 }
 
+/// `over` states that the bind goes over the directory's own record of an earlier boot, which leaves
+/// INSIDE-NO-OTHER unasked.
+///
 /// # Errors
 ///
 /// - `Root` with the directory whose record or request breaks the rule.
@@ -174,6 +182,7 @@ pub(super) fn check(
     host: &Host,
     lock: &OwnerLock,
     request: &BindRequest<'_>,
+    over: bool,
 ) -> Result<(), BindError> {
     let own = lock.state_dir();
     let broken = |state_dir: &Path, rule| {
@@ -189,12 +198,24 @@ pub(super) fn check(
         }
     }
     let drive = drive_above(own).map_err(BindError::Mappings)?;
-    let root = drive.as_ref().map(|place| place.root);
-    for above in own.ancestors().skip(1).filter(|above| Some(*above) != root) {
-        match fs::symlink_metadata(mappings_path(above)) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
-            Ok(_) => return broken(above, RootRule::Inside),
+    if !over {
+        let root = drive.as_ref().map(|place| place.root);
+        for above in own.ancestors().skip(1).filter(|above| Some(*above) != root) {
+            match fs::symlink_metadata(mappings_path(above)) {
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
+                Ok(_) => return broken(above, RootRule::Inside),
+            }
+        }
+        for other in request.others {
+            // The consult of the other owners' records refuses a name that leads to no directory.
+            let Ok(named) = fs::canonicalize(other) else {
+                continue;
+            };
+            let owner = named.parent() == Some(own) && owner_index(&named).is_some();
+            if named != own && named.starts_with(own) && !owner {
+                return broken(other, RootRule::Above);
+            }
         }
     }
     let Some(OwnerPlace { root, drive, .. }) = drive else {
