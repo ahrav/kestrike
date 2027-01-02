@@ -70,7 +70,7 @@ use super::eni::{
 };
 use super::group::GroupError;
 use super::held_directory::{
-    HeldDirectory, entry_of, link_target, opened_path, parent_of, past_pin,
+    HeldDirectory, Sight, entry_of, link_target, opened_path, parent_of, past_pin,
 };
 use super::host::{
     ATTRIBUTE_BYTES, Host, InstanceMark, Kernel, batch, rereads_name_after_number, serial_of,
@@ -1126,21 +1126,69 @@ fn examined<T>(answer: io::Result<T>) -> io::Result<T> {
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
 /// reads `meta` and `kind` from the descriptor it opened for the entry. For a link, the walk reads `target` from
 /// that same descriptor. `held` is a duplicate of that descriptor, which a walk that keeps its entries makes:
-/// the same open file, and no second open of the entry's name.
-struct Entry {
+/// the same open file, and no second open of the entry's name. `meta` is the walk's one [look](Seen) at the
+/// entry: the metadata that the state-directory rule judges, or for a walk that keeps its entries a
+/// [`Sight`], which holds the entry's mount beside its type and its object.
+struct Entry<L = fs::Metadata> {
     path: PathBuf,
-    meta: fs::Metadata,
+    meta: L,
     kind: local_fs::Magic,
     target: Option<io::Result<PathBuf>>,
     held: Option<File>,
 }
 
+/// The one look a walk takes at an entry it opened, through the entry's descriptor: whether the entry is a
+/// directory or a link, and which object it is.
+trait Seen: Sized {
+    /// Looks at the open file `held`, by one call.
+    fn of(held: &File) -> io::Result<Self>;
+    fn is_dir(&self) -> bool;
+    fn is_symlink(&self) -> bool;
+    /// The object's device and inode.
+    fn object(&self) -> (u64, u64);
+}
+
+impl Seen for fs::Metadata {
+    fn of(held: &File) -> io::Result<Self> {
+        held.metadata()
+    }
+
+    fn is_dir(&self) -> bool {
+        fs::Metadata::is_dir(self)
+    }
+
+    fn is_symlink(&self) -> bool {
+        self.file_type().is_symlink()
+    }
+
+    fn object(&self) -> (u64, u64) {
+        (self.dev(), self.ino())
+    }
+}
+
+impl Seen for Sight {
+    fn of(held: &File) -> io::Result<Self> {
+        Sight::of(held)
+    }
+
+    fn is_dir(&self) -> bool {
+        Sight::is_dir(self)
+    }
+
+    fn is_symlink(&self) -> bool {
+        Sight::is_symlink(self)
+    }
+
+    fn object(&self) -> (u64, u64) {
+        (self.dev, self.ino)
+    }
+}
+
 /// `opened` holds every entry one walk opened, in order. `chain` indexes the resolved entries from the root to
 /// the current one, and `current` is the descriptor of the chain's last entry. With `keep`, each entry holds a
 /// duplicate of the descriptor the walk opened for it, for the caller that judges the walk behind its end.
-#[derive(Default)]
-struct Resolution {
-    opened: Vec<Entry>,
+struct Resolution<L = fs::Metadata> {
+    opened: Vec<Entry<L>>,
     chain: Vec<usize>,
     current: Option<File>,
     links: u32,
@@ -1151,7 +1199,7 @@ struct Resolution {
     lacked: bool,
 }
 
-impl Resolution {
+impl<L: Seen> Resolution<L> {
     /// `take` returns an index into `opened`. A root component resets `chain` to the root. `take` opens each
     /// named child through the descriptor of `chain`'s last entry.
     fn take(&mut self, name: &OsStr) -> io::Result<usize> {
@@ -1195,9 +1243,9 @@ impl Resolution {
                     let below = self.current.as_ref().ok_or_else(not_a_directory)?;
                     let held = examined(parent_of(below))?;
                     let opened = Opened::Named(above.path.as_os_str());
-                    let reached = examined(opened.read("fstat", || held.metadata()))?;
+                    let reached = examined(opened.read("fstat", || L::of(&held)))?;
                     // `..` must reach the inode the walk descended through, whose ancestors `chain` holds.
-                    if (reached.dev(), reached.ino()) != (above.meta.dev(), above.meta.ino()) {
+                    if reached.object() != above.meta.object() {
                         return Err(io::Error::from_raw_os_error(libc::ESTALE));
                     }
                     let path = above.path.clone();
@@ -1212,7 +1260,7 @@ impl Resolution {
 
     fn enter(&mut self, path: PathBuf, held: File) -> io::Result<usize> {
         let opened = Opened::Named(path.as_os_str());
-        let meta = examined(opened.read("fstat", || held.metadata()))?;
+        let meta = examined(opened.read("fstat", || L::of(&held)))?;
         #[cfg(test)]
         OPENED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
         let kind = examined(opened.read("fstatfs", || file_system_type(held.as_fd())))?;
@@ -1225,7 +1273,7 @@ impl Resolution {
             false => None,
         };
         let mut target = None;
-        if meta.file_type().is_symlink() {
+        if meta.is_symlink() {
             self.links += 1;
             target = Some(match self.links > LINKS_FOLLOWED {
                 true => Err(io::Error::from_raw_os_error(libc::ELOOP)),
@@ -1263,7 +1311,7 @@ fn canonical_where(
         count,
         stopped,
         ..
-    } = stepped(state_dir, false)?;
+    } = stepped::<fs::Metadata>(state_dir, false)?;
     let (true, Some(own)) = (named.len() == count, named.last().copied()) else {
         let stopped = stopped.unwrap_or_else(unresolved);
         return Err(check(state_dir, Err(stopped))
@@ -1303,8 +1351,8 @@ fn canonical_where(
 /// `stopped` is the step that ended the walk ahead of its last name, and `missed` is the name of that step
 /// where the step was the open of a name that the directory held above it lacks, with whether the name is
 /// one of the path as spelled: the one step whose `ENOENT` is a lookup's answer.
-struct Steps {
-    walk: Resolution,
+struct Steps<L> {
+    walk: Resolution<L>,
     named: Vec<usize>,
     resolved: Vec<usize>,
     count: usize,
@@ -1316,7 +1364,7 @@ struct Steps {
 /// each name is opened in the directory the walk holds above it, and a link is followed by the text read
 /// through the link's own descriptor. With `keep`, each entry holds a duplicate of the descriptor the walk
 /// opened for it.
-fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
+fn stepped<L: Seen>(state_dir: &Path, keep: bool) -> Result<Steps<L>, Untrusted> {
     fn unfollowed(path: &Path) -> impl Iterator<Item = (OsString, bool)> + '_ {
         let components = path.components().rev();
         components.map(|component| (component.as_os_str().to_owned(), false))
@@ -1335,8 +1383,12 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
         pending.extend(unfollowed(&start));
     }
     let mut walk = Resolution {
+        opened: Vec::new(),
+        chain: Vec::new(),
+        current: None,
+        links: 0,
         keep,
-        ..Resolution::default()
+        lacked: false,
     };
     let mut named = Vec::with_capacity(pending.len());
     let mut resolved = Vec::with_capacity(pending.len());
@@ -1394,10 +1446,11 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
     })
 }
 
-/// One entry of the walk that [`pinned`] made: the path the walk resolved for it, and a descriptor of the
-/// object the walk opened for it.
+/// One entry of the walk that [`pinned`] made: the path the walk resolved for it, the walk's one look at the
+/// object it opened for it, and a descriptor of that object.
 pub(super) struct Walked {
     pub(super) path: PathBuf,
+    pub(super) seen: Sight,
     pub(super) held: File,
 }
 
@@ -1435,7 +1488,7 @@ pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
         count,
         stopped,
         missed,
-    } = stepped(path, true).map_err(cause)?;
+    } = stepped::<Sight>(path, true).map_err(cause)?;
     let missed = match (stopped, missed) {
         (None, _) => {
             let end = walk.chain.last().copied().filter(|_| named.len() == count);
@@ -1451,9 +1504,10 @@ pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
         (Some(stopped), None) => return Err(cause(stopped)),
     };
     let unkept = || io::Error::other("the walk kept no descriptor of an entry");
-    let kept = |entry: Entry| {
+    let kept = |entry: Entry<Sight>| {
         Ok(Walked {
             path: entry.path,
+            seen: entry.meta,
             held: entry.held.ok_or_else(unkept)?,
         })
     };

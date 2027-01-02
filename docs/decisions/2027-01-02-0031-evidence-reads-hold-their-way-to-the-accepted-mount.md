@@ -11,15 +11,17 @@ The record's text is not changed; the sentences concerned are quoted below.
 by `binder::pinned` in `crates/kestrike/src/bind/binder.rs`: the walk of the
 state-directory rule, which opens every name in the directory it holds above
 it, from the root directory down, and reads a link's text through the link's
-own descriptor. For a held read the walk keeps a descriptor of each entry it
-opened and hands out, for each name of the path as spelled, the entry at
+own descriptor. For a held read the walk takes its one look at each entry
+through the descriptor it opened, a `statx` that reads the entry's type, its
+device and inode and its mount, keeps a descriptor of each entry, and hands
+out, for each name of the path as spelled, the entry at
 which the path up to that name was resolved. `held` then reads the calling
 thread's mount table and judges the entry by name as `Host::shown` does. The
 cover check hands out what it accepted (`Accepted`): the place of the base,
 which is its directory and the mount it stands on by one `statx`, and the
 mount that answers for the entry, which is that mount or, under the admitted
-layout, the bind of the `proc` instance's `sys` directory on itself. Behind
-the verdict `held` takes one look at each kept descriptor and hands out the
+layout, the bind of the `proc` instance's `sys` directory on itself. `held`
+holds the walk's looks to that verdict and hands out the
 descriptor the walk ended at only where two rules pass:
 
 - the entry at which the walk resolved the base as spelled, its own links
@@ -37,6 +39,21 @@ which mount it stands, which name was missing and in which directory.
 "Absent" is the answer of a lookup of a name in a held directory alone, and
 is said only where that directory is shown to be one directory from the walk
 to the answer; every other failure is "unread".
+
+The walk's looks stand ahead of the table's read, and each says of its entry
+what a look behind the verdict would say. A look reads the open file and no
+name: the device, the inode and the mount of a descriptor do not change while
+it is open, and the kept descriptor holds its mount, so the mount's ID is
+given to no other mount before the comparison. Three steps between the walk
+and the verdict leave that as it is:
+
+- a cover detached behind the walk keeps its ID under the kept descriptor and
+  has left the table, so the walk is refused;
+- a mount moved behind the walk keeps its ID and is listed at its new place,
+  which the second rule holds against the name the walk resolved;
+- a mount laid over a name behind the walk is in the table that judges the
+  entry by name, and laid behind the table's read it changes nothing of the
+  objects that are held.
 
 What follows from it:
 
@@ -68,8 +85,8 @@ What follows from it:
   another kind. An entry spelled past a name, as `class/iommu/` is, is turned
   down as an input where a name on its way is missing.
 - **Every other failure of a held read is unread, whatever its number:** a
-  failed step of the walk, of the table's read and of the judgment, a failed
-  look behind the verdict, and a failed look, read or listing in the readers
+  failed step of the walk, its look at an entry among them, of the table's
+  read and of the judgment, and a failed look, read or listing in the readers
   of the held object's text, listing and link, the listing of the network
   class among them.
 - **The kernel's release and the IPv6 switch for new devices are held ahead

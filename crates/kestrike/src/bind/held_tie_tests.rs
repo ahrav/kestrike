@@ -809,8 +809,8 @@ fn a_held_text_is_read_only_where_both_descriptors_show_their_whole_place() {
     );
 }
 
-/// A look at the descriptor of an entry that stands fails with `ENOENT` behind the verdict: the walk's own
-/// look at the class passes, and the look that the held read takes at the kept descriptor fails. The entry is
+/// The walk's one look at an entry that stands fails with `ENOENT`: the class is open by then, and the look
+/// at its descriptor is the one that gives the held read the class's object and mount. The entry is
 /// then unread, and never absent: only a name that its held directory lacks is the kernel's absence, so the
 /// class that stands reads as no answer and not as a host with no guest IOMMU. The error names the look.
 #[test]
@@ -826,8 +826,8 @@ fn a_failed_look_at_an_entry_that_stands_is_unread_and_never_the_kernel_s_absenc
         "premise: the class lists a unit"
     );
     let named = fs::canonicalize(&class).unwrap().display().to_string();
-    // The second `fstat` of the class is the held read's look behind the verdict: the first is the walk's.
-    let look = StandIn::not_found("fstat", &named, 1);
+    // The walk takes one look at the class, and the held read takes none behind it.
+    let look = StandIn::not_found("fstat", &named, 0);
     let held = host.held(&class).map(drop).map_err(|error| {
         let look = BehindOpen::of(&error).map(|cause| cause.operation);
         (error.kind(), look)
@@ -836,22 +836,22 @@ fn a_failed_look_at_an_entry_that_stands_is_unread_and_never_the_kernel_s_absenc
     drop(look);
     assert_eq!(
         asked,
-        [("fstat", false), ("fstatfs", false), ("fstat", true)],
-        "premise: the walk looked at the class and at its file system, and the look behind the verdict failed"
+        [("fstat", true)],
+        "premise: the walk's look at the class failed, and the read asked nothing more of the class"
     );
     assert_eq!(
         held,
         Err((io::ErrorKind::Other, Some("fstat"))),
         "the held class, as the kind of its error and the look that the error names"
     );
-    let look = StandIn::not_found("fstat", &named, 1);
+    let look = StandIn::not_found("fstat", &named, 0);
     let unit = host.guest_iommu();
     let failed = look.asked_of(&named).contains(&("fstat", true));
     drop(look);
-    assert!(failed, "premise: the look behind the verdict failed");
+    assert!(failed, "premise: the walk's look at the class failed");
     assert_eq!(
         unit, None,
-        "the guest IOMMU's answer where the look at the class's kept descriptor fails with ENOENT"
+        "the guest IOMMU's answer where the look at the class's descriptor fails with ENOENT"
     );
 }
 
@@ -1693,15 +1693,15 @@ fn a_listing_of_the_held_network_class_that_answers_not_there_is_the_class_unrea
 
 /// A reader that lists a held directory, or looks a child up in it, takes a duplicate of the descriptor it
 /// holds, and the duplicate's look is a look at the directory that is open. The network class is held, and
-/// the look of its duplicate answers `ENOENT`, behind the walk's look at the class and the held read's: the
-/// class is then unread, with the look named, and is no absent name.
+/// the look of its duplicate answers `ENOENT`, behind the walk's look at the class: the class is then
+/// unread, with the look named, and is no absent name.
 #[test]
 fn a_duplicate_of_the_held_network_class_whose_look_answers_not_there_is_the_class_unread() {
     // Below the canonical name of its base, so that the walk names the class as the reader spells it.
     let fixture = Fixture::under(&fs::canonicalize(temp_base()).unwrap(), 512);
     let host = &fixture.host;
     let named = host.sys.join("class/net").display().to_string();
-    let look = StandIn::not_found("fstat", &named, 2);
+    let look = StandIn::not_found("fstat", &named, 1);
     let listed = host.netdevs_with_mac([0; 6]).map_err(|error| {
         let look = BehindOpen::of(&error).map(|cause| cause.operation);
         (error.kind(), look)
@@ -1710,14 +1710,8 @@ fn a_duplicate_of_the_held_network_class_whose_look_answers_not_there_is_the_cla
     drop(look);
     assert_eq!(
         asked,
-        [
-            ("fstat", false),
-            ("fstatfs", false),
-            ("fstat", false),
-            ("fstat", true)
-        ],
-        "premise: the walk looked at the class and at its file system, the held read looked at the kept \
-         descriptor, and the duplicate's look failed"
+        [("fstat", false), ("fstatfs", false), ("fstat", true)],
+        "premise: the walk looked at the class and at its file system, and the duplicate's look failed"
     );
     assert_eq!(
         listed,

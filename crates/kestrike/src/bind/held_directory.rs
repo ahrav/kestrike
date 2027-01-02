@@ -173,24 +173,7 @@ impl Place {
                 spared => PLACES_SPARED.set(spared - 1),
             }
         }
-        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
-        // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
-        // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
-        // one `statx` record.
-        let result = unsafe {
-            libc::statx(
-                held.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
-                Self::MASK,
-                found.as_mut_ptr(),
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the record is plain integers and every byte of it is initialized to zero ahead of the call.
-        let found = unsafe { found.assume_init() };
+        let found = statx_of(held, Self::MASK)?;
         #[cfg(test)]
         let found = {
             let mut found = found;
@@ -213,6 +196,67 @@ impl Place {
             dev: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
             ino: found.stx_ino,
         })
+    }
+}
+
+/// The `statx` record of the open file `held` for the fields of `mask`, by one call on the descriptor itself.
+fn statx_of(held: &File, mask: u32) -> io::Result<libc::statx> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
+    // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
+    // one `statx` record.
+    let result = unsafe {
+        libc::statx(
+            held.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
+            mask,
+            found.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the record is plain integers and every byte of it is initialized to zero ahead of the call.
+    Ok(unsafe { found.assume_init() })
+}
+
+/// One look at an open file, by one `statx` of its descriptor: the file's type, its device and inode, and the
+/// ID of the mount the descriptor stands on, `None` where the kernel reports none. The four are the open
+/// file's and no name's: none of them changes while the descriptor stays open, and a mount keeps its ID for
+/// as long as a descriptor stands on it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sight {
+    mode: u16,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) mount: Option<u64>,
+}
+
+impl Sight {
+    /// # Errors
+    ///
+    /// `of` propagates `statx` failures and returns `Unsupported` if the kernel omits the type or the inode.
+    pub(crate) fn of(held: &File) -> io::Result<Self> {
+        let needed = libc::STATX_TYPE | libc::STATX_INO;
+        let found = statx_of(held, needed | libc::STATX_MNT_ID)?;
+        if found.stx_mask & needed != needed {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(Self {
+            mode: found.stx_mode,
+            dev: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+            ino: found.stx_ino,
+            mount: (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id),
+        })
+    }
+
+    pub(crate) fn is_dir(&self) -> bool {
+        libc::mode_t::from(self.mode) & libc::S_IFMT == libc::S_IFDIR
+    }
+
+    pub(crate) fn is_symlink(&self) -> bool {
+        libc::mode_t::from(self.mode) & libc::S_IFMT == libc::S_IFLNK
     }
 }
 

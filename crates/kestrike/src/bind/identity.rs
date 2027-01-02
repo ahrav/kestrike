@@ -2767,9 +2767,10 @@ impl Host {
     ///
     /// `held` walks the entry first ([`pinned`](super::binder::pinned)): the walk opens every name in
     /// the directory it holds above it, from the root down, follows a link by the text it reads through
-    /// the link's own descriptor, and keeps the descriptor of each entry it opens. `held` then reads the
-    /// calling thread's mount table and judges the entry by name as [`shown`](Self::shown) does. Behind
-    /// that verdict it takes one [look](Look) at each kept descriptor and holds the walk to the table by
+    /// the link's own descriptor, takes its one look at each entry through the descriptor it opened, which
+    /// reads the entry's device, inode and mount, and keeps a descriptor of each entry. `held` then reads
+    /// the calling thread's mount table and judges the entry by name as [`shown`](Self::shown) does. It
+    /// holds the walk's [looks](Look) to that verdict by
     /// two rules, each of which refuses alone. The walk is the one the judgment
     /// [accepted](Accepted::holds): the entry at which the walk resolved the base as spelled is the place
     /// the judgment accepted, by its directory and its mount, and every entry the walk took behind that
@@ -2778,6 +2779,15 @@ impl Host {
     /// The order closes two windows. A mount placed between the verdict and the read changes nothing of
     /// what is read, since the object is held by then. A mount that stood while the walk ran and is gone
     /// from the table stands under a kept descriptor, whose mount ID is then none the table accepts.
+    ///
+    /// The looks stand ahead of the table's read, and say of each entry what a look behind it would say.
+    /// A look reads the open file and no name: the device, the inode and the mount of a descriptor do
+    /// not change while it is open, and the kept descriptor holds its mount, so the mount's ID is given
+    /// to no other mount before the comparison. A cover that is detached behind the walk keeps its ID
+    /// under the kept descriptor and has left the table. A mount that is moved behind the walk keeps its
+    /// ID and is listed at its new place, which the second rule holds against the name the walk
+    /// resolved. A mount laid over a name behind the walk is in the table that judges the entry by name,
+    /// and laid behind the table's read it changes nothing of the objects that are held.
     ///
     /// A link on the way is the kernel's own where the link itself stands on the mount that answers: a
     /// function's link in `bus/pci/devices` and a device's in `class/net` are objects of the `sysfs`
@@ -2870,23 +2880,23 @@ impl Host {
         Ok((walk, looks[end], end))
     }
 
-    /// The [`Look`] at `kept`, an entry of a held read's walk.
+    /// The [`Look`] at `kept`, an entry of a held read's walk: what the walk's one look at the entry read
+    /// through the descriptor it opened, with no call of its own.
     ///
     /// # Errors
     ///
-    /// The look's error. Its `NotFound` is an error of another kind, since the walk opened the object.
+    /// `Unsupported` where the kernel reported no mount for the entry's descriptor.
     fn looked(&self, kept: &Walked) -> io::Result<Look> {
-        let opened = Opened::Named(kept.path.as_os_str());
+        let object = (kept.seen.dev, kept.seen.ino);
         // A fixture makes no mount: the object is its own, and its mount is the one a case states.
         #[cfg(test)]
         if self.file_nodes || self.root != Path::new("/") {
-            let found = opened.read("fstat", || kept.held.metadata())?;
             let stated = STOOD
                 .with_borrow_mut(|stated| stated.as_mut().and_then(|stated| stated(&kept.path)));
-            return Ok(((found.dev(), found.ino()), stated));
+            return Ok((object, stated));
         }
-        let place = opened.read("statx", || Place::of(&kept.held))?;
-        Ok(((place.dev, place.ino), Some(place.mount)))
+        let mount = kept.seen.mount.ok_or(io::ErrorKind::Unsupported)?;
+        Ok((object, Some(mount)))
     }
 
     /// The trimmed text of the regular file `entry`, read through the descriptor that
@@ -4148,8 +4158,8 @@ impl Accepted {
 }
 
 /// One look at an object that the walk of a held read keeps: its device and inode, and the ID of the mount it
-/// stands on, all by one `statx` of the kept descriptor. `None` stands for an object of a test's fixture that
-/// its case states no mount for.
+/// stands on, all by the walk's one `statx` of the descriptor it opened. `None` stands for an object of a
+/// test's fixture that its case states no mount for.
 type Look = ((u64, u64), Option<u64>);
 
 struct Pinned {
