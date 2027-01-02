@@ -902,10 +902,13 @@ impl StatusCell {
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of
     /// the second's. It returns `None` when the cell is empty or holds a superseded final status alone, when another
-    /// call holds the slot that the status waits in, and, while a final status waits in the second slot, when the
-    /// take reads the first slot's flag true and then fails its try of that slot. A publication that holds the first
-    /// slot while its flag reads false keeps no take from that final status. A call that loads two false flags
-    /// returns without a lock, and a slot's flag clears on the take that empties the slot.
+    /// call holds the slot that the status waits in, and when another call holds the first slot while a final status
+    /// waits in the second. A call that loads two false flags returns without a lock, and a slot's flag clears on
+    /// the take that empties the slot.
+    ///
+    /// The last of those cases for `None` holds where the take reads the first slot's flag `full` true and then fails
+    /// its try of that slot. A take that reads `full` false skips the first lock: beside a call that holds the first
+    /// slot it can give the final status that it has locked and does not find superseded.
     ///
     /// The agent's caller takes twice in a turn and stops at the first `None`. Where both slots wait at the first
     /// take, the final status reaches the agent in that turn, behind the first slot's status, if it is still pending

@@ -424,9 +424,14 @@ pub(super) struct Read<'a> {
 }
 
 /// The certified ends a warm load raises for the predecessor suffixes of `ancestry` from `cut`, as
-/// `(session, certified)`: the blocks from `cut`, or from the suffix's start where that is later, up to each end were
-/// read whole and replayed, so the end is the lowest of the suffix's first hole, its first unread LSN and its recorded
-/// end; a suffix certified to that end already is left out.
+/// `(session, certified)`: the blocks below each end were read whole and replayed, so the end is the lowest of the
+/// suffix's first hole, its first unread LSN and its recorded end; a suffix certified to that end already is left out.
+///
+/// The blocks below an end are those from `cut`, or from the suffix's start where that is later: a replay reads none
+/// ahead of it. By itself the function gives the ends that `report` names, and they are candidates until the load is
+/// admitted. The report of a refused replay names one unread LSN and no hole, so a suffix that does not hold that LSN
+/// gives its recorded end here with no block of it replayed. Only an admitted load attests that the blocks were read
+/// whole and replayed, and [`Volume::certified`] gives the ends of an open volume alone.
 pub(super) fn certified(
     ancestry: &Ancestry,
     cut: u64,
