@@ -4189,6 +4189,67 @@ fn a_panic_behind_the_start_s_reading_keeps_the_seconds_for_the_ending_step() {
     );
 }
 
+/// A case whose watch failed keeps its fence, also where its leader then exits 0 and leaves
+/// no member. The lane's clock panics at the first reading of the watch's first turn, behind
+/// the start's reading and the write of the group's marker, so the watch ends with that
+/// error and reads nothing of the case's end. The leader exits 0 by itself, the ending step
+/// reaps it and passes, and the fence stays with the watch's error as its cause, under its
+/// row of group 0: an exit that the watch did not read shows no stop.
+///
+/// The case rejects an end that lifts the fence of each case for which no close and no
+/// containment was attempted where the ending step passes: the role then holds no row, and
+/// the next admission finds no file.
+#[test]
+fn a_case_whose_watch_failed_keeps_its_fence_behind_a_leader_that_exits_0() {
+    let place = Place::new("run-watch-failed");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "pass");
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(|at| assert!(at != 1, "the first turn's reading panics"));
+    let mut lane = live(
+        &place,
+        &place.observer,
+        role("owner", "{}"),
+        &interrupt,
+        clocks,
+    );
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    assert!(
+        matches!(reaped.0.ended(), Err(Error::Panicked(_))),
+        "{:?}",
+        reaped.0.ended()
+    );
+    let pid = reaped.0.pid();
+    let begun = Instant::now();
+    while held(pid).ok() != Some(Held::Ended(0)) && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Ended(0)),
+        "the leader exits 0 by itself"
+    );
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+    assert!(reaped.gone(), "the ending step reaped the leader");
+    let rows = lane.held();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (group, custody) = (rows[0].0, rows[0].1.to_string());
+    assert_eq!(group, 0, "{rows:?}");
+    assert!(
+        custody.contains("the watch of the case ended with an error: ")
+            && custody.contains("the first turn's reading panics"),
+        "{custody}"
+    );
+    assert_eq!(
+        place.markers(),
+        [format!("{pid}.json"), fence()],
+        "the fence stands beside the group's marker"
+    );
+}
+
 #[test]
 fn a_second_ending_step_behind_one_that_unwound_writes_no_second_duration() {
     let place = Place::new("run-seconds-once");
@@ -4593,10 +4654,16 @@ fn a_transcript_past_the_budget_withholds_the_kill_as_an_output_that_cannot_be_r
         let opened = File::open(stream);
         opened.expect("the stream's file opens")
     });
-    assert_eq!(super::withheld([start.stdout, start.stderr], Some(&made)), None);
+    assert_eq!(
+        super::withheld([start.stdout, start.stderr], Some(&made)),
+        None
+    );
     let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
     let hole = fs::File::options().write(true).open(place.stdout());
     crate::hit_gate::test_support::sparse(&hole.expect("the stream opens"), past);
     let unread = "kill withheld: the case's output cannot be read";
-    assert_eq!(super::withheld([start.stdout, start.stderr], Some(&made)), Some(unread));
+    assert_eq!(
+        super::withheld([start.stdout, start.stderr], Some(&made)),
+        Some(unread)
+    );
 }
