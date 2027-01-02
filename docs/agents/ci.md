@@ -4046,37 +4046,44 @@ holds a host, also take its runner offline: a revision from before
 `hardware.yml` reads no marker, and one from before the FIS marker removes it
 after a reboot.
 
-A role that names a `ready` string is ready by its case's own word. The lane
-appends the role's `ready` event to the observer log once it reads that word;
-a role that names this one under `after` starts its case behind that event,
-and a role's `kill` is counted from it. The lane names each case one file for
-the word, in `KESTRIKE_HARDWARE_READY`: `<stem>.ready` of the run's
-directory, beside the case's `<stem>.stdout` and `<stem>.stderr`. The lane
-makes no file there. A case that makes the file is read from it alone: its
-readiness is a whole line of the file, ended by a line feed, that opens with
-the role's `ready` string, and from the first turn of the lane's search that
-finds an entry at the path no line of the case's two transcripts counts, also
-where the entry is gone again. The transcripts carry the lines a case
-forwards or quotes from the programs it starts, and a line there that only
-names the milestone would start the waiting role early. So a case makes its
-file ahead of every program it starts, and appends its line once its own
-checks hold: a turn that found the string in a transcript ahead of the file
-has appended the event, and a file made behind that turn takes nothing back.
+A role that names a `ready` string is ready once the lane reads that string
+as its case's word. The lane then appends the role's `ready` event to the
+observer log; a role that names this one under `after` starts its case behind
+that event, and a role's `kill` is counted from it. The lane names each case
+one file for the word, in `KESTRIKE_HARDWARE_READY`: `<stem>.ready` of the
+run's directory, beside the case's `<stem>.stdout` and `<stem>.stderr`. The
+lane makes no file there. A case that makes the file is read from it alone:
+its readiness is a whole line of the file, ended by a line feed, that opens
+with the role's `ready` string, and from the first turn of the lane's search
+that finds an entry at the path no line of the case's two transcripts
+counts, also where the entry is gone again. The transcripts carry the lines
+a case forwards or quotes from the programs it starts, and a line there that
+only names the milestone would start the waiting role early. The file keeps
+such a line from counting for a case that makes the file, and for no other:
+a case that makes none is read from its two transcripts, where the string
+counts anywhere, in a forwarded or quoted line as in the case's own. So a
+case makes its file ahead of every program it starts, and appends its line
+once its own checks hold: a turn that found the string in a transcript ahead
+of the file has appended the event, and a file made behind that turn takes
+nothing back.
 The lane opens the file once, at the first turn that finds a regular file at
 the path, and reads on from that open file at every later turn, from where
 its last turn ended and within the budget of a transcript; what stands at
 the path behind that turn is not read. So a case appends whole lines to the
 file it made, and neither writes it over nor puts another file in its place.
-A file past that budget gives no readiness, and neither does a
+A case that moves the print of its milestone to the file keeps on its
+transcript each line that the manifest names among its `witnesses`: the lane
+counts a case's witnesses in its two transcripts and reads none from the
+file. A file past the budget gives no readiness, and neither does a
 link or another entry that is no regular file; the transcripts give none
 then either. The lane searches the two transcripts for the string, anywhere
 in them, only while no entry stands at the path, which is how each case of
 the committed manifest gives its readiness. The limit: a program that a case
 starts inherits the variable and can write the file on purpose, and the
 lane's start does not look at the path, where a run's new directory holds
-nothing unless a program put it there. The file keeps a line that names a
-milestone from reading as the milestone; it holds no program that sets out
-to write it. `Search`
+nothing unless a program put it there. For a case that makes it, the file
+keeps a line that names a milestone from reading as the milestone; it holds
+no program that sets out to write it. `Search`
 of `crates/kestrike-tools/src/hardware_run/supervise.rs` states the search,
 and the manifest check refuses a case or a role's `env` that names the
 variable.
