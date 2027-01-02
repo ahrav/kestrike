@@ -2091,8 +2091,8 @@
         "net::read_answer_tests::a_refusal_the_send_leaves_leaves_the_turn_as_an_answer_behind_it_left_it",
         "net::read_answer_tests::a_refusal_the_send_leaves_leaves_a_ready_request_frame_owed_its_token",
         "net::read_answer_tests::a_batch_that_other_peers_fill_leaves_the_owed_frame_no_token_and_the_answers_theirs",
-        "net::serve::rows_tests::a_wake_and_an_end_empty_their_requests_answer_behind_an_earlier_one",
-        "net::serve::rows_tests::a_ring_queues_one_live_answer_for_a_request_behind_every_poll"
+        "net::serve::rings_tests::a_wake_and_an_end_empty_their_requests_answer_behind_an_earlier_one",
+        "net::serve::rings_tests::a_ring_queues_one_live_answer_for_a_request_behind_every_poll"
       ],
       "controls": [
         {
@@ -2132,7 +2132,7 @@
           "violation": "left: (Some((Failed(OwnerUnavailable), Wait, false)), Some((Failed(OwnerUnavailable), Wait, false)), 0)"
         },
         {
-          "test": "net::serve::rows_tests::negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_behind_a_poll",
+          "test": "net::serve::rings_tests::negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_behind_a_poll",
           "violation": "behind the poll at 500 the ring of peer 0 queues two live answers for one request"
         }
       ],

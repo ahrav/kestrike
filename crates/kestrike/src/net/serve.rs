@@ -4636,5 +4636,9 @@ fn next_clear_of(words: &[u64], mask: &[u64], from: u32) -> Option<u32> {
 mod chunk_tests;
 
 #[cfg(test)]
+#[path = "serve_rings_tests.rs"]
+mod rings_tests;
+
+#[cfg(test)]
 #[path = "serve_rows_tests.rs"]
 mod rows_tests;
