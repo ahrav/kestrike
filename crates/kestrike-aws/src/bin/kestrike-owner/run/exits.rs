@@ -52,7 +52,8 @@ pub(crate) enum End {
     Unwritten = 8,
     /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
     /// incarnation returned no store client, an exit of it unwound, or the process kept a panic, also one
-    /// that stood in no store call): the cycle ended, and the next start follows a reset.
+    /// that stood in no store call): the cycle is lost, and no start follows until the part that the run's
+    /// line names is done.
     Cycle = 9,
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
@@ -60,6 +61,27 @@ pub(crate) enum End {
     /// A stop of a device was not proven on a listed host, inside the incarnation's stop, at a deadline or
     /// behind an unwind: the start's files and the mark of the boot stay.
     Left = 13,
+}
+
+/// The part of a runbook that carries every act behind a lost store cycle, by its heading and its file. Each
+/// line of such an end names it, and no line carries an act of its own: a last line is cut, or dropped
+/// whole, where the part is not.
+macro_rules! part {
+    () => {
+        "the part `A lost store cycle` of docs/runbooks/failover/RB-hold-device.md"
+    };
+}
+
+/// What each line of a lost store cycle asks, the run's and its supervisor's: the stop of every act on
+/// every host until the part is done. None of them is checked by any code.
+macro_rules! stop {
+    () => {
+        concat!(
+            "start, detach, release, bind and wipe nothing on any host, except as ",
+            part!(),
+            " orders it, until that part is done"
+        )
+    };
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
@@ -118,12 +140,12 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Cycle,
         End::Cycle.status(),
-        "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
-         behind any panic the process contained; the run's line names what the next start follows: four \
-         acts of its operator, or, where a device is left in reach of memory or the lift of the mark was \
-         refused, the stop of the cycle's clients and a reset alone, since under the mark of the boot \
-         that start, one run by hand with the unit down, proves the devices quiet or asks for a reboot \
-         of the host ahead of the other acts",
+        concat!(
+            "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
+             behind any panic the process contained; the run's line names the state that this end left, \
+             and behind it ",
+            stop!()
+        ),
     ),
     (
         End::Marked,
@@ -152,88 +174,71 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     ),
 ];
 
-/// The four acts of an operator ahead of a new store cycle's first start, each with its target and the
-/// detach with the reading that shows it: none of them is checked by any code. [`NEW_CYCLE`] ends with
-/// these words and each constant below it holds them, so no line names an act that another leaves out.
-macro_rules! acts {
-    () => {
-        "the stop of each client of the ended cycle, a reset, the wipe of the volume's whole metadata \
-         prefix, and the volume's detach from every host, read back in a listing of the volume that shows \
-         no attachment left, with its attach and its bind anew"
-    };
+/// The supervisor's words behind status 9, behind its own clause on the child's status. They speak first of
+/// a child's line that did not arrive whole or is another run's, and give no state of their own: the
+/// supervisor takes its child's standard output and not the line of the child's end, which goes to standard
+/// error and can be lost while the status arrives.
+pub(crate) const UNREAD: &str = concat!(
+    "where the child's own line of that end, which opens `kestrike-owner: run: the store cycle is lost` \
+     on its standard error ahead of this line, is missing, cut or not to be told from another run's, \
+     the state that the end left is not known; in every state no next child follows, and ",
+    stop!()
+);
+
+/// What the end of a store cycle left, as the line of that end names it ahead of its stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// No device is left in reach of memory: each stop is proven, also where a later stage of the release
+    /// is held, and the mark of the boot was lifted or none was laid.
+    Released,
+    /// The process ends with a device in reach of memory, under the mark of the boot.
+    Reached,
+    /// No device is left in reach of memory, and the lift of the mark was refused.
+    Marked,
+    /// The process keeps its custody and does not end.
+    Kept,
 }
 
-/// What the next start behind the end of a store cycle follows, where that end left no device in reach of
-/// memory. The last line of such a run of one owner holds these words (`closed` of `start`), and the
-/// supervisor's line behind status 9 ends with them, behind its clauses on the other ends. The table's words
-/// for that status name neither the wipe nor the detach and send their reader to the run's line.
-pub(crate) const NEW_CYCLE: &str = concat!(
-    "the next start follows four acts of its operator: ",
-    acts!()
-);
-
-/// How a mark of this boot is settled behind a cycle's end, and the acts behind it. The supervisor has
-/// ended with status 9, and the unit stays down to the last act: under the unit a start whose proof passed
-/// ends with status 10, and the supervisor's next child can serve over a volume that nobody wiped. A `run`
-/// by hand ends at the mark, ahead of its incarnation, so its words behind the configuration reach no
-/// record: the two that the line fills in are those of a supervisor's first child.
-macro_rules! by_hand {
-    () => {
-        concat!(
-            "one `kestrike-owner run --config FILE --incarnation N --ended none --takeover unsettled` \
-             by hand, N any whole number above zero, with the unit down and on unchanged mappings: \
-             under that mark it serves nothing, and it ends with status 10 behind a passed proof and \
-             behind a refused one, so only its line that holds `lifted it` lets its operator go on; \
-             where its line asks for a reboot of the host, keep the unit from starting at that boot \
-             first, since behind a reboot the mark binds nothing and a unit that starts can serve over \
-             a volume that nobody wiped; behind any other end of that run, read the mark again; behind \
-             the lift or the reboot, with the unit still down and each client still stopped, follow \
-             four acts of its operator, the reset among them made a second time: ",
-            acts!(),
-            "; only then start the unit"
-        )
-    };
+impl Lost {
+    /// The state's words in a line. Those of a kept custody name the one end of its process behind which no
+    /// next child starts: its supervisor lives, and reads a kill of the process alone as a child's death.
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            Self::Released => "no device is left in reach of memory",
+            Self::Reached => "a device is left in reach of memory",
+            Self::Marked => "the lift of the mark of this boot was refused",
+            Self::Kept => {
+                "this process keeps its custody, which the stop of its whole unit ends and no kill of \
+                 this process alone"
+            }
+        }
+    }
 }
 
-/// What follows the end of a store cycle that left a device in reach of memory under the mark of the
-/// boot (`left` of `start`). The proof reads the recorded controller and the recorded network function
-/// under their bound claims: a detach takes that controller away, and the binder refuses a release and a
-/// bind under the mark. A start that finds no mark goes on, so the mark is read ahead of the run. The
-/// line's last words, which the guide finds it by, name a next start: the words say that it is that run.
-pub(crate) const PROVEN_FIRST: &str = concat!(
-    "the unit stays down behind this end, at which its supervisor ends with status 9, until the acts of \
-     this line are done, and the next start that its last words name is the run by hand below and no \
-     start of the unit: behind the stop of each client of the ended cycle and a first reset, and with \
-     no detach, no release and no bind of the volume ahead of it, the proof of quiet devices comes \
-     first; read that the entry cell-unstopped of the state directory holds this boot's id: where it \
-     does not, start nothing, leave the mappings as they are and go by \
-     docs/runbooks/failover/RB-hold-device.md on a stop that is not proven, since a start that finds no \
-     mark proves nothing, goes on and can serve; where it does, the proof is ",
-    by_hand!()
-);
+/// The most bytes of its cause that the line of a lost store cycle holds. A handoff takes a line of 4,096
+/// bytes or drops it whole (`LINE_BYTES` of `lines`), so a cause with no bound can take the stop and the
+/// part away with it.
+pub(crate) const CAUSE_BYTES: usize = 1024;
 
-/// What follows a cycle's end behind a proven stop whose lift of the mark was refused (`settled` of
-/// `start`): the mark can stand at its name or where the removal set it aside, or be gone.
-pub(crate) const MARK_FIRST: &str = concat!(
-    "the lift of the mark of this boot was refused, as this line's end says, so the mark comes first, \
-     ahead of any detach, since the binder refuses a release and a bind of the volume under it, and the \
-     unit stays down until the acts of this line are done: behind the stop of each client of the ended \
-     cycle and a first reset, read the entries cell-unstopped and cell-unstopped.<pid>.aside of the \
-     state directory: where none holds this boot's id, the four acts below follow with no run ahead of \
-     them; where one does, the mark is settled by ",
-    by_hand!()
-);
-
-/// What follows a cycle's end in a process that keeps its custody (`left` of `start`): it ends with no
-/// status, so its supervisor reads its end alone as a child's death and starts the next child. The line's
-/// last words ask for the end of the process (`KEPT` of `hold`), and these say by what.
-pub(crate) const UNIT_FIRST: &str = concat!(
-    "this process keeps its custody and ends with no status 9, so its supervisor lives and starts its \
-     next child behind this process's end: end it, as this line's last words ask, by the stop of its \
-     whole unit and not by a kill of this process alone, and wait for its end; then, with the unit \
-     down, the next start follows four acts of its operator: ",
-    acts!()
-);
+/// The line of a lost store cycle that left `state` behind `cause`: the state, the stop of every act and
+/// the part, and the cause last, cut at [`CAUSE_BYTES`] on a character's boundary, with the cut told ahead
+/// of it.
+pub(crate) fn lost(state: Lost, cause: &str) -> String {
+    let mut kept = cause.len().min(CAUSE_BYTES);
+    while !cause.is_char_boundary(kept) {
+        kept -= 1;
+    }
+    let cut = match kept == cause.len() {
+        true => String::new(),
+        false => format!(", cut to its first {kept} of {} bytes", cause.len()),
+    };
+    format!(
+        "the store cycle is lost, and {}: {}; cause{cut}: {}",
+        state.words(),
+        stop!(),
+        &cause[..kept]
+    )
+}
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
 /// start, and the labels. The table is the one table of the exit labels'
@@ -277,8 +282,9 @@ impl End {
 /// - A waiting role ended with no exit of the closed set, the status of a line that was not written whole
 ///   hides the exit, and a status outside the table is no end of `run`: each names no label.
 /// - Behind a refusal and behind the end of a store cycle the supervisor starts no child, and each waits for
-///   an operator: no restart changes a refused configuration, key file or value of the start, and the start
-///   behind a cycle's end follows a reset. Every other end is followed by the next start.
+///   an operator: no restart changes a refused configuration, key file or value of the start, and behind a
+///   cycle's end no start follows until the part that its line names is done. Every other end is followed
+///   by the next start.
 pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     let listed = ENDS
         .iter()

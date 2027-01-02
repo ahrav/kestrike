@@ -3,19 +3,19 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 139 |
+| Revision | 140 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
-| Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
+| Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Also a lab owner's lost store cycle, behind which the unit stays down until the acts of [a lost store cycle](#a-lost-store-cycle) are done. Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
 | Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`; for step D2's read of a mappings record and its devices on the holding host, root on that host as the Required access of [RB-bind-volume](RB-bind-volume.md) states it for steps 1 to 4, with `{bind_state_dir}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
-| Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
-| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
+| Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. Behind a lost store cycle `{oncall}` says what becomes of the owner, decides the new lab store cycle ahead of step S5 with the approval of `{approver}`, and rules the end of a process that keeps its custody (step S4); the approver of step S6's platform reset is step M1's: `TBD - BLOCKS EXECUTION`. |
+| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal, and steps S5 and S8 of a lost store cycle; step S6, its platform reset, is HIGH-BLAST-RADIUS as well); steps S2, S3 and S9 REVERSIBLE, and step S4 where it stops a unit; every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
 | Verification | A hold that ends: the owner passes [the serving check](README.md#the-serving-check), or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner passes the serving check. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner passes the serving check. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the holding host's entry, where one holds, reads as step D1 recorded it, and that entry decides that the hold stands: record whatever blocker the shard's row then reads, since `DeviceFailureHold`, or `StandbySilent` on a row that RB-zone-return referred, gives way to `MoveBound` or `OwnerNotReady` while the host still holds, both of which the plan reads ahead of the device guard (`Zone::assess` in `failover/zone_loop/plan.rs`). |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
-| Entry points | `hold-device` (page), `hold-recorded-holder` (page), `connect-slow` (ticket: [a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)), `command-unanswered` (ticket), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host. |
+| Entry points | `hold-device` (page), `hold-recorded-holder` (page), `connect-slow` (ticket: [a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)), `command-unanswered` (ticket), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host. A lab owner's line that opens `kestrike-owner: run: the store cycle is lost`, its supervisor's line behind status 9, and each page that sends a reader behind a lost store cycle open [step S1](#step-s1-keep-the-evidence). |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
 
 The lineage-arm section rests on the restart's lineage arm (`failover/restart.rs`, `Check::Lineage`). The index
@@ -1271,7 +1271,9 @@ an earlier start stand in the pool, the line names them ahead of that end, as
 `<n> files of <bytes> bytes in length stand in <directory> and stay while the pool stays mounted and the files are left`.
 The supervisor starts the next owner behind its backoff, which is capped at 8 s
 (`POLICY` in `bind/supervise/shell.rs`), and each such
-start is refused again until a start's proof passes or the host boots again. The ticket `owner-unstarted` names the
+start is refused again until a start's proof passes or the host boots again. Behind a lost store cycle no
+supervisor runs: the unit stays down, and the proof is the one run by hand of
+[a lost store cycle](#a-lost-store-cycle). The ticket `owner-unstarted` names the
 host behind the third such start in a row, where a report states the count
 ([its row in RB-route-device](RB-route-device.md#decision-table), which says why no deployed host does).
 
@@ -1332,7 +1334,9 @@ configuration of an owner names it, or that start is refused, the reboot is the 
 holds the shard's record and none of the volume, and no start adds one beside it. That end is no fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)), or one start of that directory's owner whose line ends
-`the next start goes on`, behind which a bind, a release and a soak are open again. Remove no
+`the next start goes on`, behind which a bind, a release and a soak are open again. Behind an owner's lost store
+cycle the unit stays down, that one start is the run by hand of [a lost store cycle](#a-lost-store-cycle), and
+its step S7 stands ahead of every release, bind and detach of the volume. Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
 the removal skips every check of the proof, and the next start then goes on beside a function that no reset
 has ended and that can still write the memory of an ended process.
@@ -1447,9 +1451,9 @@ behind `kestrike-owner: run:`, with status 1, 2 or 10. The status names the end:
 | 3 | No owner starts again in this process, or the host's table has no room for what an owner's end kept mapped. A line of that owner names the sum. | The supervisor's next start, which starts every owner. |
 | 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range does not end within 30 s of its stop, where a write of the owner fails, and where an owner that has served gives no status for 60 s and does not end within 30 s of its stop, each counted by the loop's turns. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
 | 8 | A line of the run was not written whole. The line ahead of the last one names the end. | The act of that end, and a report to `{escalation_owner}` that the unit's stream took no whole line. |
-| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | First keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}`; then the operator's `reset`. It empties the store of every owner of the drive, the supervisor's record and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
-| 10 | The mark of the boot ended the start ahead of its bring-up: the start's proofs lifted the mark, or the mark stands. | The act that the line states: the next start where it holds `the next start goes on`, else the reboot, as [the section on the mark](#a-start-that-the-mark-of-the-boot-refuses) says. |
-| 13, or a parked process | A device is not shown stopped, or a step unwound. The line ends `a device is left in reach of memory` ahead of the act. Where a store cycle ended too, the status is 9 in the place of 13. | The act that the line states, by [the table below](#an-owner-that-prints-no-stop-is-shown-of). Behind status 9, the act of the row above first. |
+| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The unit stays down until the acts of this row are done; for one owner, [a lost store cycle](#a-lost-store-cycle) has the whole order. First keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}`; then the operator's `reset`. It empties the store of every owner of the drive, the supervisor's record and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
+| 10 | The mark of the boot ended the start ahead of its bring-up: the start's proofs lifted the mark, or the mark stands. | The act that the line states: the next start where it holds `the next start goes on`, else the reboot, as [the section on the mark](#a-start-that-the-mark-of-the-boot-refuses) says. Behind a lost store cycle the unit stays down, and that start is the one run by hand of [a lost store cycle](#a-lost-store-cycle). |
+| 13, or a parked process | A device is not shown stopped, or a step unwound. The line ends `a device is left in reach of memory` ahead of the act. Where a store cycle ended too, the status is 9 in the place of 13. | The act that the line states, by [the table below](#an-owner-that-prints-no-stop-is-shown-of). Behind status 9 the unit stays down, and the acts of the row above come first ([a lost store cycle](#a-lost-store-cycle)). |
 
 #### The stop of several owners
 
@@ -1592,8 +1596,8 @@ release held behind one, and a start or an incarnation that unwound print a line
 
 | The line ends | What it means | What it asks |
 | --- | --- | --- |
-| `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset. Keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}` ahead of the `reset`, which empties that record and the shard's store records; the line says so ahead of these words. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
-| `this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process`, or `the process keeps its custody: the host's IOMMU contains its devices, so end the process` | The host has an IOMMU that contains the devices, whatever the configuration's `no_iommu` says. The process is parked for good: its unit reads active, and it serves nothing. For an owner, `kestrike-owner status` shows that start with `phase=KeepsCustody` until its `end` row, and a `line` row whose text opens `custody ` and repeats the line. The IOMMU lets the devices write this process's own memory alone, and takes that away with the process. No stop request ends it. | The end of the process, by a kill or by the timeout of its unit's stop, and its next start. No reboot. |
+| `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 13, first make the read that [a lost store cycle](#a-lost-store-cycle) states for a lost cycle that ends otherwise. The end of a lost store cycle is no end of this row: its line opens `the store cycle is lost`, the unit stays down behind it, and [a lost store cycle](#a-lost-store-cycle) has the whole order, whose first step keeps what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}` ahead of the first `reset`, which empties that record and the shard's store records. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
+| `this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process`, or `the process keeps its custody: the host's IOMMU contains its devices, so end the process` | The host has an IOMMU that contains the devices, whatever the configuration's `no_iommu` says. The process is parked for good: its unit reads active, and it serves nothing. For an owner, `kestrike-owner status` shows that start with `phase=KeepsCustody` until its `end` row, and a `line` row whose text opens `custody ` and repeats the line. The IOMMU lets the devices write this process's own memory alone, and takes that away with the process. No stop request ends it. | The end of the process, by a kill or by the timeout of its unit's stop, and its next start. No reboot. Behind a lost store cycle, which the line's opening `the store cycle is lost` or the read of [a lost store cycle](#a-lost-store-cycle) for a parked process shows, the unit stays down: the end is the stop of the whole unit alone, as that part orders it, since behind a kill of the process alone the supervisor starts its next child. |
 | `that owner's own line behind this one states the act` | The function is one owner's of [several that share a drive](#one-owner-of-several-that-share-a-drive). The process goes on, and its other owners serve until their own next ends. | The act in that owner's next line, which opens `owner <k> ended with a device`. |
 | `this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset` | A program that holds no named files, as a hosted client, is parked for good on a host with no IOMMU. A mark of the boot can be lifted by a next start whose proof passes; this process can not. | The reboot, by step M1's request, with this line. Until then leave the process, its files and the mark. A reboot of the host's system signals the process itself, and on one host its kill came about 6 s ahead of the new kernel: for those seconds only the kernel's own reset of the function, which comes with the end of the process, stands between the function and pages that the host uses again. A forced stop of the instance sends the process nothing, and it loses the bytes of a disk that leaves with its instance. |
 
@@ -1619,7 +1623,7 @@ release held behind one, and a start or an incarnation that unwound print a line
   | The first line above with `lifts the mark: owner <k> of the earlier process: <what refused>` | The same reboot. The part names owner k of [a drive that several owners share](#one-owner-of-several-that-share-a-drive): the lock of its state directory, its mappings, the bound claim of its network function or a step of that function's proof. Where it holds `release <directory>`, release that directory behind the reboot and ahead of the start, if the start serves no owner k. |
   | The first line above with `lifts the mark: the owners' records below this state directory did not list: <directory>: <error>` | The same reboot. Where the line holds `remove that entry`, a link or a file stands at the name of an owner's directory: remove it behind the reboot and ahead of the start. Escalate with the line where it names another error. |
   | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
-  | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on`, or the same line with `the proofs of a quiet controller and of each recorded network function` | Nothing. The proofs passed and the start removed the mark, and the supervisor's next start meets none. Record the run. A start of several owners ends that line `where the pool has room for it`: [their item](#what-an-ended-owner-leaves-in-the-pool) has the act if the next start is short of pages. |
+  | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on`, or the same line with `the proofs of a quiet controller and of each recorded network function` | Nothing. The proofs passed and the start removed the mark, and the supervisor's next start meets none. Record the run. Behind a lost store cycle the unit stays down, the run was by hand, and [a lost store cycle](#a-lost-store-cycle) has what follows. A start of several owners ends that line `where the pool has room for it`: [their item](#what-an-ended-owner-leaves-in-the-pool) has the act if the next start is short of pages. |
   | `cell-unstopped held this boot's id before this start took its memory, and no mark of this boot was read under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone. The start read this boot's id ahead of its storage and read no mark of this boot under the owner lock, and it ended. A lift between the two reads leaves that: another start's proof, or the proven stop of the owner that laid the mark. So does an entry of other bytes, and one that did not open or read under the lock. Record the run, and take the next start's line by its form. |
   | `cell-unstopped did not read before this start took its memory (<error>), and no mark of this boot was read under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone: the start's first read of the mark failed, its read under the owner lock gave no mark of this boot, and the start ended. The line does not say that no mark stands: the read under the lock gives none for an absent entry, for an entry of other bytes and for one that did not open or read, as under a file mounted over the name. Where `<error>` reads `the file cell-unstopped stands on another mount (mount ID <m>) than its directory (mount ID <n>)`, a file is mounted over the mark's name, and each start ends with this line while it is: take the mount away, and the next start reads the mark again. Leave the entry under the mount as it stands: it can be a mark of this boot, and nobody removes it by hand. With any other `<error>`, escalate with the line where the next start prints it again. |
   | One of the lines above with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped` | What that line asks. The entry is a mark that a removal set aside (`bind/boot_mark.rs`). No proof lifts a mark at that name, so one that holds this boot's id asks for the reboot. |
@@ -1652,7 +1656,8 @@ release held behind one, and a start or an incarnation that unwound print a line
   the line `kestrike-owner: run: the mappings are not this host's from this boot: Boot`.
 - **Timeout:** none for the read. A shard of single reach serves nothing while the starts are refused.
 - **Deviation:** a run ends with status 10 and the line of a lifted mark, and the run behind it goes on to
-  its bring-up: a start's proof lifted the mark; record both runs and stop. The line names step 6 or step 7
+  its bring-up: a start's proof lifted the mark; record both runs and stop. Behind a lost store cycle no run
+  follows a lift: the unit stays down, and [a lost store cycle](#a-lost-store-cycle) has the order. The line names step 6 or step 7
   of the proof on each start: the controller does not read as stopped, or the function keeps a request
   pending; ask for the reboot and name the step. The line names
   `the network function at <address>: step 6` and reads `reset in progress stayed set in DEV_STS`: the device did
@@ -1664,9 +1669,311 @@ release held behind one, and a start or an incarnation that unwound print a line
   another line than those: this section does not apply; read the status in the owner binary's usage text,
   and the act for the line in [RB-activation](RB-activation.md)'s paragraph on a lab host's status 1.
 - **Retry or reconcile:** the supervisor repeats the start; the operator repeats the read behind the reboot.
+  Behind a lost store cycle the unit stays down and nothing repeats a start
+  ([a lost store cycle](#a-lost-store-cycle)).
 - **Rollback or roll-forward:** none.
 - **Evidence:** the lines, the supervisor record's newest start and end, the shard record's reach and standby,
   and the request for the reboot with its answer.
+
+## A lost store cycle
+
+A lab owner whose store cycle is lost says so in one line on standard error, which opens
+`kestrike-owner: run: the store cycle is lost`, and ends with status 9. Its supervisor then ends with status 9 behind
+a line that opens `kestrike-owner: supervise: the child ended with status 9, the end of its store cycle`, and the
+unit starts nothing behind that status. A store request that ended unknown or failed as unavailable lost the cycle,
+or no proof stands that none did (`Cycle::read` of the word `run`). The clients of that cycle can still hold what a
+new cycle does not know, the volume still holds the earlier cycle's roots, and a device may still write memory. Both
+lines ask one thing: start, detach, release, bind and wipe nothing on any host, except as this part orders it, until
+this part is done. The lines carry no act. This part carries every act, in one order, steps S1 to S9, and each
+other page sends its reader here. A drive that several owners share keeps its own lines and the acts of
+[its own table](#how-the-process-of-several-owners-ends): its supervisor's line sends its reader here, steps S1
+and S2 hold for it, and its table has the rest.
+
+[What is known to fail today](../../known-failures.md#when-a-clean-stop-is-not-shown) stands above this part, and
+three of its sentences bind here: leave a process that still runs as it is, start no owner again, and reset none.
+An owner behind a lost cycle is unresolved as that page uses the word: escalate to `{oncall}` at once, with the
+line. That role says what becomes of it. Steps S1 to S4 keep the evidence, hold starts, stop the cycle's
+clients and read: they start nothing, reset nothing, and end no owner's process but on the word of `{oncall}`
+(step S4). Steps S5 to S9 begin a new lab store cycle, whose `reset` destroys
+records: `{oncall}` decides that cycle for this volume ahead of step S5, `{approver}` approves it, and the evidence
+names both. Where that page asks that the host be contained from outside, that comes first, and step S5 waits for
+the decisions that the page leaves to the on-call.
+
+Four acts of this part have no command in this tree, and each reads `TBD - BLOCKS EXECUTION`: the platform reset
+(step S6), and the wipe, the provider's detach and the attach (step S8). They stop a person who follows this part
+alone. Settle who makes each of them ahead of step S5, so that nobody meets the first of them at step S6.
+
+**A lost cycle that ends otherwise.** No text says that a lost cycle always ends with status 9. Where the halt of a
+device or the stop of its port fails inside the incarnation's own stop, the process ends with status 13 or parks
+([an owner that prints `no stop is shown of`](#an-owner-that-prints-no-stop-is-shown-of)), also behind a store
+request that lost the cycle, and behind status 13 the supervisor starts its next child. Such a run writes no line
+of the lost request: the one line that names it is the line of an end by status 9, which a run that ends so
+never writes. What can still show it is the volume's entry of that run in the host's report
+([reading a host report](README.md#reading-a-host-report)), where `entries.store.unknown` or
+`entries.store.unavailable` reads above zero. Behind status 13, and over a parked process, make that read. A count
+above zero shows a lost cycle; zero shows nothing, since the counts are of the last report that the host sealed,
+and a request can end behind that report. Where either count reads above zero, go by this part from step S1.
+Behind status 13 stop the unit first, `systemctl stop kestrike-owner@NAME`, which keeps its supervisor from the
+next child, an owner started again; over a parked process the unit's stop is step S4's. Behind zero, and where no
+report of that run can be read, say in the escalation that
+[What is known to fail today](../../known-failures.md#when-a-clean-stop-is-not-shown) asks for behind a stop that
+went wrong that zero shows nothing, and start nothing by this part.
+
+### Step S1: Keep the evidence
+
+- **Effect:** READ-ONLY
+- **Precondition:** one of the two lines above, or another page's referral with its reading. No `reset` has run
+  since that end: the first `reset` empties the supervisor's record and the shard's store records.
+- **Target proof:** the configuration `{owner_config}` names `{bind_state_dir}` as its `state`, and the unit of the
+  line is `kestrike-owner@NAME` over that file.
+- **Action:** on the owner's host, as the owner's user, by the access that
+  [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) states for its reads, keep five readings:
+  1. The run's status: `kestrike-owner status --config {owner_config}`, whose `end` line reads `exit=9`.
+  2. The supervisor's record: a copy of the file `supervisor` of `{bind_state_dir}`.
+  3. The run's line: `journalctl -b --no-pager -u kestrike-owner@NAME`, with the line of the run whose time and
+     incarnation are those of that `end`, and the supervisor's line behind it.
+  4. The shard record's reach and its standby ([reading a store record](README.md#reading-a-store-record)).
+  5. Both kinds of mark entry: `cat /proc/sys/kernel/random/boot_id`, `LC_ALL=C ls -la {bind_state_dir}`, and
+     `od -c` of each entry named `cell-unstopped` or `cell-unstopped.<pid>.aside` in any ASCII case.
+- **Expected invariant:** each read prints, and nothing changes. The `reset` keeps the marks and empties the rest.
+- **Timeout:** none.
+- **Deviation:** a read fails: keep its error and go on. `status` prints no `end` of this run, or the journal holds
+  no whole line of it: step S4 takes the state as not known.
+- **Retry or reconcile:** each read may repeat until step S5's `reset`.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the five readings in `{evidence_store}`, with the time and the reader.
+
+### Step S2: Hold every start
+
+- **Effect:** REVERSIBLE
+- **Precondition:** step S1's readings are kept.
+- **Target proof:** each unit of `{lock_units}` on the owner's host, the owner's unit `kestrike-owner@NAME` and,
+  where it is installed for `{bind_state_dir}`, the bind at boot `kestrike-bind.service` among them
+  ([the bind at boot](RB-bind-volume.md#the-bind-at-boot)).
+- **Action:** hold each start on this host, also across a boot, by the reads and the masks of
+  [RB-wave](RB-wave.md) step 9. For each unit of `{lock_units}`, keep what
+  `systemctl show -p UnitFileState -p ActiveState -p MainPID <unit>` prints. Then `systemctl mask <unit>`, with no
+  `--runtime`, read back by `systemctl is-enabled <unit>`, which prints `masked`, and `sync -f -- /etc/systemd/system`,
+  which exits 0. A mask stops no process: behind status 9 the owner's unit reads `failed` beside `MainPID=0`, and
+  over a process that keeps its custody it reads `active` and stays so until step S4's stop. Then read the
+  provider's listing of the volume's attachments,
+  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id}`. On each other
+  host that it lists, make the same reads and masks for that host's units of this volume, and read
+  `ps -ww -C kestrike-owner -o pid,user,lstart,args`.
+- **Expected invariant:** on each host of the listing every such unit prints `masked`, reads `inactive`, or `failed`
+  beside `MainPID=0`, and no owner's process over this volume stands in the `ps` listing: no owner runs there, and
+  none starts until step S9 takes the masks away.
+- **Timeout:** none.
+- **Deviation:** `Failed to mask unit: File <path> already exists.`: the unit's own file stands under
+  `/etc/systemd/system`, and the mask is refused: escalate, and go on to no later step while a start is open. The
+  listing's command fails, or its reply holds no volume `{volume_id}`: that is no empty listing, and no later step
+  goes on until it reads. An owner runs on another host of the listing: escalate with the listing, and go on only
+  once its clean stop is shown as [RB-activation](RB-activation.md) states it.
+- **Retry or reconcile:** a mask may repeat: read `is-enabled` first.
+- **Rollback or roll-forward:** step S9's hand-back, or, for a part given up ahead of step S5, the same
+  `systemctl unmask <unit>` with its read-back.
+- **Evidence:** each unit's three values, each read-back and the listing.
+
+### Step S3: Stop each client of the ended cycle
+
+- **Effect:** REVERSIBLE
+- **Precondition:** step S2's masks stand.
+- **Target proof:** each client that the operator file lists for this owner: its host `{client_host}`, its unit
+  `{client_unit}` and its state directory `{client_state}`.
+- **Action:** for each, as [RB-client-key](RB-client-key.md) stops a client:
+  `kestrike-client stop --state {client_state} -- systemctl stop {client_unit}`, and its end read with
+  `kestrike-client check --state {client_state}`. A service that links the hosted client ends its own process. A
+  client of the ended cycle can hold a session and a route of that cycle, and a fill that it sends to the new owner
+  is admitted where an INVALIDATE of the ended cycle had excluded it ([RB-activation](RB-activation.md)).
+- **Expected invariant:** each client's stop is shown as ["The stop timeout"](../../client-host.md#the-stop-timeout)
+  states it, and no client of this owner runs until step S9.
+- **Timeout:** each unit's own stop time.
+- **Deviation:** a stop that is not shown clean is unresolved: that client's host goes by
+  [What is known to fail today](../../known-failures.md#when-a-clean-stop-is-not-shown), and this part waits.
+- **Retry or reconcile:** read `check` again; send no second stop over a stop that runs.
+- **Rollback or roll-forward:** step S9 starts each client again.
+- **Evidence:** each client's `check` lines.
+
+### Step S4: Read the state that the end left
+
+- **Effect:** READ-ONLY, but for the stop of a unit whose process keeps its custody, which is REVERSIBLE and
+  `{oncall}`'s to rule
+- **Precondition:** steps S1 to S3.
+- **Target proof:** the run's line of step S1's third reading, held to the run that the `end` names by its time
+  and its incarnation.
+- **Action:** take the state by the line's words, first match first:
+
+  | The run's line | The state |
+  | --- | --- |
+  | It is missing, cut, or not to be told from another run's | Not known: go on as where a device is left in reach of memory |
+  | It holds `keeps its custody`, and `status` prints `phase=KeepsCustody`. Its last words, `so end the process`, are the notice of every kept custody and no leave for a kill | A process that keeps its custody |
+  | It holds `a device is left in reach of memory`, or it is the line of an end by status 13 that the passage above sent here | A device left in reach of memory |
+  | It holds `the lift of the mark of this boot was refused` | The lift of the mark refused |
+  | It holds `no device is left in reach of memory` | No device left; the mark's read says whether one stands |
+  | It holds none of these words, as the line of a build without this form does | Not known, as in the first row |
+
+  Then read both kinds of mark entry again, as step S1's fifth reading does, and take each entry by its bytes:
+  - **This boot's:** `head -c 36 /proc/sys/kernel/random/boot_id | cmp - <entry>` prints nothing and exits 0.
+  - **Another boot's:** the entry holds one boot id and nothing else, five groups of lowercase hexadecimal digits
+    joined by hyphens with no line end behind them, and it is not this boot's.
+  - **Not read:** every other entry: one of another length or of other bytes, one that does not open or read, and
+    one that is no regular file. It is not "none": it goes the way of a mark that stands.
+
+  No mark stands where no entry stands at either kind of name, or each one is another boot's. A process that keeps
+  its custody is left as it is until `{oncall}` rules its end. Its end is the stop of its whole unit,
+  `systemctl stop kestrike-owner@NAME`, and never a kill of that process alone: its supervisor lives, and starts its
+  next child behind a child's death. Wait for the end: the unit reads `inactive` or `failed` beside `MainPID=0`,
+  and `ps -ww -C kestrike-owner -o pid,user,lstart,args` lists no process of it. The record can lack that start's
+  `end`, since the stop's time limit ends the supervisor with its child. Then read the marks as above.
+- **Expected invariant:** one state and one reading of each entry. The reads change nothing.
+- **Timeout:** none for the reads; the unit's stop time for the stop.
+- **Deviation:** the line and the marks disagree, as a line of no device left beside a mark of this boot: take the
+  mark's reading, and record both. The cause of a line of no device left holds `its release is held`: each stop
+  of a device is proven and the release did not run whole, so the stop is not shown clean as
+  [What is known to fail today](../../known-failures.md#when-a-clean-stop-is-not-shown) asks; escalate with the
+  line, and go on to step S5 on that answer.
+- **Retry or reconcile:** the reads repeat; the stop does not.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the state, each entry's name with its reading, and for a stop the answer of `{oncall}`.
+
+### Step S5: The first reset, and the proof by hand under a mark of this boot
+
+- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
+- **Precondition:** step S4's state and readings; the decision of `{oncall}` that a new lab store cycle begins on
+  this volume, approved by `{approver}`, a person other than the one who runs this step; where
+  [What is known to fail today](../../known-failures.md#when-a-clean-stop-is-not-shown) asks for the host's
+  containment and leaves a decision to the on-call, both; every mask of step S2; each client of step S3
+  stopped; no owner's process over `{bind_state_dir}`.
+- **Target proof:** `{owner_config}` is the file of step S1, unchanged, and the mappings of `{bind_state_dir}`
+  stand as the ended run left them: no release, no bind and no detach since its end.
+- **Action:** first `kestrike-owner reset --config {owner_config}`. It prints
+  `reset: <n> entries removed; the volume is neither read nor wiped` and exits 0. No start of any kind goes ahead
+  of it. Then go by step S4's reading of the marks:
+
+  | The marks | What follows |
+  | --- | --- |
+  | The entry at the name `cell-unstopped` is this boot's | The proof by hand, below, whatever the state |
+  | No mark stands, and the state is no device left or a refused lift, or a kept custody whose process has ended on a host that whoever holds the platform has shown to hold each of its devices behind an IOMMU | Step S7, with no run |
+  | No mark stands, and a device may have been left: that state, a state that is not known, or a kept custody with no such evidence of the platform, since the program's own line of an IOMMU shows none | No run: step S6. With no mark of this boot no start proves the device quiet: a start that finds no mark proves nothing, goes on and can serve, and no program resets the devices in its place (`quiet_boot`), so the platform reset is the one way on |
+  | An entry set aside is this boot's, or an entry is not read, with no mark of this boot at the name `cell-unstopped` | No run: no proof lifts it. Step S6 |
+
+  The proof by hand is one run, with every unit masked and on unchanged mappings:
+  `kestrike-owner run --config {owner_config} --incarnation N --ended none --takeover unsettled`, with N any whole
+  number above zero. Under a mark of this boot the run ends at the mark, ahead of the incarnation that alone reads N,
+  so it serves nothing and N reaches no record.
+- **Expected invariant:** the run's own last line, whole, holds `lifted it`:
+  `kestrike-owner: run: cell-unstopped held this boot's id, and the proofs of a quiet controller and of each recorded network function lifted it: ...; the next start goes on`,
+  or the same line with `the proof of a quiet controller lifted it`. Only that line lets its reader go on, to step
+  S7. Status 10 does not: a refused proof ends with status 10 as well.
+- **Timeout:** the run ends by itself.
+- **Deviation:** the `reset` prints `refused: the state directory's lock is held`: a process holds the directory;
+  run nothing and find it. The run's line ends `reboot the host before the next start`: step S6. Its line ends
+  `the next start reads the mark again`: make step S4's read of the marks again and take this step's table anew. It
+  prints `store_call_us=`: it met no mark and goes on to serve; stop it with SIGTERM, read its end, and escalate.
+  Every other end: read the marks again, run nothing more, and escalate with the line.
+- **Retry or reconcile:** the `reset` may repeat. The run repeats only behind a new read of the marks that finds
+  this boot's mark at its name.
+- **Rollback or roll-forward:** none: the `reset` empties the records for good, and a lifted mark stays lifted.
+- **Evidence:** the `reset`'s line, the run's whole output with its status, and both persons.
+
+### Step S6: The platform reset of this same instance
+
+- **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
+- **Precondition:** step S5 sent its reader here: a proof that was refused and asks for the reboot, a device that
+  may have been left with no mark of this boot at its name, or an entry that no proof lifts.
+- **Target proof:** the instance of the owner's host, by `/sys/devices/virtual/dmi/id/board_asset_tag`, and the
+  boot id that step S1 kept. Every mask of step S2 prints `masked` and its sync exited 0, so that no unit and no
+  bind at boot starts in the new boot.
+- **Action:** ask for the reset in the form of
+  [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the run's line: a reboot of this same
+  instance by a platform reset, and never a kexec, which changes the boot's id and not the state of a device. Its
+  command and its approver: `TBD - BLOCKS EXECUTION`, as step M1 states. Do not reboot the host from inside. A stop
+  and start of the instance, its termination and its replacement are other acts.
+- **Expected invariant:** three things confirm it, together: the platform's own confirmation of the reset of this
+  instance; the same instance in `board_asset_tag`; and another id in `/proc/sys/kernel/random/boot_id` than step S1
+  kept. The new boot id alone confirms nothing, since a kexec gives one too. In the new boot every unit of
+  `{lock_units}` prints `masked` and reads `inactive`, and `ps -ww -C kestrike-owner -o pid,user,lstart,args` and
+  the same read of `kestrike-bind` list no process: every start stayed kept from that boot.
+- **Timeout:** none of this step's own: the request waits for its answer.
+- **Deviation:** no confirmation of a platform reset, or a unit that started in the new boot: the host stays out of
+  use; escalate, and go on to no later step.
+- **Retry or reconcile:** none; a second reset is a new request.
+- **Rollback or roll-forward:** none. Run no proof by hand in the new boot: a mark of the ended boot is another
+  boot's there, and a start that meets it removes it and goes on.
+- **Evidence:** the request with its answer, the platform's confirmation, both boot ids and the units' reads.
+
+### Step S7: Read that no mark bars the detach
+
+- **Effect:** READ-ONLY
+- **Precondition:** step S5's lift, step S5's table for a state with no mark, or step S6's confirmed reset.
+- **Target proof:** `{bind_state_dir}`, in the boot in which step S8 runs, and the state directory of this volume
+  on each other host of step S2's listing.
+- **Action:** make step S4's read of both kinds of entry once more, ahead of any detach, release or bind, on this
+  host and on each of those.
+- **Expected invariant:** no entry stands at the name `cell-unstopped` or at a name `cell-unstopped.<pid>.aside`, or
+  each one is another boot's. A lift of the mark at its name can leave an entry that was set aside, so the read
+  follows a lift as well.
+- **Timeout:** none.
+- **Deviation:** an entry is this boot's or is not read: detach, release and bind nothing. `kestrike-bind` refuses
+  a release and a bind under it, and a detach takes away the controller that a proof reads. Ahead of a confirmed
+  platform reset, go back to step S5's table with the new reading. Behind one, an entry that is not read goes by
+  [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot)'s table: the removal of an entry that holds no
+  boot's id, and the escalation for one that does not read; then make this read again.
+- **Retry or reconcile:** the read repeats.
+- **Rollback or roll-forward:** none.
+- **Evidence:** each entry's name with its reading, and the boot id.
+
+### Step S8: The second reset, the wipe, the detach, the attach and the bind
+
+- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
+- **Precondition:** step S7's reading in this boot; the decision and the approval of step S5; every mask of step
+  S2; each client of step S3 stopped.
+- **Target proof:** `{volume_id}` is the volume that the mappings of `{bind_state_dir}` record, and the listing of
+  step S2 names each host that holds it.
+- **Action:** six acts, in this order, which is the order of a new cycle's first start in
+  [RB-activation](RB-activation.md) as well:
+  1. The reset, a second time: `kestrike-owner reset --config {owner_config}`, which prints its line and exits 0.
+  2. The wipe of the volume's whole metadata prefix, and not of its root slots alone: an earlier store's delta
+     blocks lie behind the root area. Its command: `TBD - BLOCKS EXECUTION`, since no program of this tree wipes a
+     volume. A wipe of the whole volume covers it.
+  3. The release of the bind's record and the detach from every host of the listing. The release goes by
+     [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)'s Rollback, which prints `released` over a bind of
+     this boot, and by that step's Deviation for a record of an earlier boot and for a volume that is detached,
+     with the line that each form prints.
+     The provider's detach: `TBD - BLOCKS EXECUTION`, as
+     [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) states.
+  4. The listing of step S2 again: it shows no attachment of `{volume_id}` left, on any host.
+  5. The attach to the owner's host: `TBD - BLOCKS EXECUTION`, by the same cause.
+  6. The bind: [RB-bind-volume](RB-bind-volume.md) steps 1 to 3, which print `bound` and exit 0.
+- **Expected invariant:** each act ends as stated ahead of the next. Nothing reads a wipe back: no start refuses a
+  volume of one owner for the roots that it kept.
+- **Timeout:** `{detach_wait}` for each detach; the bind's own.
+- **Deviation:** an act does not end as stated: stop there, with the masks set, and escalate. The listing still
+  shows an attachment: detach it, and attach nothing until the listing is empty.
+- **Retry or reconcile:** the reset and the listing repeat; a release, a detach and a bind by their own steps.
+- **Rollback or roll-forward:** none: the earlier cycle's records and bytes are given up.
+- **Evidence:** each act's line or reply, both listings and both persons.
+
+### Step S9: Give the starts back and start the unit
+
+- **Effect:** REVERSIBLE
+- **Precondition:** step S8's bind printed `bound`, in this boot.
+- **Target proof:** the units that step S2 masked, each with the `UnitFileState` kept there.
+- **Action:** `systemctl unmask <unit>` for each unit that step S2 masked, on each host, a unit that read `masked`
+  at step S2 staying masked, read back by `systemctl is-enabled <unit>`, which prints the `UnitFileState` that
+  step S2 kept. It enables no unit and starts none. Then `systemctl start kestrike-owner@NAME`, and behind its
+  serving each client of step S3 by its own unit.
+- **Expected invariant:** the owner serves: `kestrike-owner status --config {owner_config}` prints the newest start
+  with `phase=Serving` and no `end` of it, the file `open` of `{bind_state_dir}` holds that start's line with
+  `opened fresh`, and the owner passes [the serving check](README.md#the-serving-check).
+- **Timeout:** none of this step's own.
+- **Deviation:** the `open` line reads `refused fresh::Check::HostId` or `refused fresh::Check::Acquire`: a host
+  still held the volume; stop the unit and go back to step S8's third act. The start is refused for the bind at
+  boot: [the bind at boot](RB-bind-volume.md#the-bind-at-boot) states a start by hand. A run ends with status 9 or
+  10: this part, or [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot).
+- **Retry or reconcile:** read `status` again; start no second unit.
+- **Rollback or roll-forward:** `systemctl stop kestrike-owner@NAME`, and its end read.
+- **Evidence:** each read-back, the `status` lines and the `open` line.
 
 ## A recorded acceptance output
 

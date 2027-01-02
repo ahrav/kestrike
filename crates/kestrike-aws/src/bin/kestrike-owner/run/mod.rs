@@ -79,7 +79,8 @@
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
 //!   no option, no environment word and no operator's word for a mark.
 //! - A store request that ends unknown or fails as unavailable ends the cycle: the tenure ends on the turn
-//!   that reads it, the run ends with the cycle's status, and the next start follows a reset. So ends a run
+//!   that reads it, the run ends with the cycle's status, and its line names the state that the end left,
+//!   the stop of every act and the runbook's part on a lost store cycle (`exits::lost`). So ends a run
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
@@ -110,8 +111,8 @@ mod start;
 mod tenure;
 
 #[cfg(test)]
-pub(crate) use exits::ENDS;
-pub(crate) use exits::{NEW_CYCLE, exited};
+pub(crate) use exits::{ENDS, Lost, lost};
+pub(crate) use exits::{UNREAD, exited};
 pub(crate) use start::{Words, invoked};
 
 #[cfg(test)]

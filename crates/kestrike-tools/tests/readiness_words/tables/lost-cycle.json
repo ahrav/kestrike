@@ -1,0 +1,134 @@
+{
+ "rows": [
+  {
+   "case": "the_line_of_a_lost_store_cycle_names_a_heading_that_stands_once_in_the_file_that_it_names",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs",
+   "region": [{"written": true}],
+   "count": {"\"the part `A lost store cycle` of docs/runbooks/failover/RB-hold-device.md\"": 1,
+             "\"start, detach, release, bind and wipe nothing on any host, except as \",": 1}
+  },
+  {
+   "case": "the_line_of_a_lost_store_cycle_names_a_heading_that_stands_once_in_the_file_that_it_names",
+   "document": "docs/runbooks/failover/RB-hold-device.md",
+   "region": [],
+   "count": {"\n## A lost store cycle\n": 1}
+  },
+  {
+   "case": "the_line_of_a_lost_store_cycle_names_a_heading_that_stands_once_in_the_file_that_it_names",
+   "document": "docs/runbooks/failover/RB-hold-device.md",
+   "region": [{"section": "## A lost store cycle"}],
+   "in": [
+    "A lab owner whose store cycle is lost says so in one line on standard error, which opens `kestrike-owner: run: the store cycle is lost`, and ends with status 9.",
+    "a line that opens `kestrike-owner: supervise: the child ended with status 9, the end of its store cycle`",
+    "Both lines ask one thing: start, detach, release, bind and wipe nothing on any host, except as this part orders it, until this part is done. The lines carry no act.",
+    "No text says that a lost cycle always ends with status 9.",
+    "Such a run writes no line of the lost request",
+    "three of its sentences bind here: leave a process that still runs as it is, start no owner again, and reset none.",
+    "Four acts of this part have no command in this tree, and each reads `TBD - BLOCKS EXECUTION`",
+    "A count above zero shows a lost cycle; zero shows nothing",
+    "where `entries.store.unknown` or `entries.store.unavailable` reads above zero"
+   ]
+  },
+  {
+   "case": "the_acts_of_a_lost_store_cycle_stand_in_one_order_each_behind_the_one_ahead_of_it",
+   "document": "docs/runbooks/failover/RB-hold-device.md",
+   "region": [{"section": "## A lost store cycle"}],
+   "order": [
+    "### Step S1: Keep the evidence",
+    "### Step S2: Hold every start",
+    "Then `systemctl mask <unit>`, with no `--runtime`",
+    "### Step S3: Stop each client of the ended cycle",
+    "### Step S4: Read the state that the end left",
+    "### Step S5: The first reset, and the proof by hand under a mark of this boot",
+    "first `kestrike-owner reset --config {owner_config}`",
+    "`kestrike-owner run --config {owner_config} --incarnation N --ended none --takeover unsettled`",
+    "### Step S6: The platform reset of this same instance",
+    "### Step S7: Read that no mark bars the detach",
+    "make step S4's read of both kinds of entry once more, ahead of any detach, release or bind",
+    "### Step S8: The second reset, the wipe, the detach, the attach and the bind",
+    "1. The reset, a second time",
+    "2. The wipe of the volume's whole metadata prefix",
+    "3. The release of the bind's record and the detach from every host of the listing",
+    "4. The listing of step S2 again",
+    "5. The attach to the owner's host",
+    "6. The bind:",
+    "### Step S9: Give the starts back and start the unit",
+    "`systemctl unmask <unit>` for each unit that step S2 masked",
+    "Then `systemctl start kestrike-owner@NAME`"
+   ],
+   "count": {
+    "### Step S": 9,
+    "Then `systemctl mask <unit>`, with no `--runtime`": 1,
+    "first `kestrike-owner reset --config {owner_config}`": 1,
+    "`kestrike-owner run --config {owner_config} --incarnation N --ended none --takeover unsettled`": 1,
+    "make step S4's read of both kinds of entry once more, ahead of any detach, release or bind": 1,
+    "1. The reset, a second time": 1,
+    "2. The wipe of the volume's whole metadata prefix": 1,
+    "3. The release of the bind's record and the detach from every host of the listing": 1,
+    "4. The listing of step S2 again": 1,
+    "5. The attach to the owner's host": 1,
+    "6. The bind:": 1,
+    "`systemctl unmask <unit>` for each unit that step S2 masked": 1,
+    "Then `systemctl start kestrike-owner@NAME`": 1
+   }
+  },
+  {
+   "case": "the_part_holds_each_thing_that_a_line_of_a_lost_store_cycle_said_of_its_acts",
+   "document": "docs/runbooks/failover/RB-hold-device.md",
+   "region": [{"section": "## A lost store cycle"}],
+   "in": [
+    "No `reset` has run since that end: the first `reset` empties the supervisor's record and the shard's store records.",
+    "A mask stops no process",
+    "no owner runs there, and none starts until step S9 takes the masks away",
+    "Its end is the stop of its whole unit, `systemctl stop kestrike-owner@NAME`, and never a kill of that process alone: its supervisor lives, and starts its next child behind a child's death.",
+    "It is not \"none\": it goes the way of a mark that stands.",
+    "a kept custody with no such evidence of the platform, since the program's own line of an IOMMU shows none",
+    "It prints `reset: <n> entries removed; the volume is neither read nor wiped` and exits 0. No start of any kind goes ahead of it.",
+    "With no mark of this boot no start proves the device quiet: a start that finds no mark proves nothing, goes on and can serve",
+    "The proof by hand is one run, with every unit masked and on unchanged mappings",
+    "with N any whole number above zero. Under a mark of this boot the run ends at the mark, ahead of the incarnation that alone reads N",
+    "Only that line lets its reader go on, to step S7. Status 10 does not: a refused proof ends with status 10 as well.",
+    "`the next start reads the mark again`: make step S4's read of the marks again",
+    "a reboot of this same instance by a platform reset, and never a kexec, which changes the boot's id and not the state of a device",
+    "every start stayed kept from that boot",
+    "A lift of the mark at its name can leave an entry that was set aside, so the read follows a lift as well.",
+    "`kestrike-bind` refuses a release and a bind under it, and a detach takes away the controller that a proof reads.",
+    "and not of its root slots alone",
+    "it shows no attachment of `{volume_id}` left, on any host",
+    "It enables no unit and starts none."
+   ]
+  },
+  {
+   "case": "each_page_that_names_a_lost_store_cycle_keeps_the_unit_down_and_sends_its_reader_to_the_part",
+   "document": "docs/runbooks/failover/RB-hold-device.md",
+   "region": [],
+   "in": [
+    "Also a lab owner's lost store cycle, behind which the unit stays down until the acts of [a lost store cycle](#a-lost-store-cycle) are done.",
+    "The unit stays down until the acts of this row are done; for one owner, [a lost store cycle](#a-lost-store-cycle) has the whole order.",
+    "Behind a lost store cycle the unit stays down, and that start is the one run by hand of [a lost store cycle](#a-lost-store-cycle).",
+    "Behind status 9 the unit stays down, and the acts of the row above come first ([a lost store cycle](#a-lost-store-cycle)).",
+    "Behind a lost store cycle the unit stays down, the run was by hand, and [a lost store cycle](#a-lost-store-cycle) has what follows.",
+    "Behind a lost store cycle no run\n  follows a lift: the unit stays down, and [a lost store cycle](#a-lost-store-cycle) has the order.",
+    "Behind a lost store cycle the unit stays down and nothing repeats a start\n  ([a lost store cycle](#a-lost-store-cycle)).",
+    "Behind a lost store cycle no\nsupervisor runs: the unit stays down, and the proof is the one run by hand of\n[a lost store cycle](#a-lost-store-cycle).",
+    "Behind an owner's lost store\ncycle the unit stays down, that one start is the run by hand of [a lost store cycle](#a-lost-store-cycle), and\nits step S7 stands ahead of every release, bind and detach of the volume."
+   ]
+  },
+  {
+   "case": "each_page_that_names_a_lost_store_cycle_keeps_the_unit_down_and_sends_its_reader_to_the_part",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [],
+   "in": [
+    "The unit stays down from that stop to that start; for one owner, [a lost store cycle](RB-hold-device.md#a-lost-store-cycle) has the whole order.",
+    "The acts of a new cycle stand in one order, here and in [step S8 of a lost store cycle](RB-hold-device.md#step-s8-the-second-reset-the-wipe-the-detach-the-attach-and-the-bind): the stop of each client, the `reset`, the wipe, the detach from every host with its listing, the attach and the bind, and then the first start.",
+    "it ends at status 1, behind one line that names the child, where that child has no end, its process runs, and it keeps its custody or, with no custody line, its last `status` line is of the phase `Parked`"
+   ]
+  },
+  {
+   "case": "each_page_that_names_a_lost_store_cycle_keeps_the_unit_down_and_sends_its_reader_to_the_part",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/exercise.rs",
+   "region": [],
+   "in": ["newest.end.is_none() && (newest.custody || newest.phase == Some(Phase::Parked))"]
+  }
+ ]
+}

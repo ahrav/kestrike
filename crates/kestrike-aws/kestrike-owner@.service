@@ -13,12 +13,9 @@ ExecStart=/usr/local/bin/kestrike-owner supervise --config /etc/kestrike-owner/%
 Restart=always
 RestartSec=1
 # 2: a refused command line or configuration, of the supervisor's own or of the owner it started, or a build that
-# holds no supervisor. 9: the owner's store cycle ended; the run's line names what the next start follows: four
-# acts of its operator, or, where a device is left in reach of memory or the lift of the mark was refused, the stop
-# of the cycle's clients and a reset alone, since under the mark of the boot that start, one run by hand with the
-# unit down, proves the devices quiet or asks for a reboot of the host ahead of the other acts.
-# docs/runbooks/failover/RB-activation.md states the acts in its opening part, and RB-hold-device.md beside it the
-# proof. Both statuses wait for an operator.
+# holds no supervisor. 9: the owner's store cycle ended; the run's line names the state that this end left, and
+# behind it start, detach, release, bind and wipe nothing on any host, except as the part `A lost store cycle` of
+# docs/runbooks/failover/RB-hold-device.md orders it, until that part is done. Both statuses wait for an operator.
 RestartPreventExitStatus=2 9
 # A stop reaches the supervisor and the owner it started; the supervisor forwards it, reaps the owner and exits 0.
 # The supervisor sends no SIGKILL: an owner that outlasts the stop timeout is ended by it. The timeout stands above

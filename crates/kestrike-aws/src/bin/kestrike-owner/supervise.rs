@@ -231,7 +231,7 @@ use kestrike::host::time_namespace::{Source, check};
 use kestrike::native::Handoff;
 use kestrike::storage::{BootClock, ServingClock};
 
-use crate::run::{NEW_CYCLE, Words, exited};
+use crate::run::{UNREAD, Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
 /// were handed to standard output; for `launch`, the three digests were read and printed; for `page`, an
@@ -242,7 +242,8 @@ pub(crate) const FAILED: u8 = 1;
 /// The command line or the configuration is refused, with nothing locked or started; or a child ended with
 /// the status of a refusal, and the supervisor started no next child.
 pub(crate) const REFUSED: u8 = 2;
-/// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
+/// A child's store cycle ended: the supervisor started no next child, and no start follows until the part
+/// that its line names is done.
 pub(crate) const CYCLE: u8 = 9;
 
 /// The four command lines this module answers.
@@ -448,12 +449,10 @@ impl Supervise<'_> {
 
 /// The status of a supervision that ended `ended`, and the line that says why where it is no carried-out
 /// stop. A child's end behind which the shell started no child is a refusal or the end of a store cycle, by
-/// the table of the statuses of `run`, and the word ends with the child's status. The supervisor takes its
-/// child's standard output and not the line of the child's end, which goes to standard error, and that
-/// line can be lost while the status arrives. So its line behind a cycle's end sends its reader to that
-/// line first, for the order of an end that left a device in reach of memory or a mark whose lift was
-/// refused (`PROVEN_FIRST` and `MARK_FIRST` of `run`), takes a line that is missing or cut as no leave
-/// for a detach, and gives the four acts alone only behind a line that was read and holds them itself.
+/// the table of the statuses of `run`, and the word ends with the child's status. Behind a cycle's end its
+/// line holds the supervisor's own clause on that status and then the words of `run` for a child's line
+/// that was not read (`UNREAD`): no state, no act and no summary of the child's line, which the supervisor
+/// never takes.
 pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) {
     match ended {
         Ok(Stopped::Requested) => (STOPPED, None),
@@ -466,18 +465,8 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
             (REFUSED, Some(line))
         }
         Ok(Stopped::Last(code)) => {
-            let line = format!(
-                "the child ended with status {code}, the end of its store cycle: no next child is started, \
-                 and the unit stays down until the acts of the child's own line of that end are done, \
-                 which opens `kestrike-owner: run: ended` on the child's standard error ahead of this \
-                 line; where that line holds `a device is left in reach of memory` or `the lift of the \
-                 mark of this boot was refused`, that line's order stands: with the unit down, a run by \
-                 hand proves the devices quiet or asks for a reboot of the host ahead of the wipe and \
-                 the detach; where that line is missing, cut or not to be told from another run's, the \
-                 unit stays down, the mappings stay as they are, and its operator goes by \
-                 docs/runbooks/failover/RB-hold-device.md; only where that line was read, names no such \
-                 end and says the same itself, {NEW_CYCLE}"
-            );
+            let line =
+                format!("the child ended with status {code}, the end of its store cycle: {UNREAD}");
             (CYCLE, Some(line))
         }
         Err(failed) => (FAILED, Some(failed.to_string())),

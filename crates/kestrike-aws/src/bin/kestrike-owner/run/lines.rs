@@ -273,9 +273,9 @@ pub(crate) fn tell_passes(
 
 /// The end of a run that ended `end` and whose handoffs counted `tallies` at its end: the one rule for the
 /// status behind an unwritten line. Three ends keep their own status whatever the tallies read: a start
-/// that ended short and a mark of the boot opened nothing, and the end of a store cycle tells its starter
-/// to reset. Every other end is [`End::Unwritten`] where a line was refused, failed or was left unwritten,
-/// and `end` otherwise.
+/// that ended short and a mark of the boot opened nothing, and the end of a store cycle keeps its
+/// supervisor from the next child. Every other end is [`End::Unwritten`] where a line was refused, failed or
+/// was left unwritten, and `end` otherwise.
 pub(crate) fn written(end: End, (out, err): (Tally, Tally)) -> End {
     match end {
         End::Failed | End::Marked | End::Cycle => end,

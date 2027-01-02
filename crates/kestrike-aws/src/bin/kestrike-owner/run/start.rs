@@ -116,10 +116,7 @@ use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::clock::clocks;
-use super::exits::{
-    End, LABELS, MARK_FIRST, NEW_CYCLE, PROVEN_FIRST, TAKEOVERS, UNIT_FIRST, takeover_word, usage,
-    word,
-};
+use super::exits::{End, LABELS, Lost, TAKEOVERS, lost, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
@@ -464,23 +461,17 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
         ),
         Ok(outcome) => closed(outcome),
     };
-    // A cycle's end that leaves a device in reach of memory and ends its process leaves the mark of the boot,
-    // under which the proof of quiet devices stands ahead of the four acts, and one in a process that keeps
-    // its custody asks for the stop of the whole unit ahead of them. `closed` ends the line of a cycle's end,
-    // and of no other end, with the acts ahead of the next start, and those words give way here.
-    if let (true, Some(ended)) = (reach, line.strip_suffix(NEW_CYCLE)) {
-        line = format!("{ended}{}", if ends { PROVEN_FIRST } else { UNIT_FIRST });
-    }
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
-    let reset = match end {
-        End::Cycle => "no start follows until an operator has made the reset; ",
-        _ => "",
-    };
-    match (reach, ends) {
-        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {reset}{LEFT}")), held)),
-        (true, false) => Custody::Kept(format!("{line}; {reached}")),
-        (false, _) => Custody::Released(((end, line), held)),
+    // The line of a lost store cycle names that state ahead of its stop and keeps its cause last, so behind
+    // such an end the line stays the cause: `settled` lays the form over it behind every later word, and a
+    // kept custody, whose line takes none, has it here.
+    match (reach, ends, end) {
+        (true, true, End::Cycle) => Custody::Left(((end, line), held)),
+        (true, true, _) => Custody::Left(((end, format!("{line}; {reached}; {LEFT}")), held)),
+        (true, false, End::Cycle) => Custody::Kept(lost(Lost::Kept, &line)),
+        (true, false, _) => Custody::Kept(format!("{line}; {reached}")),
+        (false, ..) => Custody::Released(((end, line), held)),
     }
 }
 
@@ -561,25 +552,34 @@ pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
 pub(crate) type Came = (End, String, bool);
 
 /// Reads what [`guarded`] gave back. The owner lock ends with the process where a release was held or a device was left.
+/// Behind the end of a store cycle the line that arrives is the cause alone, with every word that the start
+/// laid behind it, and the one form of a lost cycle's line is laid over it here (`exits::lost`): the state
+/// that the custody and the mark's lift name, the stop of every act and the part, ahead of the cause.
 pub(crate) fn settled(
     ended: Result<(Laid, Option<BootMarkRefusal>), (End, String)>,
     lock: OwnerLock,
 ) -> Came {
+    let told = |end, state, cause: String| match end {
+        End::Cycle => lost(state, &cause),
+        _ => cause,
+    };
     match ended {
         Ok((Custody::Released(((end, mut line), held)), unlifted)) => {
             if held {
                 std::mem::forget(lock);
             }
+            let state = match unlifted {
+                Some(_) => Lost::Marked,
+                None => Lost::Released,
+            };
             if let Some(unlifted) = unlifted {
-                // The mark can stand behind a refused lift: a cycle's acts give way to the mark's order.
-                line = line.replacen(NEW_CYCLE, MARK_FIRST, 1);
                 line.push_str(&format!("; {unlifted}"));
             }
-            (end, line, false)
+            (end, told(end, state, line), false)
         }
         Ok((Custody::Left(((end, line), _)), _)) => {
             std::mem::forget(lock);
-            (end, line, true)
+            (end, told(end, Lost::Reached, line), true)
         }
         Ok((Custody::Kept(why), _)) => Unproven::Parks.hold(&why),
         Err((end, line)) => (end, line, false),
@@ -1221,7 +1221,7 @@ impl Start<'_> {
 }
 
 /// A failed clean-up keeps the end of an incarnation that ran. Where none ran, it keeps `End::Cycle`, whose
-/// status 9 requests a reset, and returns `End::Failed` for every other end.
+/// status 9 keeps its supervisor from the next child, and returns `End::Failed` for every other end.
 pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
     match cleared {
         Err(_) if !ran && end != End::Cycle => End::Failed,
@@ -1231,7 +1231,9 @@ pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
 
 /// The end and the last line of an incarnation that ended `outcome`. A host the records name standby, and a
 /// host in no role the incarnation function runs, end with the status of a waiting role: this build runs no
-/// standby's wait. The end of a store cycle takes the place of the exit's own status.
+/// standby's wait. The end of a store cycle takes the place of the exit's own status, and its line here is
+/// the cause of a lost cycle's line, which `settled` and `left` lay the form over: it opens with the
+/// cycle's own end, so that a cut of the cause keeps it.
 pub(crate) fn closed(outcome: Outcome) -> (End, String) {
     match outcome {
         Outcome::Waits(role) => {
@@ -1265,8 +1267,7 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
                 Cycle::Ended(ended) => ended.to_string(),
                 Cycle::Unproven => "cycle: the cycle's end is not proven".to_owned(),
             };
-            line.push_str(&format!("; {ended}: {NEW_CYCLE}"));
-            (End::Cycle, line)
+            (End::Cycle, format!("{ended}; {line}"))
         }
     }
 }

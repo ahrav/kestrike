@@ -50,10 +50,10 @@ use kestrike::net::ownership::Shard;
 use crate::exercise::{self, Exercise};
 use crate::lab_tests::{lab_host, locking, mapping, record, snapshot};
 use crate::run::tests::{
-    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, misplaced,
-    one_case_child, removed, swapped, words,
+    STOP, alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard,
+    one_case_child, removed, swapped, unformed, words,
 };
-use crate::run::{ENDS, Words, exited};
+use crate::run::{ENDS, Lost, Words, exited, lost};
 use crate::supervise::{
     CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, page_by, status,
 };
@@ -186,21 +186,19 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
 
 /// A supervision's end names the word's status: 0 behind a stop request that was carried out; the child's
 /// own status behind an end that no start follows, 2 behind a refusal and 9 behind the end of a store cycle,
-/// each with the line that says what the next start waits for, behind a cycle's end each of its operator's
-/// four acts and not the reset alone, each act with its target and the detach with the listing that shows
-/// it, and ahead of them the other order of a run that left a device in reach of memory or a mark whose
-/// lift was refused, where the mark is settled ahead of the wipe and the detach: the supervisor takes its
-/// child's standard output and not the last line on its standard error, so it cannot tell the ends, and a
-/// reader who stops at the acts would detach ahead of that proof. The line keeps the unit down and gives
-/// the four acts alone only behind a child's line that was read and says so itself: a line that gave
-/// them behind an `otherwise` would send a reader whose child's line was lost to the detach; and
-/// 1 behind a supervision that ended short,
+/// each with its line; and 1 behind a supervision that ended short,
 /// with its reason, for a second supervisor of one state directory and for each error behind which a child
-/// may still stand. A word that ended with status 0 or 1 behind a child's refusal would be started again by
+/// may still stand. The line behind status 9 has the form of a lost store cycle's line: it speaks first of a
+/// child's line that is missing, cut or another run's, says that the state is then not known, and then
+/// holds the stop of every act and the part, in fewer than 900 bytes with its frame. It names none of the
+/// four states and no act: the supervisor takes its child's standard output and not the line of the child's
+/// end, so a state or an order of its own would stand against the child's line, or in its place where that
+/// line was lost. The opening that it quotes is the one that the run's line has.
+/// A word that ended with status 0 or 1 behind a child's refusal would be started again by
 /// its unit: the unit's list of the statuses it does not restart behind holds the word's 2 and 9 and no
 /// other. The comment directly above that list holds, for status 9, the words of the table of the statuses
-/// of `run` for what the next start follows, so the comment cannot say less than the program: a comment
-/// that named the reset alone, or the acts in words of its own, fails here.
+/// of `run` behind its cause, so the comment cannot say less than the program: a comment
+/// that named a reset alone, or acts in words of its own, fails here.
 #[test]
 fn a_supervision_s_end_names_the_word_s_status() {
     assert_eq!((STOPPED, FAILED, REFUSED, CYCLE), (0, 1, 2, 9));
@@ -215,52 +213,36 @@ fn a_supervision_s_end_names_the_word_s_status() {
         (2, Some(refused.to_owned()))
     );
     let (ended, said) = ended_as(&Ok(Stopped::Last(9)));
-    for act in ["client", "reset", "wipe", "attach"] {
-        let named = said.as_deref().is_some_and(|said| said.contains(act));
-        assert!(named, "the line behind status 9 names no {act}: {said:?}");
-    }
-    let targets = [
-        "no attachment left",
-        "`a device is left in reach of memory`",
-        "proves the devices quiet",
+    let unknown = "the state that the end left is not known";
+    let cycle = format!(
+        "the child ended with status 9, the end of its store cycle: where the child's own line of that \
+         end, which opens `kestrike-owner: run: the store cycle is lost` on its standard error ahead \
+         of this line, is missing, cut or not to be told from another run's, {unknown}; in every \
+         state no next child follows, and {STOP}"
+    );
+    assert_eq!((ended, said.as_deref()), (9, Some(cycle.as_str())));
+    let framed = format!("kestrike-owner: supervise: {cycle}");
+    assert_eq!(unformed(&framed, unknown), None, "{framed}");
+    let unread = cycle.find("is missing, cut or not to be told from another run's");
+    assert!(
+        unread.is_some() && unread < cycle.find(unknown),
+        "the line behind status 9 does not speak first of a child's line that was not read: {cycle}"
+    );
+    let states = [
+        "device is left in reach of memory",
+        "the lift of the mark",
+        "keeps its custody",
     ];
-    for target in targets {
-        let named = said.as_deref().is_some_and(|said| said.contains(target));
-        assert!(named, "the line behind status 9 lacks {target}: {said:?}");
-    }
-    let at = |words: &str| said.as_deref().and_then(|said| said.find(words));
-    assert!(
-        at("a device is left in reach of memory") < at("the next start follows four acts"),
-        "the line behind status 9 names the acts ahead of the end that left a device: {said:?}"
+    let summary = states.into_iter().find(|state| cycle.contains(state));
+    assert_eq!(
+        summary, None,
+        "the line behind status 9 names a state: {cycle}"
     );
-    let order = "the unit stays down until < `a device is left in reach of memory` or `the lift of the \
-                 mark of this boot was refused` < that line's order stands < missing, cut or not to be \
-                 told from another run's < the mappings stay as they are < \
-                 docs/runbooks/failover/RB-hold-device.md < only where that line was read < the next \
-                 start follows four acts";
-    let lost = said.as_deref().map(|said| misplaced(said, order));
-    let otherwise = said
-        .as_deref()
-        .is_some_and(|said| said.contains("otherwise"));
+    let opens = lost(Lost::Released, "");
     assert!(
-        lost == Some(None) && !otherwise,
-        "the line behind status 9 gives the acts behind a child's line that was not read: {said:?}"
+        opens.starts_with("the store cycle is lost"),
+        "the run's line opens otherwise than the supervisor's line quotes it: {opens}"
     );
-    let cycle = "the child ended with status 9, the end of its store cycle: no next child is started, and \
-                 the unit stays down until the acts of the child's own line of that end are done, which \
-                 opens `kestrike-owner: run: ended` on the child's standard error ahead of this line; \
-                 where that line holds `a device is left in reach of memory` or `the lift of the mark \
-                 of this boot was refused`, that line's order stands: with the unit down, a run by hand \
-                 proves the devices quiet or asks for a reboot of the host ahead of the wipe and the \
-                 detach; where that line is missing, cut or not to be told from another run's, the unit \
-                 stays down, the mappings stay as they are, and its operator goes by \
-                 docs/runbooks/failover/RB-hold-device.md; only where that line was read, names no \
-                 such end and says the same itself, the next start follows four acts of its operator: \
-                 the stop of \
-                 each client of the ended cycle, a reset, the wipe of the volume's whole metadata prefix, \
-                 and the volume's detach from every host, read back in a listing of the volume that \
-                 shows no attachment left, with its attach and its bind anew";
-    assert_eq!((ended, said), (9, Some(cycle.to_owned())));
     let (above, _) = UNIT.split_once(&listed).expect("the list's line");
     let mut comment: Vec<&str> = above
         .lines()

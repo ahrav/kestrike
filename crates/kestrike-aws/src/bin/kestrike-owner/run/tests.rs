@@ -114,11 +114,10 @@ const USAGE: &str = concat!(
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
-    "behind any panic the process contained; the run's line names what the next start follows: four ",
-    "acts of its operator, or, where a device is left in reach of memory or the lift of the mark was ",
-    "refused, the stop of the cycle's clients and a reset alone, since under the mark of the boot ",
-    "that start, one run by hand with the unit down, proves the devices quiet or asks for a reboot ",
-    "of the host ahead of the other acts\n",
+    "behind any panic the process contained; the run's line names the state that this end left, ",
+    "and behind it start, detach, release, bind and wipe nothing on any host, except as the part ",
+    "`A lost store cycle` of docs/runbooks/failover/RB-hold-device.md orders it, until that part is ",
+    "done\n",
     "  10  the mark of the boot in the state directory ended the start, with no memory of the dataplane ",
     "taken: a mark of this boot stands that no proven stop lifted, at its name or where a removal set ",
     "it aside, or the mark cannot be read, told stale or removed, or the directory cannot be listed ",
@@ -153,20 +152,16 @@ const PAIRS: [(&str, Option<Label>); 11] = [
     ("takeover", Some(Label::Takeover)),
 ];
 
-/// The usage text is the table's, row for row. The row of a cycle's end is the short form of what the
-/// run's line says in full: it names the wipe only with the metadata prefix and the detach only with
-/// every host, or it names neither, so that no reader takes the wipe for the whole volume's or the detach
-/// for one host's.
+/// The usage text is the table's, row for row. The row of a cycle's end closes with the stop of every act
+/// and the part that carries the acts, and names no act beside them: a row that named a reset, a wipe or a
+/// detach of its own would be read as the whole order.
 #[test]
 fn the_usage_text_and_the_statuses_are_one_table() {
     let cycle = ENDS.iter().find(|(end, ..)| *end == End::Cycle);
     let (.., cycle) = cycle.expect("the row of a cycle's end");
-    let untargeted = [("wipe", "metadata prefix"), ("detach", "every host")]
-        .into_iter()
-        .find(|(act, target)| cycle.contains(act) && !cycle.contains(target));
-    assert_eq!(
-        untargeted, None,
-        "the short form names an act without its target: {cycle}"
+    assert!(
+        cycle.ends_with(STOP) && ordered(cycle).is_none() && !cycle.contains("reset"),
+        "the row of a cycle's end carries an act of its own, or no stop: {cycle}"
     );
     assert_eq!(usage(), USAGE);
     let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
@@ -2578,16 +2573,13 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
             "cycle: a store request failed as unavailable",
         ),
     ];
-    // What the last line of a cycle's end closes with: the four acts ahead of the next start.
-    let acts = "the next start follows four acts of its operator: the stop of each client of the ended \
-                cycle, a reset, the wipe of the volume's whole metadata prefix, and the volume's detach \
-                from every host, read back in a listing of the volume that shows no attachment left, \
-                with its attach and its bind anew";
+    // The line of a cycle's end is the cause here, which `settled` lays the form of a lost cycle over. It
+    // opens with the cycle's own end, which a cut of the cause keeps.
     for (cycle, words) in cycles {
         // The turn that read the end ended the tenure on the fault the end gives.
         let fault = Exit::Fault(words.to_owned());
         assert_eq!(cycle.exit(), fault, "{cycle:?}");
-        let line = format!("ended fault: Fault(\"{words}\"); {words}: {acts}");
+        let line = format!("{words}; ended fault: Fault(\"{words}\")");
         assert_eq!(
             told(ended(fault.clone(), None, Cycle::Ended(cycle), None)),
             (9, line)
@@ -2598,18 +2590,18 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
             "{cycle:?}"
         );
         // The client's tally named the end behind a tenure that a stop ended.
-        let line = format!("ended stopped: Stopped; {words}: {acts}");
+        let line = format!("{words}; ended stopped: Stopped");
         assert_eq!(
             told(ended(Exit::Stopped, None, Cycle::Ended(cycle), None)),
             (9, line)
         );
     }
     // A cycle whose end is not proven: an exit that unwound, and a retired role that lost its client.
-    let unproven = format!("cycle: the cycle's end is not proven: {acts}");
+    let unproven = "cycle: the cycle's end is not proven";
     let unwound = Exit::Rerun(Rerun::Unwound);
-    let line = format!("ended rerun: Rerun(Unwound); {unproven}");
+    let line = format!("{unproven}; ended rerun: Rerun(Unwound)");
     assert_eq!(told(ended(unwound, None, Cycle::Unproven, None)), (9, line));
-    let line = format!("ended retired: Retired; {unproven}");
+    let line = format!("{unproven}; ended retired: Retired");
     assert_eq!(
         told(ended(Exit::Retired, None, Cycle::Unproven, None)),
         (9, line)
@@ -4053,56 +4045,61 @@ const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner
                           quiet or asks for a reboot of the host where it finds the mark of this boot, and goes \
                           on where it finds none";
 
-/// What a line asks behind a cycle's end under a mark of this boot, from the run by hand to the unit's
-/// start, written out.
-const BY_HAND: &str = "one `kestrike-owner run --config FILE --incarnation N --ended none --takeover \
-                       unsettled` by hand, N any whole number above zero, with the unit down and on \
-                       unchanged mappings: under that mark it serves nothing, and it ends with status 10 \
-                       behind a passed proof and behind a refused one, so only its line that holds \
-                       `lifted it` lets its operator go on; where its line asks for a reboot of the \
-                       host, keep the unit from starting at that boot first, since behind a reboot the \
-                       mark binds nothing and a unit that starts can serve over a volume that nobody \
-                       wiped; behind any other end of that run, read the mark again; behind the lift or \
-                       the reboot, with the unit still down and each client still stopped, follow four \
-                       acts of its operator, the reset among them made a second time: the stop of each \
-                       client of the ended cycle, a reset, the wipe of the volume's whole metadata \
-                       prefix, and the volume's detach from every host, read back in a listing of the \
-                       volume that shows no attachment left, with its attach and its bind anew; only \
-                       then start the unit";
+/// The stop of every act that each line of a lost store cycle holds, written out: it ends with the part
+/// that carries the acts, by its heading and its file.
+pub(crate) const STOP: &str = "start, detach, release, bind and wipe nothing on any host, except as the part \
+                               `A lost store cycle` of docs/runbooks/failover/RB-hold-device.md orders it, \
+                               until that part is done";
 
-/// The order of those acts, each ahead of the next by ` < `: the unit is down at the run by hand and stays
-/// down to the last act.
-const UNIT_LAST: &str = "`kestrike-owner run --config FILE < by hand < with the unit down < only its line \
-                         that holds `lifted it` < keep the unit from starting at that boot first < with \
-                         the unit still down < the wipe of the volume's whole metadata prefix < the \
-                         volume's detach from every host < only then start the unit";
-
-/// The first act of `order`, a list by ` < `, that `line` does not name behind the act ahead of it: a
-/// line holds an order only where it names each act behind the last, which the phrases alone do not show.
-pub(crate) fn misplaced<'a>(line: &str, order: &'a str) -> Option<&'a str> {
-    let mut from = 0;
-    order.split(" < ").find(|act| {
-        let at = line[from..].find(act);
-        from += at.map_or(0, |at| at + act.len());
-        at.is_none()
-    })
+/// The act that `line` names beside its stop of every act, or `None`: a line of a lost store cycle carries
+/// no act of its own, so one that orders a start, a detach, a wipe or a bind is refused whatever else it
+/// holds.
+pub(crate) fn ordered(line: &str) -> Option<&'static str> {
+    let beside = line.replacen(STOP, "", 1);
+    ["start", "detach", "wipe", "bind"]
+        .into_iter()
+        .find(|act| beside.contains(act))
 }
 
-/// Each end with no proven stop of a device, on a listed host. The end of a store cycle among them leaves
-/// the mark of the boot, under which the proof of quiet devices comes first. Its supervisor has ended with
-/// status 9, and its line keeps the unit down from there to the last act: behind the clients' stop and a
-/// first reset it asks for the read of the mark, for one run by hand on unchanged mappings, for that
-/// run's own line of the lift, for the unit kept from the boot ahead of a reboot, then for the four acts,
-/// and only then for the unit's start. A line that asked for the detach ahead of the proof would take
-/// away the controller that the proof reads, and one that left the proof to the unit, or asked for a
-/// supervisor's stop behind the proving start, would let the next child serve over a volume that nobody
-/// wiped. Each end of a cycle has its row, so a rule that told a lost cycle by the words `the cycle's end
-/// is not proven` fails on the other two. Behind a proven release the acts stand ahead of the next start,
-/// and where that release's lift of the mark was refused the line names the mark ahead of them. Where the
-/// host's IOMMU contains the devices the process keeps its custody and lays no mark, and its line asks for
-/// the stop of the whole unit ahead of the acts, since a supervisor that lives starts its next child
-/// behind the end of this process alone. A line that asked for a proof on every listed host, or wherever
-/// a device is in reach, would send an operator to a proof that no start makes.
+/// What `line` lacks of the one form of a lost store cycle's line, or `None`. `line` is such a line ahead
+/// of its cause, with the frame that its program prints it behind. The form: the words `state`, then the
+/// stop of every act, then the part, each once and each behind the one ahead of it; the stop whole; fewer
+/// than 900 bytes; and no act beside the stop.
+pub(crate) fn unformed(line: &str, state: &str) -> Option<String> {
+    let part = "the part `A lost store cycle` of docs/runbooks/failover/RB-hold-device.md";
+    let mut from = 0;
+    for named in [state, "wipe nothing on any host", part] {
+        if line.matches(named).count() != 1 {
+            return Some(format!("it holds {named:?} otherwise than once"));
+        }
+        match line[from..].find(named) {
+            Some(at) => from += at + named.len(),
+            None => return Some(format!("{named:?} stands ahead of its place")),
+        }
+    }
+    if !line.contains(STOP) {
+        return Some("it holds no whole stop".to_owned());
+    }
+    if line.len() >= 900 {
+        return Some(format!("it is {} bytes long", line.len()));
+    }
+    ordered(line).map(|act| format!("it names the act {act:?} beside its stop"))
+}
+
+/// Each end with no proven stop of a device, on a listed host: its line ends with the words that the guide
+/// finds it by. The end of a store cycle among them is a lost cycle's, and its line is the cause alone until
+/// `settled` lays the form over it. Every other end keeps its line through `settled` word for word: a rule
+/// that laid the form of a lost cycle over each end that left a device fails on these rows.
+///
+/// The line of a lost store cycle has one form, whatever the cycle's end and whatever the end left: the
+/// state, the stop of every act and the part, in that order, in fewer than 900 bytes with its frame, and
+/// the cause last. A line that carried an order of its own, as one that asked for a reset and a start, for
+/// a proof ahead of a detach, or for a wipe and a bind, would be followed alone where the part is not read,
+/// and a line is cut where the part is not. Each end of a cycle has its row, so a rule that told a lost
+/// cycle by the words `the cycle's end is not proven` fails on the other two. A process that keeps its
+/// custody names the stop of its whole unit, since its supervisor lives and starts its next child behind
+/// the end of this process alone. A cause of any length leaves the line under 2,048 bytes, which a handoff
+/// takes whole, and the line says ahead of a cause that it is cut.
 #[test]
 fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host() {
     use ReleaseStage::{CallerStop, PayloadPool, PortStop, Undo};
@@ -4114,26 +4111,20 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
         })
     };
     let refused = || Err(StartError::CallerAttach("no controller".to_owned()));
-    let stopped = |cycle| {
+    let ends = |exit, cycle| {
         Ok(Outcome::Ended {
-            exit: Exit::Stopped,
+            exit,
             left: None,
             cycle,
             install: None,
             late: None,
         })
     };
+    let stopped = |cycle| ends(Exit::Stopped, cycle);
     let unread = Err(StartError::Environment(EnvError::Init(-1)));
     let words = || Cause::Caller("its controller kept".to_owned());
     let state = || Cause::Port(PortError::State);
-    let pool = |cycle| {
-        ended(
-            stopped(cycle),
-            PayloadPool,
-            state(),
-            &[CallerStop, PortStop],
-        )
-    };
+    let pool = |body| ended(body, PayloadPool, state(), &[CallerStop, PortStop]);
     let rows = [
         ("unwound", None, End::Left),
         (
@@ -4166,139 +4157,152 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             ),
             End::Stopped,
         ),
-        (
-            "a pool behind a lost cycle",
-            ended(
-                stopped(Cycle::Unproven),
-                PayloadPool,
-                state(),
-                &[CallerStop, PortStop],
-            ),
-            End::Cycle,
-        ),
-        // Each of these two rows names its cycle's end behind its colon, as the line prints it.
-        (
-            "a pool: a store request ended unknown",
-            pool(Cycle::Ended(CycleEnd::Unknown)),
-            End::Cycle,
-        ),
-        (
-            "a pool: a store request failed as unavailable",
-            pool(Cycle::Ended(CycleEnd::Unavailable)),
-            End::Cycle,
-        ),
     ];
-    let reset = "a device is left in reach of memory; no start follows until an operator has made the reset; ";
-    let lost = |cycle: &str| {
-        format!(
-            "ended stopped: Stopped; cycle: {cycle}: the unit stays down behind this end, at which its \
-             supervisor ends with status 9, until the acts of this line are done, and the next start \
-             that its last words name is the run by hand below and no start of the unit: behind the \
-             stop of each client of the ended cycle and a first reset, and with no detach, no release \
-             and no bind of the volume ahead of it, the proof of quiet devices comes first; read that \
-             the entry cell-unstopped of the state directory holds this boot's id: where it does not, \
-             start nothing, leave the mappings as they are and go by \
-             docs/runbooks/failover/RB-hold-device.md on a stop that is not proven, since a start that \
-             finds no mark proves nothing, goes on and can serve; where it does, the proof is \
-             {BY_HAND}; its release is held at PayloadPool behind [CallerStop, PortStop]: Port(State); \
-             {reset}{LEFT_WORDS}"
-        )
-    };
-    let order = format!(
-        "the unit stays down < a first reset < the proof of quiet devices comes first < read that the \
-         entry cell-unstopped < start nothing, leave the mappings as they are < {UNIT_LAST}"
-    );
-    let ordinary = "the next start follows four acts of its operator";
-    let unproven = "the cycle's end is not proven";
+    let _locks = locking();
     for (what, bring_up, end) in rows {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(true, || bring_up.unwrap_or_else(unwinds)) {
-            Custody::Left(((ended, line), _)) => {
+            Custody::Left(((ended, line), held)) => {
                 assert_eq!(ended, end, "{what}: {line}");
                 assert!(line.ends_with(LEFT_WORDS), "{what}: {line}");
-                let resets = line.ends_with(&format!("{reset}{LEFT_WORDS}"));
-                assert_eq!(resets, end == End::Cycle, "{what}: {line}");
-                if end == End::Cycle {
-                    let proof = line.find("the proof of quiet devices comes first");
-                    let acts = line.find("four acts of its operator");
-                    assert!(
-                        proof.is_some() && proof < acts && !line.contains(ordinary),
-                        "{what}: the line asks for no proof ahead of the four acts: {line}"
-                    );
-                    let down = misplaced(&line, &order);
-                    let once = line.matches("start the unit").count() == 1;
-                    assert!(
-                        down.is_none() && once && !line.contains("stop the supervisor"),
-                        "{what}: the unit is not down from the proof to the last act, at {down:?}: {line}"
-                    );
-                    let cycle = what.split_once(": ").map_or(unproven, |row| row.1);
-                    assert_eq!(line, lost(cycle), "{what}");
-                    // A quarter of a handoff's line stays free for what an exit and a short pool add.
-                    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
-                    lines.say(format_args!("{line}{}", "x".repeat(1024)));
-                    assert!(lines.finish().1.whole(), "{what}: a handoff refuses it");
-                }
+                // No end but a store cycle's takes the form of a lost cycle: `settled` gives this line as
+                // `left` laid it.
+                let (files, state, _) = lab_host("run-left-end", None);
+                let lock = OwnerLock::acquire(&state).expect("the case's owner lock");
+                let laid = Custody::Left(((ended, line.clone()), held));
+                let came = settled(Ok((laid, None)), lock);
+                removed([files, state]);
+                assert_eq!(came, (end, line, true), "{what}");
             }
             _ => panic!("{what}: no end that leaves its files"),
         }
     }
-    let kept = ended(
-        stopped(Cycle::Unproven),
-        PayloadPool,
-        state(),
-        &[CallerStop, PortStop],
-    );
+    // The ends of a store cycle, each with the state that it left and its line, cause and all.
+    let held = "its release is held at PayloadPool behind [CallerStop, PortStop]: Port(State)";
+    let kept = "this process keeps its custody, which the stop of its whole unit ends and no kill of this \
+                process alone";
     let proven = |cycle| Ended {
         body: stopped(cycle),
         release: Ok(ReleaseReport {
             stages: vec![CallerStop, PortStop, PayloadPool, Undo],
         }),
     };
-    let asks = |line: &str| line.contains(ordinary) && !line.contains("the proof of quiet devices");
-    // A process that keeps its custody, behind a cycle whose end is not proven and behind one that named it.
-    for kept in [kept, pool(Cycle::Ended(CycleEnd::Unknown))] {
-        match left(false, || kept.expect("an end of the bring-up")) {
-            Custody::Kept(line) => {
-                assert!(asks(&line), "a kept custody behind a lost cycle: {line}");
-                let order = "ends with no status 9 < end it, as this line's last words ask, by the stop \
-                             of its whole unit and not by a kill of this process alone < wait for its \
-                             end < with the unit down < the next start follows four acts of its operator";
-                let alone = misplaced(&line, order);
-                assert_eq!(alone, None, "a kept custody behind a lost cycle: {line}");
-            }
-            _ => panic!("a kept custody behind a lost cycle: no kept custody"),
-        }
+    // What `settled` makes of an end that `left` laid, beside the lift's refusal where one stands.
+    let settles = |ends: Ended<Outcome, String>, unlifted| {
+        let (files, state, _) = lab_host("run-lost-cycle", None);
+        let lock = OwnerLock::acquire(&state).expect("the case's owner lock");
+        let (end, line, reached) = settled(Ok((left(true, || ends), unlifted)), lock);
+        removed([files, state]);
+        assert_eq!(end, End::Cycle, "{line}");
+        (line, reached)
+    };
+    let keeps = |ends: Option<Ended<Outcome, String>>| match left(false, || {
+        ends.expect("an end of the bring-up")
+    }) {
+        Custody::Kept(line) => (line, true),
+        _ => panic!("a lost cycle beside an IOMMU: no kept custody"),
+    };
+    let reaches = |cycle| settles(pool(stopped(cycle)).expect("an end"), None);
+    let unknown = "a store request ended unknown";
+    let unavailable = "a store request failed as unavailable";
+    let unproven = "the cycle's end is not proven";
+    let aside = "cell-unstopped: its name links another file than the one this process laid or read, \
+                 which stays as it stands";
+    let stop = "ended stopped: Stopped";
+    let cycles = [
+        (
+            "a device is left in reach of memory",
+            reaches(Cycle::Unproven),
+            format!("cycle: {unproven}; {stop}; {held}"),
+        ),
+        (
+            "a device is left in reach of memory",
+            reaches(Cycle::Ended(CycleEnd::Unknown)),
+            format!("cycle: {unknown}; {stop}; {held}"),
+        ),
+        (
+            "a device is left in reach of memory",
+            reaches(Cycle::Ended(CycleEnd::Unavailable)),
+            format!("cycle: {unavailable}; {stop}; {held}"),
+        ),
+        (
+            kept,
+            keeps(pool(stopped(Cycle::Unproven))),
+            format!("cycle: {unproven}; {stop}; {held}"),
+        ),
+        (
+            kept,
+            keeps(pool(stopped(Cycle::Ended(CycleEnd::Unknown)))),
+            format!("cycle: {unknown}; {stop}; {held}"),
+        ),
+        (
+            "no device is left in reach of memory",
+            settles(proven(Cycle::Unproven), None),
+            format!("cycle: {unproven}; {stop}"),
+        ),
+        (
+            "the lift of the mark of this boot was refused",
+            settles(
+                proven(Cycle::Ended(CycleEnd::Unavailable)),
+                Some(BootMarkRefusal::Displaced),
+            ),
+            format!("cycle: {unavailable}; {stop}; {aside}"),
+        ),
+    ];
+    for (state, (line, reached), cause) in cycles {
+        let whole = format!("the store cycle is lost, and {state}: {STOP}; cause: {cause}");
+        assert_eq!(line, whole, "{state}");
+        let (head, _) = line.split_once("; cause: ").expect("the line's cause");
+        let framed = format!("kestrike-owner: run: {head}");
+        assert_eq!(unformed(&framed, state), None, "{state}: {line}");
+        // A device in reach ends the process with its files, and a kept custody parks it.
+        let leaves = state.starts_with("a device is left") || state == kept;
+        assert_eq!(reached, leaves, "{state}: {line}");
     }
-    match left(true, || proven(Cycle::Unproven)) {
-        Custody::Released(((End::Cycle, line), false)) => {
-            assert!(asks(&line), "a proven release behind a lost cycle: {line}");
-        }
-        _ => panic!("a proven release behind a lost cycle: no released custody"),
+    // The longest cause: an exit whose words pass every bound, in characters of three bytes behind no, one
+    // and two bytes of one, so that the bound of 1,024 falls on a character's first byte, on its third and
+    // on its second. The line keeps the bytes ahead of that character, says so ahead of them, and opens its
+    // cause with the cycle's own end.
+    let state = "a device is left in reach of memory";
+    for (lead, first, bytes) in [("", 1024, 9139), ("x", 1022, 9140), ("xx", 1023, 9141)] {
+        let long = Exit::Fault(format!("{lead}{}", "\u{20ac}".repeat(3000)));
+        let (line, _) = settles(pool(ends(long, Cycle::Unproven)).expect("an end"), None);
+        let (head, cause) = line.split_once("; cause").expect("the line's cause");
+        let framed = format!("kestrike-owner: run: {head}");
+        assert_eq!(unformed(&framed, state), None, "{line}");
+        let cut = format!(
+            ", cut to its first {first} of {bytes} bytes: cycle: {unproven}; ended fault: Fault(\"{lead}"
+        );
+        assert!(
+            cause.starts_with(&cut),
+            "the line does not say that its cause is cut: {cause}"
+        );
+        assert!(
+            line.len() < 2048,
+            "a cut cause leaves a line of {} bytes",
+            line.len()
+        );
+        let lines = patient(io::sink(), io::sink()).expect("the handoffs");
+        lines.say(&line);
+        assert!(lines.finish().1.whole(), "a handoff refuses it");
     }
-    // The same release behind a cycle that named its end, with a lift of the mark that was refused, as
-    // `guarded` gives it beside the release.
-    let _locks = locking();
-    let (files, state, _) = lab_host("run-unlifted", None);
-    let lock = OwnerLock::acquire(&state).expect("the case's owner lock");
-    let released = left(true, || proven(Cycle::Ended(CycleEnd::Unavailable)));
-    let (end, line, _) = settled(Ok((released, Some(BootMarkRefusal::Displaced))), lock);
-    removed([files, state]);
-    let order = format!(
-        "the lift of the mark of this boot was refused < ahead of any detach < the unit stays down < \
-         read the entries cell-unstopped and cell-unstopped.<pid>.aside < {UNIT_LAST} < its name links"
+    // The form refuses a line that carries an act, one that names the stop ahead of its state, and one
+    // that reaches 900 bytes.
+    let formed = format!("kestrike-owner: run: the store cycle is lost, and {state}: {STOP}");
+    assert_eq!(unformed(&formed, state), None);
+    for act in ["start", "detach", "wipe", "bind"] {
+        let carries = format!("{formed}, and then {act} it");
+        let refused = format!("it names the act {act:?} beside its stop");
+        assert_eq!(unformed(&carries, state), Some(refused), "{carries}");
+    }
+    let swapped = format!("kestrike-owner: run: the store cycle is lost: {STOP}, and {state}");
+    let misplaced = "\"wipe nothing on any host\" stands ahead of its place";
+    assert_eq!(unformed(&swapped, state), Some(misplaced.to_owned()));
+    let padded = format!("{formed}{}", " ".repeat(900 - formed.len()));
+    assert_eq!(
+        unformed(&padded, state),
+        Some("it is 900 bytes long".to_owned())
     );
-    assert_eq!(misplaced(&line, &order), None, "{line}");
-    let marked = format!(
-        "ended stopped: Stopped; cycle: a store request failed as unavailable: the lift of the mark of \
-         this boot was refused, as this line's end says, so the mark comes first, ahead of any detach, \
-         since the binder refuses a release and a bind of the volume under it, and the unit stays down \
-         until the acts of this line are done: behind the stop of each client of the ended cycle and a \
-         first reset, read the entries cell-unstopped and cell-unstopped.<pid>.aside of the state \
-         directory: where none holds this boot's id, the four acts below follow with no run ahead of \
-         them; where one does, the mark is settled by {BY_HAND}; cell-unstopped: its name links another \
-         file than the one this process laid or read, which stays as it stands"
-    );
-    assert_eq!((end, line), (End::Cycle, marked));
     let lines = patient(io::sink(), io::sink()).expect("the handoffs");
     for files in [true, false] {
         let supervisor = Parked(Unproven::of(files, &lines.err));

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 280 |
+| Revision | 281 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). `device-refused` (ticket) reads the label on the parked entry and enters through [the recovery route guide](RB-route-recovery.md#decision-table); at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1 as well. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -569,9 +569,9 @@ that returns a standby, an unnamed or the fresh role, on a role read that fails 
 a role read that unwinds; a read of the restart role or of a retired role keeps it (`wait` and `wait_with` in
 `host/serve.rs`). The process's next start refuses again while its Report reads the same. Behind a role read that
 unwound (`Rerun(Unwound)`) a lab `run` that ends does so with status 9, and no start follows until an operator has made
-the `reset`, which goes behind that observed end. A `run` that keeps its custody has not ended and takes no `reset`
+the `reset`, which goes behind that observed end: the unit stays down until the acts of [a lost store cycle](RB-hold-device.md#a-lost-store-cycle) are done. A `run` that keeps its custody has not ended and takes no `reset`
 ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) says how it reads).
-The `reset` empties the store's records, so no start behind it reads the record that this restart read. It begins a new lab cycle and resumes no hold, and the wipe of the volume and the stop of the clients go ahead of it. Until then the volume stays active and retained, and the shard stays unavailable until an operator acts or the volume is lost (`failover/restart.rs`, `Check::Unheld`).
+The `reset` empties the store's records, so no start behind it reads the record that this restart read. It begins a new lab cycle and resumes no hold, and that part states the one order of the clients' stop, the `reset`, the wipe of the volume and its detach. Until then the volume stays active and retained, and the shard stays unavailable until an operator acts or the volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
 On the kernel's driver a controller reset, a reboot, and a stop and start of the holder's instance were read to end
 in this state; on the cache's own driver the detach of the volume's last attachment was, while a hard reboot of the
@@ -813,7 +813,7 @@ the rerun after the store answers again. One hold of this section parks and has 
 failed with store class `codec` or `absent` (`entries.ended` `refused`; `restart_exit` in `host/recover.rs`),
 since it would refuse again on every rerun over the same pages. A bump or a closing write that the store client returned
 as unknown, as behind a throttle, is no hold of this section: its class is `unknown`, `unknown-recovery-write` pages it,
-and the next start sends a bump of its own. A lab `run` that such a write ended with status 9 has no next start ahead of an operator's `reset`, which empties the records. Leave a supervisor that runs as it is, and read the table's throttled writes as
+and the next start sends a bump of its own. A lab `run` that such a write ended with status 9 has no next start ahead of an operator's `reset`, which empties the records: the unit stays down until the acts of [a lost store cycle](RB-hold-device.md#a-lost-store-cycle) are done. Leave a supervisor that runs as it is, and read the table's throttled writes as
 [RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage) states. The rerun bumps from the same `E` when the refusal
 came before the bump, and from the next `E` after a bump the store committed: an acknowledged bump, or a bump
 refused `log` or `regression`, which the client returns only after the commit (`bump_target` in
@@ -1510,14 +1510,14 @@ record then reads the same `g`, `E` two higher than before the refused restart, 
 fallback unwinds behind the commit ends `Rerun(Unwound)` in the place of the hold (`settle`, module
 `host::incarnation`), and no next start follows by itself on a lab host: where the `run` ends, it ends with status 9, and its end line
 says whether its store cycle ended or is not proven. Behind that status the supervisor starts no child and the unit stays down until an operator
-has made the `reset` ([RB-activation](RB-activation.md) states what follows status 9). A `run` that cannot show its
+has made the `reset` and each other act of [a lost store cycle](RB-hold-device.md#a-lost-store-cycle), in that part's order. A `run` that cannot show its
 device out of reach ends by itself only on a host that is listed to run with no IOMMU. On every other host it keeps
 its process: `status` prints
 `phase=KeepsCustody`, the supervisor still waits for it, and no `reset` goes ahead of its end
-([RB-activation](RB-activation.md) states that stop). An unanswered write ends a lab
+([RB-activation](RB-activation.md) states that stop; behind a lost store cycle the unit stays down and that end is the stop of the whole unit, as [a lost store cycle](RB-hold-device.md#a-lost-store-cycle) orders it). An unanswered write ends a lab
 `run` in the same two ways. The `reset` empties the store's records, so no start behind it reads the cleared record or
-the named checkpoint. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients that
-go ahead of it. After a crash with no `reset` behind it the next start reads either record, and where it
+the named checkpoint. [A lost store cycle](RB-hold-device.md#a-lost-store-cycle) states the one order of the clients' stop, the `reset`, the wipe of the volume
+and its detach. After a crash with no `reset` behind it the next start reads either record, and where it
 acquires its tenure its bootstrap follows the record that it read: cold over the cleared one, and over one that still
 names the checkpoint a warm load that is judged anew. A clear that commits between that read and the start's bump
 refuses the bump, and the start ends held. A store client that adopted the dropped
@@ -1551,9 +1551,9 @@ an unanswered write, a log write that failed behind the commit and a regression 
 attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
 status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
 records no drop, also where its clear committed. On a lab host a `run` that ends there ends with status 9, and no start follows it until an
-operator has made the `reset`; one that keeps its custody has not ended, as above. The `reset` empties the store's records, so no start behind it reads the cleared record
-or the named checkpoint. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients
-that go ahead of it. A next incarnation with no `reset` ahead of it that passes its restart's own checks takes the
+operator has made the `reset`: the unit stays down until the acts of [a lost store cycle](RB-hold-device.md#a-lost-store-cycle) are done; one that keeps its custody has not ended, as above. The `reset` empties the store's records, so no start behind it reads the cleared record
+or the named checkpoint. That part states the one order of the clients' stop, the `reset`, the wipe of the volume
+and its detach. A next incarnation with no `reset` ahead of it that passes its restart's own checks takes the
 cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's

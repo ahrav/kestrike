@@ -66,13 +66,15 @@
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
 //! status 0, and ends at 0 once the supervisor's record shows its newest child serving, with no end and no
 //! custody line of it, and that child's process runs; it ends at status 1, behind one line that names the
-//! child, where that child has no end, keeps its custody and its process runs, a process held to the
-//! process ID, the start tick and the command line of its `start` line: over a parked child whose `start`
+//! child, where that child has no end, its process runs, and it keeps its custody or, with no custody
+//! line, its last `status` line is of the phase `Parked`, a process held to the
+//! process ID, the start tick and the command line of its `start` line: over such a child whose `start`
 //! line holds no start tick it waits on. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
 //! kill; it ends at status 1 over the record's newest child, whatever its volume, where that child has no
-//! end and keeps its custody while its process runs, in two cases: where no kill file names a child of
+//! end and keeps its custody, or is at the phase `Parked` by its last `status` line, while its process
+//! runs, in two cases: where no kill file names a child of
 //! the record, as `start` ends over such a child, and where the record shows the killed child's end by
 //! signal 9 and no child of the killed one's volume served behind it. In the second case
 //! that end is one look's reading, as the module states (WAITS-HAVE-NO-BOUND). `stop` asks the unit to
