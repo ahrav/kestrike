@@ -43,7 +43,7 @@ use super::host::{
 };
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
-use super::rings::Kernel;
+use super::rings::Release;
 use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS, Unanswered, slept, traces_every_process};
 use crate::failover::identity::Split;
@@ -1217,12 +1217,12 @@ impl Host {
                 }
                 found
             };
-            // The kernel's facts stand for its life: one read of them serves
-            // both ring readings.
-            let kernel = Kernel::read(self);
+            // The release stands for the kernel's life: one read of it
+            // serves both ring readings.
+            let release = Release::read(self);
             let rings = || {
                 let read = self.registered_through(
-                    kernel,
+                    release,
                     |name| {
                         kept(
                             devices.iter().any(|device| device == name)

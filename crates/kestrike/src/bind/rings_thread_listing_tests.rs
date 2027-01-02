@@ -40,7 +40,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::Kernel;
+use super::{Kernel, Release};
 use crate::bind::fixture::{Fixture, TRACER};
 use crate::bind::identity::{IdentityError, ring_label};
 use crate::bind::reading_label_tests::printed;
@@ -492,14 +492,14 @@ fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label()
     assert_eq!(
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), |_| true, false),
+            .registered_through(Release::read(&fixture.host), |_| true, false),
         Ok(Vec::new()),
         "premise: the pass answers over the fixture's own table"
     );
     unpaired(&fixture);
     let refused = fixture
         .host
-        .registered_through(Kernel::read(&fixture.host), |_| true, false);
+        .registered_through(Release::read(&fixture.host), |_| true, false);
     assert_eq!(refused, Err(Unanswered::Threads));
     assert_eq!(
         refused.map_err(|cause| printed(ring_label(cause))),

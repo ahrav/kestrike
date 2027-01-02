@@ -23,7 +23,7 @@ use super::fixture::{
 use super::host::CHUNK;
 use super::identity::{IdentityError, ring_label};
 use super::reading_label_tests::printed;
-use super::rings::{Kernel, registered_files};
+use super::rings::{Kernel, Release, registered_files};
 use super::walk::Unanswered;
 use crate::exact_child;
 
@@ -110,6 +110,68 @@ fn a_thread_on_the_leader_s_table_is_left_to_the_reads_of_that_table() {
             every.clone(),
             every
         ]
+    );
+}
+
+// The case runs in a fresh child of the test executable that runs only this
+// case, so `kcmp` compares this case's own threads.
+#[test]
+fn a_ring_reading_reads_on_its_entry_whether_proc_numbers_tasks_as_kcmp_does() {
+    exact_child::run(
+        "bind::rings_tests::a_ring_reading_reads_on_its_entry_whether_proc_numbers_tasks_as_kcmp_does",
+        CHILD_DEADLINE,
+        each_ring_reading_reads_the_numbering_of_proc_on_its_entry,
+    );
+}
+
+fn each_ring_reading_reads_the_numbering_of_proc_on_its_entry() {
+    crate::exact_child::child_only();
+    // A check reads the release once and hands it to its two ring readings.
+    // Whether `proc` numbers tasks as `kcmp` does is a fact of `proc` as
+    // read: a `proc` of an ancestor namespace laid over it between the two
+    // readings lists two `NStgid` entries. The fixture's process is this
+    // test process, and its thread uses the leader's table, so `kcmp` reports
+    // the thread on that table and a reading under the first numbering
+    // leaves the thread's fixture table unread. The next reading is handed
+    // the same release and reads under the second numbering, where `kcmp`
+    // resolves no ID that this `proc` lists: it reads the thread's table.
+    let pid = std::process::id();
+    let (started, thread_id) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let reported = thread::scope(|scope| {
+        scope.spawn(move || {
+            // SAFETY: `gettid` takes no arguments.
+            started.send(unsafe { libc::gettid() }).unwrap();
+            // The thread lives until its release drops.
+            let _ = released.recv();
+        });
+        let tid: i32 = thread_id.recv().unwrap();
+        let fixture = Fixture::new(4096);
+        let numbered = |ids: &str| {
+            let status = format!("Name:\ttest\nNStgid:\t{ids}\n{TRACER}");
+            fixture.file("proc/self/status", &status);
+        };
+        numbered(&pid.to_string());
+        hold_ring(&fixture, &pid.to_string(), 5, &ring_info(&["leader"]));
+        let thread = format!("{pid}/task/{tid}");
+        hold_ring(&fixture, &thread, 5, &ring_info(&["shared"]));
+        let handed = Release::read(&fixture.host);
+        let reading = || fixture.host.registered_through(handed, |_| true, false);
+        let first = reading();
+        numbered(&format!("7\t{pid}"));
+        let second = reading();
+        drop(release);
+        [first, second]
+    });
+    let names = |names: &[&str]| Ok(names.iter().map(|name| (*name).to_owned()).collect());
+    let expected: [Result<Vec<String>, Unanswered>; 2] =
+        [names(&["leader"]), names(&["leader", "shared"])];
+    assert_eq!(
+        reported, expected,
+        "(a reading under a `proc` that numbers tasks as this process's namespace does, the next reading \
+         under one that lists two IDs for the process, each handed the release read ahead of the first): \
+         the first leaves the table of the thread that `kcmp` reports on the leader's table unread, and \
+         the second reads it"
     );
 }
 
@@ -212,7 +274,7 @@ fn assert_count_alone(short: &[&str], whole: &[&str]) {
         fixture.file("proc/sys/kernel/osrelease", &format!("{osrelease}\n"));
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), |_| true, false)
+            .registered_through(Release::read(&fixture.host), |_| true, false)
     };
     for release in short {
         let refused = registered(release);
@@ -354,7 +416,7 @@ fn a_record_that_shows_its_listing_whole_is_read_whole_where_a_count_alone_is_no
         fixture.file("proc/4242/fdinfo/5", record);
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), |_| true, false)
+            .registered_through(Release::read(&fixture.host), |_| true, false)
     };
     assert_eq!(registered(COUNT_ALONE), Err(Unanswered::Reads));
     let counts = "UserFiles:\t1\nUserBufs:\t1\nPollList:\n";
@@ -379,7 +441,7 @@ fn a_record_without_a_count_is_listed_short_on_a_kernel_that_counts_under_the_lo
     let registered = || {
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), |_| true, false)
+            .registered_through(Release::read(&fixture.host), |_| true, false)
     };
     assert_eq!(
         registered(),
@@ -862,7 +924,7 @@ fn a_ring_listed_short_at_every_read_refuses_under_the_reads_label() {
         let refused =
             fixture
                 .host
-                .registered_through(Kernel::read(&fixture.host), |_| true, closing);
+                .registered_through(Release::read(&fixture.host), |_| true, closing);
         assert_eq!(refused, Err(Unanswered::Reads), "closing passes: {closing}");
         assert_eq!(
             refused.map_err(|cause| printed(ring_label(cause))),
@@ -890,7 +952,7 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
     assert_eq!(
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), |_| true, false),
+            .registered_through(Release::read(&fixture.host), |_| true, false),
         Ok(vec!["nvme1n1".to_owned()]),
         "premise: the ring's table is read while its record stands"
     );
@@ -899,7 +961,7 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
         let refused =
             fixture
                 .host
-                .registered_through(Kernel::read(&fixture.host), |_| true, closing);
+                .registered_through(Release::read(&fixture.host), |_| true, closing);
         assert_eq!(
             refused,
             Err(Unanswered::Passes),
@@ -915,7 +977,7 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
         assert_eq!(
             fixture
                 .host
-                .registered_through(Kernel::read(&fixture.host), |_| true, closing),
+                .registered_through(Release::read(&fixture.host), |_| true, closing),
             Ok(Vec::new()),
             "control: a ring that left the table with its record, closing passes: {closing}"
         );
@@ -947,7 +1009,7 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
     assert_eq!(
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), appearing, false),
+            .registered_through(Release::read(&fixture.host), appearing, false),
         Ok(vec!["listed-behind".to_owned(), "listed-first".to_owned()]),
         "control: a record that is missing in one pass and stands in the next"
     );
@@ -1015,7 +1077,7 @@ fn a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label() {
             let reading = || {
                 fixture
                     .host
-                    .registered_through(Kernel::read(&fixture.host), |_| true, false)
+                    .registered_through(Release::read(&fixture.host), |_| true, false)
             };
             let read = Ok(vec!["nvme1n1".to_owned()]);
             assert_eq!(
@@ -1093,7 +1155,7 @@ fn a_ring_s_record_interrupted_at_eight_reads_in_a_row_refuses_as_unread() {
             let record = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
             let reading = || {
                 (fixture.host).registered_through(
-                    Kernel::read(&fixture.host),
+                    Release::read(&fixture.host),
                     |name| name == "nvme1n1",
                     false,
                 )
@@ -1173,7 +1235,7 @@ fn a_run_whose_every_round_lists_a_new_process_refuses_under_the_listing_label()
     };
     let refused = fixture
         .host
-        .registered_through(Kernel::read(&fixture.host), entering, false);
+        .registered_through(Release::read(&fixture.host), entering, false);
     assert_eq!(refused, Err(Unanswered::Listing));
     assert_eq!(
         newest.load(Ordering::SeqCst),

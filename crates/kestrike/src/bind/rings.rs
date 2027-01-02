@@ -254,16 +254,20 @@ impl Host {
     /// registered that `matches` accepts, once each, in ascending order:
     /// the last path component of each slot `fdinfo` lists, an empty slot's
     /// placeholder included where the kernel prints one. The list can hold
-    /// more than the names, as [`Scan`] states. The pass is given `kernel`,
-    /// the facts of the host's kernel as [`Kernel::read`] reads them, which
-    /// stand for the kernel's life: a check reads them once for its passes.
-    /// The release among them comes from `sys/kernel/osrelease`, for
+    /// more than the names, as [`Scan`] states. The pass is given `release`,
+    /// what the kernel's release says of a ring's record as
+    /// [`Release::read`] reads it. The release stands for the kernel's
+    /// life, so a check reads it once for its passes. It
+    /// comes from `sys/kernel/osrelease`, for
     /// [`Scan`], through a file [held](Host::held) ahead of the mount
     /// table's read, so the release is the kernel's own text; an unreadable
     /// or unparsable release, one a mount covers, and a release of
     /// Linux 6.15 whose patch level does not read as above 0 or that names
     /// a release candidate, reads as one that prints the `UserFiles` count
-    /// outside the ring's lock, as [`counts_under_lock`] states.
+    /// outside the ring's lock, as [`counts_under_lock`] states. Whether
+    /// `proc` numbers tasks as `kcmp` does is a fact of `proc` as read,
+    /// which a mount laid over `proc` changes, so the pass reads it on its
+    /// entry.
     ///
     /// The pass rests on `matches` accepting no name above [`CARRY`] less
     /// the 13 bytes of the suffix a kernel appends to an unlinked file's
@@ -337,10 +341,11 @@ impl Host {
     /// has finished, or of a thread that read start ticks for a listing.
     pub(crate) fn registered_through(
         &self,
-        kernel: Kernel,
+        release: Release,
         matches: impl Fn(&str) -> bool + Sync,
         closing: bool,
     ) -> Result<Vec<String>, Unanswered> {
+        let kernel = Kernel::under(self, release);
         let mut names = BTreeSet::new();
         self.ring_runs(kernel, &matches, &mut names)?;
         if closing {
@@ -355,7 +360,7 @@ impl Host {
     /// passes, and `None` where it has no answer.
     #[cfg(test)]
     pub(crate) fn registered(&self, matches: impl Fn(&str) -> bool + Sync) -> Option<Vec<String>> {
-        self.registered_through(Kernel::read(self), matches, true)
+        self.registered_through(Release::read(self), matches, true)
             .ok()
     }
 
@@ -848,30 +853,59 @@ struct Pass {
     moved: bool,
 }
 
-/// The kernel facts that a caller of [`Host::registered_through`] reads and
-/// hands to it, which every
-/// [`Reader`] of its rounds shares.
+/// What the kernel's release says of a ring's record: whether the release
+/// `sys/kernel/osrelease` names reads as one that prints a ring's
+/// `UserFiles` count only under the ring's lock, as [`counts_under_lock`]
+/// states. The release is the text the kernel was built with. No call
+/// writes it, and it stands for the kernel's life, so a check reads it once
+/// and hands it to each of its ring readings.
 #[derive(Clone, Copy)]
-pub(crate) struct Kernel {
+pub(crate) struct Release {
+    counts_under_lock: bool,
+}
+
+impl Release {
+    /// The release of `host`'s kernel, read as [`Host::shown_text`] reads a
+    /// file: held ahead of the mount table's read and on the mount the
+    /// table's judgment accepted. A release that does not read so, one a
+    /// mount covers among them, reads as one that prints the count outside
+    /// the lock.
+    pub(super) fn read(host: &Host) -> Self {
+        let release = host.proc.join("sys/kernel/osrelease");
+        Self {
+            counts_under_lock: (host.shown_text(&release, ATTRIBUTE_BYTES))
+                .is_ok_and(|release| counts_under_lock(&release)),
+        }
+    }
+}
+
+/// The kernel facts of one ring reading, which every [`Reader`] of its
+/// rounds shares.
+#[derive(Clone, Copy)]
+pub(super) struct Kernel {
     /// Whether [`numbers_tasks_as_kcmp`] holds for the host's `proc`.
     kcmp: bool,
-    /// Whether the release `sys/kernel/osrelease` names reads as one that
-    /// prints a ring's `UserFiles` count only under the ring's lock, as
-    /// [`counts_under_lock`] states.
+    /// What the reading's [`Release`] says.
     counts_under_lock: bool,
 }
 
 impl Kernel {
-    /// The facts of `host`'s kernel. The release is read as
-    /// [`Host::shown_text`] reads a file: held ahead of the mount table's
-    /// read and on the mount the table's judgment accepted.
-    pub(super) fn read(host: &Host) -> Self {
-        let release = host.proc.join("sys/kernel/osrelease");
+    /// The facts of `host`'s kernel for one ring reading: `release`, as the
+    /// reading's caller read it, and whether `proc` numbers tasks as `kcmp`
+    /// does, read now. The second is a fact of `proc` as read: a `proc` of
+    /// another PID namespace laid over it changes the answer, so each
+    /// reading reads it on its entry.
+    pub(super) fn under(host: &Host, release: Release) -> Self {
         Self {
             kcmp: numbers_tasks_as_kcmp(&host.proc),
-            counts_under_lock: (host.shown_text(&release, ATTRIBUTE_BYTES))
-                .is_ok_and(|release| counts_under_lock(&release)),
+            counts_under_lock: release.counts_under_lock,
         }
+    }
+
+    /// [`under`](Self::under) the release as read now.
+    #[cfg(test)]
+    pub(super) fn read(host: &Host) -> Self {
+        Self::under(host, Release::read(host))
     }
 }
 

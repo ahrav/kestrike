@@ -20,7 +20,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::thread_listing_tests::{register, ring, unregister};
-use super::{CARRY, Kernel, Reader, SCRATCH, Scan, Table, record, registered_files};
+use super::{CARRY, Kernel, Reader, Release, SCRATCH, Scan, Table, record, registered_files};
 use crate::bind::fixture::{
     Fixture, RELEASE, Slots, hold_ring, listened_behind_opens, make_fifo, ring_info,
     ring_info_listing,
@@ -338,7 +338,7 @@ fn a_record_that_is_no_regular_file_refuses_the_reading_without_a_wait() {
     let reading = || {
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), |_| true, false)
+            .registered_through(Release::read(&fixture.host), |_| true, false)
     };
     assert_eq!(reading(), Ok(vec!["nvme1n1".to_owned()]), "premise");
     let info = fixture.host.proc.join("4242/fdinfo/5");
@@ -388,7 +388,7 @@ fn a_record_that_ends_inside_a_line_behind_its_count_reads_as_unread() {
     let reading = |record: &str| {
         fs::write(&info, record).unwrap();
         (fixture.host).registered_through(
-            Kernel::read(&fixture.host),
+            Release::read(&fixture.host),
             |name| name == "nvme1n1",
             false,
         )
@@ -427,7 +427,7 @@ fn a_count_that_does_not_parse_refuses_the_reading_as_unread() {
         .unwrap();
         fixture
             .host
-            .registered_through(Kernel::read(&fixture.host), |_| true, false)
+            .registered_through(Release::read(&fixture.host), |_| true, false)
     };
     for parsed in ["\t1", " 1 \r", "\t+1", "1"] {
         assert_eq!(reading(parsed), Ok(vec!["a".to_owned()]), "{parsed:?}");
@@ -439,7 +439,7 @@ fn a_count_that_does_not_parse_refuses_the_reading_as_unread() {
     fs::write(&info, "pos:\t0\nUserFiles:\t1\nUserBufs:\t0\n").unwrap();
     let short = fixture
         .host
-        .registered_through(Kernel::read(&fixture.host), |_| true, false);
+        .registered_through(Release::read(&fixture.host), |_| true, false);
     assert_eq!(short, Err(Unanswered::Reads), "control: a short listing");
 }
 
@@ -477,7 +477,7 @@ fn each_closing_pass_reads_a_long_record_under_the_same_ceiling() {
     };
     let answer = fixture
         .host
-        .registered_through(Kernel::read(&fixture.host), accepted, true);
+        .registered_through(Release::read(&fixture.host), accepted, true);
     let peaks = peaks.into_inner().unwrap();
     println!("the readers' peaks of live bytes, two runs and three closing passes: {peaks:?}");
     assert_eq!(answer, Ok(vec!["nvme1n1".to_owned()]));
@@ -638,7 +638,7 @@ fn a_ring_reading_refuses_a_table_whose_slot_is_a_root_alone_as_unread() {
             fixture.file("proc/sys/kernel/osrelease", &format!("{release}\n"));
             hold_ring(&fixture, "4242", 5, &record);
             let reading = (fixture.host).registered_through(
-                Kernel::read(&fixture.host),
+                Release::read(&fixture.host),
                 |name| name == "nvme1n1",
                 false,
             );
@@ -709,7 +709,7 @@ fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
         let fixture = Fixture::new(4096);
         hold_ring(&fixture, "4242", 5, &record);
         let reading = (fixture.host).registered_through(
-            Kernel::read(&fixture.host),
+            Release::read(&fixture.host),
             |name| name == "nvme1n1",
             false,
         );
@@ -996,7 +996,7 @@ fn a_record_that_ends_inside_a_line_ahead_of_its_count_reads_as_unread() {
         fixture.file("proc/sys/kernel/osrelease", &format!("{release}\n"));
         hold_ring(&fixture, "4242", 5, record);
         let reading = (fixture.host).registered_through(
-            Kernel::read(&fixture.host),
+            Release::read(&fixture.host),
             |name| name == "nvme1n1",
             false,
         );
