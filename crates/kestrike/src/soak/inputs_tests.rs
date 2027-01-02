@@ -457,8 +457,9 @@ fn the_help_text_names_the_three_exits_of_a_deadline_s_taking_and_both_results_o
         "Two things leave at the device a completion that stood posted while the soak took: a taking that ends \
          at its bound, and a driver whose take is idle while a completion waits, one that takes no completion \
          from the device, applies none and leaves none waiting, which ends the taking as an idle device does.",
-        "The read then fails `Stalled` though its completion stood posted, or the close cancels it with its \
-         bytes unchecked, which records no failure, and the printed lines cannot tell such a read from a real \
+        "The read then fails `Stalled` though its completion stood posted, or the close cancels it: the bytes \
+         the soak was given of it are compared, the bytes of the completion left at the device are not, the \
+         cancelled read itself records no failure, and the printed lines cannot tell such a read from a real \
          stall.",
         "`Stalled` keeps its act either way: keep the volume, start no run and escalate.",
     ] {

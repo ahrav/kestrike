@@ -20,8 +20,8 @@ pub(super) enum Sample {
 }
 
 impl<P: Platform, D: Disk, W: Write> Soak<'_, '_, P, D, W> {
-    /// One sample of the record window: the one that each pause check and each `Unrenewed` verdict of the soak
-    /// takes.
+    /// One sample of the record window: the one that each pause check and each of the close's three checks for
+    /// `Unrenewed` takes. A due shard-record read records `Unrenewed` with no sample of this kind.
     ///
     /// A withdrawal that stands ahead ends the call with no reading of the serving clock. The withdrawal is asked
     /// again behind the sample, since the sample can be the first to see one: a suspend is seen at a reading of

@@ -529,9 +529,15 @@ share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
-unread, the run fails `Inconclusive`. A run whose record window closed
-ahead of the read-back's end, with no withdrawal of the run's authority
-by the check that finds it closed, fails `Unrenewed`. A read's deadline is
+unread, the run fails `Inconclusive`. The close checks the record window
+for `Unrenewed` at three places and at no other: at its start, at a pass
+of the read-back that is blocked, and at the pass that ends the
+read-back. A check whose sample reads the window closed, with no
+withdrawal of the run's authority behind that sample, fails the run
+`Unrenewed` where the rules for the first failure make it the run's. A
+run that passes read the window open at the last of these checks, and
+a window that closes behind that sample fails no run `Unrenewed`. A
+read's deadline is
 judged in a deadline collection: the first poll at or behind a read's 30
 seconds, the takes behind that poll and the judgment behind the last
 take. The poll is one whole poll and may dispatch: it gives a waiting
@@ -590,7 +596,9 @@ completion waits, one that takes no completion from the device, applies
 none and leaves none waiting, which ends the taking as an idle device
 does. The read then
 fails `Stalled` though its completion stood posted, or the close cancels
-it with its bytes unchecked, which records no failure, and the printed
+it: the bytes the soak was given of it are compared, the bytes of the
+completion left at the device are not, the cancelled read itself records
+no failure, and the printed
 lines cannot tell such a read from a real stall. `Stalled` keeps its act
 either way: keep the volume, start no run and escalate. The patience ends
 the wait for a read that does not come, and the

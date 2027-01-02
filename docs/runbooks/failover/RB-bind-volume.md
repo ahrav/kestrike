@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 193 |
+| Revision | 194 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -3189,9 +3189,13 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   a stale session, and whether the
   withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
-  joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
-  read-back's end, with no withdrawal of the run's authority by the check that finds it closed, fails
-  `Unrenewed`. The read-back and the drain share one patience from the read-back's first submit attempt: a
+  joins that failure, and the run's act then keeps the volume. The close checks the record window for
+  `Unrenewed` at three places and at no other: at its start, at a pass of the read-back that is blocked, and
+  at the pass that ends the read-back. A check whose sample reads the window closed, with no withdrawal of
+  the run's authority behind that sample, fails the run `Unrenewed` where the rules for the first failure
+  make it the run's. A run that passes read the window open at the last of these checks, and a window that
+  closes behind that sample fails no run `Unrenewed`. The read-back and the drain share one patience from the
+  read-back's first submit attempt: a
   read-back read still live at its end fails the run `Stalled`, whether or not another record is still unread,
   and where no read-back read is live there and a record is still unread, the run fails `Inconclusive`.
   A read's deadline is judged in a deadline collection: the first poll at or behind a read's 30 seconds, the
@@ -3236,7 +3240,12 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   takes no completion from the device, applies none and leaves none waiting, which ends the taking as an idle
   device does. The read then fails `Stalled` though its completion stood posted, or the close cancels it with
   its bytes unchecked, which records no failure, and the printed lines cannot tell such a read from a real
-  stall. `Stalled` keeps its act
+  stall. That sentence is NOT KEPT where the cancelled read holds bytes: the soak compares the bytes it was
+  given with the content of the read's key and generation, and where they are not the first bytes of that
+  content, or are more of them than the record holds, the run fails `Bytes`, as the case
+  `soak::reach_tests::a_read_that_the_close_cancels_with_a_wrong_first_part_fails_the_run_as_bytes` shows.
+  The bytes of the completion left at the device stay unchecked, and the cancelled read itself records no
+  failure. `Stalled` keeps its act
   either way: keep the volume, start no run and escalate to `{escalation_owner}`. The patience ends
   the wait for a read that does not come, and the read-back submits no read behind
   it.
