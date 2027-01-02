@@ -6351,8 +6351,12 @@ controls, by the rule of `TMPDIR`: a receipt in or below a directory that
 another user owns or can write is exit 2, and so is a receipt whose
 directory, at the run's end, no longer stands where the run checked it: a
 directory that was moved, with a link left at its old name, takes no
-receipt, but for one that the run wrote and could not remove again, which
-its refusal names. A receipt's `run` names the judged commit, says in `evidence`
+receipt.
+NOT KEPT: a receipt's directory that lets no entry be removed once the
+receipt stands at its name; the run ends at exit 2 and says that the file
+was not removed, with the path as it was given; case
+`verify_receipts::row_receipt_tests::a_receipt_that_cannot_be_removed_again_is_said_with_the_path_as_given`.
+A receipt's `run` names the judged commit, says in `evidence`
 whether the judged lane run was `stored` or one from a `clean-tree`, or
 `none` where a signal ended the run ahead of that judgment, and
 holds in `lane_receipt_sha256` the digest of the lane's saved receipt as the

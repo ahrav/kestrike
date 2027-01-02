@@ -131,8 +131,7 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     does not stand once, a selection the reproducer cannot rerun) is exit 2 ahead of the live\n\
     judgment, also where the lane run is incomplete, and the first two of them ahead of the\n\
     admission. A run that row refuses behind its reading of\n\
-    the receipt's place leaves no file there but a receipt that it wrote and could not remove\n\
-    again, which its refusal names, and a place that row refuses is left as it stood.\n\
+    the receipt's place leaves no file there, and a place that row refuses is left as it stood.\n\
     Words that the tool's reader refuses ahead of row (an option of another command, an unknown\n\
     option, an ambiguous prefix, --module or another option with no operand) and words that row\n\
     refuses itself, ahead of its reading of the place, touch no file, so a receipt of an earlier\n\
