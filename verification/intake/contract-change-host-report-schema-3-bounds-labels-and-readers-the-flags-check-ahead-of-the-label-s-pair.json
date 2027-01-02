@@ -1,11 +1,11 @@
 {
   "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-the-flags-check-ahead-of-the-label-s-pair",
   "kind": "contract-change",
-  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers keeps every word, and behind its clause on a withdrawal label beside any other serving state or beside the other bit stands one mark \"not kept\" that names two cases. An entry with no serving state beside a set bit of withheld, quarantine, flip or spent is refused first by the check of its first flags byte, with Flag and not with Field. And the cause of an ended exit is held to no such pair. The code stands as it was, and no other clause takes a mark. The clause is not corrected here: the correction goes by a change of its own, with reviewers who wrote neither text.",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers keeps every word, and behind its clause on a withdrawal label beside any other serving state or beside the other bit stands one mark \"not kept\" that names one case. An entry with no serving state beside a set bit of withheld, quarantine, flip or spent is refused first by the check of its first flags byte, with Flag and not with Field. The code stands as it was, and no other clause takes a mark. The clause is not corrected here: the correction goes by a change of its own, with reviewers who wrote neither text.",
   "property_action": {
     "action": "added",
     "place": "obligation",
     "reference": "host-report-schema-3-bounds-labels-and-readers",
-    "reason": "The decoder checks an entry in wire order (take_fields in crates/kestrike/src/failover/report.rs): the first flags byte stands ahead of the withdrawal label, and the label of the ended exit is read behind both with no such pair. The listed case mac_and_bounds holds the first part and the listed case an_ended_exit_decodes_in_one_form_alone the second. That the encoder returns the decoder's refusal where their own earlier checks pass, and that the writer's seal wraps it, stands by reading."
+    "reason": "The decoder checks an entry in wire order (take_fields in crates/kestrike/src/failover/report.rs): the first flags byte stands ahead of the withdrawal label. The listed case mac_and_bounds holds it. That the encoder returns the decoder's refusal where its own earlier checks pass, and that the writer's seal wraps it, stands by reading."
   }
 }

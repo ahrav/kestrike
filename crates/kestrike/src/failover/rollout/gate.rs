@@ -115,8 +115,9 @@
 //!   with its predecessor's record (HANDED).
 //! - HANDED: A successor takes its predecessor's record at its first successful rebuild ([`Gate::succeed`]).
 //!   During that rebuild, each log row must repeat a row of the record. The gate compares the rows in the log's
-//!   order, each one inside the log's length bound that passed the checks that end [`RebuildError::Malformed`],
-//!   and returns [`RebuildError::Conflict`] for the first compared row that repeats none.
+//!   order, each one inside the log's length bound that passed the checks of its form
+//!   ([`RebuildError::Malformed`]), and returns [`RebuildError::Conflict`] for the first compared row that repeats
+//!   none.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
@@ -287,12 +288,11 @@ impl Action {
         }
     }
 
-    /// Whether a transfer names a target other than its own host and holds `saved`, which every admission of a
-    /// transfer sets and its retry keeps; every restart is well formed.
+    /// Whether a transfer names a target other than its own host; every restart is well formed.
     fn well_formed(&self) -> bool {
         match self.kind {
             ActionKind::Restart { .. } => true,
-            ActionKind::Transfer { target } => target != self.host && self.saved,
+            ActionKind::Transfer { target } => target != self.host,
         }
     }
 
@@ -1624,12 +1624,16 @@ impl Started {
 /// Why [`Gate::rebuild`] refused the controller's log. The gate stays unrebuilt and admits nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildError {
+    /// A row fails a check of its form, or the log holds a transfer without `saved`, which every admission of a
+    /// transfer sets and its retry keeps. The first ends the rebuild at the row. The second ends it under the first
+    /// such row's identity, behind the comparison of each row and the two checks of each first retry, so a first
+    /// retry that the rebuild adds without `saved` under a parent that holds it ends `Conflict`.
     Malformed(ExitOperation),
-    /// A logged row does not repeat the row held at its identity ([`repeats`]), a restart's first retry holds `saved`
-    /// false under a parent that holds it true, or the rebuild adds the first retry of a verified or abandoned parent
+    /// A logged row does not repeat the row held at its identity ([`repeats`]), a first retry holds `saved` false
+    /// under a parent that holds it true, or the rebuild adds the first retry of a verified or abandoned parent
     /// ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that repeats no
-    /// row of the record. A log row is compared behind the checks that end `Malformed`. The two checks of a first
-    /// retry read the staged rows behind the whole log, a row that the gate held among them.
+    /// row of the record. A log row is compared behind the checks of its form. The two checks of a first retry read
+    /// the staged rows behind the whole log, a row that the gate held among them.
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     Release(u64),
@@ -2458,6 +2462,7 @@ impl Gate {
             .map(|(at, admitted)| (admitted.action.id.bytes(), at))
             .collect();
         let mut added = Vec::new();
+        let mut unsaved = None;
         for (row, mut action) in ahead.into_iter().chain(log).enumerate() {
             if row >= 4 * MAX_HOSTS {
                 return Err(RebuildError::Length);
@@ -2468,6 +2473,11 @@ impl Gate {
             }
             if !action.reported() {
                 return Err(RebuildError::Malformed(action.id));
+            }
+            // A parent can stand behind its retry in the log, so a transfer without `saved` ends the rebuild behind
+            // the check of each first retry, also where it repeats a held row.
+            if target(&action).is_some() && !action.saved {
+                unsaved.get_or_insert(action.id);
             }
             let logged_us = action.admitted_us;
             action.admitted_us = now_us;
@@ -2531,6 +2541,9 @@ impl Gate {
                     actions[at].progress = Progress::Replaced;
                 }
             }
+        }
+        if let Some(id) = unsaved {
+            return Err(RebuildError::Malformed(id));
         }
         let held = self.actions.len();
         if actions[held..]

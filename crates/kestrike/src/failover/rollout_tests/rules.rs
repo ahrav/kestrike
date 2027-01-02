@@ -6772,58 +6772,65 @@ fn a_retry_keeps_the_checkpoint_reading_of_the_action_it_replaces_and_reads_the_
     }
 }
 
+/// A first retry that reads false under a parent that reads true ends the rebuild `Conflict`, a transfer's as well as
+/// a restart's, in either order of the log and under a parent held from the record. With a transfer's reading tested
+/// ahead of the comparison with its parent, the transfer's pair would end `Malformed`. A transfer that reads false
+/// beside no such parent, or that repeats a held or a handed row, ends `Malformed` under the identity of the log's
+/// first such row, and a restart that does is taken.
 #[test]
 fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
     let (world, restart, retry) = retried();
     let target = world.records[&shard(1)].standby.unwrap();
     let kinds = [restart.kind, ActionKind::Transfer { target }];
+    let mut failed = Vec::new();
     for kind in kinds {
         let row = |saved: bool, of: Action| Action { saved, kind, ..of };
         let (parent, dropped) = (row(true, restart), row(false, retry));
-        // A transfer's row that reads false ends `Malformed` by itself, whatever row stands beside it.
-        let (refused, unsaved) = match kind {
-            ActionKind::Restart { .. } => (Err(RebuildError::Conflict(dropped.id)), Ok(())),
-            ActionKind::Transfer { .. } => (
-                Err(RebuildError::Malformed(dropped.id)),
-                Err(RebuildError::Malformed(restart.id)),
-            ),
+        let (unset, kept) = (row(false, restart), row(true, retry));
+        let conflict = Err(RebuildError::Conflict(retry.id));
+        let unsaved = |first: Action| match kind {
+            ActionKind::Restart { .. } => Ok(()),
+            ActionKind::Transfer { .. } => Err(RebuildError::Malformed(first.id)),
         };
-        for log in [[parent, dropped], [dropped, parent]] {
-            let mut rebuilt = Gate::new(bounds());
-            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), refused);
-        }
-        let mut held = Gate::new(bounds());
+        let (new, mut heir) = (Gate::new(bounds()), Gate::new(bounds()));
+        let (mut held, mut both) = (new.clone(), new.clone());
         held.rebuild([parent], [], None, world.now_us).unwrap();
+        both.rebuild([parent, kept], [], None, world.now_us)
+            .unwrap();
+        heir.rebuild([], [], held.handover(), world.now_us).unwrap();
+        let on_new = vec![
+            (vec![parent, dropped], conflict),
+            (vec![dropped, parent], conflict),
+            (vec![dropped], unsaved(dropped)),
+            (vec![unset, dropped], unsaved(unset)),
+            (vec![dropped, unset], unsaved(dropped)),
+            (vec![unset, kept], unsaved(unset)),
+            (vec![parent, kept], Ok(())),
+        ];
         // Beside a record, a row that repeats none of its rows is refused, a retry that kept its parent's reading too.
-        let unlisted = Err(RebuildError::Conflict(retry.id));
-        for (offered, expected) in [(dropped, refused), (row(true, retry), unlisted)] {
-            let mut successor = Gate::new(bounds());
-            let taken = successor.rebuild([offered], [], held.handover(), world.now_us);
-            let saved = offered.saved;
-            assert_eq!(
-                taken, expected,
-                "a retry that reads {saved}, which repeats no row of the record"
-            );
-        }
+        let beside_parent = vec![(vec![dropped], conflict), (vec![kept], conflict)];
         // A gate that took the record with an empty log compares a later log's retry with the parent it holds.
-        for (again, expected) in [(dropped, refused), (row(true, retry), Ok(()))] {
-            let mut heir = Gate::new(bounds());
-            heir.rebuild([], [], held.handover(), world.now_us).unwrap();
-            let rebuilt = heir.rebuild([again], [], None, world.now_us);
-            let saved = again.saved;
-            assert_eq!(
-                rebuilt, expected,
-                "a parent held from the record, a retry that reads {saved}"
-            );
-        }
-        for (log, expected) in [
-            ([row(false, restart), row(true, retry)], unsaved),
-            ([parent, row(true, retry)], Ok(())),
-        ] {
-            let mut rebuilt = Gate::new(bounds());
-            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), expected);
+        let under_parent = vec![(vec![dropped], conflict), (vec![kept], Ok(()))];
+        let repeated = vec![(vec![dropped], unsaved(dropped)), (vec![kept], Ok(()))];
+        let gates = [
+            ("a new gate", &new, None, on_new),
+            ("the parent's record", &new, Some(&held), beside_parent),
+            ("a parent held from the record", &heir, None, under_parent),
+            ("the row held", &both, None, repeated.clone()),
+            ("the row handed", &new, Some(&both), repeated),
+        ];
+        for (of, gate, earlier, logs) in gates {
+            for (log, expected) in logs {
+                let rows: Vec<_> = log.iter().map(|row| (row.retry, row.saved)).collect();
+                let mut gate = gate.clone();
+                let rebuilt = gate.rebuild(log, [], earlier.map(Gate::handover), world.now_us);
+                if (rebuilt, gate.rebuilt()) != (expected, expected.is_ok()) {
+                    failed.push(format!("{kind:?}, {of}, rows {rows:?}: {rebuilt:?}"));
+                }
+            }
         }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[test]
