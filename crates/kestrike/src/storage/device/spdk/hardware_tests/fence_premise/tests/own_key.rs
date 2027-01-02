@@ -1948,14 +1948,46 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
 /// device entry, and the directory's assignment, which verifies under its host key, names that record's
 /// instance, volume, attachment and key incarnation: the admission gives that record's pair, and the stand-in
 /// for the attach is called once,
-/// with that pair. The admission hands the case the record it admitted: the sample record whole.
+/// with that pair. The admission hands the case the record it admitted, the sample record whole, with the
+/// device entry of the state directory's mappings file, which it paired that record with.
 #[test]
 fn a_local_record_the_mappings_admit_gives_the_pair_the_case_attaches_under() {
     let setup = Setup::new();
     let own = record().pair();
     assert_eq!(admitted(&setup), (Ok(own), vec![own]));
     let recorded = recorded_pair(&setup.lock, setup.host()).expect("an admitted record");
-    assert_eq!(recorded, record());
+    let mapped = setup.lock.mappings().expect("the mappings read").nvme;
+    assert_eq!((recorded.record, Some(recorded.mapped)), (record(), mapped));
+}
+
+/// The start of a case under the recorded pair is handed the device entry that its check admitted, and no
+/// earlier read of the mappings file. The case reads the state directory's mappings as a case's `locked`
+/// does, and then writes the file again with its device entry at another function, as nothing does under a
+/// held owner lock: the check's admission reads the file as it stands and pairs the local record with the
+/// entry at the later function, and the stand-in for the environment's start is handed that entry. A start
+/// over the read ahead of the check, as `started` over the mappings of `locked` is, would be given the
+/// earlier function.
+#[test]
+fn the_start_of_a_case_under_the_recorded_pair_is_handed_the_entry_its_check_admitted() {
+    let setup = Setup::new();
+    let earlier = setup.lock.mappings().expect("the mappings read");
+    let mut later = earlier.clone();
+    let moved = later.nvme.as_mut().expect("the mappings record a volume");
+    moved.bdf = "0000:00:1d.0".to_owned();
+    assert_ne!(later.nvme, earlier.nvme, "premise: the entry moves");
+    later
+        .write(&setup.state.join("mappings"))
+        .expect("the mappings are written again");
+    let behind = start_behind(
+        || recorded_pair(&setup.lock, setup.host()),
+        |admitted| admitted.mapped.clone(),
+    );
+    let (admitted, handed) = behind.expect("an admitted record");
+    assert_eq!(
+        (Some(handed), Some(admitted.mapped), admitted.record),
+        (later.nvme.clone(), later.nvme, record()),
+        "(the entry the start was handed, the entry the check admitted, the record it admitted)"
+    );
 }
 
 /// The start of a case that attaches under the recorded pair, over `setup`'s owner lock and host double: the
@@ -1966,7 +1998,7 @@ fn begun(setup: &Setup) -> (Result<Pair, String>, usize) {
     let starts = Cell::new(0);
     let behind = start_behind(
         || recorded_pair(&setup.lock, setup.host()),
-        || starts.set(starts.get() + 1),
+        |_| starts.set(starts.get() + 1),
     );
     (behind.map(|(recorded, ())| recorded.pair()), starts.get())
 }
@@ -2086,27 +2118,34 @@ fn a_local_record_the_signed_assignment_does_not_own_starts_no_environment() {
     );
 }
 
-/// The own key's case and the restart's case start their environment through their check alone. No device
+/// The own key's case and the restart's case start their environment through their check alone, over the
+/// device entry that the check admitted. No device
 /// runs either body here, so their text is read: neither file calls `bound`, which starts the environment
-/// ahead of any check, or starts one by another name, `bound_to` or `Environment::initialize`; each calls
+/// ahead of any check, or starts one by another name, `bound_to`, `Environment::initialize` or `started`,
+/// which starts over a read of the mappings file that is not the check's; each calls
 /// `start_behind` once, the check of the recorded pair once and the
-/// environment's start once; and each file's one call of `start_behind` reads whole, white space apart, as
+/// environment's start over an entry, `started_at`, once; and each file's one call of `start_behind` reads
+/// whole, white space apart, as
 /// the call held here for it. The own key's call takes the check of the recorded pair and the environment's
-/// start. The restart's takes a check that hands on the recorded pair's refusal by its `?` and then enrolls
-/// the admitted record, and the environment's start behind that check. A body that kept `bound` ahead of its
-/// check, one that called the start outside `start_behind`, an own key's body whose check wrapped the recorded
+/// start over the entry of what that check admitted. The restart's takes a check that hands on the recorded
+/// pair's refusal by its `?`, enrolls the admitted record and hands on the admitted entry beside the
+/// enrollment, and the environment's start over that entry behind that check. A body that kept `bound` ahead
+/// of its
+/// check, one that called the start outside `start_behind`, one that started its environment over the
+/// mappings it read at its lock, an own key's body whose check wrapped the recorded
 /// pair's result so that it refuses nothing, and a `restart` that enrolled below the call, behind the
 /// environment's start, would each pass the cases above and are refused here.
 ///
 /// The standing restart case of `hardware_tests.rs` is held as the restart's case is. Its body, read from its
-/// signature to the line that closes it, holds none of those three names, calls `start_behind`, `recorded_pair`
-/// and `started` once each, and its one call of `start_behind` is the restart's call. A body that read and
+/// signature to the line that closes it, holds none of those four names, calls `start_behind`, `recorded_pair`
+/// and `started_at` once each, and its one call of `start_behind` is the restart's call. A body that read and
 /// enrolled its record and then started its environment, with the owner lock's restart admission left to the
 /// connect behind that start, calls no `start_behind` and is refused here.
 #[test]
 fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check_alone() {
     let restart = "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
-                   enrolled(recorded, limits) }, || started(&mappings))";
+                   Ok((enrolled(recorded.record, limits)?, recorded.mapped)) }, \
+                   |(_, mapped)| started_at(mapped))";
     let signature =
         "fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {";
     let standing = include_str!("../../../hardware_tests.rs")
@@ -2118,7 +2157,7 @@ fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check
         (
             "cases/own_key.rs",
             include_str!("../cases/own_key.rs"),
-            "start_behind(|| recorded_pair(&lock, &host), || started(&mappings))",
+            "start_behind(|| recorded_pair(&lock, &host), |admitted| started_at(&admitted.mapped))",
         ),
         (
             "cases/restart_form.rs",
@@ -2140,10 +2179,10 @@ fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check
     };
     for (file, text, call) in cases {
         assert_eq!(text.matches("bound(").count(), 0, "{file} calls `bound`");
-        for word in ["bound_to(", "Environment::initialize"] {
+        for word in ["bound_to(", "Environment::initialize", "started("] {
             assert_eq!(text.matches(word).count(), 0, "{file} names `{word}`");
         }
-        for word in ["start_behind(", "recorded_pair(", "started("] {
+        for word in ["start_behind(", "recorded_pair(", "started_at("] {
             assert_eq!(text.matches(word).count(), 1, "{file}: {word}");
         }
         assert!(

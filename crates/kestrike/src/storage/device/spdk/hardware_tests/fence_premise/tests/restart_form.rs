@@ -880,7 +880,7 @@ fn of_entry_0(id: u8) -> LocalRecord {
 /// pair, then the enrollment of the admitted record in the successor's fixture.
 fn checked(setup: &Setup) -> Result<Enrolled, String> {
     let recorded = recorded_pair(&setup.lock, setup.host())?;
-    enrolled(recorded, limits())
+    enrolled(recorded.record, limits())
 }
 
 /// A recorded pair that the restart's fixture cannot enroll is refused inside the case's check, with no
@@ -897,7 +897,7 @@ fn a_recorded_pair_the_restarts_fixture_cannot_enroll_is_refused_with_no_environ
     let refused = Some(UNENROLLED.to_owned());
     assert_eq!(enrolled(record(), limits()).err(), refused);
     let starts = Cell::new(0);
-    let behind = start_behind(|| checked(&setup), || starts.set(starts.get() + 1));
+    let behind = start_behind(|| checked(&setup), |_| starts.set(starts.get() + 1));
     assert_eq!((behind.err(), starts.get()), (refused, 0));
 }
 

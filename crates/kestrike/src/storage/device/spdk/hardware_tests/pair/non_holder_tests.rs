@@ -833,7 +833,7 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             Placement
         };
         let check = || recorded_as(&mut setup.lock, &host, entry, connect);
-        let behind = || start_behind(check, || starts.set(starts.get() + 1)).map(drop);
+        let behind = || start_behind(check, |()| starts.set(starts.get() + 1)).map(drop);
         let behind = catch_unwind(AssertUnwindSafe(behind)).ok();
         let kept = files(&setup.state) == before;
         (behind, asked.get(), starts.get(), kept)
@@ -941,7 +941,7 @@ fn the_pair_s_cases_start_their_environment_through_their_check_alone() {
     let holder = "let check = || recorded_as(&mut lock, &host, 0, || Imds::connect(60).unwrap());";
     let non_holder = "let check = || { locked_as_read(&lock, &read, None)?; if run == Run::Register { \
                       recorded_as(&mut lock, &host, 1, || Imds::connect(60).unwrap())?; } Ok(()) };";
-    let start = "let behind = start_behind(check, || super::super::started(&mappings));";
+    let start = "let behind = start_behind(check, |()| super::super::started(&mappings));";
     let flat = |text: &str| text.replace(char::is_whitespace, "").replace(",)", ")");
     for (side, file, check) in [
         ("holder", include_str!("holder.rs"), holder),

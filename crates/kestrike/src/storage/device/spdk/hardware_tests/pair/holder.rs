@@ -858,7 +858,7 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
     reserved_entry(&mappings);
     let host = Host::system();
     let check = || recorded_as(&mut lock, &host, 0, || Imds::connect(60).unwrap());
-    let behind = start_behind(check, || super::super::started(&mappings));
+    let behind = start_behind(check, |()| super::super::started(&mappings));
     let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {

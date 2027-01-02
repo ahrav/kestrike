@@ -3,13 +3,14 @@
 //! that the state directory's signed assignment owns, and which holds
 //! the reservation
 //! behind the production attach case, keeps stamped writes in flight and sends the Preempt-and-Abort of its own
-//! key over the attach that carries them. No controller disable stands ahead of a fence: the case's one proven
+//! key over the attach that carries them. The environment starts over the device entry that the check's
+//! admission paired the record with. No controller disable stands ahead of a fence: the case's one proven
 //! stop follows its last trial.
 
 use std::time::Instant;
 
 use super::super::super::super::connect;
-use super::super::super::{AbortOnUnwind, arena_on, locked, started, stop_released};
+use super::super::super::{AbortOnUnwind, arena_on, locked, started_at, stop_released};
 use super::super::own_key::fencing;
 use super::super::pace::Wall;
 use super::super::stamp::Form;
@@ -22,9 +23,12 @@ use crate::storage::owner_fixture::TestPlatform;
 
 pub(in super::super) fn own_key() {
     start_alone();
-    let (lock, mappings) = locked();
+    let (lock, _) = locked();
     let host = Host::system();
-    let behind = start_behind(|| recorded_pair(&lock, &host), || started(&mappings));
+    let behind = start_behind(
+        || recorded_pair(&lock, &host),
+        |admitted| started_at(&admitted.mapped),
+    );
     let (recorded, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(
         connect::file_size_signal_blocked(),

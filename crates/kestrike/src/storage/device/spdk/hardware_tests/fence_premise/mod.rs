@@ -119,7 +119,8 @@
 //! locked mappings file, and only where the state directory's signed assignment owns the record, by the
 //! record rule of the attach admission: the record names the assignment's instance, volume and attachment, and
 //! its key carries the assignment's incarnation. Both checks run under the case's owner lock and ahead of its
-//! environment's start; a refusal ends the case
+//! environment's start, which is over the device entry that the admission paired the record with; a refusal
+//! ends the case
 //! at its start with no environment started and nothing attached. So each of the two runs behind the
 //! production attach case on the same state directory, whose host key and signed assignment it reads beside
 //! the local record. The restart's case refuses there as well a

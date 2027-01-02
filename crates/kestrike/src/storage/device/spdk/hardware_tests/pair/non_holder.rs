@@ -551,7 +551,7 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
         }
         Ok(())
     };
-    let behind = start_behind(check, || super::super::started(&mappings));
+    let behind = start_behind(check, |()| super::super::started(&mappings));
     let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let registration = ArenaRegistration::register(&env, &arena, dma(run)).unwrap();

@@ -792,6 +792,14 @@ fn started(mappings: &Mappings) -> Environment {
     started_on(&Host::system(), mappings, Environment::initialize)
 }
 
+/// [`started`] over the device entry `mapped` in the place of a mappings file's: an environment allowing only
+/// that entry's controller. A case that attaches under the recorded pair starts through this, over the entry
+/// its check admitted ([`fence_premise::recorded_pair`]).
+#[cfg(test)]
+fn started_at(mapped: &crate::bind::NvmeBinding) -> Environment {
+    started_over(&Host::system(), || mapped, Environment::initialize)
+}
+
 /// [`started`] on `host`, with `initialize` as the environment's start. FRAME-HELD stands ahead of that start, by
 /// the read of the host's two settings that a hosted start and a cell's start make ahead of their environment
 /// ([`DmaObserved::read`]): on a host with no IOMMU whose kernel may move a huge page by itself, the fixture
@@ -802,18 +810,27 @@ fn started_on<E, F: std::fmt::Debug>(
     mappings: &Mappings,
     initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
 ) -> E {
+    let mapped = || {
+        let mapped = mappings.nvme.as_ref();
+        mapped.expect("the mappings record a volume")
+    };
+    started_over(host, mapped, initialize)
+}
+
+/// [`started_on`] over the device entry that `mapped` gives, which is asked for behind FRAME-HELD: the one
+/// address the environment is given is that entry's.
+#[cfg(test)]
+fn started_over<'m, E, F: std::fmt::Debug>(
+    host: &Host,
+    mapped: impl FnOnce() -> &'m crate::bind::NvmeBinding,
+    initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
+) -> E {
     if let Some(roads) = DmaObserved::read(host).movable {
         panic!("registration: Frames: {roads}");
     }
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
-    let allowed = [address(
-        &mappings
-            .nvme
-            .as_ref()
-            .expect("the mappings record a volume")
-            .bdf,
-    )];
+    let allowed = [address(&mapped().bdf)];
     initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
@@ -4226,7 +4243,8 @@ fn an_owner_s_stops_with_writes_open_each_meet_a_prompt_attach_on_the_volume() {
 /// local record through the owner lock's restart admission of it against the host's mappings and through the
 /// state directory's signed assignment, which must own it
 /// ([`fence_premise::recorded_pair`]), enrolls the record that check gave ([`enrolled`]), and starts its
-/// environment only behind both ([`fence_premise::start_behind`], then [`started`]), so each refusal ends the
+/// environment only behind both ([`fence_premise::start_behind`]), over the device entry that the check's
+/// admission paired the record with ([`started_at`]), so each refusal ends the
 /// case with the mapped function untouched: a local record or a mappings file that does not read, a record that
 /// the admission does not pair with the host's mappings, as one that names another instance or another volume
 /// than the mappings file names, a state directory whose signed assignment does not read or verify, a record
@@ -4236,17 +4254,17 @@ fn an_owner_s_stops_with_writes_open_each_meet_a_prompt_attach_on_the_volume() {
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
     use fence_premise::{recorded_pair, start_behind};
-    let (lock, mappings) = locked();
+    let (lock, _) = locked();
     let host = Host::system();
     let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let behind = start_behind(
         || {
             let recorded = recorded_pair(&lock, &host)?;
-            enrolled(recorded, limits)
+            Ok((enrolled(recorded.record, limits)?, recorded.mapped))
         },
-        || started(&mappings),
+        |(_, mapped)| started_at(mapped),
     );
-    let (enrolled, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let ((enrolled, _), env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,

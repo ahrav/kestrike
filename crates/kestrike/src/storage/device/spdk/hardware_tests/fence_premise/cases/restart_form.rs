@@ -5,7 +5,8 @@
 //! admission and by the state directory's signed assignment, and then the enrollment of the
 //! admitted record in the successor's fixture (`enrolled` of the hardware tests' root): a pair that fixture
 //! cannot enroll ends the case there, ahead of the earlier incarnation's first write, and every successor runs
-//! over that one enrollment.
+//! over that one enrollment. The environment starts over the device entry that the check's admission paired
+//! the record with.
 
 use std::time::Instant;
 
@@ -14,7 +15,7 @@ use super::super::super::super::disk::SpdkDisk;
 use super::super::super::super::native::Native;
 use super::super::super::{
     AbortOnUnwind, PATIENCE, StopFailure, arena_on, cell::tools::hex, check_stopped, enrolled,
-    locked, restart_through_the_fencer, started, stop_outstanding, stop_released,
+    locked, restart_through_the_fencer, started_at, stop_outstanding, stop_released,
 };
 use super::super::issue::{Fence, close, watch};
 use super::super::pace::Wall;
@@ -234,17 +235,17 @@ pub(in super::super) fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, 
 
 pub(in super::super) fn restart() {
     start_alone();
-    let (lock, mappings) = locked();
+    let (lock, _) = locked();
     let host = Host::system();
     let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let behind = start_behind(
         || {
             let recorded = recorded_pair(&lock, &host)?;
-            enrolled(recorded, limits)
+            Ok((enrolled(recorded.record, limits)?, recorded.mapped))
         },
-        || started(&mappings),
+        |(_, mapped)| started_at(mapped),
     );
-    let (enrolled, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let ((enrolled, _), env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(
         connect::file_size_signal_blocked(),
         "the case blocks the file size signal on its thread"
