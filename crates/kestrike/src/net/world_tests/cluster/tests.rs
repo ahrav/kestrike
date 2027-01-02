@@ -6249,6 +6249,19 @@ fn a_get_that_no_endpoint_admitted_took_nothing_and_holds_no_byte() {
 /// to eight bits counts row 3 as refused, with a record that names owner
 /// 0, as it counts row 1, and a judge that held a cancel to its issuer
 /// alone counts row 2 so.
+///
+/// A reply of an owner decides no cancel, so the agreement of the
+/// terminal's endpoint with the one that handed the bytes is held on a
+/// get that an owner's reply ended, whose terminal names that owner by
+/// right. In four more rows owner 0's device fails every read behind the
+/// first fragment that a step of the get took, so owner 0's reply ends
+/// the get incomplete, and the driver's terminal names endpoint 0:
+///
+/// 5. the driver's own, endpoint 0, which handed the bytes: the get
+///    counts as refused, and the turn's record names owner 0;
+/// 6. none: the get is judged under the endpoint that handed it bytes,
+///    and counts as refused;
+/// 7. endpoint 256, and 8. endpoint 1: as rows 3 and 4.
 #[test]
 fn a_get_with_bytes_is_judged_under_the_endpoint_that_handed_them_at_its_full_width() {
     use crate::net::driver::Outcome as Ended;
@@ -6264,20 +6277,26 @@ fn a_get_with_bytes_is_judged_under_the_endpoint_that_handed_them_at_its_full_wi
             cataloged("an incomplete GET exposed bytes of a version or owner it could not read"),
         ))
     };
-    // Each row: the endpoint the clients hand the terminal out under, where
-    // they plant one; then the owner the turn's record names, the run's
-    // first failure and the count of refused gets.
+    // Each row: whether an engine ends the get, and the endpoint the
+    // clients hand the terminal out under, where they plant one; then the
+    // owner the turn's record names, the run's first failure and the count
+    // of refused gets.
     let rows = [
-        (None, (0, None, 1)),
+        ((false, None), (0, None, 1)),
         (
-            Some(0),
+            (false, Some(Some(0))),
             (0, Some(super::Failure::Unsuccessful(super::UNCAUSED)), 0),
         ),
-        (Some(256), (256, unreadable(), 0)),
-        (Some(1), (1, unreadable(), 0)),
+        ((false, Some(Some(256))), (256, unreadable(), 0)),
+        ((false, Some(Some(1))), (1, unreadable(), 0)),
+        ((true, None), (0, None, 1)),
+        ((true, Some(None)), (0, None, 1)),
+        ((true, Some(Some(256))), (256, unreadable(), 0)),
+        ((true, Some(Some(1))), (1, unreadable(), 0)),
     ];
     let mut judged = Vec::new();
-    for (named, _) in &rows {
+    for ((partial, named), _) in &rows {
+        let partial = *partial;
         super::partitioned(
             (&setups[..2], &draws, false),
             (4096, one_by_one),
@@ -6313,22 +6332,45 @@ fn a_get_with_bytes_is_judged_under_the_endpoint_that_handed_them_at_its_full_wi
                     crate::net::driver::handed_any() && cells[0].cancellable(1, 0),
                     "the premise: a step took a fragment, and the get stands undecided"
                 );
-                assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
+                if partial {
+                    // Owner 0's device fails every read from here on, so
+                    // the owner ends the get behind the fragment it sent.
+                    cells[0].set_faults(
+                        crate::net::link::Faults::default(),
+                        super::DeviceFaults {
+                            read_error: 100,
+                            ..super::SOUND
+                        },
+                        crate::net::link::TxRelease::AtDelivery,
+                    );
+                } else {
+                    assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
+                }
                 // The record of the turn that collects the get holds that
                 // collection alone.
                 let _upload = cells[0].take_collected();
-                let _named = named.map(|endpoint| super::clients::naming(Some(endpoint)));
+                let _named = named.map(super::clients::naming);
                 driven_together(
                     (&mut cells[..], &mut *clients),
                     &mut checker,
                     &mut now,
                     |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
                 );
-                assert_eq!(
-                    super::clients::witnessed(),
-                    vec![(Ended::Cancelled, None)],
-                    "the premise: the driver ended the get by the cancel, under no endpoint"
-                );
+                let engines = super::clients::witnessed_engines();
+                if partial {
+                    assert!(
+                        super::clients::witnessed() == [(Ended::Failed, Some(0))]
+                            && matches!(engines[..], [Some(Fetched::Incomplete(_))]),
+                        "the premise: owner 0's reply ended the get behind a fragment, and the driver's terminal names endpoint 0: {:?}, {engines:?}",
+                        super::clients::witnessed()
+                    );
+                } else {
+                    assert_eq!(
+                        (super::clients::witnessed(), engines),
+                        (vec![(Ended::Cancelled, None)], vec![None]),
+                        "the premise: the driver ended the get by the cancel, under no endpoint"
+                    );
+                }
                 let recorded = match cells[0].take_collected() {
                     super::Collected::Get(1, owner, _) => Some(owner),
                     _ => None,
@@ -6342,7 +6384,7 @@ fn a_get_with_bytes_is_judged_under_the_endpoint_that_handed_them_at_its_full_wi
         .collect();
     assert_eq!(
         judged, expected,
-        "the four rows: the owner the turn's record names, the first failure and the refused gets"
+        "the eight rows: the owner the turn's record names, the first failure and the refused gets"
     );
 }
 
