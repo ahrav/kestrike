@@ -1151,6 +1151,7 @@ build target, stop: correct the configuration and build again.
   if [ -n "$revision" ]; then
     changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false diff-index -p "$revision" --)" || exit
     [ -z "$changed" ] || revision="$revision-dirty"
+    unset changed
   fi
   rm -f -- target/release/kestrike-record &&
     KESTRIKE_SOURCE_REVISION="$revision" cargo build --release -p kestrike --bin kestrike-record --target-dir target

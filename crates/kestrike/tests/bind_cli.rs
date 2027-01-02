@@ -362,15 +362,17 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The version case passes in this test binary in a shell that names one revision, in one that names another
-/// and in one that names none. At least two of the three differ from what the build was given. Rejects an
-/// expected revision read from the environment in which the test runs.
+/// The version case passes in this test binary in a shell that names one revision, in one that names another,
+/// in one that names the empty text and in one that names none. At least two of the four differ from what the
+/// build was given. Rejects an expected revision read from the environment in which the test runs and, in a
+/// build that was given a revision, a helper that takes the shell's empty text for none.
 #[test]
 fn the_version_case_expects_its_build_s_revision_in_a_shell_that_names_another_or_none() {
     const CASE: &str =
         "version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_every_argument";
     let again = std::env::current_exe().unwrap();
-    for named in [Some("1".repeat(40)), Some("2".repeat(40)), None] {
+    let (one, another) = ("1".repeat(40), "2".repeat(40));
+    for named in [Some(one), Some(another), Some(String::new()), None] {
         let mut case = Command::new(&again);
         case.args(["--exact", CASE]);
         match &named {
@@ -448,6 +450,20 @@ impl BuildCommand {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "git {args:?}: {stderr}");
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// A repository in the scratch directory whose one commit holds the file `tracked`.
+    fn repository(&self) -> PathBuf {
+        let repo = self.dir.join("repo");
+        fs::create_dir(&repo).unwrap();
+        self.git(&["init", "-q"], &repo);
+        self.git(&["config", "user.name", "case"], &repo);
+        self.git(&["config", "user.email", "case@example.invalid"], &repo);
+        fs::write(repo.join("tracked"), "a\n").unwrap();
+        self.git(&["add", "tracked"], &repo);
+        let message = "The case's one tracked file.";
+        self.git(&["commit", "-q", "-m", message], &repo);
+        repo
     }
 
     /// The exit status of `sh <mode>` over the command in `at`, and what the stand-in wrote down.
@@ -550,47 +566,72 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
     );
     fs::write(repo.join(".git/index"), b"no index").unwrap();
     let (status, given) = built(&repo);
-    assert_ne!(status, Some(0), "a status read that fails ends the command");
+    assert_ne!(status, Some(0), "a comparison that fails ends the command");
     assert_eq!(given, None, "and starts no build");
     let _ = fs::remove_dir_all(dir);
 }
 
-/// The stand-in for Git commits what is staged behind each call, so a staged edit lands between the command's
-/// read of `HEAD` and its comparison. Rejects a comparison with the `HEAD` of its own instant, which finds no
-/// change and gives the build the earlier commit's bare name for the later one's files.
+/// The stand-in for Git commits the staged edit once, ahead of handing on the comparison: the first call that
+/// is no `rev-parse`. It writes down the commit and each call in their order, and fails where the commit does.
+/// Rejects a comparison with the `HEAD` of its own instant, which finds no change and gives the build the
+/// earlier commit's bare name for the later one's files, by whatever path the command read `HEAD`.
 #[test]
 fn the_help_s_build_command_gives_no_bare_revision_where_a_commit_lands_behind_its_read_of_head() {
     let command = BuildCommand::new("build-command-commit");
-    let (repo, committing) = (command.dir.join("repo"), command.dir.join("committing"));
+    let (repo, committing) = (command.repository(), command.dir.join("committing"));
     let git = |args: &[&str]| command.git(args, &repo);
-    let stage = |text: &str| {
-        fs::write(repo.join("tracked"), text).unwrap();
-        git(&["add", "tracked"]);
-    };
-    fs::create_dir(&repo).unwrap();
-    git(&["init", "-q"]);
-    git(&["config", "user.name", "case"]);
-    git(&["config", "user.email", "case@example.invalid"]);
-    stage("a\n");
-    git(&["commit", "-q", "-m", "The case's one tracked file."]);
     fs::create_dir(&committing).unwrap();
-    let stand_in = "#!/bin/sh\nPATH=\"${PATH#*:}\"\ngit \"$@\"\nstatus=$?\n\
-                    git diff --cached --quiet || git commit -q -m 'The staged edit.'\nexit \"$status\"\n";
+    let stand_in = r#"#!/bin/sh
+PATH="${PATH#*:}"
+case " $* " in
+*" rev-parse "*) ;;
+*)
+    git diff --cached --quiet ||
+        { git commit -q -m 'The staged edit.' && echo commit >> "$0.calls"; } || exit 3
+    ;;
+esac
+echo "$*" >> "$0.calls"
+exec git "$@"
+"#;
     child_writer::written_by_a_child(&committing.join("git"), stand_in, Command::output);
     let path = led_by(&committing, &command.path);
     for (mode, text) in [("-c", "b\n"), ("-ec", "c\n")] {
         let read = git(&["rev-parse", "HEAD"]);
-        stage(text);
+        fs::write(repo.join("tracked"), text).unwrap();
+        git(&["add", "tracked"]);
         let ended = command.ended(&path, mode, &repo);
-        let [landed, behind] = ["HEAD", "HEAD^"].map(|name| git(&["rev-parse", name]));
-        assert_eq!(behind, read, "premise: one commit landed");
-        assert_ne!(
-            ended.1.as_ref(),
-            Some(&read),
-            "`sh {mode}`: {landed} landed"
+        let calls = fs::read_to_string(committing.join("git.calls")).unwrap_or_default();
+        assert_eq!(
+            calls.lines().rev().nth(1),
+            Some("commit"),
+            "premise: the commit landed ahead of the last call, the comparison: {ended:?}: {calls}"
         );
+        let behind = git(&["rev-parse", "HEAD^"]);
+        assert_eq!(behind, read, "premise: one commit landed");
+        let staged = git(&["diff", "--cached", "--name-only"]);
+        assert_eq!(staged, "", "premise: nothing is left staged");
         assert_eq!(
             ended,
+            (Some(0), Some(format!("{read}-dirty"))),
+            "`sh {mode}`"
+        );
+    }
+    let _ = fs::remove_dir_all(&command.dir);
+}
+
+/// The command runs in a shell that exports `changed`, behind an edit whose patch is larger than one variable
+/// of a program's environment may be. Rejects a command that leaves the patch in that variable: the kernel
+/// then refuses to start Cargo.
+#[test]
+fn the_help_s_build_command_starts_cargo_behind_a_large_edit_in_a_shell_that_exports_changed() {
+    let mut command = BuildCommand::new("build-command-exported");
+    command.text.insert_str(0, "export changed\n");
+    let repo = command.repository();
+    let read = command.git(&["rev-parse", "HEAD"], &repo);
+    fs::write(repo.join("tracked"), "b\n".repeat(2 << 20)).unwrap();
+    for mode in ["-c", "-ec"] {
+        assert_eq!(
+            command.ended(&command.path, mode, &repo),
             (Some(0), Some(format!("{read}-dirty"))),
             "`sh {mode}`"
         );

@@ -78,6 +78,7 @@ revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
 if [ -n "$revision" ]; then
     changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false diff-index -p "$revision" --)" || exit
     [ -z "$changed" ] || revision="$revision-dirty"
+    unset changed
 fi
 KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
 ```
@@ -92,16 +93,18 @@ the revision is the builder's statement of the source. The command reads
 the checkout once, ahead of the build, through the index, and compares its
 tracked files with the commit that its first line read, as the repository
 stores that commit, whatever a replacement ref names in its place. Where
-another commit lands behind that first read and changes a tracked file, the
-build records the commit it read with `-dirty` behind it. The comparison
-passes over a file that changes while Cargo runs, an entry marked
-assume-unchanged or skip-worktree, and an edit that a clean filter maps
-back to the committed bytes. Where the builder's environment holds
-`GIT_WORK_TREE` or `GIT_INDEX_FILE`, the comparison reads the work tree
-or the index that variable names, so `-dirty` speaks for that tree or index
-while Cargo builds the checkout's files. The command's first line gives
-the empty value where the read of `HEAD` fails, also in a shell that exits
-on a failed command.
+another commit lands behind that first read, the build records the commit
+it read, with `-dirty` behind it where a tracked file differs from that
+commit when the comparison reads it. The comparison passes over each change
+of a file behind its own read of that file, an entry marked
+assume-unchanged or skip-worktree, an edit that a clean filter maps back to
+the committed bytes, and a submodule that the checkout's own settings tell
+Git to ignore; this repository has none. Where the builder's environment
+holds `GIT_WORK_TREE` or `GIT_INDEX_FILE`, the comparison reads the work
+tree or the index that variable names, so `-dirty` speaks for that tree or
+index while Cargo builds the checkout's files. The command's first line
+gives the empty value where the read of `HEAD` fails, also in a shell that
+exits on a failed command.
 
 A build given no value or the empty one, as in a source archive with no
 `.git`, succeeds and prints `kestrike-bind unrecorded` with the same format
