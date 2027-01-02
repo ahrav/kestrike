@@ -45,6 +45,7 @@ mod partial;
 mod policy;
 
 use monitor::{Publication, Read};
+use window::Sample;
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
@@ -77,6 +78,7 @@ pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
 mod unserving_tests;
+mod window;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
@@ -161,6 +163,10 @@ thread_local! {
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     pub(crate) static IN_BUDGET: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Runs where the pass that ends the read-back returns, behind its sample of the record window.
+    pub(crate) static AT_READ_BACK_END: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    /// Runs where the soak asks whether it is paused, ahead of its sample of the record window.
+    pub(crate) static AT_PAUSE_CHECK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -174,7 +180,7 @@ pub(crate) enum AbortSite {
     FinalTake,
 }
 
-/// The test build records an `Aborted` where the soak aborts a fill: `failed` is whether a failed write terminal was applied, `outstanding` counts the fill's write commands still awaiting a terminal, and `site` is the close's entry, a poll's pause step or the close's final take.
+/// The test build records an `Aborted` where the soak aborts a fill: `failed` is whether a failed write terminal was applied, `outstanding` counts the fill's write commands still awaiting a terminal, and `site` is the close's entry, the close's final take, or `Poll` for each other pause: a turn's, the one behind a poll and the one behind a collection's takes.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Aborted {
@@ -453,18 +459,6 @@ impl SoakFailure {
 pub enum Inconclusive {
     /// The ledger was full; the soak admitted nothing further.
     Ledger,
-}
-
-/// What [`Soak::sample`] read of the record window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sample {
-    /// The run is off the record basis, or the window read open and no withdrawal stands behind the sample.
-    Open,
-    /// The window read closed and no withdrawal stands behind the sample.
-    Closed,
-    /// A withdrawal stands: one that stood ahead of the call, which then takes no sample, or one that the sample
-    /// was the first to see.
-    Withdrawn,
 }
 
 struct Filling<'s, 'a, P: Platform> {
@@ -884,31 +878,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }));
     }
 
-    /// One sample of the record window: the one that each pause check and each `Unrenewed` verdict of the soak
-    /// takes.
-    ///
-    /// A withdrawal that stands ahead ends the call with no reading of the serving clock. The withdrawal is asked
-    /// again behind the sample, since the sample can be the first to see one: a suspend is seen at a reading of
-    /// the serving clock, which closes the window and withdraws the authority.
-    fn sample(&mut self) -> Sample {
-        if self.volume.window_basis() != Some(crate::storage::Basis::Record) {
-            return Sample::Open;
-        }
-        if self.volume.authority_withdrawal().is_some() {
-            return Sample::Withdrawn;
-        }
-        let open = self.volume.record_window_open();
-        match self.volume.authority_withdrawal() {
-            Some(_) => Sample::Withdrawn,
-            None if open => Sample::Open,
-            None => Sample::Closed,
-        }
-    }
-
     /// A record-basis turn pauses when no withdrawal stands ahead of the sample and the sample does not read open.
     /// A window that a withdrawal closed at this sample reads as paused, as one past its end does, and a
     /// withdrawal that stood ahead reads as not paused. A pause blocks workload actions; polling continues.
     fn paused(&mut self) -> bool {
+        #[cfg(test)]
+        AT_PAUSE_CHECK.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook();
+            }
+        });
         self.volume.authority_withdrawal().is_none() && self.sample() != Sample::Open
     }
 
@@ -2036,6 +2015,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         store: self.closed_store,
                     });
                 }
+                #[cfg(test)]
+                AT_READ_BACK_END.with_borrow_mut(|hook| {
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                });
                 return first;
             }
             if blocked {

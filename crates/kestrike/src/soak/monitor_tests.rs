@@ -1347,7 +1347,11 @@ fn reserving_soak_registered<'s, 'a>(
 }
 
 /// Starts a read of key `n` and holds its first command at the device.
-fn held_first(soak: &mut ReservingSoak<'_, '_>, control: &SimControl, n: u8) -> CommandToken {
+pub(super) fn held_first<D: Disk>(
+    soak: &mut Soak<'_, '_, TestPlatform, D, Vec<u8>>,
+    control: &SimControl,
+    n: u8,
+) -> CommandToken {
     let last = last_read(control);
     soak.read(n).unwrap();
     let token = last_read(control).filter(|token| Some(*token) != last);
@@ -1380,7 +1384,9 @@ fn accepted_the_watched_reads() -> bool {
 }
 
 /// `captured_reads` preserves device acceptance order.
-fn captured_reads(control: &SimControl) -> Vec<(CommandToken, crate::storage::DeviceRange)> {
+pub(super) fn captured_reads(
+    control: &SimControl,
+) -> Vec<(CommandToken, crate::storage::DeviceRange)> {
     use crate::storage::Operation;
     use crate::storage::device::sim::Captured;
     let capture = control.capture();

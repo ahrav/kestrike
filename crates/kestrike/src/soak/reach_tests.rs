@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::bound::tenure;
-use super::monitor_tests::{SimSoak, fixture};
+use super::monitor_tests::{SimSoak, captured_reads, fixture, held_first};
 use super::store::tests::{remove, state};
 use super::store::{Shared, open_shared as open};
 use super::{
@@ -79,6 +79,8 @@ struct Run {
     /// reader used for `resident` returned `Err(LookupError::Missing)`.
     missing: Option<Vec<u8>>,
     write_ends: (u64, u64),
+    /// Whether the close drained the volume. A close that retains it is no pass, whatever `failure` reads.
+    drained: bool,
 }
 
 struct Scene<'r, 'c, 's, 'a> {
@@ -311,6 +313,7 @@ fn closed(
         }
     };
     let record = shard_now(lock);
+    let drained = matches!(ended.closed, super::Closed::Drained(_));
     let (super::Closed::Drained(volume) | super::Closed::Retained(volume)) = &ended.closed;
     let report = volume.report();
     let lookups = storage.register().ok().map(|mut reader| {
@@ -350,6 +353,7 @@ fn closed(
         resident,
         missing,
         write_ends: (report.writes_failed, report.writes_done),
+        drained,
     }
 }
 
@@ -2923,38 +2927,6 @@ fn one_and_two(soak: &SimSoak<'_, '_>, filling: bool) -> Option<(u8, u8)> {
     one_and_twos(soak, filling).map(|(one, twos)| (one, twos[0]))
 }
 
-/// Starts a read of `key` and holds its first command at the device.
-fn held_first(soak: &mut SimSoak<'_, '_>, key: u8) -> crate::storage::device::CommandToken {
-    let control = soak.device.clone().unwrap();
-    let last = last_read(&control);
-    let _ = soak.read(key);
-    let token = last_read(&control).filter(|token| Some(*token) != last);
-    let token = token.expect("premise: the read's first command reached the device");
-    control.hold(token);
-    token
-}
-
-/// The device range of each read command in the device's capture, in the order the device accepted them.
-fn captured_read_ranges(
-    control: &crate::storage::device::sim::SimControl,
-) -> Vec<crate::storage::DeviceRange> {
-    use crate::storage::device::sim::Captured;
-    let capture = control.capture();
-    assert!(
-        !capture.overflow,
-        "premise: the capture holds every command"
-    );
-    let reads = capture.events.iter().filter_map(|event| match *event {
-        Captured::Submitted {
-            operation: Operation::Read,
-            device,
-            ..
-        } => Some(device),
-        _ => None,
-    });
-    reads.collect()
-}
-
 /// The place of the window's end in [`a_collection_with_held_grants`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Place {
@@ -2981,6 +2953,9 @@ struct Collected {
     admitted: u64,
     /// The closure count behind the poll, ahead of any renewal.
     counted: u64,
+    /// For each time the soak asked inside the poll whether it is paused, the held grants' commands that the
+    /// device had accepted by then.
+    asked: Vec<usize>,
     /// The failure behind the poll.
     failure: Option<SoakFailure>,
 }
@@ -3000,18 +2975,28 @@ fn a_collection_with_held_grants(
 ) -> Collected {
     let control = scene.soak.device.clone().unwrap();
     control.clear_capture();
-    let mut tokens = vec![held_first(&mut scene.soak, one)];
+    let mut tokens = vec![held_first(&mut scene.soak, &control, one)];
     let read = scene.soak.reads.last_mut().expect("the due read");
     read.deadline = read.admitted_at;
-    tokens.extend(twos.iter().map(|key| held_first(&mut scene.soak, *key)));
+    tokens.extend(
+        twos.iter()
+            .map(|key| held_first(&mut scene.soak, &control, *key)),
+    );
     let reads = &scene.soak.reads[scene.soak.reads.len() - twos.len()..];
     let held: Vec<_> = (reads.iter())
         .map(|read| (read.op, read.key, read.generation))
         .collect();
     let lens: Vec<usize> = reads.iter().map(|read| read.len).collect();
     let admitted = reads[0].closures;
-    let firsts = captured_read_ranges(&control);
-    let mut starts: Vec<_> = firsts[1..].iter().map(|first| first.start()).collect();
+    let firsts = captured_reads(&control);
+    assert_eq!(
+        firsts.iter().map(|(token, _)| *token).collect::<Vec<_>>(),
+        tokens,
+        "premise: the capture holds the first commands in the order of their reads"
+    );
+    let mut starts: Vec<_> = (firsts[1..].iter())
+        .map(|(_, first)| first.start())
+        .collect();
     starts.sort_unstable();
     starts.dedup();
     assert_eq!(
@@ -3037,7 +3022,14 @@ fn a_collection_with_held_grants(
         (end, at),
         Rc::clone(&watched),
     );
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (asks, counts) = (Rc::clone(&asked), control.clone());
+    super::AT_PAUSE_CHECK.set(Some(Box::new(move || {
+        let accepted = counts.accepted(Operation::Read) - sent;
+        asks.borrow_mut().push(accepted);
+    })));
     scene.soak.poll();
+    super::AT_PAUSE_CHECK.take();
     AT_READING.take();
     // The window's end lies behind the last grant whether or not the collection took a reading there.
     let moved = watched.moved.get() || place == Place::BehindGrants;
@@ -3072,11 +3064,11 @@ fn a_collection_with_held_grants(
          held each grant, and the collection attempted them with the window's end at {place:?}"
     );
     // A read's second command starts where its first ended, which ties a command the device accepted to its read.
-    let seconds = captured_read_ranges(&control).split_off(firsts.len());
-    let taken = seconds.iter().map(|second| {
+    let seconds = captured_reads(&control).split_off(firsts.len());
+    let taken = seconds.iter().map(|(_, second)| {
         let first = firsts[1..]
             .iter()
-            .position(|first| first.end() == second.start());
+            .position(|(_, first)| first.end() == second.start());
         held[first.expect("premise: the accepted command continues a held read")].0
     });
     Collected {
@@ -3084,6 +3076,7 @@ fn a_collection_with_held_grants(
         held,
         admitted,
         counted: scene.soak.closures,
+        asked: asked.take(),
         failure: scene.soak.failure(),
     }
 }
@@ -3149,7 +3142,11 @@ fn ends_in_real_turns(
 /// `Quiesced`, and the closure is counted once. A fourth leg puts the window's end behind both grants, at the
 /// first reading once the device has accepted the last grant's command: both reads end whole, and the collection
 /// counts the closure ahead of the renewal. A soak that samples ahead of each grant reads the window open at its
-/// last sample and counts no closure there.
+/// last sample and counts no closure there. Each leg also reads where the soak asked whether it is paused inside
+/// the poll, by the held grants' commands the device had accepted by then: once behind the poll's events, ahead
+/// of every grant, and once behind the last attempt. A soak that samples behind each grant it attempts asks more
+/// often; the closure count does not tell it, since repeated samples of one closure count once, and a sample
+/// can be the first to see a suspend.
 #[test]
 fn a_held_grant_refused_at_a_closure_the_next_read_renews_ends_its_read_as_the_pause_s() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -3176,6 +3173,13 @@ fn a_held_grant_refused_at_a_closure_the_next_read_renews_ends_its_read_as_the_p
             scene.soak.whole.fill(false);
             let collected = a_collection_with_held_grants(scene, one, &twos[..grants], place);
             assert_eq!(collected.failure, None, "{place:?} of {grants}: premise");
+            assert_eq!(
+                collected.asked,
+                [0, collected.taken.len()],
+                "{place:?} of {grants}: (the held grants' commands the device had accepted, at each time the \
+                 soak asked inside the poll whether it is paused): the poll's sample stands ahead of every \
+                 grant, and the collection takes one more, behind its last attempt"
+            );
             let ends = ends_in_real_turns(scene, &collected);
             assert_eq!(
                 scene.soak.failure(),
@@ -3196,7 +3200,11 @@ fn a_held_grant_refused_at_a_closure_the_next_read_renews_ends_its_read_as_the_p
             );
         })
         .unwrap();
-        assert_eq!(run.failure, None, "{place:?} of {grants}: {run:?}");
+        assert_eq!(
+            (run.failure, run.drained),
+            (None, true),
+            "{place:?} of {grants}: (the failure, whether the close drained the volume): {run:?}"
+        );
         drop(lock);
         remove(&state);
     }
@@ -3371,7 +3379,11 @@ fn a_first_part_at_a_quiesced_end(ground: Ground, part: FirstPart) {
             }
         })
         .unwrap();
-    assert_eq!(run.failure, wrong, "{ground:?}, {part:?}: {run:?}");
+    assert_eq!(
+        (run.failure, run.drained),
+        (wrong, true),
+        "{ground:?}, {part:?}: (the failure, whether the close drained the volume): {run:?}"
+    );
     drop(lock);
     remove(&state);
 }
@@ -3434,7 +3446,7 @@ fn a_read_that_the_close_cancels(name: &str, given: Option<FirstPart>) -> (u8, u
         let (generation, len) = (published.generation, published.len);
         read_of = Some((key, generation));
         let control = scene.soak.device.clone().unwrap();
-        let first = held_first(&mut scene.soak, key);
+        let first = held_first(&mut scene.soak, &control, key);
         let op = scene.soak.reads.last().expect("the read").op;
         let bytes = |soak: &SimSoak<'_, '_>| {
             let read = soak.reads.iter().find(|read| read.op == op);
@@ -3509,14 +3521,22 @@ fn a_read_that_the_close_cancels_with_a_wrong_first_part_fails_the_run_as_bytes(
 #[test]
 fn a_read_that_the_close_cancels_with_the_first_part_of_its_content_is_no_failure() {
     let (.., run) = a_read_that_the_close_cancels("right", Some(FirstPart::Right));
-    assert_eq!(run.failure, None, "{run:?}");
+    assert_eq!(
+        (run.failure, run.drained),
+        (None, true),
+        "(the failure, whether the close drained the volume): {run:?}"
+    );
 }
 
 /// A read that the close cancels with no byte given has nothing to compare and is no failure.
 #[test]
 fn a_read_that_the_close_cancels_with_no_byte_is_no_failure() {
     let (.., run) = a_read_that_the_close_cancels("none", None);
-    assert_eq!(run.failure, None, "{run:?}");
+    assert_eq!(
+        (run.failure, run.drained),
+        (None, true),
+        "(the failure, whether the close drained the volume): {run:?}"
+    );
 }
 
 /// The collection's sample behind the grants it attempted pauses an open fill at a closed window, as a poll's
@@ -3565,7 +3585,11 @@ fn a_fill_open_at_a_closure_that_a_held_grant_meets_is_paused_there_and_aborted_
         assert_eq!(scene.soak.failure(), None);
     })
     .unwrap();
-    assert_eq!(run.failure, None, "{run:?}");
+    assert_eq!(
+        (run.failure, run.drained),
+        (None, true),
+        "(the failure, whether the close drained the volume): {run:?}"
+    );
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
     drop(lock);
     remove(&state);
@@ -3640,7 +3664,7 @@ fn a_collection_with_no_grant_to_attempt_leaves_a_fill_past_its_patience_to_the_
         let second = std::time::Duration::from_secs(1);
         scene.soak.clock = Some(super::stepped::Stepped::by(scene.soak.now(), 1_000_000));
         super::AGE_FILL.set(Some(scene.soak.config.patience - 5 * second / 2));
-        let due = held_first(&mut scene.soak, one);
+        let due = held_first(&mut scene.soak, &control, one);
         let read = scene.soak.reads.last_mut().expect("the due read");
         read.deadline = read.admitted_at;
         let watched = Rc::new(Watched::default());
@@ -3714,7 +3738,7 @@ fn a_write_that_a_take_applies_behind_the_window_s_end_pauses_its_fill_at_the_co
         let (write, key, (one, _)) = a_fill_of_one_held_write(scene, 1);
         let control = scene.soak.device.clone().unwrap();
         let (closures, (failed, done)) = (scene.soak.closures, write_ends(&scene.soak));
-        let due = held_first(&mut scene.soak, one);
+        let due = held_first(&mut scene.soak, &control, one);
         let read = scene.soak.reads.last_mut().expect("the due read");
         read.deadline = read.admitted_at;
         let watched = Rc::new(Watched::default());
@@ -3755,7 +3779,11 @@ fn a_write_that_a_take_applies_behind_the_window_s_end_pauses_its_fill_at_the_co
         );
     })
     .unwrap();
-    assert_eq!(run.failure, None, "{run:?}");
+    assert_eq!(
+        (run.failure, run.drained),
+        (None, true),
+        "(the failure, whether the close drained the volume): {run:?}"
+    );
     assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
     drop(lock);
     remove(&state);
@@ -3775,7 +3803,7 @@ fn a_take_at_the_window_s_end_behind_a_write_that_succeeded(
     super::ABORTED.set(None);
     let control = scene.soak.device.clone().unwrap();
     let (closures, (failed, done)) = (scene.soak.closures, write_ends(&scene.soak));
-    let due = held_first(&mut scene.soak, one);
+    let due = held_first(&mut scene.soak, &control, one);
     let read = scene.soak.reads.last_mut().expect("the due read");
     read.deadline = read.admitted_at;
     // The device hands a released command over at its next pick, which is the poll's.
@@ -3949,56 +3977,67 @@ fn a_write_the_device_changed_that_succeeded_ahead_of_a_take_at_the_window_s_end
     remove(&state);
 }
 
+/// Stages a fill that a turn's pause holds for its one write, which the device keeps, behind a window that the
+/// next shard read reopened, beside a published body of one read command and two of two, with no read in flight.
+/// Returns the write's token, the fill's key and the bodies' keys.
+fn a_fill_paused_on_an_earlier_turn(
+    scene: &mut Scene<'_, '_, '_, '_>,
+    lock: &OwnerLock,
+) -> (crate::storage::device::CommandToken, u8, (u8, Vec<u8>)) {
+    let (write, key, _) = a_fill_of_one_held_write(scene, 2);
+    close_by_an_unavailable_read(scene, lock);
+    assert!(
+        fill_paused(&scene.soak),
+        "premise: a turn's pause holds the fill"
+    );
+    scene.now.set(2 * PERIOD);
+    scene.step();
+    assert!(scene.soak.volume.record_window_open(), "premise: renewed");
+    let bodies =
+        |soak: &SimSoak<'_, '_>| one_and_twos(soak, true).filter(|(_, twos)| twos.len() >= 2);
+    assert!(
+        scene.until(4000, |soak| bodies(soak).is_some()),
+        "premise: the three bodies stand published beside the paused fill, with no read in flight"
+    );
+    assert!(
+        fill_paused(&scene.soak) && scene.soak.failure().is_none(),
+        "premise: the fill waits inside the patience: {:?}",
+        scene.soak.failure()
+    );
+    (write, key, bodies(&scene.soak).unwrap())
+}
+
+/// Whether the soak holds an open fill that is paused.
+fn fill_paused(soak: &SimSoak<'_, '_>) -> bool {
+    soak.filling.as_ref().is_some_and(|fill| fill.paused)
+}
+
 /// The collection's sample behind its grants judges no fill that an earlier turn paused. A turn's pause holds a
 /// fill for its one write, which the device keeps, and the next shard read reopens the window. A later
 /// collection attempts two held grants, of two keys; the fill's age lies inside the patience where the
 /// collection's poll services it and past the patience behind the takes. In one leg the window stays open. In
 /// the other the renewed window ends at the second grant's submit: the collection counts that closure and leaves
-/// the paused fill as it stands, with no failure at its return. Real turns then renew the window and end the
-/// held reads, the run closes, the write returns during the close's read-back, and the fill is aborted with no
-/// failure. A collection that services a paused fill behind its grants reads the write as outstanding past the
-/// patience there and fails the run `Fill` with cause `Overdue`: one that services it at every sample, as a poll
-/// does, fails both legs, and one that pauses it again at a sample that reads closed fails the second.
+/// the paused fill as it stands, with no failure at its return. The fill keeps its start, so it stands past its
+/// patience from there on with its write still at the device, and the next turn's poll, which services a paused
+/// fill, fails the run `Fill` with cause `Overdue` and aborts the fill with that write out. A collection that
+/// services a paused fill behind its grants reads the write as outstanding past the patience there and fails the
+/// run at the collection's own return: one that services it at every sample, as a poll does, fails both legs
+/// there, and one that pauses it again at a sample that reads closed fails the second.
 #[test]
 fn a_fill_paused_on_an_earlier_turn_is_not_judged_behind_the_grants_of_a_later_collection() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (refused, taken) = ((false, false), (true, true));
-    let legs = [
-        (Place::Nowhere, 0, [taken, taken]),
-        (Place::SecondGrant, 1, [refused, taken]),
-    ];
-    for (place, closures, ended) in legs {
+    for (place, closures) in [(Place::Nowhere, 0), (Place::SecondGrant, 1)] {
         super::ABORTED.set(None);
         let (state, mut lock) = scratch(&format!("reach-paused-fill-behind-grants-{place:?}"));
         let device = media(MEDIA);
-        let mut held_key = None;
+        let mut overdue = None;
         let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-            let (write, key, _) = a_fill_of_one_held_write(scene, 2);
-            held_key = Some(key);
+            let (write, key, (one, twos)) = a_fill_paused_on_an_earlier_turn(scene, lock);
+            overdue = Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Overdue,
+            });
             let control = scene.soak.device.clone().unwrap();
-            close_by_an_unavailable_read(scene, lock);
-            let paused =
-                |soak: &SimSoak<'_, '_>| soak.filling.as_ref().is_some_and(|fill| fill.paused);
-            assert!(
-                paused(&scene.soak),
-                "premise: a turn's pause holds the fill"
-            );
-            scene.now.set(2 * PERIOD);
-            scene.step_at_zero_age();
-            assert!(scene.soak.volume.record_window_open(), "premise: renewed");
-            let bodies = |soak: &SimSoak<'_, '_>| {
-                one_and_twos(soak, true).filter(|(_, twos)| twos.len() >= 2)
-            };
-            assert!(
-                scene.until(4000, |soak| bodies(soak).is_some()),
-                "premise: the three bodies stand published beside the paused fill, with no read in flight"
-            );
-            let (one, twos) = bodies(&scene.soak).unwrap();
-            assert!(
-                paused(&scene.soak) && scene.soak.failure().is_none(),
-                "premise: the fill waits inside the patience: {:?}",
-                scene.soak.failure()
-            );
             scene.soak.whole.fill(false);
             // The soak's clock steps one second a reading from here. The poll's first reading sets the fill's
             // age, its two pauses of the fill read the age one and three readings on, inside the patience, and
@@ -4014,7 +4053,7 @@ fn a_fill_paused_on_an_earlier_turn_is_not_judged_behind_the_grants_of_a_later_c
             assert_eq!(
                 (
                     collected.failure,
-                    paused(&scene.soak),
+                    fill_paused(&scene.soak),
                     collected.counted - collected.admitted,
                 ),
                 (None, true, closures),
@@ -4022,28 +4061,102 @@ fn a_fill_paused_on_an_earlier_turn_is_not_judged_behind_the_grants_of_a_later_c
                  the closures the collection counted): the sample behind the grants judged no fill that an \
                  earlier turn paused"
             );
-            // The soak's clock stands still from here, and the next poll reads the fill's age from that reading.
+            // The soak's clock stands still from here, and the fill keeps the start the collection's poll set.
             let now = scene.soak.now();
             scene.soak.clock = Some(super::stepped::Stepped::still(now));
-            super::AGE_FILL.set(Some(std::time::Duration::ZERO));
-            let ends = ends_in_real_turns(scene, &collected);
+            let age = (scene.soak.filling.as_ref()).map(|filling| scene.soak.age(filling.begun));
+            assert!(
+                age.is_some_and(|age| scene.soak.past(age)),
+                "premise: the fill stands past its patience behind the collection: {age:?}"
+            );
+            scene.step();
             assert_eq!(
-                (ends, scene.soak.failure(), paused(&scene.soak)),
-                (ended.to_vec(), None, true),
-                "{place:?}: ((whether the device took the operation's held grant, whether its key reads \
-                 whole) by operation, the failure, whether the fill stands paused)"
+                (scene.soak.failure(), super::ABORTED.get()),
+                (overdue, aborted(key, false, 1, AbortSite::Poll)),
+                "{place:?}: (the failure behind the next turn, the fill's abort there): the next turn's poll \
+                 judges the paused fill, whose write is still out past the patience"
             );
             control.release(write);
         })
         .unwrap();
+        assert_eq!(run.failure, overdue, "{place:?}: {run:?}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
+/// A fill that an earlier turn paused waits through a later collection and through real turns while it stands
+/// inside its patience, and ends in the close. The history is the one above with the fill's age left to the
+/// run's own clock, which stays inside the patience throughout. The collection judges no fill, in the leg with
+/// the window open and in the one whose window ends at the second grant's submit. Real turns then renew the
+/// window and end the held reads, with the fill still paused and no failure. The write returns where the run
+/// closes: the close's entry keeps the fill for the write that is still out, a poll of the read-back takes the
+/// write's terminal and aborts the fill with no failure, and the read-back's return finds that abort recorded
+/// with no command out. A close that ends such a fill at its entry, or leaves it to the final take, records
+/// another abort there.
+#[test]
+fn a_paused_fill_whose_write_returns_in_the_close_is_aborted_in_the_read_back_with_no_failure() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (refused, taken) = ((false, false), (true, true));
+    let legs = [
+        (Place::Nowhere, 0, [taken, taken]),
+        (Place::SecondGrant, 1, [refused, taken]),
+    ];
+    for (place, closures, ended) in legs {
+        super::ABORTED.set(None);
+        let (state, mut lock) = scratch(&format!("reach-paused-fill-ends-in-close-{place:?}"));
+        let device = media(MEDIA);
+        let mut held_key = None;
+        let at_return = Rc::new(Cell::new(None));
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let (write, key, (one, twos)) = a_fill_paused_on_an_earlier_turn(scene, lock);
+            held_key = Some(key);
+            let control = scene.soak.device.clone().unwrap();
+            scene.soak.whole.fill(false);
+            let collected = a_collection_with_held_grants(scene, one, &twos[..2], place);
+            assert_eq!(
+                (
+                    collected.failure,
+                    fill_paused(&scene.soak),
+                    collected.counted - collected.admitted,
+                ),
+                (None, true, closures),
+                "{place:?}: (the failure behind the collection, whether the fill stands paused for its write, \
+                 the closures the collection counted)"
+            );
+            let ends = ends_in_real_turns(scene, &collected);
+            let age = (scene.soak.filling.as_ref()).map(|filling| scene.soak.age(filling.begun));
+            assert_eq!(
+                (
+                    ends,
+                    scene.soak.failure(),
+                    fill_paused(&scene.soak),
+                    age.is_some_and(|age| !scene.soak.past(age)),
+                ),
+                (ended.to_vec(), None, true, true),
+                "{place:?}: ((whether the device took the operation's held grant, whether its key reads \
+                 whole) by operation, the failure, whether the fill stands paused, whether it stands inside \
+                 its patience)"
+            );
+            control.release(write);
+            let seen = Rc::clone(&at_return);
+            super::AT_READ_BACK_END.set(Some(Box::new(move || {
+                seen.set(Some(super::ABORTED.get()));
+            })));
+        })
+        .unwrap();
+        super::AT_READ_BACK_END.take();
         let key = held_key.expect("the drive ran");
-        assert_eq!(run.failure, None, "{place:?}: {run:?}");
         assert_eq!(
-            super::ABORTED
-                .get()
-                .map(|aborted| (aborted.key, aborted.failed)),
-            Some((key, false)),
-            "{place:?}: the close aborted the fill behind its write's return, during its read-back: {run:?}"
+            at_return.get(),
+            Some(aborted(key, false, 0, AbortSite::Poll)),
+            "{place:?}: (the fill's abort as the read-back's return found it): a poll of the read-back took \
+             the write's terminal and aborted the fill with no command out: {run:?}"
+        );
+        assert_eq!(
+            (run.failure, run.drained),
+            (None, true),
+            "{place:?}: (the failure, whether the close drained the volume): {run:?}"
         );
         assert!(
             unpublished(&run, key),
@@ -4186,16 +4299,18 @@ fn a_window_that_closes_with_the_read_back_s_read_owed_on_a_key_already_whole_en
     }
 }
 
-/// A closure behind the read-back's return yields no `Unrenewed`. In one leg the read-back returns on an open
-/// window with every record whole, the window's end is set just behind that return, and the steps the close takes
-/// behind its read-back run on the closed window: the cut, the collection ahead of the cancels, the cancels and
-/// the drain's polls. None of them samples the window for this verdict, so the soak holds no failure. A drain
-/// step that fails a closed window fails this case `Unrenewed`. That leg calls the pass and the steps, and not
-/// the close. The other leg runs the close with a workload read live, whose first command the device holds: the
-/// window's end comes at the flush of the cut that the close takes behind its read-back, the read is still live
-/// where the close asks its cancel, and its command returns there, so the drain polls for its end on the closed
-/// window. The run ends with no failure. A close that samples the window for this verdict behind its cut, or
-/// in a poll of its drain, fails that leg `Unrenewed`.
+/// A closure behind the read-back's last sample yields no `Unrenewed`. In one leg the read-back returns on an open
+/// window with every record it held still held and whole, the window's end is set just behind that return, and
+/// the steps the close takes behind its read-back run on the closed window: the cut, the collection ahead of the
+/// cancels, the cancels and the drain's polls. None of them samples the window for this verdict, so the soak
+/// holds no failure. A drain step that fails a closed window fails this case `Unrenewed`. That leg calls the pass
+/// and the steps, and not the close. The other leg runs the close with a workload read live, whose first command
+/// the device holds: the window's end comes where the pass that ends the read-back returns, behind its sample,
+/// so each step of the close behind that return runs on the closed window. The read is still live where the
+/// close asks its cancel, and its command returns there; a poll of the drain takes its completion from the
+/// device ahead of the volume's stop. The run ends with no failure and a drained volume. A close that samples
+/// the window for this verdict behind its read-back's return, behind its cut or in a poll of its drain fails
+/// that leg `Unrenewed`.
 #[test]
 fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -4207,22 +4322,26 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
             "premise: published records to read back, with no read in flight"
         );
         assert!(scene.soak.witnesses.served, "premise: the volume served");
+        let held = |soak: &SimSoak<'_, '_>| -> Vec<(usize, u32)> {
+            let keys = soak.published.iter().enumerate();
+            keys.filter_map(|(at, published)| Some((at, published.as_ref()?.generation)))
+                .collect()
+        };
+        let ahead = held(&scene.soak);
         let _ = scene.soak.read_back();
-        let marks = scene.soak.published.iter().zip(&scene.soak.whole);
-        let whole = marks.fold(true, |all, (published, whole)| {
-            all && (published.is_none() || *whole)
-        });
+        let whole = ahead.iter().all(|(at, _)| scene.soak.whole[*at]);
         assert_eq!(
             (
                 scene.soak.failure(),
                 scene.soak.reads.len(),
+                !ahead.is_empty() && held(&scene.soak) == ahead,
                 whole,
                 scene.soak.paused()
             ),
-            (None, 0, true, false),
-            "premise: (the failure, the reads the ledger holds, whether each published key reads whole, \
-             whether the window reads closed): the read-back returned on an open window with every record \
-             whole"
+            (None, 0, true, true, false),
+            "premise: (the failure, the reads the ledger holds, whether the soak holds the records it held \
+             ahead of the read-back, one at least, whether each of them reads whole, whether the window reads \
+             closed): the read-back returned on an open window with every record whole"
         );
         scene.now.set(WINDOW);
         assert!(
@@ -4248,7 +4367,9 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
     remove(&state);
     let (state, mut lock) = scratch("reach-closure-behind-read-back-in-the-close");
     let device = media(MEDIA);
-    let flushes = Rc::new(Cell::new(0));
+    let (returns, flushes) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let at_stop = Rc::new(Cell::new(None));
+    DELIVERED_AT_CANCEL.set(None);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         let read_back_and_cut = |soak: &SimSoak<'_, '_>| {
             one_and_two(soak, false).is_some() && soak.witnesses.served && soak.stepped > 0
@@ -4258,29 +4379,50 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
             "premise: published records for the read-back, with no read in flight, and a step for the close's cut"
         );
         let (one, _) = one_and_two(&scene.soak, false).unwrap();
-        let held = held_first(&mut scene.soak, one);
         let control = scene.soak.device.clone().unwrap();
-        HELD_TO_CANCEL.set(Some((control, held)));
+        let held = held_first(&mut scene.soak, &control, one);
+        HELD_TO_CANCEL.set(Some((control.clone(), held)));
         scene.soak.observe_cancel = Some(release_at_cancel);
-        let (now, flushes) = (Rc::clone(&scene.now), Rc::clone(&flushes));
-        super::AT_FLUSH.set(Some(Box::new(move || {
+        let (now, returned) = (Rc::clone(&scene.now), Rc::clone(&returns));
+        super::AT_READ_BACK_END.set(Some(Box::new(move || {
             now.set(WINDOW);
-            flushes.set(flushes.get() + 1);
+            returned.set(returned.get() + 1);
+        })));
+        let flushed = Rc::clone(&flushes);
+        super::AT_FLUSH.set(Some(Box::new(move || {
+            flushed.set(flushed.get() + 1);
             false
+        })));
+        let stops = Rc::clone(&at_stop);
+        super::AT_QUIESCE.set(Some(Box::new(move || {
+            if stops.get().is_none() {
+                stops.set(Some(control.delivered(Operation::Read)));
+            }
         })));
     })
     .unwrap();
+    super::AT_READ_BACK_END.take();
     super::AT_FLUSH.take();
+    super::AT_QUIESCE.take();
     assert!(
         HELD_TO_CANCEL.take().is_none(),
         "premise: the workload read was live where the close asked its cancel, behind the read-back and the \
          cut, and its command returned there"
     );
+    let drained =
+        (at_stop.get().zip(DELIVERED_AT_CANCEL.take())).map(|(stop, cancel)| stop - cancel);
     assert_eq!(
-        (flushes.get(), run.failure),
-        (2, None),
-        "(the flushes of the close, its cut's and its last line's, each with the clock at the window's end; \
-         the run's failure): {run:?}"
+        (returns.get(), flushes.get(), drained),
+        (1, 2, Some(1)),
+        "premise: (the returns of the pass that ends the read-back, where the clock went to the window's end; \
+         the flushes of the close, its cut's and its last line's; the read completions the device handed over \
+         between the close's cancel and the first step of the volume's stop): the cut, the cancel and a poll \
+         of the drain ran on the closed window"
+    );
+    assert_eq!(
+        (run.failure, run.drained),
+        (None, true),
+        "(the failure, whether the close drained the volume): {run:?}"
     );
     assert!(
         run.line.contains("\"unsettled\": 0, \"reads\": 0, "),
@@ -4293,6 +4435,8 @@ fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed()
 thread_local! {
     /// The command that [`release_at_cancel`] lets return.
     static HELD_TO_CANCEL: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
+    /// The read completions the device had handed over where [`release_at_cancel`] let its command return.
+    static DELIVERED_AT_CANCEL: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 type Held = (
@@ -4303,8 +4447,31 @@ type Held = (
 /// Lets the command of [`HELD_TO_CANCEL`] return where the close asks the cancel of its first read.
 fn release_at_cancel(_: &super::Read) {
     if let Some((control, held)) = HELD_TO_CANCEL.take() {
+        DELIVERED_AT_CANCEL.set(Some(control.delivered(Operation::Read)));
         control.release(held);
     }
+}
+
+/// Runs the workload until the volume served and invalidates each record: the soak holds no record, no read in
+/// flight, no fill, no failure and no withdrawal, so a read-back of it owes nothing.
+fn a_served_volume_with_no_record(scene: &mut Scene<'_, '_, '_, '_>) {
+    assert!(
+        scene.until(4000, |soak| one_and_two(soak, false).is_some()),
+        "premise: a live volume that served, with no read in flight and no fill open"
+    );
+    for n in 0..CONFIG.keys.get() {
+        let _ = scene.soak.invalidate(n);
+    }
+    assert_eq!(
+        (
+            scene.soak.published.iter().flatten().count(),
+            scene.soak.witnesses.served,
+            scene.soak.failure(),
+            scene.soak.volume.authority_withdrawal(),
+        ),
+        (0, true, None, None),
+        "premise: (the records held, whether the volume served, the failure, the withdrawal)"
+    );
 }
 
 /// A withdrawal that the read-back's last sample is the first to see is the close's to report, not `Unrenewed`.
@@ -4317,30 +4484,17 @@ fn release_at_cancel(_: &super::Read) {
 /// its own, which finds the withdrawal standing at its loop's head. The other leg runs the close alone: a hook at
 /// the head of its read-back's first pass arms the suspend behind the close's entry check, so the one read-back
 /// of that run is the first to see it. A close that collects no withdrawal behind its read-back ends that leg
-/// with no failure.
+/// with no failure. That leg also reads, where the pass that ends the read-back returns, that the armed reading
+/// was taken and the suspend acknowledged: a read-back that takes no sample where it made no submit attempt
+/// leaves the reading armed at its return, the close's next poll takes it, and the run ends `Withdrawn` all the
+/// same.
 #[test]
 fn a_suspend_that_the_read_back_s_last_sample_is_first_to_see_fails_the_run_withdrawn() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-suspend-at-read-back");
     let device = media(MEDIA);
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
-        assert!(
-            scene.until(4000, |soak| one_and_two(soak, false).is_some()),
-            "premise: a live volume that served, with no read in flight"
-        );
-        for n in 0..CONFIG.keys.get() {
-            let _ = scene.soak.invalidate(n);
-        }
-        assert_eq!(
-            (
-                scene.soak.published.iter().flatten().count(),
-                scene.soak.witnesses.served,
-                scene.soak.failure(),
-                scene.soak.volume.authority_withdrawal(),
-            ),
-            (0, true, None, None),
-            "premise: (the records held, whether the volume served, the failure, the withdrawal)"
-        );
+        a_served_volume_with_no_record(scene);
         AT_READING.set(Some(Box::new(|| SUSPEND.set(true))));
         let _ = scene.soak.read_back();
         assert!(
@@ -4368,33 +4522,31 @@ fn a_suspend_that_the_read_back_s_last_sample_is_first_to_see_fails_the_run_with
     let (state, mut lock) = scratch("reach-suspend-at-read-back-in-the-close");
     let device = media(MEDIA);
     let armed = Rc::new(Cell::new(false));
+    let at_return = Rc::new(Cell::new(None));
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
-        assert!(
-            scene.until(4000, |soak| one_and_two(soak, false).is_some()),
-            "premise: a live volume that served, with no read in flight"
-        );
-        for n in 0..CONFIG.keys.get() {
-            let _ = scene.soak.invalidate(n);
-        }
-        assert_eq!(
-            (
-                scene.soak.published.iter().flatten().count(),
-                scene.soak.witnesses.served,
-                scene.soak.failure(),
-                scene.soak.volume.authority_withdrawal(),
-            ),
-            (0, true, None, None),
-            "premise: (the records held, whether the volume served, the failure, the withdrawal)"
-        );
+        a_served_volume_with_no_record(scene);
         let arms = Rc::clone(&armed);
         super::AT_EXPIRY.set(Some(Box::new(move |head| {
             if head && !arms.replace(true) {
                 suspend_at_reading(1);
             }
         })));
+        let (arms, seen) = (Rc::clone(&armed), Rc::clone(&at_return));
+        super::AT_READ_BACK_END.set(Some(Box::new(move || {
+            let taken = AT_READING.with_borrow(Option::is_none);
+            seen.set(Some((arms.get(), taken, SUSPEND.get())));
+        })));
     })
     .unwrap();
     super::AT_EXPIRY.take();
+    super::AT_READ_BACK_END.take();
+    assert_eq!(
+        at_return.get(),
+        Some((true, true, false)),
+        "(whether the suspend was armed behind the close's entry check, whether its reading was taken, \
+         whether the suspend stood unacknowledged), where the pass that ends the read-back returned: the \
+         read-back's own sample read the serving clock, and the authority acknowledged the suspend there"
+    );
     assert!(
         armed.get() && AT_READING.take().is_none() && !SUSPEND.get(),
         "premise: the close's read-back began its pass behind the entry check, its sample read the serving \
@@ -4415,36 +4567,33 @@ fn a_suspend_that_the_read_back_s_last_sample_is_first_to_see_fails_the_run_with
 /// suspend: the authority closes the window and withdraws. `Unrenewed` is the verdict of a window that read
 /// closed with no withdrawal behind the sample, so the entry records nothing and the close reports the
 /// withdrawal. A close that asks for a withdrawal ahead of its entry sample alone takes the closed window for an
-/// unrenewed one, and the `Withdrawn` behind it does not replace that.
+/// unrenewed one, and the `Withdrawn` behind it does not replace that. The read-back behind the entry finds the
+/// withdrawal standing at the head of its first pass and returns ahead of that pass's patience check, and the
+/// case counts those checks: a close that takes no sample at its entry leaves the suspend to the read-back's own
+/// sample, which a pass reaches only behind its patience check, and the run ends `Withdrawn` all the same.
 #[test]
 fn a_suspend_that_the_close_s_entry_sample_is_first_to_see_fails_the_run_withdrawn() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-suspend-at-close-entry");
     let device = media(MEDIA);
+    let checks = Rc::new(Cell::new(0));
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
-        assert!(
-            scene.until(4000, |soak| one_and_two(soak, false).is_some()),
-            "premise: a live volume that served, with no read in flight and no fill open"
-        );
-        for n in 0..CONFIG.keys.get() {
-            let _ = scene.soak.invalidate(n);
-        }
-        assert_eq!(
-            (
-                scene.soak.published.iter().flatten().count(),
-                scene.soak.witnesses.served,
-                scene.soak.failure(),
-                scene.soak.volume.authority_withdrawal(),
-            ),
-            (0, true, None, None),
-            "premise: (the records held, whether the volume served, the failure, the withdrawal)"
-        );
+        a_served_volume_with_no_record(scene);
+        let checked = Rc::clone(&checks);
+        super::AT_EXPIRY.set(Some(Box::new(move |_| checked.set(checked.get() + 1))));
         suspend_at_reading(1);
     })
     .unwrap();
+    super::AT_EXPIRY.take();
     assert!(
         AT_READING.take().is_none() && !SUSPEND.get(),
         "premise: the close sampled the serving clock, and the authority acknowledged the suspend"
+    );
+    assert_eq!(
+        checks.get(),
+        0,
+        "the patience checks of the read-back: its first pass found the withdrawal standing at its head, so \
+         the reading that saw the suspend is the entry's, ahead of it"
     );
     let withdrawn = SoakFailure::Withdrawn {
         cause: Cause::Suspend,
@@ -4517,72 +4666,81 @@ fn a_suspend_that_a_blocked_pass_of_the_read_back_is_first_to_see_fails_the_run_
     remove(&state);
 }
 
+/// What a call of the soak did with a suspend that stood armed for one of its readings of the serving clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Seen {
+    /// The call took no such reading: the suspend still stood armed behind it.
+    NotReached,
+    /// The call took the reading, and the authority acknowledged the suspend and withdrew for it. Holds the
+    /// failure the call left.
+    Withdrew(Option<SoakFailure>),
+    /// The call took the reading and the suspend is not accounted for. Holds whether it stood unacknowledged
+    /// behind the call, and the withdrawal the authority held there.
+    Lost(bool, Option<Cause>),
+}
+
+/// The failure of a run whose authority withdrew for a suspend.
+const SUSPENDED: SoakFailure = SoakFailure::Withdrawn {
+    cause: Cause::Suspend,
+};
+
 /// Runs `call` over a volume of the record basis and then closes the run. `call` arms a suspend
-/// ([`suspend_at_reading`]) and makes one call of the soak. Returns `None` where no reading of the call saw the
-/// suspend, and the failure the call left otherwise; a run that saw the suspend ends `Withdrawn` with cause
-/// `Suspend`.
+/// ([`suspend_at_reading`]) and makes one call of the soak. Returns what the call did with the suspend; a run
+/// whose call saw it ends `Withdrawn` with cause `Suspend`.
 ///
 /// The soak asks whether it is paused where a refusal may be the pause's. A withdrawal that stands ahead of
 /// that check makes the refusal a failure, which the soak records as `Withdrawn` at once. A window that the
 /// check's own sample finds closed reads as the pause's, also where that sample is the first reading to see a
 /// suspend: the call then leaves no failure. A check that asks for the withdrawal behind its sample leaves
 /// `Withdrawn` at each such call.
-fn a_call_that_sees_a_suspend(
-    name: &str,
-    call: impl FnOnce(&mut Scene<'_, '_, '_, '_>),
-) -> Option<Option<SoakFailure>> {
+fn a_call_that_sees_a_suspend(name: &str, call: impl FnOnce(&mut Scene<'_, '_, '_, '_>)) -> Seen {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch(&format!("reach-suspend-in-call-{name}"));
     let device = media(MEDIA);
-    let mut left = None;
+    let mut seen = Seen::NotReached;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
         call(scene);
-        left = suspend_seen(&scene.soak).then(|| scene.soak.failure());
+        let taken = AT_READING.take().is_none();
+        let withdrawal = scene.soak.volume.authority_withdrawal();
+        seen = match (taken, SUSPEND.replace(false), withdrawal) {
+            (false, ..) => Seen::NotReached,
+            (true, false, Some(Cause::Suspend)) => Seen::Withdrew(scene.soak.failure()),
+            (true, stands, withdrawal) => Seen::Lost(stands, withdrawal),
+        };
     })
     .unwrap();
-    let withdrawn = SoakFailure::Withdrawn {
-        cause: Cause::Suspend,
-    };
-    if left.is_some() {
-        assert_eq!(run.failure, Some(withdrawn), "{name}: {run:?}");
+    if matches!(seen, Seen::Withdrew(_)) {
+        assert_eq!(run.failure, Some(SUSPENDED), "{name}: {run:?}");
     }
     drop(lock);
     remove(&state);
-    left
+    seen
 }
 
-/// The readings of one call of the soak, among its first `readings`, at which a suspend leaves the call with no
-/// failure. `call` makes the call behind the window's end with a suspend armed for the reading it is given. A
-/// deadline pass of the volume that sees the suspend ahead of the pause check withdraws there, and the call
-/// leaves `Withdrawn`.
-fn readings_that_leave_no_failure(
+/// What one call of the soak does with a suspend at each of its first `readings` readings of the serving clock,
+/// by reading. `call` makes the call behind the window's end with the suspend armed for the reading it is given.
+/// A deadline pass of the volume that sees the suspend ahead of the pause check withdraws there, and the call
+/// leaves `Withdrawn`; a reading the call does not take leaves the suspend armed.
+fn a_suspend_at_each_reading(
     name: &str,
     readings: u32,
     call: impl Fn(&mut Scene<'_, '_, '_, '_>, u32),
-) -> Vec<u32> {
-    let withdrawn = SoakFailure::Withdrawn {
-        cause: Cause::Suspend,
-    };
-    let mut paused = Vec::new();
-    for reading in 1..=readings {
+) -> Vec<Seen> {
+    let seen = |reading| {
         let name = format!("{name}-{reading}");
-        match a_call_that_sees_a_suspend(&name, |scene| call(scene, reading)) {
-            Some(None) => paused.push(reading),
-            left => assert!(
-                left.is_none_or(|left| left == Some(withdrawn)),
-                "reading {reading}: {left:?}"
-            ),
-        }
-    }
-    paused
+        a_call_that_sees_a_suspend(&name, |scene| call(scene, reading))
+    };
+    (1..=readings).map(seen).collect()
 }
 
 /// A turn's pause check is its second reading of the serving clock where no shard read is due: the first asks
 /// whether one is. Where the check is the first reading to see a suspend, the turn counts as paused, counts the
-/// closure once and draws no action: the workload does not act on a withdrawn volume.
+/// closure once and draws no action: the workload does not act on a withdrawn volume. The window's decision tape
+/// stands as it stood ahead of the turn, so a turn that draws an action and drops it is told from one that draws
+/// none, which the count of steps does not tell.
 #[test]
 fn a_turn_whose_pause_check_is_first_to_see_a_suspend_is_paused_and_draws_no_action() {
-    let left = a_call_that_sees_a_suspend("turn", |scene| {
+    let seen = a_call_that_sees_a_suspend("turn", |scene| {
         assert!(
             scene.until(4000, |soak| one_and_two(soak, false).is_some()),
             "premise: a live volume with no read in flight and no fill open"
@@ -4590,6 +4748,7 @@ fn a_turn_whose_pause_check_is_first_to_see_a_suspend_is_paused_and_draws_no_act
         let soak = &scene.soak;
         let (turns, closures) = (soak.paused_turns, soak.closures);
         let (stepped, windows) = (soak.stepped, soak.windows());
+        let tape = soak.chooser.recorded().to_vec();
         suspend_at_reading(2);
         scene.step();
         let soak = &scene.soak;
@@ -4598,13 +4757,19 @@ fn a_turn_whose_pause_check_is_first_to_see_a_suspend_is_paused_and_draws_no_act
                 soak.paused_turns,
                 soak.closures,
                 soak.stepped,
-                soak.windows()
+                soak.windows(),
+                soak.chooser.recorded() == tape,
             ),
-            (turns + 1, closures + 1, stepped, windows),
-            "(the paused turns, the closures, the steps since the last cut, the windows cut)"
+            (turns + 1, closures + 1, stepped, windows, true),
+            "(the paused turns, the closures, the steps since the last cut, the windows cut, whether the \
+             window's decision tape stands as it stood)"
         );
     });
-    assert_eq!(left, Some(None), "the paused turn recorded no failure");
+    assert_eq!(
+        seen,
+        Seen::Withdrew(None),
+        "the paused turn recorded no failure"
+    );
 }
 
 /// A fill's bytes meet a window that closed inside the turn. The turn's read meets the window's end first and is
@@ -4613,7 +4778,7 @@ fn a_turn_whose_pause_check_is_first_to_see_a_suspend_is_paused_and_draws_no_act
 /// to see a suspend, the refusal is the pause's and the fill ends aborted with no failure.
 #[test]
 fn a_refused_receive_at_the_first_sight_of_a_suspend_is_the_pause_s() {
-    let left = a_call_that_sees_a_suspend("receive", |scene| {
+    let seen = a_call_that_sees_a_suspend("receive", |scene| {
         assert!(
             scene.until(4000, |soak| one_and_two(soak, false).is_some()),
             "premise: a published record, with no read in flight and no fill open"
@@ -4642,17 +4807,93 @@ fn a_refused_receive_at_the_first_sight_of_a_suspend_is_the_pause_s() {
             "the volume refused the bytes, and the pause ended the fill"
         );
     });
-    assert_eq!(left, Some(None), "the refused bytes recorded no failure");
+    assert_eq!(
+        seen,
+        Seen::Withdrew(None),
+        "the refused bytes recorded no failure"
+    );
+}
+
+/// An open fill reads failed at the volume's latest sample where the window closed inside the turn, though no
+/// write of it ended. The turn's read meets the window's end first and is refused, which is the pause's; from
+/// that sample on the volume's progress for the fill reads failed, since the window admits no fill there.
+/// `advance` asks whether the soak is paused, and that check is the call's first reading. Where it is the first
+/// to see a suspend, the fill's state is the pause's. In one leg the fill's one write is still at the device: the
+/// fill stands paused for it, with no failure. In the other the volume applied the write as written and the fill
+/// is ready: the pause ends it aborted and unpublished at that check, with no failure. A check that takes the
+/// withdrawal its own sample saw for "not paused" fails the fill `Write` at that call, which the run records as
+/// `Withdrawn` there. An `advance` that lets the ready fill go on to its publication has the volume refuse it
+/// `Closed` and ends the fill with no abort of the pause's.
+#[test]
+fn a_fill_that_reads_failed_at_the_first_sight_of_a_suspend_is_the_pause_s() {
+    for ready in [false, true] {
+        super::ABORTED.set(None);
+        let name = format!("fill-reads-failed-{ready}");
+        let seen = a_call_that_sees_a_suspend(&name, |scene| {
+            let (write, key, (one, _)) = a_fill_of_one_held_write(scene, 1);
+            let control = scene.soak.device.clone().unwrap();
+            let (failed, done) = write_ends(&scene.soak);
+            if ready {
+                control.release(write);
+                scene.soak.poll();
+            }
+            let admitted = scene.soak.next_id;
+            scene.now.set(WINDOW);
+            let _ = scene.soak.read(one);
+            assert_eq!(
+                (
+                    reads_failed_with_every_write_written(&scene.soak),
+                    write_ends(&scene.soak),
+                    scene.soak.next_id,
+                    scene.soak.failure(),
+                ),
+                (
+                    Some((true, false, u32::from(!ready), ready)),
+                    (failed, done + u64::from(ready)),
+                    admitted,
+                    None
+                ),
+                "ready {ready}: premise: ((whether the fill's progress reads failed, whether a device failed a \
+                 write of it, its commands at the device, whether every unit is written), the write ends, \
+                 the last identity admitted, the failure): the volume refused the read at the window's end, \
+                 and no write of the fill was refused"
+            );
+            suspend_at_reading(1);
+            scene.soak.advance();
+            let ended = match ready {
+                false => (true, None, false),
+                true => (false, aborted(key, false, 0, AbortSite::Poll), true),
+            };
+            assert_eq!(
+                (
+                    fill_paused(&scene.soak),
+                    super::ABORTED.get(),
+                    scene.soak.aborted_fill,
+                    scene.soak.published[usize::from(key)].is_some(),
+                ),
+                (ended.0, ended.1, ended.2, false),
+                "ready {ready}: (whether the fill stands paused, its abort, whether the run aborted a fill, \
+                 whether its key is published)"
+            );
+            control.release(write);
+        });
+        assert_eq!(
+            seen,
+            Seen::Withdrew(None),
+            "ready {ready}: the call recorded no failure"
+        );
+    }
 }
 
 /// A fill ready to publish meets the window's end: the volume refuses the publication `Closed` at its own
 /// reading, the call's first, and `advance` asks whether the soak is paused, the call's second. The volume's
 /// check of an operation refuses at a reading that reports a suspend and withdraws nothing; the deadline pass
 /// behind it withdraws, and the pause check takes that pass. So a suspend at either reading is first seen at
-/// the pause check: the refusal is the pause's, and the fill ends aborted and unpublished with no failure.
+/// the pause check: the refusal is the pause's, and the fill ends aborted and unpublished with no failure. The
+/// call takes those two readings and no third.
 #[test]
 fn a_refused_publish_at_the_first_sight_of_a_suspend_is_the_pause_s() {
-    let paused = readings_that_leave_no_failure("publish", 4, |scene, reading| {
+    let seen = a_suspend_at_each_reading("publish", 4, |scene, reading| {
         let ready = |soak: &SimSoak<'_, '_>| {
             soak.filling
                 .as_ref()
@@ -4669,18 +4910,24 @@ fn a_refused_publish_at_the_first_sight_of_a_suspend_is_the_pause_s() {
         );
     });
     assert_eq!(
-        paused,
-        [1, 2],
-        "the readings of the call that leave no failure"
+        seen,
+        [
+            Seen::Withdrew(None),
+            Seen::Withdrew(None),
+            Seen::NotReached,
+            Seen::NotReached
+        ],
+        "what the call did with a suspend at each of its readings"
     );
 }
 
 /// A read's first command meets the window's end: the volume refuses the read `Closed` at its own reading, the
 /// call's first, and the soak asks whether it is paused, the call's second. A suspend at either reading is first
-/// seen at the pause check, as for a publication, and the refusal is the pause's.
+/// seen at the pause check, as for a publication, and the refusal is the pause's. The call takes those two
+/// readings and no third.
 #[test]
 fn a_refused_read_at_the_first_sight_of_a_suspend_is_the_pause_s() {
-    let paused = readings_that_leave_no_failure("read", 4, |scene, reading| {
+    let seen = a_suspend_at_each_reading("read", 4, |scene, reading| {
         assert!(
             scene.until(4000, |soak| one_and_two(soak, false).is_some()),
             "premise: a published record, with no read in flight"
@@ -4696,19 +4943,26 @@ fn a_refused_read_at_the_first_sight_of_a_suspend_is_the_pause_s() {
         );
     });
     assert_eq!(
-        paused,
-        [1, 2],
-        "the readings of the call that leave no failure"
+        seen,
+        [
+            Seen::Withdrew(None),
+            Seen::Withdrew(None),
+            Seen::NotReached,
+            Seen::NotReached
+        ],
+        "what the call did with a suspend at each of its readings"
     );
 }
 
 /// A read of one command ends `Quiesced` in the poll that meets the window's end, and the soak asks whether it is
 /// paused where it hears of that end. The poll's first two readings are the volume's deadline passes, which
-/// withdraw at a suspend, and the third is the pause check. Where the check is the first reading to see a
-/// suspend, the end is the pause's.
+/// withdraw at a suspend, so the read's end then fails the run `Withdrawn`; the third is the pause check. Where
+/// the check is the first reading to see a suspend, the end is the pause's. A volume that loses the suspend at
+/// one of its own passes, with the window closed all the same, takes the reading and withdraws nothing, which
+/// this case reads as such.
 #[test]
 fn a_quiesced_read_that_ends_at_the_first_sight_of_a_suspend_is_the_pause_s() {
-    let paused = readings_that_leave_no_failure("quiesced", 8, |scene, reading| {
+    let seen = a_suspend_at_each_reading("quiesced", 8, |scene, reading| {
         assert!(
             scene.until(4000, |soak| one_and_two(soak, false).is_some()),
             "premise: a published record of one command, with no read in flight"
@@ -4725,10 +4979,15 @@ fn a_quiesced_read_that_ends_at_the_first_sight_of_a_suspend_is_the_pause_s() {
             "reading {reading}: the read ended in the poll"
         );
     });
+    let withdrawn = Seen::Withdrew(Some(SUSPENDED));
     assert_eq!(
-        paused,
-        [3],
-        "the readings of the poll that leave no failure"
+        seen[..3],
+        [withdrawn, withdrawn, Seen::Withdrew(None)],
+        "what the poll did with a suspend at each of its first three readings"
+    );
+    assert!(
+        (seen[3..].iter()).all(|seen| [Seen::NotReached, withdrawn].contains(seen)),
+        "a reading of the poll behind the pause check leaves `Withdrawn` where the poll takes it: {seen:?}"
     );
 }
 
