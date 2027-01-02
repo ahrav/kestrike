@@ -1319,7 +1319,7 @@ fn bind_slip(
                  release --volume with that volume's ID and --detached, which clears the \
                  record where no PCI function stands at the recorded address and no controller \
                  on nvme carries the recorded serial; where \
-                 this bind belongs to another directory, give that one as --state-dir; where \
+                 this bind belongs to another directory, give that one as --state-dir, {KEPT_LISTED}; where \
                  that release refuses the record, or where the record, the binding or its stop \
                  cannot be confirmed, escalate with this output to the owner of the host's \
                  bindings, and leave the file in place",
@@ -1583,6 +1583,17 @@ fn contended(held: &io::Error) -> bool {
 
 const GIVE: &str = "give that one as --state-dir";
 
+/// What stands behind each offer of another `--state-dir` in a remedy. The directory a command refused holds a
+/// record, and a command of another directory holds its devices to that record only where the command lists
+/// the directory: an `--other-state-dir` that names the command's own `--state-dir` is passed over, so a
+/// command that took the offered directory and changed nothing else would list the refused one nowhere.
+const KEPT_LISTED: &str = "name this command's --state-dir with --other-state-dir and keep every \
+                      --other-state-dir of this command";
+
+fn give() -> String {
+    format!("{GIVE}, {KEPT_LISTED}")
+}
+
 fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip> {
     let (dir, refusal) = match refusal {
         BootMarkRefusal::Above(root, refusal) => (root, &**refusal),
@@ -1647,7 +1658,7 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
             format!(
                 "give {dir} one --eni with its --peer addresses and no --volume; where its record names \
                  a volume, the directory above it serves no shared drive: give the drive another \
-                 --state-dir"
+                 --state-dir, {KEPT_LISTED}"
             ),
         ),
         RootRule::Inside => Slip::of(
@@ -1655,8 +1666,8 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
                 "the state directory lies inside {dir}, which holds a mappings record of its own; {kept}"
             ),
             format!(
-                "give a --state-dir outside {dir}; an owner of a drive bound there takes {dir}/owner.0 \
-                 to {dir}/owner.7"
+                "give a --state-dir outside {dir}, {KEPT_LISTED}; an owner of a drive bound there takes \
+                 {dir}/owner.0 to {dir}/owner.7"
             ),
         ),
     }
@@ -1669,7 +1680,7 @@ const DETACHED_RELEASE: &str = "a release of a detached volume compares the volu
                                 and escalate";
 
 fn left_in_place(record: &str) -> String {
-    kestrike::bind::left_in_place(record, GIVE)
+    kestrike::bind::left_in_place(record, &give())
 }
 
 fn other_owner_slip(
@@ -1712,7 +1723,7 @@ fn other_owner_slip(
                 ),
                 format!(
                     "where the binding meant belongs to another directory, give that one as \
-                     --state-dir; otherwise that owner's release, with the directories that its \
+                     --state-dir, {KEPT_LISTED}; otherwise that owner's release, with the directories that its \
                      bind named and that stand on the host now, ends that binding and removes that record, and its \
                      operator rules on it{earlier}; a release over a record of mappings format 5 passes \
                      an address that its bound function has left and asks no other record \
@@ -1737,7 +1748,7 @@ fn other_owner_slip(
                 ),
                 format!(
                     "where the binding meant belongs to another directory, give that one as \
-                     --state-dir; where two state directories name one device, {rules}; {kept}"
+                     --state-dir, {KEPT_LISTED}; where two state directories name one device, {rules}; {kept}"
                 ),
             )
         }
@@ -2017,7 +2028,7 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                 .map(no_build)
         }
         MappingsError::Instance if release => {
-            let (cause, remedy) = MappingsError::other_instance(&record, GIVE);
+            let (cause, remedy) = MappingsError::other_instance(&record, &give());
             Slip::of(cause, remedy)
         }
         MappingsError::Instance
@@ -6451,6 +6462,114 @@ mod tests {
         }
     }
 
+    /// A remedy that offers another `--state-dir` keeps the refused directory in the next command: it
+    /// names this command's `--state-dir` with `--other-state-dir` and keeps every `--other-state-dir`
+    /// the command gave. Each row's directory holds a record, and a command of another directory
+    /// holds its devices to that record only where the command lists the directory, so a remedy that
+    /// offered the other directory alone drops an owner from the list.
+    #[test]
+    fn a_remedy_that_offers_another_state_dir_keeps_this_command_s_directory_and_each_other_one() {
+        let kept = "name this command's --state-dir with --other-state-dir and keep every \
+                    --other-state-dir of this command";
+        let meant = "where the binding meant belongs to another directory, give that one as \
+                     --state-dir";
+        let other = |record| BindError::OtherOwner {
+            bdf: "0000:00:1f.0".into(),
+            state_dir: "/run/a".into(),
+            record,
+        };
+        let root = |rule| BindError::Root {
+            state_dir: "/run/kb".into(),
+            rule,
+        };
+        let beside = ["--other-state-dir", "/run/a"];
+        let release = release_request(&beside);
+        let volume = release_request(&[&["--volume", VOLUME][..], &beside].concat());
+        let identity = release_request(&[&["--record", WHOLE][..], &beside].concat());
+        let bind = bind_request(&beside);
+        let earlier = bind_request(&[&["--earlier-boot"][..], &beside].concat());
+        let rows = [
+            (
+                "OtherVolume",
+                BindError::OtherVolume {
+                    expected: VOLUME.into(),
+                    recorded: None,
+                },
+                &volume,
+                meant,
+            ),
+            (
+                "OtherIdentity",
+                BindError::OtherIdentity {
+                    expected: Box::new(RecordIdentity::parse(WHOLE).unwrap()),
+                    recorded: Box::new(
+                        RecordIdentity::parse("eni.id=eni-0123456789abcdef0").unwrap(),
+                    ),
+                },
+                &identity,
+                meant,
+            ),
+            (
+                "EarlierBoot",
+                BindError::EarlierBoot(EarlierBoot::BootId),
+                &release,
+                meant,
+            ),
+            (
+                "Mappings(Instance)",
+                BindError::Mappings(MappingsError::Instance),
+                &release,
+                meant,
+            ),
+            (
+                "OtherOwner over a record of the running boot",
+                other(OtherRecord::Running),
+                &release,
+                meant,
+            ),
+            (
+                "OtherOwner over a record of an earlier boot",
+                other(OtherRecord::Named {
+                    boot: "6f2a9a1c-0000-4000-8000-000000000001".to_owned(),
+                    at: "0000:00:1d.0".to_owned(),
+                }),
+                &bind,
+                meant,
+            ),
+            (
+                "AlreadyBound",
+                already_bound(&bind),
+                &bind,
+                "where this bind belongs to another directory, give that one as --state-dir",
+            ),
+            (
+                "Root(Inside)",
+                root(RootRule::Inside),
+                &earlier,
+                "give a --state-dir outside /run/kb",
+            ),
+            (
+                "Root(FunctionAlone)",
+                root(RootRule::FunctionAlone),
+                &earlier,
+                "give the drive another --state-dir",
+            ),
+        ];
+        let mut bare = Vec::new();
+        for (name, refused, arguments, offer) in rows {
+            let lines = bind_lines(&refused, arguments, None);
+            let remedy = lines.get(2).map_or("", String::as_str);
+            if !remedy.contains(&format!("{offer}, {kept}")) {
+                bare.push(name);
+            }
+        }
+        assert!(
+            bare.is_empty(),
+            "each of these remedies offers another --state-dir and does not say, directly behind \
+             the offer, to {kept}: {bare:?}"
+        );
+    }
+
     const WHOLE: &str =
         "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0,eni.id=eni-0123456789abcdef0";
 
@@ -7540,15 +7659,18 @@ mod tests {
             ],
             &[
                 "where the binding meant belongs to another directory, give that one as \
-                 --state-dir; otherwise that owner's release, with the directories that its bind \
+                 --state-dir, name this command's --state-dir with --other-state-dir and keep every \
+                 --other-state-dir of this command; otherwise that owner's release, with the \
+                 directories that its bind \
                  named and that stand on the host now, ends that binding and removes that record, \
                  and its operator rules on it; a release over a record of mappings format 5 passes",
                 kept,
             ],
         );
         let moved = "where the binding meant belongs to another directory, give that one as \
-                     --state-dir; where two state directories name one device, that owner's \
-                     operator rules";
+                     --state-dir, name this command's --state-dir with --other-state-dir and keep \
+                     every --other-state-dir of this command; where two state directories name one \
+                     device, that owner's operator rules";
         assert_slip(
             &bind_lines(&refused(named()), &bind, None),
             first,
