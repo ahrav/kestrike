@@ -431,7 +431,9 @@
 //! facts the steps left, a call of the runtime's public handle. A
 //! `start-fail` takes the same words, reads the same key file and builds
 //! the same clients, and fails at its stations ahead of any session, so it
-//! sends nothing and listens on no socket. Asked to contain,
+//! sends nothing and listens on no socket. One whose every peer has a next
+//! hop comes up, and its driver can send an opening ahead of the stop that
+//! follows; it ends at 1. Asked to contain,
 //! the start's supervisor writes the environment's kept native log on the
 //! error stream, inside the bound SIGNAL gives that write, and then parks
 //! the asking thread, the polling thread or
@@ -513,7 +515,7 @@ mod worded;
 mod worded_tests;
 mod words;
 #[cfg(test)]
-pub(crate) use words::ACCEPTS;
+pub(crate) use words::{ACCEPTS, GRADED, asked as word_asked};
 
 pub use config::{
     Config, ConfigError, Controller, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision,
@@ -3212,6 +3214,15 @@ pub(crate) fn admitted_on(
     }
     // RECORDS: the socket's staging name is the start's own only as what an earlier start left of its bind. That goes here; any other entry under the name refuses the start, ahead of the removal of the records, with the entry and them as they stand.
     words::unstaged(state, trusted)?;
+    // RECORDS: each name that the removal below takes stands on the state directory's own mount. An entry that is a mount of its own refuses its unlink, and a start that met it behind the removal of the end record would leave no word of how the earlier run ended.
+    for name in [END, READY, words::SOCKET] {
+        match state.placed(OsStr::new(name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("the {name} entry: {error}"));
+            }
+            _ => {}
+        }
+    }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended. The socket of an earlier start's requests goes with them.
     for name in [END, READY, words::SOCKET] {
         Mappings::remove_in(state, OsStr::new(name))

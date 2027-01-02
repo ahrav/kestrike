@@ -3097,6 +3097,13 @@ fn witness_minting(client: &str) -> Result<(), String> {
             "{named} constructions of Enrolled by name, against 5"
         ));
     }
+    let code = crate::oracle::guard_tests::tokens(client);
+    let braced = (code.windows(3))
+        .filter(|window| matches!(window, ["Enrolled", "{", "0"]))
+        .count();
+    if braced != 0 {
+        return Err(format!("{braced} braced constructions of Enrolled by name"));
+    }
     let blocks = client.matches("impl Enrolled {").count();
     let traits = (client.lines())
         .filter(|line| line.starts_with("impl") && line.contains(" for Enrolled"))
@@ -3115,6 +3122,15 @@ fn witness_minting(client: &str) -> Result<(), String> {
     if selves != 1 {
         return Err(format!(
             "{selves} Self( constructions in impl Enrolled, against 1"
+        ));
+    }
+    let code = crate::oracle::guard_tests::tokens(block);
+    let values = (code.windows(2))
+        .filter(|window| window[0] != ">" && window[1] == "Self")
+        .count();
+    if values != 1 {
+        return Err(format!(
+            "{values} uses of Self as a value in impl Enrolled, against 1"
         ));
     }
     if !block.contains(PLANTED_WITNESS) {
@@ -3159,16 +3175,22 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         witness_minting(&unattributed).is_err(),
         "control: the planted constructor without the test build's attribute fails the check"
     );
-    let minted = client.replacen(
-        "impl Enrolled {\n",
-        "impl Enrolled {\n    pub(crate) fn mint(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }\n\n",
-        1,
-    );
-    assert_ne!(minted, client, "premise: the control adds a constructor");
-    assert!(
-        witness_minting(&minted).is_err(),
-        "control: a second Self( construction fails the check"
-    );
+    for built in [
+        "Self(read)",
+        "Self { 0: read }",
+        "Enrolled { 0: read }",
+        "Some(read).map(Self).unwrap()",
+    ] {
+        let mint = format!(
+            "impl Enrolled {{\n    pub(crate) fn mint(read: Read<ShardRecord>) -> Self {{\n        {built}\n    }}\n\n"
+        );
+        let minted = client.replacen("impl Enrolled {\n", &mint, 1);
+        assert_ne!(minted, client, "premise: the control adds a constructor");
+        assert!(
+            witness_minting(&minted).is_err(),
+            "control: a second constructor that builds the witness as {built} fails the check"
+        );
+    }
     let recover = source("host/recover.rs");
     assert!(
         recover.contains("pub(crate) struct Enrollment(Enrolled);")

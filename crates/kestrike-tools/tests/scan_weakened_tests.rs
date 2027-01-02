@@ -434,6 +434,21 @@ fn an_existing_test_that_gains_an_ignore_blocks() {
         );
         repo.reset(&repo.base);
     }
+    let ignore = "#[ignore = \"slow\"]";
+    let text = repo.edit(
+        "src/a_tests.rs",
+        "#[test]\nfn second",
+        &format!("#[test]\n{ignore}\n#[cfg_attr(any(), inert(fn phantom))]\nfn second"),
+    );
+    let head = repo.change(&[("src/a_tests.rs", &text)]);
+    let blocked = format!("blocks {KEY} second: not ignored -> {ignore}\n");
+    let run = repo.scan_head(&head);
+    assert_eq!(
+        run.outcome(),
+        (Some(1), blocked.as_str()),
+        "a fn inside an attribute of the test is none: {}",
+        run.stderr
+    );
 }
 
 #[test]

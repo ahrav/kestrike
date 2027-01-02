@@ -7,9 +7,10 @@
    "in": [
     "\nWants=kestrike-clock-record.service\n",
     "\nRuntimeDirectory=kestrike-clock\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n",
-    "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer\n",
+    "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\n",
+    "\nExecStartPre=+/bin/rm -fd /run/kestrike-clock-writer\n",
     "\nExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e \"$$f\" ] || [ \"$$(stat -c %%s \"$$f\")\" = 80 ] || rm -f \"$$f\"'\n",
-    "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxclockerror \" | tail -n 1)\" = \"maxclockerror 50\" ] && ! echo \"$$c\" | grep -qi \"^refclock PHC \" || { echo \"chronyd runs without maxclockerror 50, or with a refclock PHC\" >&2; exit 1; }'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
+    "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxclockerror \" | tail -n 1)\" = \"maxclockerror 50\" ] && [ \"$$(echo \"$$c\" | grep -ci \"^refclock \")\" = 0 ] || { echo \"chronyd takes another maxclockerror than 50, or a refclock\" >&2; exit 1; }'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
    ],
    "count": {"ExecStartPre=": 4, "ExecStart=": 1}
   },
@@ -82,7 +83,7 @@
    "in": [
     "removes a segment file whose size is not the segment's 80 bytes",
     "reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line",
-    "that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line",
+    "that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock` line",
     "Each source that chronyd can select therefore has `maxpoll` 6 or less",
     "where the unit gives the daemon 50 ppm (`--max-drift-rate 50`)",
     "Do not run the vendor's daemon beside this one on a host."

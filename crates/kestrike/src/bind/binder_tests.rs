@@ -9686,3 +9686,32 @@ fn a_bind_s_rollback_whose_directory_sync_failed_keeps_its_device_locks_until_a_
         "behind the release whose sync answered"
     );
 }
+
+/// A consult that finds another owner's record on another mount than its directory ends the bind at that read, with
+/// the two mounts in its error, ahead of the bind's own record and of every driver write.
+#[test]
+fn a_bind_refuses_beside_another_owner_s_record_that_stands_on_another_mount_than_its_directory() {
+    use super::held_directory::MOUNTED;
+    let (fixture, metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    let others = [fixture.root.join("owner-2")];
+    owner_dir(&others[0]).unwrap();
+    bind_eni(&binder, None, &metadata).expect("premise: a bind of the ENI");
+    let record = mappings_path(&fixture.state_dir());
+    fs::copy(&record, mappings_path(&others[0])).unwrap();
+    (binder.release(&[])).expect("premise: the ENI is back");
+
+    let bind = || bind_beside(&binder, (true, false), &others);
+    let ahead = super::replay_control::ahead_of("consultRead", || MOUNTED.set(Some((7, 3))));
+    let refused = bind();
+    drop(ahead);
+    assert_eq!(MOUNTED.take(), None, "the consult compared the two mounts");
+    assert!(
+        matches!(&refused, Err(BindError::Mappings(MappingsError::Io(error)))
+            if matches!(super::Misplaced::of(error), Some(super::Misplaced::OtherMount { file: 7, directory: 3, .. }))),
+        "a record on another mount than its directory's admits no bind: {refused:?}"
+    );
+    assert!(!record.exists(), "no record of this bind");
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
+    bind().expect("the bind beside a record of another device on the directory's own mount");
+}

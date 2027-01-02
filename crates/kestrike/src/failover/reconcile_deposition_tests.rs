@@ -926,6 +926,7 @@ fn a_raise_ahead_of_the_end_s_shard_read_keeps_the_owner_and_one_behind_it_does_
         let store = world();
         let (witness, before) = (witness(&mut steps(&store), &store), volume_now(&store));
         let (witness, tenure) = (witness.unwrap(), shard_now(&store));
+        let ahead = version(&store);
         let raised = store.clone();
         let raises = move || {
             let mut owner = client(&raised);
@@ -945,9 +946,16 @@ fn a_raise_ahead_of_the_end_s_shard_read_keeps_the_owner_and_one_behind_it_does_
         );
         assert_eq!(ended, Err(refusal), "a raise behind the read of {read:?}");
         assert_eq!(shard_now(&store).attempts, tenure.attempts + 1, "{read:?}");
-        let held = volume_now(&store);
-        assert_eq!(held.live(owner).is_some(), keeps, "{read:?}");
-        assert_eq!(held == before, keeps, "{read:?}");
+        // The refusal behind the volume's end leaves that end in place: the owner's own entry ended and bound.
+        let mut wanted = before.clone();
+        if !keeps {
+            let seq = before.live(owner).unwrap();
+            let entry = wanted.events.iter_mut().find(|event| event.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(instance_of(owner)));
+        }
+        assert_eq!(volume_now(&store), wanted, "{read:?}");
+        assert_eq!(version(&store) == ahead, keeps, "{read:?}");
     }
 }
 
@@ -4128,7 +4136,7 @@ fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_list
             ),
             (
                 "another host's row names it",
-                bind(ended, true),
+                bind(None, true),
                 vec![own_row, wrong, of_third],
                 pair.to_vec(),
                 false,

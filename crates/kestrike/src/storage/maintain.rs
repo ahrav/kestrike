@@ -409,7 +409,7 @@ pub enum CertifyStall {
 }
 
 /// The volume domain's exact state, read under the pool gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DomainReport {
     /// Whole free units of the volume. The units of in-flight extents join
     /// them when their extents return.
@@ -797,6 +797,10 @@ thread_local! {
     /// can change the volume's capacity under the stage's feet.
     pub(super) static INTERPOSE_BEFORE_HEADROOM_SELECT: std::cell::Cell<Option<fn()>> =
         const { std::cell::Cell::new(None) };
+    /// While set, every Headroom step reads the domain whole, so a test can hold a history against itself.
+    pub(super) static READ_WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Headroom steps on this thread that carried an earlier step's reading.
+    pub(super) static CARRIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl<P: Platform> Storage<P> {
@@ -1528,6 +1532,7 @@ impl<P: Platform> Storage<P> {
         let left = self.maintain.left_short.load(Ordering::Relaxed);
         let mut first = true;
         let mut hand_left = HAND_PASS;
+        let mut still = 0;
         loop {
             report.headroom.done = false;
             // The predicate is read under the selection hold, so an extent or a
@@ -1538,8 +1543,29 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the stage minimum covered the predicate read");
-                let runs = self.turn_runs(tables, marks);
-                let mut read = self.domain_over(tables, marks, runs);
+                let read = match report.domain.as_mut() {
+                    Some(read) if self.carries(tables, read, still) => {
+                        self.read_counters(tables, read);
+                        // A refund takes no gate, so the two samples of the escrow can differ.
+                        debug_assert_eq!(
+                            *read,
+                            DomainReport {
+                                escrow_units: read.escrow_units,
+                                claimable_units: read.claimable_units,
+                                ..self.read_domain(tables, marks)
+                            },
+                            "a claim or a return passed between two steps of one stage"
+                        );
+                        #[cfg(test)]
+                        CARRIED.set(CARRIED.get() + 1);
+                        read
+                    }
+                    _ => {
+                        let (runs, tail) = self.turn_runs(tables, marks);
+                        still = tail;
+                        report.domain.insert(self.domain_over(tables, marks, runs))
+                    }
+                };
                 let step = self.inserted();
                 let due =
                     step.wrapping_sub(self.maintain.probe.load(Ordering::Relaxed)) >= PROBE_EVERY;
@@ -1580,12 +1606,10 @@ impl<P: Platform> Storage<P> {
                     }
                     admit => admit,
                 };
-                let admit = match admit {
+                match admit {
                     Admit::Policy if read.owes(marks.min_free_slots) => Admit::Owed,
                     admit => admit,
-                };
-                report.domain = Some(read);
-                admit
+                }
             };
             let evicted = match self.removal_step(budget, (hand_left, sampled), admit) {
                 Ok(evicted) => evicted,
@@ -1841,7 +1865,7 @@ impl<P: Platform> Storage<P> {
 
     fn ask_suffix(&self) {
         let due = self.pool.suffix_due.load(Ordering::Relaxed);
-        if due == 0 || due == u64::MAX {
+        if due == 0 || due >= super::capture::RESTS {
             return;
         }
         if let Ok(mut capture) = self.pool.capture_lock_counted() {
@@ -1854,22 +1878,55 @@ impl<P: Platform> Storage<P> {
         self.pool.insert_step.load(Ordering::Relaxed)
     }
 
+    /// Whether `read`, which an earlier step of this Headroom stage read, holds the domain's state under this hold
+    /// but for the fields that [`read_counters`](Self::read_counters) reads. `still` is that step's
+    /// [`Ahead::still`](super::runs::Ahead::still).
+    ///
+    /// Each claim and each return moves the free units, so while those stand, the sizes of late claims and the
+    /// longest run stand too. With no run kept, wanted or refused and no upload waiting for one, another turn of
+    /// the goal up to the tail `still` changes nothing.
+    #[inline(always)]
+    fn carries(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        read: &DomainReport,
+        still: u64,
+    ) -> bool {
+        #[cfg(test)]
+        if READ_WHOLE.get() {
+            return false;
+        }
+        let runs = &self.maintain.runs;
+        let plain = !read.ordered && read.late_units <= 1 && read.runs_wanted == 1;
+        plain
+            && self.pool.telemetry().kept_run() == 0
+            && runs.refused_run.load(Ordering::Relaxed) == 0
+            && runs.waiters.load(Ordering::Relaxed) == 0
+            && self.pool.suffix_tail.load(Ordering::Acquire) <= still
+            && tables.free_units() == read.free_units
+            && tables.placeable_units() == read.placeable_units
+    }
+
     /// Moves the window's goal by one reading of the runs and returns the runs as that reading leaves them, both
-    /// under one hold of the window's lock.
-    fn turn_runs(&self, tables: &mut super::tables::Tables<'_>, marks: VolumeWatermarks) -> Runs {
+    /// under one hold of the window's lock, with the tail up to which another reading leaves the goal as it is.
+    fn turn_runs(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        marks: VolumeWatermarks,
+    ) -> (Runs, u64) {
         let refused = self.maintain.runs.refused_run.swap(0, Ordering::Relaxed);
         let (_, charge_units) = tables.payload_and_charge();
         (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
         let mut at = self.read_runs(tables, marks);
         at.waiting = at.waiting.max(u64::from(refused != 0));
-        let (wanted, runs) = {
+        let (wanted, runs, still) = {
             let mut window = self.maintain.window();
             let (_, wanted) = window.ahead.read(&at);
-            (wanted, Runs::stand(&window, at))
+            (wanted, Runs::stand(&window, at), window.ahead.still(&at))
         };
         let pressed = wanted > 1 && 2 * at.free < wanted;
         (self.maintain.runs.pressed).store(pressed, Ordering::Relaxed);
-        runs
+        (runs, still)
     }
 
     fn read_runs(
@@ -1932,56 +1989,63 @@ impl<P: Platform> Storage<P> {
         marks: VolumeWatermarks,
         runs: Runs,
     ) -> DomainReport {
-        let domain = *tables.domain;
         let free_units = tables.free_units();
-        let placeable_units = tables.placeable_units();
         let (payload_units, charge_units) = tables.payload_and_charge();
-        let reserve_units = self.pool.image.reserve_units;
-        // One escrow sample prices both fields, so a gate-free refund
-        // between two reads cannot leave them disagreeing.
-        let escrow_units = self.pool.telemetry().escrow();
-        let sweep = self.sweep();
         let ordered = tables.places() != 0;
         let late_units = tables.late_units();
-        let longest_run = tables.longest_part_run();
         let unfit_units = match !ordered && self.maintain.fits() {
             true => tables.short_units(late_units),
             false => 0,
         };
-        DomainReport {
+        let mut read = DomainReport {
             free_units,
-            placeable_units,
+            placeable_units: tables.placeable_units(),
             charge_units,
             used_units: payload_units - free_units,
             ordered,
-            reserve_units,
-            claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
-            escrow_units,
-            in_flight_units: domain.in_flight_units,
-            in_flight: domain.in_flight as usize,
-            detached: domain.detached as usize,
-            members: domain.members as usize,
+            reserve_units: self.pool.image.reserve_units,
             low_units: marks.low_units,
-            free_slots: tables.state.ledger.free,
-            filling_slots: tables.state.ledger.filling,
             min_free_slots: marks.min_free_slots.max(runs.slots),
-            pending_mark: self.pool.pending_mark().is_pending(),
-            retired_units: domain.retired_units,
             retired_limit: marks.retired_units,
-            apart_units: domain.apart_units,
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
-            longest_run,
+            longest_run: tables.longest_part_run(),
             kept_run: runs.kept,
             unfit_units,
             late_units,
-            sweep_step: sweep.start,
-            sweep_taken: sweep.victims,
             runs_free: runs.free,
             runs_out: runs.out,
             runs_wanted: runs.wanted,
             credit_units: runs.credit,
-        }
+            ..DomainReport::default()
+        };
+        self.read_counters(tables, &mut read);
+        read
+    }
+
+    /// Reads into `read` the fields that a removal, a refund without the gate or a sweep moves while no extent is
+    /// claimed or returned.
+    #[inline(always)]
+    fn read_counters(&self, tables: &mut super::tables::Tables<'_>, read: &mut DomainReport) {
+        let domain = *tables.domain;
+        // One escrow sample prices both fields, so a gate-free refund
+        // between two reads cannot leave them disagreeing.
+        let escrow_units = self.pool.telemetry().escrow();
+        let sweep = self.sweep();
+        read.escrow_units = escrow_units;
+        read.claimable_units =
+            super::reserve::claimable(read.free_units, read.reserve_units, escrow_units);
+        read.in_flight_units = domain.in_flight_units;
+        read.in_flight = domain.in_flight as usize;
+        read.detached = domain.detached as usize;
+        read.members = domain.members as usize;
+        read.free_slots = tables.state.ledger.free;
+        read.filling_slots = tables.state.ledger.filling;
+        read.pending_mark = self.pool.pending_mark().is_pending();
+        read.retired_units = domain.retired_units;
+        read.apart_units = domain.apart_units;
+        read.sweep_step = sweep.start;
+        read.sweep_taken = sweep.victims;
     }
 }
 

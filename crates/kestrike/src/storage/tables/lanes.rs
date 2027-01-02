@@ -95,7 +95,7 @@ pub(crate) struct Folded {
     last: u64,
 }
 
-/// [`Tables::order_by_place`] budgets this many region visits per movable member.
+/// [`Tables::order_by_place`] budgets this many region visits, or slots of an unbuilt list, per movable member.
 const REGIONS_A_MEMBER: usize = 64;
 
 /// The parts whose members one lane of [`Tables::order_parts`] walks side by side. Each step along one list waits for the step
@@ -302,8 +302,9 @@ impl<'t> Tables<'t> {
         installed > 0 && self.state.note_deadline(earliest)
     }
 
-    /// If `place` is unbuilt, `order_by_place` attempts a full build and returns `Ordered::Paused` on `Some` or
-    /// `Ordered::Refused` on `None`, before visiting any region. Starting at the cursor and wrapping around,
+    /// While `place` is unbuilt, a step of `order_by_place` lists the next [`REGIONS_A_MEMBER`] slots for each member
+    /// of `run`, free ones included, and returns `Ordered::Paused`, or `Ordered::Refused` where the lists have no
+    /// memory. It visits no region before the lists stand built. Starting at the cursor and wrapping around,
     /// `order_by_place` moves queue members with `Held::Direct` extents to the head in order of their extents'
     /// first units. A region visit can move more than `run` members because `order_by_place` checks the limit only
     /// before each visit.
@@ -315,7 +316,7 @@ impl<'t> Tables<'t> {
     ) -> Ordered {
         let (records, place) = (self.records, &live.place);
         if !place.built() {
-            return match place.build(records, usize::MAX) {
+            return match place.build(records, run.saturating_mul(REGIONS_A_MEMBER)) {
                 Some(_) => Ordered::Paused,
                 None => Ordered::Refused,
             };

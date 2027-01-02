@@ -3776,8 +3776,8 @@ fn naming(
 /// ROOT-GATE: a root pair that does not show another format lets the warm attach go on to its load, which loads every
 /// entry: both roots with a damaged version field, which leaves each crc unmatched and no valid root of this version
 /// beside them; a whole `0x8003` root in slot A beside slot B's valid root of this version; and a root A whose probe
-/// read fails. Each attach reads both roots, root B's block at the offset the first case damages, writes nothing and
-/// leaves the media as the case set it.
+/// read fails. Each attach reads both roots, root B's block at the offset the first case damages, and each block that
+/// a read returned with no valid root a second time, writes nothing and leaves the media as the case set it.
 #[test]
 fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load() {
     let (store, entries, named, layout, _, _) = checkpointed(3);
@@ -3809,7 +3809,13 @@ fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load()
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{case}");
                 assert_eq!(resident(storage), entries.len(), "{case}");
                 let reads = root_reads(control);
-                assert_eq!(reads, root_probes(volume), "{case}");
+                let probes = root_probes(volume);
+                let again = match case {
+                    "damaged version" => &probes[..],
+                    "foreign beside valid" => &probes[..1],
+                    _ => &[],
+                };
+                assert_eq!(reads, [&probes[..], again].concat(), "{case}");
                 assert_eq!(
                     reads[1].0, IO_UNIT as u64,
                     "{case}: root B's probe reads the block the damaged case changes"
@@ -4347,8 +4353,8 @@ fn a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read
             assert_eq!(resident(storage), 3, "the named checkpoint's entries load");
             assert_eq!(
                 root_reads(control),
-                [(0, 4096), (4096, 4096)],
-                "a load that opens makes the gate's read of each root slot alone"
+                [(0, 4096), (4096, 4096), (0, 4096), (4096, 4096)],
+                "a load that opens makes the gate's two reads of each root slot that showed no root"
             );
             assert!(
                 !volume.recovery_report().warm.cold_root,
@@ -4506,6 +4512,7 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
             reseal(&mut bytes[..IO_UNIT]);
         }
         let before = store.borrow().clone();
+        let second = &[(0, 4096)][..];
         for label in [Labeled::Shared, Labeled::Committed(format)] {
             let case = format!("{area:?} under {label:?}");
             let under = (ATTEMPT, label);
@@ -4532,14 +4539,10 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
                 forced, resets,
                 "{case}: the cold attach over the same bytes"
             );
-            let second: &[(u64, u32)] = match (area, label) {
-                (BlockWrite::Sealed, Labeled::Committed(_)) => &[(0, 4096)],
-                _ => &[],
-            };
             assert_eq!(
                 reads,
                 [&pair[..], second].concat(),
-                "{case}: a load that opens reads the pair, and under a committed label on a sealed area slot A a second time"
+                "{case}: a load that opens reads the pair, and slot A, which shows no root of this layout, a second time"
             );
             assert_eq!(
                 cold_root,
@@ -4565,9 +4568,10 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
             rooted_under(&store, (named, layout), (ATTEMPT, Labeled::Shared), true);
         assert_eq!((warm, wrote), (MetadataOutcome::Open, 0), "{area:?}");
         assert!(!cold_root, "{area:?}: an unread slot B stores false");
+        let gate = [&pair[..], second].concat();
         assert_eq!(
-            reads, pair,
-            "{area:?}: an unread slot B ends the root reads"
+            reads, gate,
+            "{area:?}: behind an unread slot B the gate reads again only a slot A that showed no root"
         );
         let shared = (ATTEMPT, Labeled::Shared);
         let (refused, cold_root, reads, wrote) =
@@ -4579,8 +4583,8 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
             "{area:?}: the gate's unread slot B is no cold answer behind the refusal"
         );
         assert_eq!(
-            reads, pair,
-            "{area:?}: no root is read again behind an unread slot B"
+            reads, gate,
+            "{area:?}: no root is read again for the refusal behind an unread slot B"
         );
         let slot_b = match area {
             BlockWrite::Sealed => 1,
@@ -4631,7 +4635,7 @@ fn on_an_atomic_area_a_pair_the_cold_decision_refuses_passes_the_warm_gate_and_s
         ..root.clone()
     };
     type Plant<'p> = &'p dyn Fn();
-    let rows: [(&str, Plant<'_>, bool, MetadataOutcome); 5] = [
+    let rows: [(&str, Plant<'_>, bool, MetadataOutcome); 4] = [
         (
             "one root in both slots",
             &|| {},
@@ -4643,12 +4647,6 @@ fn on_an_atomic_area_a_pair_the_cold_decision_refuses_passes_the_warm_gate_and_s
             &|| place(format, &tied, Slot::B),
             false,
             MetadataOutcome::TiedRoots,
-        ),
-        (
-            "a root at the session",
-            &|| place(format, &at_the_session, Slot::A),
-            false,
-            MetadataOutcome::StaleSession,
         ),
         (
             "two format IDs",
@@ -4683,6 +4681,14 @@ fn on_an_atomic_area_a_pair_the_cold_decision_refuses_passes_the_warm_gate_and_s
             "{case}: the stored answer is the cold attach's"
         );
     }
+    *store.borrow_mut() = clean;
+    place(format, &at_the_session, Slot::A);
+    let (warm, cold_root, reads, wrote) = rooted_under(&store, (named, layout), under, false);
+    let above = (MetadataOutcome::RecordBehind, false, 0);
+    assert_eq!((warm, cold_root, wrote), above, "a root at the session");
+    assert_eq!(reads, [(0, 4096), (4096, 4096)], "a root at the session");
+    let forced = cold_under(&store, under, None);
+    assert_eq!(forced, MetadataOutcome::StaleSession);
 }
 
 #[test]
@@ -5478,8 +5484,8 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         }
         assert_eq!(
             attach(&at_b, Labeled::Shared, None),
-            (MetadataOutcome::Open, nominal.clone()),
-            "the shared label keeps its two nominal reads at the gate, and the load opens on them"
+            (MetadataOutcome::Open, nominal.repeat(2)),
+            "the shared label reads each nominal slot twice at the gate, and the load opens on them"
         );
     }
     let traced = |medium: &Media, label: Labeled| {
@@ -5674,10 +5680,11 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
                 "{label:?}: {case}"
             );
         }
+        let again = starts(&[&probes, &probes, &[36_864, 40_960]]);
         assert_eq!(
             traced(&medium, Labeled::Shared),
-            loaded,
-            "the shared label: {case}"
+            (MetadataOutcome::Open, 3, again),
+            "the shared label reads each slot that showed no root twice: {case}"
         );
     }
 }
@@ -5760,8 +5767,11 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
         }
         assert_eq!(
             attach(medium, Labeled::Shared, None),
-            (MetadataOutcome::Open, nominal.clone()),
-            "the shared label: a damaged {name} goes on to its load"
+            (
+                MetadataOutcome::Open,
+                [&nominal[..], &[(peer.other().block() * 4096, 4096)]].concat()
+            ),
+            "the shared label: a damaged {name} is read a second time and goes on to its load"
         );
         assert!(
             *medium.borrow() == before,
@@ -5802,8 +5812,8 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
     }
     assert_eq!(
         attach(&both, Labeled::Shared, None),
-        (MetadataOutcome::Open, nominal),
-        "the shared label: two damaged slots keep their two nominal reads at the gate, and the load opens on them"
+        (MetadataOutcome::Open, nominal.repeat(2)),
+        "the shared label: two damaged slots are read twice at the gate, and the load opens on them"
     );
     assert!(
         (both.borrow().clone(), wider.borrow().clone()) == before,
@@ -6127,14 +6137,10 @@ fn a_sealed_warm_attach_under_a_label_decodes_each_nominal_root_block_once() {
             (MetadataOutcome::Open, 2, 2),
             "{label:?}: two nominal reads, each block decoded once"
         );
-        let reads = match label {
-            Labeled::Shared => 2,
-            _ => 3,
-        };
         assert_eq!(
             decodes(&headed, label),
-            (MetadataOutcome::Open, reads, 3),
-            "{label:?}: a slot A header of a longer unit is folded once and judged once on its block, and its second read under a committed label decodes nothing"
+            (MetadataOutcome::Open, 3, 3),
+            "{label:?}: a slot A header of a longer unit is folded once and judged once on its block, and its second read decodes nothing"
         );
     }
 }
@@ -6150,6 +6156,7 @@ fn charged_root_reads(
     (named, layout): (NamedCheckpoint, Layout),
     refuse: Option<u64>,
 ) -> (MetadataOutcome, ChargedReads, u64) {
+    use super::super::super::device::sim::Origin;
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     relaunched_under(
         sourced(),
@@ -6185,9 +6192,9 @@ fn charged_root_reads(
             }
             assert!(armed, "{label:?}: the planted refusal met its read");
             assert_eq!(
-                control.refused(super::super::super::device::sim::Origin::Script),
-                usize::from(refuse.is_some()),
-                "{label:?}: the device refused the one scripted submission, and none without a script"
+                [Origin::Script, Origin::Model].map(|origin| control.refused(origin)),
+                [usize::from(refuse.is_some()), 0],
+                "{label:?}: the device refused the one scripted submission, none without a script, and none by its own rule"
             );
             assert!(
                 !volume.readiness().initializing(),
@@ -7931,7 +7938,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
 /// with a suffix as long as the region, and `Unreadable` with a suffix one block longer. A record naming an empty
 /// capture opens with nothing resident under the first two and refuses `Unreadable` under the third. No suffix names
 /// a certified block, so a block that fails its identity ends a tail and is no damage. Each attach reads the root
-/// pair, writes nothing and leaves the media unchanged.
+/// pair twice, since neither slot shows a root, writes nothing and leaves the media unchanged.
 #[test]
 fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_lost_slot() {
     let region = super::super::super::recovery::delta::blocks(&layout(2));
@@ -7958,7 +7965,7 @@ fn a_suffix_recorded_longer_than_the_delta_region_refuses_unreadable_ahead_of_a_
                     assert_eq!(resident(storage), 0, "{count} entries to {end:?}");
                     assert_eq!(
                         root_reads(control),
-                        root_probes(volume),
+                        root_probes(volume).repeat(2),
                         "{count} entries to {end:?}"
                     );
                     assert_eq!(writes(control), 0, "{count} entries to {end:?}");
@@ -9591,6 +9598,9 @@ pub(crate) fn next_block(session: u64, (lsn, seq): (u64, u64), record: &Record) 
 
 #[path = "warm_lost_unit_tests.rs"]
 mod lost_unit_tests;
+
+#[path = "floor_tests.rs"]
+pub(crate) mod floor_tests;
 
 #[path = "warm_read_ahead_tests.rs"]
 mod ahead;

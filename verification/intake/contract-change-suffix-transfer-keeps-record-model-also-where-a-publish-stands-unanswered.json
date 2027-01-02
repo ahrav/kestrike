@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-transfer-keeps-record-model-also-where-a-publish-stands-unanswered",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-transfer-keeps-record-model says that TransferKeepsRecord holds in the phases sealed and transferred also of the schedules of askedDrainStep, in which a Publish can stand unanswered, since the stop of all mutations waits for its answer. It named the schedules of drainStep alone and left landAsked out of them.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property holds over the schedules that it left out. What it says of a record in either phase stands as it was."
+  }
+}

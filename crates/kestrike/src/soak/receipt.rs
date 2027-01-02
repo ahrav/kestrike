@@ -738,6 +738,8 @@ const ROOM: u64 = 4096;
 /// [`ROOM`] bytes starting at the file's end with `FALLOC_FL_KEEP_SIZE`, which preserves the file's contents and
 /// length. After every reservation attempt, `room` tries to restore the file's saved access and modification
 /// times.
+/// `room` attempts restoration only if its length check matches the length recorded with the saved times.
+/// If a writer appends between the length check and restoration, successful restoration overwrites the file's new modification time with the saved one.
 ///
 /// # Errors
 ///
@@ -788,7 +790,10 @@ fn room(file: &File, staged: bool) -> io::Result<()> {
     };
     // A file system can set the modification time before its allocation fails. `futimens` requires file
     // ownership or appropriate privilege to set explicit timestamps.
-    let _ = file.set_times(times);
+    // If another writer's append leaves the file longer than `stood.len()`, `room` preserves the append's modification time by skipping timestamp restoration.
+    if file.metadata().is_ok_and(|now| now.len() == stood.len()) {
+        let _ = file.set_times(times);
+    }
     match (reserved, error.raw_os_error()) {
         (0, _) | (_, Some(libc::EOPNOTSUPP)) => Ok(()),
         _ => Err(error),
@@ -918,7 +923,9 @@ fn still_target(path: &Path, own: &Metadata) -> Result<(), String> {
 /// any name in the soak store's directory. It matches `directory` by device and inode against the locked directory,
 /// against `scanned`, the store directory the alias scan listed, and against the store directory that [`STORE_DIR`]
 /// names at this call.
-/// `placed` matches `directory` against the directory `store` holds.
+/// `placed` matches `directory` against the directory `store` holds. A file at either of the two names that mark a
+/// soak store makes any directory read as one, so `placed` takes a receipt at such a name for the store's record in
+/// every directory: a receipt that an open placed there would refuse the next open of itself.
 fn placed(
     directory: &HeldDirectory,
     name: &OsStr,
@@ -945,7 +952,8 @@ fn placed(
         None => false,
     };
     let stored = || Ok(Some(format!("{STORE_DIR}/{shown}")));
-    if held || listed || holds("watermark")? || holds(&shard_record())? {
+    let marks = ["watermark", &shard_record()];
+    if held || listed || marks.contains(&&*shown) || holds(marks[0])? || holds(marks[1])? {
         return stored();
     }
     let standing = self::store(state).map_err(store_lookup)?;

@@ -20,10 +20,12 @@ mod limit;
 mod long_tick;
 mod loss;
 mod moves;
+mod named_inside;
 mod no_device;
 pub(crate) mod observe;
 mod over_ticks;
 mod owed;
+mod raised_end;
 mod reclaim;
 #[cfg(test)]
 test_module! { mod refused; }
@@ -47,7 +49,7 @@ pub(crate) mod spread;
 mod stalled_call;
 mod succession;
 mod successor;
-mod survey;
+pub(crate) mod survey;
 mod takeover_detach;
 mod takeover_fence;
 mod takeover_set;

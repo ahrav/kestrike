@@ -293,6 +293,43 @@ fn an_entry_behind_a_second_listing_of_the_instance_waits_from_the_last_one() {
     }
 }
 
+#[test]
+fn a_listing_of_the_instance_beside_an_unread_shard_record_starts_the_entry_s_wait_again() {
+    for (road, listed) in [
+        (Road::Takeover, true),
+        (Road::Transfer, true),
+        (Road::Transfer, false),
+    ] {
+        let case = format!("{road:?} listed {listed}");
+        let (mut cell, host, _) = detach_due_with_a_slot_that_keeps();
+        ticks_until(&mut cell, |cell| is_gone(cell, host));
+        let mut second = second_of(&cell);
+        for _ in 0..2 * SPAN_US / TICK_US {
+            beside(&mut cell, &mut second);
+            round(&mut cell);
+        }
+        let unread_us = cell.now_us;
+        let mut late = listed.then(|| {
+            let active = cell.shard(1).active;
+            cell.fixture.world.attach(active, instance(host.get()));
+            detaches_beside(&mut cell, &mut second, DetachFault::Lingers, host)
+        });
+        returns(&mut cell, host);
+        cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
+        round(&mut cell);
+        cell.faults.borrow_mut().unread = None;
+        takes_device(&mut cell, host);
+        while cell.volume(1).live(host).is_none() {
+            assert!(cell.now_us < unread_us + 3 * SPAN_US, "{case}: no entry");
+            step(&mut cell, &mut late, &case);
+        }
+        let recorded_us = cell.now_us - TICK_US;
+        becomes_owner(&mut cell, host, road, late, &case);
+        let wait_us = if listed { SPAN_US } else { 0 };
+        assert_eq!(recorded_us, unread_us + TICK_US + wait_us, "{case}");
+    }
+}
+
 fn entry_due_on_this_tick() -> (Cell, Loop, Host) {
     let returning = || {
         let (mut cell, host, _) = detach_due();
@@ -312,12 +349,40 @@ fn entry_due_on_this_tick() -> (Cell, Loop, Host) {
     (cell, second, host)
 }
 
+/// Fills shard 1's volume record up to one free row with entries that no attach may remove.
+fn fills(cell: &Cell) {
+    plant_record(cell, cell.shard(1).active, |held| {
+        for n in 40.. {
+            for kind in [EventKind::Ended, EventKind::Gone] {
+                if held.events.len() == MAX_EVENTS - 1 {
+                    return;
+                }
+                let host = crate::failover::sim::host(n);
+                let seq = held.push(EventKind::Attach, host, ERA).unwrap();
+                let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+                let entry = entry.unwrap();
+                (entry.kind, entry.instance) = (kind, Some(instance(n)));
+            }
+        }
+    });
+}
+
 #[test]
 fn a_host_whose_instance_listed_ahead_of_its_attach_request_takes_no_role_inside_the_settle() {
+    let each = [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, true),
+    ];
     for road in ROADS {
-        for (restarts, unread) in [(false, false), (true, false), (false, true)] {
-            let case = format!("{road:?} restarts {restarts} unread {unread}");
+        for (restarts, unread, full) in each {
+            let case = format!("{road:?} restarts {restarts} unread {unread} full {full}");
             let (mut cell, mut second, host) = entry_due_on_this_tick();
+            if full {
+                fills(&cell);
+            }
             let survey = cell.survey();
             assert!(survey.plan().steps.iter().any(entry_of(host)), "{case}");
             let active = cell.shard(1).active;
@@ -326,6 +391,10 @@ fn a_host_whose_instance_listed_ahead_of_its_attach_request_takes_no_role_inside
             let late = detaches_beside(&mut cell, &mut second, lingers, host);
             cell.actuate(&survey);
             assert!(cell.volume(1).live(host).is_some(), "{case}: the entry");
+            let held = cell.volume(1);
+            let mut own = held.events.iter().filter(|entry| entry.host == host);
+            let kept = own.any(|entry| entry.kind == EventKind::Gone);
+            assert_eq!(kept, !full, "{case}: the entry of the attachment before");
             cell.after_actuate();
             assert!(cell.volume(1).enrolled(host).is_some(), "{case}");
             if restarts {
@@ -338,6 +407,29 @@ fn a_host_whose_instance_listed_ahead_of_its_attach_request_takes_no_role_inside
             }
             becomes_owner(&mut cell, host, road, Some(late), &case);
         }
+    }
+}
+
+#[test]
+fn a_candidate_on_a_full_record_takes_its_role_on_the_next_tick_and_behind_a_start_once_the_settle_ends()
+ {
+    for restarts in [false, true] {
+        let (mut cell, _, host) = entry_due_on_this_tick();
+        fills(&cell);
+        for _ in 0..2 {
+            round(&mut cell);
+        }
+        assert!(cell.volume(1).enrolled(host).is_some());
+        assert_eq!(cell.shard(1).standby, None);
+        if restarts {
+            cell.restart();
+        }
+        let from = cell.now_us;
+        ticks_until(&mut cell, |cell| cell.shard(1).standby == Some(host));
+        let waited = cell.now_us - TICK_US - from;
+        let wait = if restarts { TICK_US + SPAN_US } else { 0 };
+        assert_eq!(waited, wait, "restarts {restarts}");
+        cell.clean();
     }
 }
 
@@ -492,12 +584,36 @@ fn a_host_that_a_lost_volume_bound_takes_its_first_entry_on_the_next_volume_with
     let others = (1..=cell.fixture.hosts).filter_map(Host::new);
     let others = others.filter(|other| ![next, standby].contains(other));
     others.for_each(|other| cell.drain(other));
-    while !flipped(&cell, &lost) {
-        round(&mut cell);
-    }
+    ticks_until(&mut cell, |cell| flipped(cell, &lost));
     serves_first(&cell);
     let served_us = cell.now_us;
     assert_eq!(cell.volume(1).latest(standby), None, "no entry there");
     let first_us = entry_us(&mut cell, standby);
     assert_eq!(first_us, served_us + TICK_US, "behind its slot");
+}
+
+/// Each loss of an owner's host adds the next standby's entry and a mark, so seven losses fill the record.
+#[test]
+fn a_record_filled_by_the_losses_of_its_owners_hosts_still_takes_a_standby_a_mark_and_a_flip() {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    for losses in [7, 24] {
+        let mut cell = Cell::with(6, 1, true, bounds());
+        cell.fixture.waiting = true;
+        for loss in 1..=losses {
+            let owner = cell.shard(1).owner;
+            settles(&mut cell, &format!("ahead of loss {loss}"));
+            cell.lose(owner.get());
+            ticks_until(&mut cell, |cell| cell.shard(1).owner != owner);
+            let mut instances = cell.fixture.world.instances.iter_mut();
+            let own = instances.find(|listed| listed.instance == instance(owner.get()));
+            own.unwrap().state = InstanceState::Running;
+            cell.silent.retain(|&host| host != owner.get());
+        }
+        settles(&mut cell, "behind the losses");
+        assert_eq!(cell.volume(1).events.len(), MAX_EVENTS, "{losses} losses");
+        let lost = cell.shard(1);
+        cell.fixture.world.volume(lost.active, error());
+        ticks_until(&mut cell, |cell| flipped(cell, &lost));
+        cell.clean();
+    }
 }

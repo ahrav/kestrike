@@ -31,7 +31,7 @@
     "The unit starts the supervisor directly (`Type=exec`) and restarts an ended one a second later with no limit on its starts (`Restart=always`, `RestartSec=1`, `StartLimitIntervalSec=0`), except behind its statuses 2 and 9 (`RestartPreventExitStatus=2 9`).",
     "behind a `run` that ends with status 2 the supervisor starts no child and ends with status 2 itself",
     "Status 9 is the end of the owner's store cycle, behind which the supervisor starts no child either, and the next start follows a `reset`.",
-    "Where that end left a device in reach of memory, the run's line says the same in the same order: no start follows until an operator has made the `reset`, and the start behind it takes the proofs where it finds the mark of the boot."
+    "Where that end left a device in reach of memory, the run's line says the same in the same order: no start follows until an operator has made the `reset`. Ahead of that `reset` the operator reads the state directory for the mark of the boot, by the row of `exit=9` of [RB-hold-device](RB-hold-device.md#step-m1-read-the-refused-start-and-ask-for-the-reboot)'s step M1, and where a mark bars the cycle that step ends with no `reset` and no start."
    ]
   },
   {

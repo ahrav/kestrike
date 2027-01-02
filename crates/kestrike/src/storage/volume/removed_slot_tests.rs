@@ -1008,8 +1008,12 @@ fn seen(storage: &Storage<TestPlatform>) -> Vec<Seen> {
 /// the durable prefix and the certified end, or every one that no right holds once admission closed. The call
 /// must return every such slot that entered it with no anchor, and while admission is open no slot whose block
 /// lies at or above the bound. A slot that entered with its anchor may return or stay,
-/// since the call releases the anchor by the grace that the reference reads the same way.
-fn judged_service(storage: &Storage<TestPlatform>, dev: &Device<'_, '_>) -> Result<usize, String> {
+/// since the call releases the anchor by the grace that the reference reads the same way. A slot with a right beside
+/// its anchor stays. Answers the slots that returned and the due ones that a right beside their anchor kept.
+fn judged_service(
+    storage: &Storage<TestPlatform>,
+    dev: &Device<'_, '_>,
+) -> Result<(usize, usize), String> {
     use super::super::recovery::NO_RECORD;
     let under = prefix(dev).min(dev.volume.certified_to());
     let closed = storage.is_closed();
@@ -1018,20 +1022,22 @@ fn judged_service(storage: &Storage<TestPlatform>, dev: &Device<'_, '_>) -> Resu
     let report = storage.service(&mut WorkBudget::new(1 << 20));
     let report = report.map_err(|refused| format!("service {refused:?}"))?;
     let after = seen(storage);
-    let mut returned = 0;
+    let (mut returned, mut kept) = (0, 0);
     for (slot, (was, now)) in before.iter().zip(&after).enumerate() {
         if !was.retired {
             continue;
         }
         let gone = !(now.retired && now.incarnation == was.incarnation);
         let due = closed || was.position == NO_RECORD || (was.position >> LSN_SHIFT) < under;
+        let leased = was.refs > usize::from(was.anchored);
         returned += usize::from(gone);
+        kept += usize::from(due && was.anchored && leased && !gone);
         if gone && !due {
             return Err(format!(
                 "slot {slot} returned at the bound {under} ahead of its block: {was:?}, {report:?}"
             ));
         }
-        if gone && was.refs != 0 && !was.anchored {
+        if gone && leased {
             return Err(format!("slot {slot} returned under a right: {was:?}"));
         }
         if !gone && due && was.refs == 0 {
@@ -1041,7 +1047,7 @@ fn judged_service(storage: &Storage<TestPlatform>, dev: &Device<'_, '_>) -> Resu
             ));
         }
     }
-    Ok(returned)
+    Ok((returned, kept))
 }
 
 /// Histories drawn from a seed over one storage and one simulated volume whose suffix log is open: fills of new
@@ -1059,6 +1065,7 @@ fn drawn_histories_return_each_slot_at_the_call_the_reference_walk_returns_it() 
     const STEPS: usize = 400;
     let mut faults = Vec::new();
     let (mut calls, mut returned, mut held_calls) = (0_usize, 0_usize, 0_usize);
+    let mut leased = 0_usize;
     let (mut halted_behind, mut halted_resting) = (0_u64, 0_usize);
     for seed in 1..=8_u64 {
         let _region = super::warm_sim::regioned(REGION);
@@ -1090,7 +1097,7 @@ fn drawn_histories_return_each_slot_at_the_call_the_reference_walk_returns_it() 
         };
         let mut live = [false; KEYS as usize + 1];
         let mut reader = storage.register().unwrap();
-        let mut lease = None;
+        let (mut lease, mut leased_key) = (None, 0_u8);
         let mut fault = None;
         let mut value = 0_u8;
         for step in 0..STEPS {
@@ -1103,6 +1110,11 @@ fn drawn_histories_return_each_slot_at_the_call_the_reference_walk_returns_it() 
                     }
                 }
                 2 => {
+                    // Half of the removals beside a lease name its key, so the slot retires under that right.
+                    let key_n = match lease.is_some() && draw(2) == 0 {
+                        true => leased_key,
+                        false => key_n,
+                    };
                     if live[usize::from(key_n)] && invalidate(&storage, key_n) {
                         live[usize::from(key_n)] = false;
                     }
@@ -1110,6 +1122,7 @@ fn drawn_histories_return_each_slot_at_the_call_the_reference_walk_returns_it() 
                 3 => {
                     if lease.is_none() && live[usize::from(key_n)] {
                         lease = lookup(&mut reader, &key(key_n), 4).ok();
+                        leased_key = key_n;
                     } else {
                         lease = None;
                     }
@@ -1127,7 +1140,10 @@ fn drawn_histories_return_each_slot_at_the_call_the_reference_walk_returns_it() 
                     held_calls += usize::from(lease.is_some());
                     calls += 1;
                     match judged_service(&storage, &dev) {
-                        Ok(count) => returned += count,
+                        Ok((count, kept)) => {
+                            returned += count;
+                            leased += kept;
+                        }
                         Err(told) => {
                             fault = Some(format!("seed {seed}, step {step}: {told}"));
                             break;
@@ -1169,9 +1185,9 @@ fn drawn_histories_return_each_slot_at_the_call_the_reference_walk_returns_it() 
     }
     assert!(faults.is_empty(), "{faults:#?}");
     assert!(
-        calls >= 200 && returned >= 100 && held_calls >= 20,
-        "premise: the histories made {calls} judged calls, {held_calls} of them under a lease, and returned \
-         {returned} slots"
+        calls >= 200 && returned >= 100 && held_calls >= 20 && leased > 0,
+        "premise: the histories made {calls} judged calls, {held_calls} of them under a lease, returned \
+         {returned} slots and found a due one under its anchor and a lease {leased} times"
     );
     assert!(
         halted_behind > 0 && halted_resting > 0,

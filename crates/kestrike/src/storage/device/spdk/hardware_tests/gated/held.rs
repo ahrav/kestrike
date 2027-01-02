@@ -36,6 +36,17 @@ impl Asked {
         matches!(self.answer.as_str(), "hit" | "miss" | "acked")
     }
 
+    /// Whether the reply is none that the request can get: an acknowledgment of a get, a hit or a miss of any other
+    /// request, bytes under an error's word, or an answer to another request.
+    fn answered_wrong(&self) -> bool {
+        let get = self.op == Op::Get.word();
+        match self.answer.as_str() {
+            "acked" => get,
+            "hit" | "miss" => !get,
+            word => ["hit-judged-error", "mismatched", "foreign"].contains(&word),
+        }
+    }
+
     fn ready_us(&self) -> u64 {
         self.answered_us.saturating_sub(self.unplaced_us)
     }
@@ -148,6 +159,11 @@ pub(crate) fn judged(
     };
     for asked in requests {
         let (submitted, answered) = (asked.submitted_us, asked.answered_us);
+        // No closed window explains a reply that the request cannot get.
+        if asked.answered_wrong() {
+            found(&mut findings, "answered wrong", asked);
+            continue;
+        }
         let ready = asked.ready_us();
         let road = (ready.saturating_sub(end)).saturating_sub(away_in(away, end, ready));
         let behind = submitted >= end || road > ROAD_US;

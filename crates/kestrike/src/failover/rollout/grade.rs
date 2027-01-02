@@ -364,8 +364,15 @@ pub(crate) enum Pairs {
 
 /// Releasing a restart requires [`Pairs::Whole`] for its host. A pair of `host` is whole when two
 /// conditions hold. The record's owner has a fresh report whose owner entry at the record's tenure is [`usable`].
-/// The fresh report of `host` holds the wait entry of the shard's active volume ([`waiting`]). A shard whose
-/// survey state is `RetirementRequested` counts as whole.
+/// The fresh report of `host` holds the wait entry of the shard's active volume ([`waiting`]), and the survey's
+/// listing of that volume shows the host's instance ([`ShardFact::unlisted`]). A tick with no such listing leaves the
+/// pair short. A shard whose survey state is `RetirementRequested` counts as whole. A tick whose store reads left a
+/// listed shard with no record reads no host `Whole`: that record can name the host standby. A shard that reads
+/// `Initial` has none.
+///
+/// The reading is the survey's. A detachment that neither the listing nor a report shows yet, and a standby that this
+/// tick designates, change no pair here. The owner of such a shard is admitted to an exit only behind a tick of its
+/// own on which [`standby_of`] finds the standby attached and waiting.
 ///
 /// An unplanned withdrawal is a cause other than `Planned` that requests no flip
 /// ([`Withdrawal::requests_flip`]), on the entry of the record's shard and active volume in the owner's fresh
@@ -390,7 +397,13 @@ pub(crate) fn pairs_among(
     }) {
         return Pairs::Whole;
     }
-    let mut short = false;
+    // A shard whose record this tick did not read can name one of these hosts standby. A shard that never started
+    // has no record to read.
+    let unread = || {
+        (observation.shards.iter())
+            .any(|fact| fact.record.is_none() && fact.state != ShardState::Initial)
+    };
+    let mut short = !observation.inputs.store && unread();
     for fact in &observation.shards {
         let stands = |record: &&ShardRecord| {
             (record.standby).is_some_and(|standby| standby != record.owner && among(standby))
@@ -414,7 +427,8 @@ pub(crate) fn pairs_among(
         let own = record
             .standby
             .and_then(|standby| observation.report(standby));
-        short |= !(serves && own.is_some_and(|report| waiting(report, record)));
+        let waits = own.is_some_and(|report| waiting(report, record));
+        short |= fact.unlisted || !(serves && waits);
     }
     match short {
         true => Pairs::Short,

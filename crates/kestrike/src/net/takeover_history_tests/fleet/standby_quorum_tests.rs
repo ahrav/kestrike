@@ -131,6 +131,9 @@ fn a_shard_whose_standby_s_host_is_silent_beside_a_healthy_instance_is_served_by
     assert_eq!(taken(&report), [(S5, H0)], "{case}");
     assert_eq!(report.failures().next(), None, "{case}");
     assert!(unserved(&report).is_empty(), "{case}");
+    let mut settled = report.evidence.settled.iter();
+    let s5 = settled.find(|settled| settled.shard.get() == S5);
+    assert!(s5.is_some_and(|settled| settled.served), "{case}: s5's row");
 }
 
 #[test]

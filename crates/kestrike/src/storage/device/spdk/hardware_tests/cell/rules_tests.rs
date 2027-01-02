@@ -1440,6 +1440,40 @@ fn an_open_record_admits_the_warm_read_peak_beside_a_warm_open_alone() {
     assert_eq!(Opening::parse(&twice), None, "{twice}");
 }
 
+/// Rejects a reader that refuses a warm open's two counts, one that takes them beside another open, and one that takes
+/// either count alone or a value that is no whole number.
+#[test]
+fn an_open_record_admits_both_counts_of_a_warm_load_beside_a_warm_open_alone() {
+    let version = crate::storage::recovery::BLOCK_VERSION;
+    let row = |open: &str, file: bool, installed: &str, omitted: &str| {
+        let reason = if open == "refused" { "Refused" } else { "Open" };
+        Opening::parse(&format!(
+            "{{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":{version},\"generation\":3{installed}{omitted},\"open\":\"{open}\",\"ordinal\":1,\"owner_file\":{file},\"reason_code\":\"{reason}\",\"run\":\"made-run-1\",\"session\":12884901890}}\n"
+        ))
+    };
+    let count = |name: &str, value: &str| format!(",\"{name}\":{value}");
+    let warm = |installed: &str, omitted: &str| row("warm", true, installed, omitted);
+    let plain = warm("", "").expect("premise: a warm open of the fixture owner");
+    for (installed, omitted) in [("12", "0"), ("0", "0"), ("0", "18446744073709551615")] {
+        let read = warm(&count("installed", installed), &count("omitted", omitted));
+        assert_eq!(read.as_ref(), Some(&plain), "{installed} and {omitted}");
+    }
+    let (installed, omitted) = (count("installed", "12"), count("omitted", "0"));
+    assert_eq!(warm(&installed, ""), None);
+    assert_eq!(warm("", &omitted), None);
+    for other in ["null", "-1", "1.5", "\"12\""] {
+        assert_eq!(warm(&count("installed", other), &omitted), None, "{other}");
+        assert_eq!(warm(&installed, &count("omitted", other)), None, "{other}");
+    }
+    assert!(row("cold", false, "", "").is_some(), "premise: a cold open");
+    assert_eq!(row("cold", false, &installed, &omitted), None);
+    assert!(
+        row("refused", true, "", "").is_some(),
+        "premise: a refused open"
+    );
+    assert_eq!(row("refused", true, &installed, &omitted), None);
+}
+
 /// Rejects a reader that takes the member `format_id` beside another open than a warm one of the fixture owner, and one that takes another text, a zero ID or a digit count other than 32.
 #[test]
 fn an_open_record_states_a_line_without_an_id_beside_a_fixture_owner_s_warm_open_alone() {

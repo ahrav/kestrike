@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-dependency-safe-replay-model-excuses-a-loss-at-or-above-the-cut-alone",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-dependency-safe-replay-model says of Retained that an entry may be missing where a block of its own insert, at or above the record's cut, is not intact, where it said a block of its own insert.",
+  "property_action": {
+    "action": "none",
+    "reason": "Damage below the cut excuses no loss any more, so the exception is narrower and the promise wider."
+  }
+}

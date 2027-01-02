@@ -186,6 +186,34 @@ fn a_direct_execute_of_a_delayed_command_breaks_the_delay() {
     control.execute(token(1));
 }
 
+/// Submits one write and leaves it unrung, for the direct-seam tests.
+fn unrung(disk: &mut SimDisk, buffer: &Buffer<'_>) {
+    submit(disk, Operation::Write, 1, block(0), buffer).unwrap();
+    disk.leave_unrung(token(1));
+}
+
+/// A direct post of a command whose doorbell has not rung panics, so no seam runs a command ahead of the ring that hands it to the device.
+#[test]
+#[should_panic(expected = "is unrung")]
+fn a_direct_post_of_an_unrung_command_breaks_the_doorbell() {
+    let arena = arena();
+    let (mut disk, control) = modeled(4);
+    let a = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    unrung(&mut disk, &a);
+    control.post(token(1));
+}
+
+/// A direct execute of an unrung command panics, as a direct post does.
+#[test]
+#[should_panic(expected = "is unrung")]
+fn a_direct_execute_of_an_unrung_command_breaks_the_doorbell() {
+    let arena = arena();
+    let (mut disk, control) = modeled(4);
+    let a = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    unrung(&mut disk, &a);
+    control.execute(token(1));
+}
+
 /// The device clock, which deadlines and delays share, never moves back.
 #[test]
 #[should_panic(expected = "the device clock moves only forward")]

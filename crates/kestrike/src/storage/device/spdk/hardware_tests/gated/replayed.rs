@@ -123,7 +123,7 @@ impl Journal {
             };
             for part in parts {
                 match assembler.feed(part) {
-                    Ok(Some(body)) if Record::decode(part.0.kind, &body).is_some() => count += 1,
+                    Ok(Some(body)) if Record::read(&part.0, &body).is_some() => count += 1,
                     Ok(None) => {}
                     Ok(Some(_)) | Err(_) => return Some(count),
                 }

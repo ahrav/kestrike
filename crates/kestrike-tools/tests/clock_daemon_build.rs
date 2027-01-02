@@ -17,6 +17,7 @@ use crate::stand_in::executable;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const README: &str = "crates/kestrike/clock-daemon/README.md";
+const UNIT: &str = "crates/kestrike/clock-daemon/kestrike-clock.service";
 const TABLE: &str = "crates/kestrike/src/storage/portable/clock_writer.rs";
 const NO_ENTRY: &str =
     "clock-daemon-build: the executable's SHA-256 is no entry of the table: do not install it\n";
@@ -152,6 +153,23 @@ impl Case {
         let mut command = self.command("/bin/bash", log, settings);
         command.arg("-c").arg(typed);
         self.ran(command, log)
+    }
+
+    /// `pre_start` runs the one `ExecStartPre=` line of the daemon's unit that holds `word`, as the service
+    /// manager hands it to a shell, with the host's paths below the case's root, where the shell starts.
+    fn pre_start(&self, word: &str) -> Ran {
+        let text = fs::read_to_string(top().join(UNIT)).expect("the unit reads");
+        let mut lines = (text.lines())
+            .filter_map(|line| line.strip_prefix("ExecStartPre=+"))
+            .filter(|line| line.contains(word));
+        let line = lines.next().expect("the unit holds the line");
+        assert_eq!(lines.next(), None, "one line of the unit holds {word}");
+        let typed = (line.replace("$$", "$").replace("%%", "%"))
+            .replace("/run/", "run/")
+            .replace("/usr/sbin/", "bin/");
+        let mut command = self.command("/bin/sh", "unit.log", &[]);
+        command.arg("-c").arg(typed);
+        self.ran(command, "unit.log")
     }
 
     fn named(&self, log: &str, dir: &str, patch: &Path) -> String {
@@ -375,6 +393,71 @@ fn another_tree_a_failed_step_another_patch_a_taken_name_and_a_name_with_a_blank
         fs::read_to_string(case.root.join("taken")).expect("the entry reads"),
         "kept"
     );
+}
+
+#[test]
+fn the_daemon_s_unit_withdraws_a_record_and_an_empty_directory_and_keeps_a_directory_that_holds_a_file()
+ {
+    let case = Case::new();
+    fs::create_dir(case.root.join("run")).expect("the directory is made");
+    let record = case.root.join("run/kestrike-clock-writer");
+    let withdrawn = || {
+        (
+            case.pre_start("kestrike-clock-writer").code,
+            record.exists(),
+        )
+    };
+    assert_eq!(withdrawn(), (Some(0), false), "no record stands");
+    fs::write(&record, "a record").expect("the record is written");
+    assert_eq!(withdrawn(), (Some(0), false), "a record stands");
+    fs::create_dir(&record).expect("the directory is made");
+    assert_eq!(withdrawn(), (Some(0), false), "an empty directory stands");
+
+    fs::create_dir(&record).expect("the directory is made");
+    fs::write(record.join("another"), "kept").expect("the file is written");
+    assert_eq!(withdrawn(), (Some(1), true));
+    assert_eq!(
+        fs::read_to_string(record.join("another")).expect("the file stands"),
+        "kept"
+    );
+}
+
+/// The stand-in of chronyd prints the file `took`.
+#[test]
+fn the_daemon_s_unit_starts_beside_a_chronyd_of_50_ppm_with_no_refclock() {
+    let case = Case::new();
+    let at = |name: &str| case.root.join(name);
+    executable(
+        &at("bin/chronyd"),
+        "#!/bin/sh\n[ \"$*\" = -p ] && cat took\n",
+    );
+    let admitted = |text: &str| {
+        fs::write(at("took"), text).expect("the file is written");
+        case.pre_start("chronyd -p").code == Some(0)
+    };
+    let took = "driftfile /var/lib/chrony/drift\nmaxclockerror 1\nmaxclockerror 50\n";
+    assert!(admitted(took), "control: the last line counts");
+    for more in [
+        "maxclockerror 1",
+        "refclock PHC /dev/ptp0",
+        "refclock SOCK /run/chrony/card.sock",
+        "RefClock SHM 0",
+    ] {
+        assert!(!admitted(&format!("{took}{more}\n")), "{more}");
+    }
+    assert!(!admitted(""), "chronyd prints nothing");
+
+    // The one search for a refclock line fails as grep does on an error, and prints nothing.
+    executable(
+        &at("bin/grep"),
+        "#!/bin/sh\ncase $* in *refclock*) exit 2 ;; esac\nexec /usr/bin/grep \"$@\"\n",
+    );
+    assert!(!admitted(took), "the search failed");
+    executable(&at("bin/grep"), "#!/bin/sh\nexec /usr/bin/grep \"$@\"\n");
+    assert!(admitted(took), "control: the search ends");
+
+    fs::remove_file(at("took")).expect("the file is removed");
+    assert_ne!(case.pre_start("chronyd -p").code, Some(0), "chronyd failed");
 }
 
 #[test]

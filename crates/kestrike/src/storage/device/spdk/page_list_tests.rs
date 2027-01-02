@@ -15,6 +15,7 @@ use super::staging::LIST_PIECES;
 use crate::bind::DeviceKind;
 use crate::native::{Environment, registration_tests};
 use crate::storage::config::StorageConfig;
+use crate::storage::owner_fixture::LENT;
 use crate::storage::record::header_bytes;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{TICK, close_and_release, facts_for, open_polled, pools_with};
@@ -34,6 +35,8 @@ const CHUNK: u64 = 8192;
 struct Sent {
     lists: u64,
     copied: u64,
+    /// The payload bytes that the fill copied out of its packets ahead of a write.
+    staged: usize,
     /// The first sector and the count of sectors of each write command, in call order.
     commands: Vec<(u64, u32)>,
     /// The bytes that the pieces of each listed command name, in call order.
@@ -97,6 +100,7 @@ fn filled(address: &str, kind: DeviceKind, pointers: Pointers) -> Sent {
     );
     let (packets, pieces) = frames(&arena, &payload, first, 0xEE);
     let stated: Vec<u32> = pieces.iter().map(|(_, checksum)| *checksum).collect();
+    let staged = LENT.get().0;
     let (mut offered, mut again, mut lent) = (pieces.into_iter(), None, 0);
     let mut out = Vec::with_capacity(16);
     let ample = || WorkBudget::with_io(0, usize::MAX, usize::MAX);
@@ -150,6 +154,7 @@ fn filled(address: &str, kind: DeviceKind, pointers: Pointers) -> Sent {
     Sent {
         lists: after.write_lists - before.write_lists,
         copied: after.write_lists_copied - before.write_lists_copied,
+        staged: LENT.get().0 - staged,
         commands,
         gathered,
         payload,
@@ -159,7 +164,7 @@ fn filled(address: &str, kind: DeviceKind, pointers: Pointers) -> Sent {
 #[test]
 fn a_put_on_a_local_drive_without_sgl_leaves_as_lists_and_copies_no_payload() {
     let sent = filled("scripted:page-list-nvme", DeviceKind::Nvme, PAGES);
-    assert_eq!((sent.lists, sent.copied), (2, 0));
+    assert_eq!((sent.lists, sent.copied, sent.staged), (2, 0, 0));
     let sectors: Vec<u32> = sent.commands.iter().map(|command| command.1).collect();
     let lengths: Vec<u32> = (sent.gathered.iter())
         .map(|bytes| (bytes.len() / 512) as u32)
@@ -192,10 +197,12 @@ fn a_put_on_a_controller_of_a_larger_page_copies_each_run() {
     assert_eq!((sent.commands.len(), sent.gathered.len()), (2, 0));
 }
 
+/// The header of 236 bytes and the payload fill 31 chunks and 172 bytes. A command's list holds 31 pieces, so the fill
+/// copies the 172 bytes of the last one.
 #[test]
-fn a_put_on_an_ebs_volume_without_sgl_leaves_as_one_list_and_copies_no_payload() {
+fn a_put_on_an_ebs_volume_without_sgl_leaves_as_one_list_and_copies_the_piece_past_it_alone() {
     let sent = filled("scripted:page-list-ebs", DeviceKind::Ebs, PAGES);
-    assert_eq!((sent.lists, sent.copied), (1, 0));
+    assert_eq!((sent.lists, sent.copied, sent.staged), (1, 0, 172));
     let header = header_bytes(BODY as u64, CHUNK) as usize;
     let sectors = ((header + BODY).next_multiple_of(IO_UNIT) / 512) as u32;
     let counts: Vec<u32> = sent.commands.iter().map(|command| command.1).collect();

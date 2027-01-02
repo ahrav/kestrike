@@ -23,7 +23,9 @@
 //!
 //! WATERMARK: a tick after which the store client reads withdrawn ends the run with [`Exit::Withdrawn`], after the
 //! tick's status names the client `ClientWithdrawn`; a publish failure on that tick, or a failed read of the
-//! clock for the tick's end, is reported on standard error and the exit stays [`Exit::Withdrawn`].
+//! clock for the tick's end, is reported on standard error and the exit stays [`Exit::Withdrawn`]. Behind that exit
+//! [`serve`] leaves the entry [`WITHDRAWN`] in the state directory, which the unit refuses a start over; an entry that
+//! it cannot make is reported the same way and changes no exit.
 //!
 //! SCHEMA-LINE: the run prints `status_schema=<n>` ([`status::schema_line`]) once, ahead of the status line of the
 //! first tick whose sealed status it published. `<n>` is the schema of that status.
@@ -60,7 +62,7 @@ use crate::change::{self, Keyed};
 use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
-use crate::state::{LockedState, StateError, Watermarks};
+use crate::state::{self, LockedState, StateError, WITHDRAWN, Watermarks};
 use crate::status::DirectoryRead;
 use crate::{base, check, cli, directory, signal, status};
 
@@ -323,14 +325,22 @@ where
         marks,
         late_us: late_us(service.bounds.config().tick_us),
     };
-    run(
+    let exit = run(
         service,
         &directory,
         log,
         (exchange, faults),
         &mut sources,
         wall,
-    )
+    );
+    if let Exit::Withdrawn(alarm) = &exit
+        && let Err(error) = state::withdrawn(&directory, &format!("{alarm:?}"))
+    {
+        cli::report(format_args!(
+            "the entry `{WITHDRAWN}` did not record: {error}"
+        ));
+    }
+    exit
 }
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory

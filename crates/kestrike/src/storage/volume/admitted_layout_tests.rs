@@ -35,10 +35,13 @@ use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume::bootstrap_tests::submitted_in;
+use crate::storage::volume::bootstrap_tests::{positions, submitted_in};
 use crate::storage::volume::checkpoint::{UnitDone, UnitRefused};
 use crate::storage::volume_fixture::{Device, MEDIA, arena_with, attach_under, bootstrap, fenced};
 use crate::storage::{IO_UNIT, LoadedEnds, MetadataOutcome, ServingAuthority, Storage, WarmSource};
+
+#[path = "floor_journal_tests.rs"]
+mod floor_journal;
 
 /// After staging or sealing a block, 64 ticks cover command submission and completion.
 const TICKS: usize = 64;
@@ -374,8 +377,10 @@ fn a_set_under_another_layout_than_the_attach_bound_stages_no_read_back() {
 #[derive(Debug, PartialEq, Eq)]
 struct Drained {
     outcome: MetadataOutcome,
-    /// The prefix units of the writes the device accepted after the block sealed.
+    /// The unit that each write of the device began in, inside the prefix and past it, after the block sealed.
     written: Vec<u64>,
+    /// Whether each of those writes ended ahead of the next one's submission.
+    in_turn: bool,
     /// Whether the block still waits for its write.
     pending: bool,
     /// Whether the three checkpoint slots of the bound layout hold the bytes they held when the block sealed.
@@ -432,9 +437,17 @@ fn drained_on(
     for _ in 0..TICKS {
         tick(&mut dev.volume, &dev.control);
     }
+    let capture = dev.control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    let (tokens, starts): (Vec<_>, Vec<_>) = submitted_in(&capture, Operation::Write).unzip();
+    let spans: Vec<_> = (tokens.into_iter())
+        .map(|token| positions(&dev.control, token))
+        .collect();
+    let in_turn = (spans.windows(2)).all(|pair| pair[0].1.is_some_and(|ended| ended < pair[1].0));
     Drained {
         outcome: dev.volume.metadata_outcome(),
-        written: prefix_units(&dev.control.capture(), Operation::Write),
+        written: starts.iter().map(|start| start / IO_UNIT as u64).collect(),
+        in_turn,
         pending: storage.with_suffix(|log| log.pending()) == Ok(true),
         slots_kept: prefix_bytes(medium, slots) == before,
         prefix_kept: prefix(dev) == durable,
@@ -454,7 +467,9 @@ fn drained(attach: Attach, over: Layout, start: u64, closed: bool) -> Drained {
 /// A log maps each block to a prefix unit by the layout it opened over, so the delta writer writes a block only
 /// of a log opened over the layout the attach bound, on the cold tenure and on the warm successor. A close keeps
 /// the log's layout with its sealed blocks, so the same holds for a log whose admission closed before its block
-/// drained.
+/// drained. The warm successor's arena holds four maintenance buffers, so it owes its root, slot A's unit 0. Under
+/// another layout the device sees no write at all, that root's among them. Under the bound one the root's write has ended
+/// ahead of the block's submission.
 #[test]
 fn a_log_opened_over_another_layout_than_the_attach_bound_has_no_block_written() {
     let loaded = four_unit_layout();
@@ -468,11 +483,18 @@ fn a_log_opened_over_another_layout_than_the_attach_bound_has_no_block_written()
         "premise: the two-unit layout's delta region starts inside the bound layout's slot 1, units 13 to 16"
     );
     for (attach, closed) in ATTACHES.into_iter().flat_map(|a| [(a, false), (a, true)]) {
+        let (buffers, root) = match attach {
+            Attach::Cold => (1, None),
+            Attach::Warm => (4, Some(0)),
+        };
+        crate::storage::volume_fixture::MAINTENANCE_COUNT.set(buffers);
+        let block = first(&loaded) + start % blocks(&loaded);
         assert_eq!(
             drained(attach, narrow, start, closed),
             Drained {
                 outcome: MetadataOutcome::MetadataFailed,
                 written: Vec::new(),
+                in_turn: true,
                 pending: true,
                 slots_kept: true,
                 prefix_kept: true,
@@ -483,12 +505,13 @@ fn a_log_opened_over_another_layout_than_the_attach_bound_has_no_block_written()
             drained(attach, loaded, start, closed),
             Drained {
                 outcome: MetadataOutcome::Open,
-                written: vec![first(&loaded) + start % blocks(&loaded)],
+                written: root.into_iter().chain([block]).collect(),
+                in_turn: true,
                 pending: false,
                 slots_kept: true,
                 prefix_kept: false,
             },
-            "{attach:?}, closed {closed}: the control, the same block of a log over the bound layout, lands in its delta region"
+            "{attach:?}, closed {closed}: the control, the same block of a log over the bound layout, lands in its delta region, behind the root that the tenure owes"
         );
     }
 }
@@ -778,6 +801,7 @@ fn a_cold_attach_that_carried_no_layout_stages_no_unit_opens_no_suffix_and_drain
         Drained {
             outcome: MetadataOutcome::MetadataFailed,
             written: Vec::new(),
+            in_turn: true,
             pending: true,
             slots_kept: true,
             prefix_kept: true,

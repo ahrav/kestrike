@@ -64,7 +64,7 @@ const ATTEMPTS: Pairs = &[
     ("BLOCKS", "3"), ("FILLS", "2"), ("STAGES", "2"), ("BAD_ENDS", "1"), ("HIDDEN", "1"), ("RETRIES", "1"),
 ];
 #[rustfmt::skip]
-const PAYLOAD: Pairs = &[("BLOCKS", "2"), ("FILLS", "2"), ("BAD_ENDS", "1"), ("HIDDEN", "1"), ("SPLIT", "true")];
+const PAYLOAD: Pairs = &[("BLOCKS", "2"), ("FILLS", "2"), ("BAD_ENDS", "2"), ("HIDDEN", "1"), ("SPLIT", "true")];
 #[rustfmt::skip]
 const FOUR_BLOCKS: Pairs = &[("BLOCKS", "4"), ("FILLS", "2"), ("STAGES", "2"), ("INVALIDATES", "1"), ("HIDDEN", "1")];
 #[rustfmt::skip]
@@ -250,6 +250,12 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("payload-refused-hit", &[PAYLOAD, FULL_POOL],
      &[FILL_OUT, HEADER_ERROR, &[r#"succeeds("payload", 2)"#], SPLIT_FILL_1, PAYLOAD_LANDS],
      "work.live != Set() and work.live.forall(e => answer(e) == 0)"),
+    // The header's write of the first fill ends in an error and its chunk's write stays open. That one then ends in an
+    // error beside the second fill, which is listed all the same.
+    ("second-fill-beside-an-error-of-the-first", &[PAYLOAD],
+     &[FILL_OUT, &[r#"fails("payload", 1, "error", true)"#, "startFill(2, 2, 1)", r#"fails("payload", 2, "error", true)"#,
+       POSTED, r#"succeeds("payload", 2)"#, "insert"]],
+     "work.withheld == Set(1) and work.live.map(e => e.bytes) == Set(2) and work.live.forall(e => answer(e) == e.bytes)"),
     ("damaged-unit-left-out", &[DAMAGED_SLOT, NOTHING_ENDS],
      &[FILL_1, DURABLE, FILL_2, DURABLE, PASS_OUT, RESTARTED, PASS_2, UNIT_LANDS, RESTARTED],
      r#"owner.phase == "closed" and not(book.load.whole) and work.live.size() == 1"#),

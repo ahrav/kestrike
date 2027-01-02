@@ -107,7 +107,7 @@ struct Served {
 
 fn history(clear: impl FnOnce(&Plan, &Volume), zeroes: bool) -> Served {
     let second: Vec<u8> = (31..=40).rev().collect();
-    history_of((40, 0), &second, clear, (false, zeroes))
+    history_of((40, 0), &second, clear, (0, zeroes))
 }
 
 fn ended_short(plan: &Plan, bytes: u64, (role, volume): (Role, &Volume)) -> String {
@@ -117,12 +117,12 @@ fn ended_short(plan: &Plan, bytes: u64, (role, volume): (Role, &Volume)) -> Stri
     ended.downcast_ref::<String>().cloned().unwrap_or_default()
 }
 
-/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends at its look and preserves the metadata prefix; its restart performs the writes.
+/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. The second record's first `refused` starts preserve the metadata prefix, and its next start performs the writes: the first ends at its look, and each later one ends held at the root of an earlier tenure at or above its session.
 fn history_of(
     (first, warm): (u8, u8),
     second: &[u8],
     clear: impl FnOnce(&Plan, &Volume),
-    (refused, zeroes): (bool, bool),
+    (refused, zeroes): (u32, bool),
 ) -> Served {
     let config = lab();
     let plan = planned(&config).expect("the lab configuration plans");
@@ -151,13 +151,14 @@ fn history_of(
     };
     let prefix = usize::try_from(plan.layout().units).expect("the prefix fits memory") * IO_UNIT;
     let mut role = Role::Fresh;
-    if refused {
+    for start in 0..refused {
         let before = again.media.borrow()[..prefix].to_vec();
         let held = ended_short(&plan, bytes, (role, &again));
-        assert!(
-            held.starts_with("the sequence ended Rerun(Unactivated)"),
-            "{held}"
-        );
+        let ends = match start {
+            0 => "the sequence ended Rerun(Unactivated)",
+            _ => "the bring-up ended Held",
+        };
+        assert!(held.starts_with(ends), "start {start}: {held}");
         assert!(
             again.media.borrow()[..prefix] == before[..],
             "the held start wrote the prefix"
@@ -284,7 +285,7 @@ fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_obj
         );
         zero(volume, 0..256);
     };
-    let served = history_of((200, 0), &second, megabyte, (false, true));
+    let served = history_of((200, 0), &second, megabyte, (0, true));
     let own = Served {
         own: 150,
         earlier: 0,
@@ -297,16 +298,17 @@ fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_obj
 fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_then_serves_its_own_objects_alone()
  {
     let second: Vec<u8> = (31..=40).rev().collect();
-    let served = history_of((40, 0), &second, |_, _| {}, (true, false));
+    let served = history_of((40, 0), &second, |_, _| {}, (1, false));
     assert_eq!(served, OWN_ALONE);
 }
 
 #[test]
 fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_its_own_objects_alone()
  {
+    // The second start's session is the one that the earlier record's warm tenure wrote its blocks and its root under.
     let _pace = BlockAChange::held();
     let second: Vec<u8> = (11..=170).rev().collect();
-    let served = history_of((10, 10), &second, |_, _| {}, (true, true));
+    let served = history_of((10, 10), &second, |_, _| {}, (2, false));
     assert_eq!(served, OWN_ALONE);
 }
 

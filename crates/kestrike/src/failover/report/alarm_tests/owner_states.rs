@@ -1,7 +1,8 @@
-//! Cases of six rows on a state of an owner that a report entry alone shows: `retirement-parked-fresh`,
-//! `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported` and `device-refused`.
+//! Cases of seven rows on a state of an owner that a report entry alone shows: `retirement-parked-fresh`,
+//! `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `device-refused` and
+//! `store-went-back`.
 //!
-//! Each row's control fires that row and no other report row, so the six states stay apart from each other and
+//! Each row's control fires that row and no other report row, so the seven states stay apart from each other and
 //! from the states the earlier rows read. An entry whose recovery store reads `unknown` is outside that: it pages
 //! `unknown-recovery-write` whatever else it reads, and the controls here hold no such store class. The clean twin
 //! of the parked fresh acquisition is the entry `retirement-requested` reads, and the clean twin of the fresh
@@ -14,9 +15,10 @@
 //! here by the value that changed. The case of [`READS`] sets one field of each accepted view to every value the
 //! field can read, and judges the row's label and filter alone: not every such view is one a writer seals.
 //!
-//! Two rows outside those six and both tables, `capture-side-list` and `withdrawn-regression`, have one case each here:
-//! it holds that the row fires once for a run of matching reports of one host, shard and volume, across tenures. The
-//! case of `withdrawn-regression` also holds the class the row ships with, which the validator leaves to either value.
+//! Two rows outside those seven and both tables, `capture-side-list` and `withdrawn-regression`, have one case each
+//! here: it holds that the row fires once for a run of matching reports of one host, shard and volume, across tenures.
+//! The case of `withdrawn-regression` also holds the class the row ships with, which the validator leaves to either
+//! value.
 
 use serde_json::{Value, json};
 
@@ -31,13 +33,13 @@ use crate::failover::report::{
 use crate::failover::serving::State;
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
-/// The six rows, in catalog order, each with the procedure it opens, the route class its ticket takes, its window
+/// The seven rows, in catalog order, each with the procedure it opens, the route class its alarm takes, its window
 /// in reports and the basis of that number. The ownership route guide lists the first row among the rows that
 /// name their procedures directly, and the recovery route guide the next four; `device-refused` names that guide
-/// itself. The windows of `fresh-refused` and of `owner-stalled` are working values, so they carry the basis
-/// `assumed`, under which the catalog caps a row at ticket severity; a window of one report follows from the row's
-/// form.
-const ROWS: [(&str, &str, &str, usize, &str); 6] = [
+/// itself, and `store-went-back` the store restore's procedure. The windows of `fresh-refused` and of
+/// `owner-stalled` are working values, so they carry the basis `assumed`, under which the catalog caps a row at
+/// ticket severity; a window of one report follows from the row's form.
+const ROWS: [(&str, &str, &str, usize, &str); 7] = [
     (
         "retirement-parked-fresh",
         "RB-retirement",
@@ -59,6 +61,13 @@ const ROWS: [(&str, &str, &str, usize, &str); 6] = [
         "device-refused",
         "RB-route-recovery",
         "recovery",
+        1,
+        "derived",
+    ),
+    (
+        "store-went-back",
+        "RB-store-degraded",
+        "store",
         1,
         "derived",
     ),
@@ -87,9 +96,13 @@ fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_re
     let catalog = catalog();
     for (id, runbook, route, ..) in ROWS {
         let (row, history) = control(&catalog, id);
+        let severity = match id {
+            "store-went-back" => "page",
+            _ => "ticket",
+        };
         assert_eq!(
             (row["source"].as_str(), row["severity"].as_str()),
-            (Some("report"), Some("ticket")),
+            (Some("report"), Some(severity)),
             "{id}"
         );
         assert_eq!(
@@ -199,9 +212,9 @@ fn each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases() {
 /// A report field and the values a row names for it.
 type Named = (&'static str, &'static [&'static str]);
 
-/// What each row fires on: the labels of its signal, for the five rows that read a label, and for each field of
+/// What each row fires on: the labels of its signal, for the six rows that read a label, and for each field of
 /// its `where` filter the values the filter admits. `owner-stalled` reads a count and names no label.
-const READS: [(&str, &[&str], &[Named]); 6] = [
+const READS: [(&str, &[&str], &[Named]); 7] = [
     (
         "retirement-parked-fresh",
         &["retire"],
@@ -241,6 +254,14 @@ const READS: [(&str, &[&str], &[Named]); 6] = [
     (
         "device-refused",
         &["other-device", "blank-device"],
+        &[
+            ("entries.phase", &["parked"]),
+            ("entries.ended", &["refused"]),
+        ],
+    ),
+    (
+        "store-went-back",
+        &["stale-session"],
         &[
             ("entries.phase", &["parked"]),
             ("entries.ended", &["refused"]),

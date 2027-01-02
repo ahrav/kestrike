@@ -36,7 +36,7 @@ use crate::storage::store::Key;
 use super::draws::{self, Tag};
 use super::hosts::Up;
 use super::oracles::{Admission, Admitted, PageFences};
-use super::reconcile::Reclaim;
+use super::reconcile::{Ended, Reclaim};
 use super::volumes::Restarted;
 use super::{Fleet, Live, Plant, Profile, Seen, Slots, Stopped};
 
@@ -100,10 +100,11 @@ pub(crate) struct ZoneLog {
     /// and those that took and carried `VolumeImpaired`.
     pub(crate) unplaced: Vec<u32>,
     pub(crate) impaired: Vec<u32>,
-    /// The down zone's shard-record and receipt commits and its volume-record commits other than the end of one
-    /// leftover entry ([`ends_one_leftover`]) and the loop's `ReleaseAttach` commits ([`releases_one`]), a volume
-    /// record's first version included, between the last host's stop and the return; then those releases. A release
-    /// marks gone an ended entry the loop detached before the outage, a reclaim the zone hold withholds nothing of.
+    /// The down zone's shard-record commits other than an end's own write-back (`Effected::backs`), its receipt
+    /// commits, and its volume-record commits other than the end of one leftover entry ([`ends_one_leftover`]) and the
+    /// loop's `ReleaseAttach` commits ([`releases_one`]), a volume record's first version included, between the last
+    /// host's stop and the return; then those releases. A release marks gone an ended entry the loop detached before
+    /// the outage, a reclaim the zone hold withholds nothing of.
     pub(crate) down_writes: usize,
     pub(crate) down_releases: usize,
     /// The provider's create calls for the down zone in the same rounds.
@@ -345,7 +346,8 @@ impl Fleet<'_> {
         self.zone_log.down_releases = releases;
         self.zone_log.down_calls = self.zone_provider_calls(outage.zone) - outage.calls;
         // During the outage, only two events can commit a volume record: a leftover entry ends, or the loop releases an
-        // entry it detached before the outage. Only an end's write-back can commit a shard record.
+        // entry it detached before the outage. Only an end's own write-back can commit a shard record, and it leaves
+        // the record's value as it was.
         let (mut violations, mut released) = (0usize, 0usize);
         for of in &outage.volumes {
             self.zone_log
@@ -356,11 +358,28 @@ impl Fleet<'_> {
                 .map(|item| VolumeRecord::decode(&item.value).expect("a stored volume record"))
                 .collect();
             let shard = crate::net::ownership::Shard::new(of.shard).expect("a shard");
-            let tenures = &store.versions(&Key::Shard(shard))[of.tenure_commits - 1..];
-            let unchanged = |pair: &&[crate::storage::store::Item]| pair[0].value == pair[1].value;
-            let write_backs = tenures.windows(2).filter(unchanged).count();
+            let tenures = store.versions(&Key::Shard(shard));
             let (refused, ends, gone) = outage_commits(of.commits, &versions, &of.roles);
-            violations += tenures.len() - 1 - write_backs.min(ends.len());
+            // The entry of a write-back is one the outage ended by a commit the rule accepts, or one that stood ended
+            // when the outage opened, whose write-back commits late.
+            let stood = |end: &Ended| {
+                let opened = of.commits.checked_sub(1).and_then(|at| versions.get(at));
+                let event = opened.and_then(|volume| volume.event(end.seq));
+                event.is_some_and(|event| event.kind != EventKind::Attach)
+            };
+            let backed = |at: usize| {
+                let writer = store.writer(&Key::Shard(shard), at);
+                let own = |(end, serial): &(Ended, u64)| {
+                    (end.shard, Key::Volume(end.volume)) == (shard, of.key)
+                        && Some(*serial) == writer
+                        && (ends.contains(&end.host) || stood(end))
+                };
+                tenures[at].value == tenures[at - 1].value
+                    && (self.reconcilers.iter()).any(|of| of.effects.borrow().backs.iter().any(own))
+            };
+            violations += (of.tenure_commits..tenures.len())
+                .filter(|&at| !backed(at))
+                .count();
             violations += store.commit_count(&Key::Replacement(shard)) - of.receipt_commits;
             violations += refused;
             released += gone;

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-store-went-back",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json gains the clause of the row the catalog gains, store-went-back, which begins \"store-went-back reads entries.metadata stale-session where entries.phase reads parked and entries.ended reads refused\" and stands behind the clause of device-refused. The catalog holds 115 rows where it held 114. The report's schema, its labels and both contracts stand, and every earlier row stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant states the new row in the clause that begins \"store-went-back reads entries.metadata stale-session\". A warm start that finds a root of a later session than its shard record names holds and parks, and its report reads stale-session beside the phase parked and the exit label refused, a pair that no earlier start wrote under that label: a cold start that ends StaleSession holds and does not park. The record's listed cases hold the row. the_shipped_catalog_validates refuses the catalog when the row or either history is missing. each_alarm_fires_on_its_control_and_stays_silent_on_its_clean_twin fires the row once on its control. each_label_of_a_named_table_is_named_by_a_row_or_listed_quiet fails for a row that names another label. owner_states::each_owner_state_row_fires_on_the_values_it_ships_with_and_on_no_other holds the label, the phase parked and the exit label refused by value, and each_filter_and_hold_guard_keeps_its_twin_silent holds both filters, so the cold start's entry stays silent. LIMITS: the entry names the label and not the root that the start read; the hold sees no backup taken within the last tenure that wrote a root and none behind tenures that wrote none, so a silent row says nothing of the table; no case runs an owner from a record that went back to this row in one run, the row's histories are entries that the cases build, and no device and no service ran."
+  }
+}
