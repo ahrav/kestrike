@@ -18,8 +18,9 @@
 //! would choose the program a bare step starts. One case holds the review's words to the writer's and
 //! to the workflows' pin, and starts no program. One runs the guide's whole command in a scratch
 //! repository whose toolchain file names a directory of that tree: the command starts the pinned
-//! rustfmt, and the same command without the toolchain words starts the tree's own program. It and the
-//! case that runs both guides' steps need `rustup`, the pinned toolchain and its rustfmt on the host.
+//! rustfmt, and the same command without the toolchain words starts the tree's own program. It, the
+//! case that runs both guides' steps and the case of the planted guides need `rustup`, the pinned
+//! toolchain and its rustfmt on the host.
 //!
 //! Three cases start words that they take out of a guide, on the host that runs them, and one hands
 //! them to a shell. Each first holds those words, whole and in order, to words this file writes: the
@@ -27,8 +28,9 @@
 //! pin directly ahead of `rustfmt` and `--check` at the end, each guide's list to its literal, and the
 //! pin to a version's form. A guide that states another utility, another Git command, a pin of another
 //! form or another word in the review's step fails its case with none of its words started. One case
-//! shows that on four planted guides, each refused in the words of the check that holds its wrong
-//! word, beside a right guide whose words pass the checks and reach the starts.
+//! shows that on seven planted guides, each refused in the words of the check that holds its wrong
+//! word, beside a right guide whose words pass the checks and reach the starts, where each of its two
+//! steps reports a planted file once.
 
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -224,6 +226,21 @@ fn listing(list: &[String]) -> Vec<&str> {
         .collect()
 }
 
+/// `piped` returns the command that a shell runs ahead of the pipe for `list`, the words of the
+/// review's list: the words with a space between them.
+///
+/// # Panics
+///
+/// `piped` panics where `list` is other words than [`REVIEW_LIST`], whole and in order, so a guide
+/// whose list is another command has none of its words handed to a shell.
+fn piped(list: &[String]) -> String {
+    assert_eq!(
+        list, REVIEW_LIST,
+        "the review's guide states the list that this file holds for it"
+    );
+    list.join(" ")
+}
+
 /// `pins` lists each stable toolchain that the workflow file `name` pins, as [`stable_pins`] reads
 /// its text.
 ///
@@ -291,6 +308,17 @@ fn reviewing<'a>(command: &'a mut Command, tree: &Path) -> &'a mut Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
 }
 
+/// `written` writes into `tree` a copy of the repository's `rustfmt.toml` and each file of [`TREE`]
+/// with its formatted text.
+fn written(tree: &Path) {
+    fs::copy(top().join("rustfmt.toml"), tree.join("rustfmt.toml"))
+        .expect("the repository's configuration is copied");
+    fs::create_dir(tree.join("child")).expect("the module's directory is made");
+    for (name, text) in TREE {
+        fs::write(tree.join(name), text).expect("the file is written");
+    }
+}
+
 /// `run` starts `words` in `tree` and hands it the list of the tree's Rust files, a NUL byte behind each
 /// name.
 fn run(tree: &Path, words: &[String]) -> Run {
@@ -346,12 +374,7 @@ fn reported(printed: &str) -> Vec<&Path> {
 fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted_file_once() {
     let own = Own::new();
     let tree = own.0.as_path();
-    fs::copy(top().join("rustfmt.toml"), tree.join("rustfmt.toml"))
-        .expect("the repository's configuration is copied");
-    fs::create_dir(tree.join("child")).expect("the module's directory is made");
-    for (name, text) in TREE {
-        fs::write(tree.join(name), text).expect("the file is written");
-    }
+    written(tree);
     let plain = PLAIN.map(str::to_owned);
     let [writer, review] = held(&stated("AGENTS.md").1, stated("REVIEW.md").1, &pin());
     let steps = [("AGENTS.md", writer), ("REVIEW.md", review)];
@@ -443,9 +466,9 @@ fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_th
 /// reports the planted file once and leaves the file's bytes as they were.
 ///
 /// The shell runs the guide's text, so the case holds both halves of the command ahead of its first
-/// start: the list to [`REVIEW_LIST`], and the step through [`held`], to the words that [`checking`]
-/// builds from the writer's step and the pin. A guide that states another list or another step fails
-/// the case with no program started.
+/// start: the list through [`piped`], to [`REVIEW_LIST`], and the step through [`held`], to the words
+/// that [`checking`] builds from the writer's step and the pin. A guide that states another list or
+/// another step fails the case with no program started.
 ///
 /// The same command without `rustup run` and the pin, in the same tree and environment, is the
 /// control: it starts the stand-in, which leaves the marker, and ends with status 0. On a host whose
@@ -456,9 +479,8 @@ fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_th
 fn a_toolchain_file_of_the_reviewed_checkout_does_not_choose_the_review_s_rustfmt() {
     let pin = pin();
     let (list, review) = stated("REVIEW.md");
-    assert_eq!(list, REVIEW_LIST, "REVIEW.md lists the tracked Rust files");
+    let list = piped(&list);
     let [bare, review] = held(&stated("AGENTS.md").1, review, &pin);
-    let list = list.join(" ");
     let planted = format!("fn kept() {{}}\n{UNFORMATTED}");
     for name in TOOLCHAIN_FILES {
         let own = Own::new();
@@ -592,38 +614,70 @@ fn refusal<T>(check: impl FnOnce() -> T) -> Result<T, String> {
 
 /// Each check refuses the planted guide whose wrong word it holds, with none of the guide's words
 /// started, and a right guide passes the checks and reaches the starts. A row is the writer's list
-/// and step, the review's step and the workflows' pin. The case hands the text of each guide to
-/// [`stated_in`] outside [`refusal`], so a text that does not parse fails the case as the fixture's
-/// fault. It takes the words through [`listing`] and [`held`] under [`refusal`], which returns the
-/// words of a check's panic, and holds those to the words of the check that is to refuse the row: a
-/// panic in other words fails the case. Words that pass both checks go to the starts of the cases
-/// above, in their order: the writer's list to Git as [`git_in`] starts it, the writer's step as
-/// [`run`] does and the review's step to a shell as [`shell`] does. A start that fails, and a marker
-/// whose state cannot be read, fail the case as well. The tree is a repository of its own, so Git
-/// reads no other repository there.
+/// and step, the review's list and step, and the workflows' pin. The case hands the text of each
+/// guide to [`stated_in`] outside [`refusal`], so a text that does not parse fails the case as the
+/// fixture's fault. It takes the words through [`listing`], [`piped`] and [`held`] under
+/// [`refusal`], which returns the words of a check's panic, and holds those to the words of the
+/// check that is to refuse the row: a panic in other words fails the case. Words that pass the
+/// checks go to the starts of the cases above, in their order: the writer's list to Git as
+/// [`git_in`] starts it, the writer's step as [`run`] does, and the review's list and step to a
+/// shell as [`shell`] does. Git that ends with another status than 0, an `xargs` or a shell that
+/// does not start, and a marker whose state cannot be read fail the case where they occur.
 ///
-/// The first row is the control: its guides state the words this file holds for them, so it passes
-/// both checks and its words go to the three starts. A right guide names no stand-in, so no marker
-/// can show its start; the case counts each row's hand-off to the starts instead, which is 1 for
-/// the control and 0 for each other row. Each other row is the control with one part wrong:
+/// The tree is a repository of its own, so Git reads no other repository there. It holds what
+/// [`written`] writes, with one unformatted line planted in the root, and its index tracks the root
+/// alone. The writer's step, which [`run`] hands the four files, and the review's, whose list names
+/// the root, therefore each have that one file to report.
+///
+/// The first row is the control: its guides state the words this file holds for them, with the pin
+/// of the workflows, so it passes the checks and its words go to the three starts. A right guide
+/// names no stand-in, so no marker can show its start, and the case reads two counts of each row.
+/// The count of a row's hand-offs to the starts rises ahead of them, so it shows that the checks
+/// let the row through and nothing of what a start did: it is 1 for the control and 0 for each
+/// other row. The count of the two steps whose return reports the root once, and no other file, is
+/// 2 for the control, which a step that started no rustfmt over the root does not reach, and 0 for
+/// each other row. What Git prints for the writer's list goes unread. Each other row is the control
+/// with one part wrong:
 ///
 /// - both guides name the stand-in behind `xargs`, ahead of the words that start rustfmt, which
 ///   [`checking`] refuses for the writer's step;
 /// - the writer's list is a Git command whose alias names the stand-in, which [`listing`] refuses;
+/// - the review's list states `--cached` ahead of its pattern, which [`piped`] refuses;
 /// - the pin, in the review's guide and as the workflows' value, ends with `;` and the stand-in's
-///   name, which [`through`] refuses;
+///   name as `./stand-in`, whose point makes four parts of it, which [`through`] refuses;
+/// - the pin is three parts, the count of a version's, and its last is a number with one letter
+///   behind it, so the count of the parts lets it through and [`through`] refuses it for that
+///   letter;
+/// - the pin is three parts and its last is a number, `;` and the stand-in's name as
+///   `$PWD/stand-in`, which holds no point and which a shell reads as a second command, the tree's
+///   stand-in, so [`through`] refuses what a part holds on the road by which a pin reaches a shell;
 /// - the review's step hands rustfmt 32 files a call where the writer's hands it 64, beside a right
 ///   writer's step, right lists and a right pin, which the comparison of [`held`] refuses.
 ///
 /// The stand-in `stand-in` of the tree writes a marker beside itself, so a row that names it and
-/// that a check lets through leaves the marker. No row leaves it.
+/// that a check lets through leaves the marker. The set-up starts the stand-in by itself, requires
+/// the marker at the path where the case looks for it behind each row, and removes it ahead of the
+/// first row. No row leaves it.
 #[test]
 fn each_check_refuses_the_planted_guide_of_its_wrong_word_and_a_right_guide_reaches_the_starts() {
     let own = Own::new();
     let tree = own.0.as_path();
     git_in(tree, &["init", "--quiet"], "");
+    written(tree);
+    let (root, text) = TREE[0];
+    fs::write(tree.join(root), format!("{text}{UNFORMATTED}")).expect("the line is planted");
+    git_in(tree, &["add", root], "");
     executable(&tree.join("stand-in"), &format!("#!/bin/sh\n{MARK}\n"));
     let marker = tree.join("ran");
+    let alone = finished(spawn_with_input(
+        &mut Command::new(tree.join("stand-in")),
+        "",
+    ));
+    assert!(
+        alone.code == Some(0) && marker.try_exists().expect("the marker's state is read"),
+        "the stand-in, started by itself, leaves the marker where the rows look for it: {alone:?}"
+    );
+    fs::remove_file(&marker).expect("the marker is removed");
     let planted = |list: &str, step: &str| {
         stated_in(
             "a planted guide",
@@ -631,66 +685,106 @@ fn each_check_refuses_the_planted_guide_of_its_wrong_word_and_a_right_guide_reac
         )
     };
     // The words with which each check refuses, as its assertion states them.
-    let [list_held, step_held, pin_held, review_held] = [
+    let [list_held, tracked_held, step_held, pin_held, review_held] = [
         "the writer's guide states the list that this file holds for it",
+        "the review's guide states the list that this file holds for it",
         "the writer's guide states the step that this file holds for it",
         "the pin is three numbers with a point between them",
         "the review starts rustfmt through",
     ];
+    let pin = pin();
+    let pin = pin.as_str();
     let tracked = "git ls-files -z '*.rs'";
     let listed = "git ls-files -z --deduplicate --cached --others --exclude-standard '*.rs'";
     let writer = "xargs -0 -P 0 -n 64 rustfmt --config skip_children=true && cargo check";
     let review =
-        "xargs -0 -P 0 -n 64 rustup run 1.99.0 rustfmt --config skip_children=true --check";
-    let pin = "1.99.0";
+        format!("xargs -0 -P 0 -n 64 rustup run {pin} rustfmt --config skip_children=true --check");
     let rows = [
-        ("a right guide", listed, writer, review, pin),
+        (
+            "a right guide",
+            listed,
+            writer,
+            tracked,
+            review.clone(),
+            pin,
+        ),
         (
             "another utility",
             listed,
             "xargs -0 -P 0 -n 64 ./stand-in rustfmt --config skip_children=true && cargo check",
-            "xargs -0 -P 0 -n 64 ./stand-in rustup run 1.99.0 rustfmt --config skip_children=true \
-             --check",
+            tracked,
+            review.replace("rustup", "./stand-in rustup"),
             pin,
         ),
         (
             "another Git command",
             "git -c alias.listed=!./stand-in listed '*.rs'",
             writer,
-            review,
+            tracked,
+            review.clone(),
+            pin,
+        ),
+        (
+            "another word in the review's list",
+            listed,
+            writer,
+            "git ls-files -z --cached '*.rs'",
+            review.clone(),
             pin,
         ),
         (
             "a pin of another form",
             listed,
             writer,
-            "xargs -0 -P 0 -n 64 rustup run 1.99.0;./stand-in rustfmt --config skip_children=true \
-             --check",
+            tracked,
+            review.replace(pin, "1.99.0;./stand-in"),
             "1.99.0;./stand-in",
+        ),
+        (
+            "a pin of three parts with a letter",
+            listed,
+            writer,
+            tracked,
+            review.replace(pin, "1.99.0b"),
+            "1.99.0b",
+        ),
+        (
+            "a pin of three parts with a shell's character",
+            listed,
+            writer,
+            tracked,
+            review.replace(pin, "1.99.0;$PWD/stand-in"),
+            "1.99.0;$PWD/stand-in",
         ),
         (
             "another batch size in the review's step",
             listed,
             writer,
-            "xargs -0 -P 0 -n 32 rustup run 1.99.0 rustfmt --config skip_children=true --check",
+            tracked,
+            review.replace("-n 64", "-n 32"),
             pin,
         ),
     ];
     let mut outcomes = Vec::new();
-    for (row, list, writer, review, pin) in rows {
+    let mut returned = Vec::new();
+    for (row, list, writer, tracked, review, pin) in rows {
         let (list, writer) = planted(list, writer);
-        let (_, review) = planted(tracked, review);
-        let mut handed = 0;
-        let refused = match refusal(|| (listing(&list), held(&writer, review, pin))) {
-            Ok((list, [bare, review])) => {
+        let (tracked, review) = planted(tracked, &review);
+        let (mut handed, mut named) = (0, 0);
+        let checked = refusal(|| (listing(&list), piped(&tracked), held(&writer, review, pin)));
+        let refused = match checked {
+            Ok((list, tracked, [bare, review])) => {
                 handed += 1;
                 git_in(tree, &list, "");
-                run(tree, &bare);
-                shell(tree, tracked, &review);
+                for ran in [run(tree, &bare), shell(tree, &tracked, &review)] {
+                    let reports = reported(&ran.stdout);
+                    named += usize::from(reports.len() == 1 && reports[0].ends_with(root));
+                    returned.push((row, ran));
+                }
                 None
             }
             Err(said) => Some(
-                [list_held, step_held, pin_held, review_held]
+                [list_held, tracked_held, step_held, pin_held, review_held]
                     .into_iter()
                     .find(|words| said.contains(words))
                     .unwrap_or_else(|| panic!("{row}: no check refuses in these words: {said}")),
@@ -700,23 +794,46 @@ fn each_check_refuses_the_planted_guide_of_its_wrong_word_and_a_right_guide_reac
         if started {
             fs::remove_file(&marker).expect("the marker is removed");
         }
-        outcomes.push((row, refused, handed, started));
+        outcomes.push((row, refused, handed, named, started));
     }
     assert_eq!(
         outcomes,
         [
-            ("a right guide", None, 1, false),
-            ("another utility", Some(step_held), 0, false),
-            ("another Git command", Some(list_held), 0, false),
-            ("a pin of another form", Some(pin_held), 0, false),
+            ("a right guide", None, 1, 2, false),
+            ("another utility", Some(step_held), 0, 0, false),
+            ("another Git command", Some(list_held), 0, 0, false),
+            (
+                "another word in the review's list",
+                Some(tracked_held),
+                0,
+                0,
+                false
+            ),
+            ("a pin of another form", Some(pin_held), 0, 0, false),
+            (
+                "a pin of three parts with a letter",
+                Some(pin_held),
+                0,
+                0,
+                false
+            ),
+            (
+                "a pin of three parts with a shell's character",
+                Some(pin_held),
+                0,
+                0,
+                false
+            ),
             (
                 "another batch size in the review's step",
                 Some(review_held),
+                0,
                 0,
                 false
             ),
         ],
         "each row with the words of the check that refused it, the count of its hand-offs to the \
-         starts and whether its stand-in started"
+         starts, the count of its steps that reported the root once and no other file, and whether \
+         its stand-in started; the steps returned {returned:?}"
     );
 }
