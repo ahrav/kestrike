@@ -1,6 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
+use sha2::{Digest, Sha256};
+
 use super::bound::Input;
 use super::run_lines::json_string;
 
@@ -30,8 +32,9 @@ const BOTH_MODES: [&str; 3] = ["KESTRIKE_MAPPINGS", NO_IOMMU, SELECTOR];
 
 const PATHS: [&str; 2] = ["KESTRIKE_MAPPINGS", "KESTRIKE_SOAK_RECEIPT"];
 
-/// The most bytes of a path's text that the inputs in force keep. At this bound two paths of plain characters leave
-/// the receipt's first write, the inputs' line and the run line, inside the 4,096 bytes of room that its open asks for.
+/// The most bytes that a path's text takes in the receipt, each byte escaped and then written as JSON. Two paths at
+/// this bound leave the receipt's first write, the inputs' line and the run line, inside the 4,096 bytes of room that
+/// its open asks for.
 const PATH_BYTES: usize = 512;
 
 const NEAR: usize = 2;
@@ -175,17 +178,30 @@ enum Taken {
     Path(String),
 }
 
-/// The absolute form of `given`, with no link resolved, and a mark with its whole length where it was cut.
-fn shown(given: &str) -> String {
-    let whole = std::path::absolute(given).map_or_else(
-        |_| given.to_owned(),
-        |path| path.to_string_lossy().into_owned(),
-    );
-    if whole.len() <= PATH_BYTES {
-        return whole;
+/// The absolute form of `given`, with no link resolved, each byte in the one form that `escape_ascii` gives it. A cut
+/// path ends in a mark with the whole path's count of bytes and its digest, and a relative path that the host gives no
+/// absolute form in a mark of its own. A path whose own bytes spell a cut mark behind as much text passes
+/// [`PATH_BYTES`] and is cut itself, so two paths never read alike.
+fn shown(given: &OsStr) -> String {
+    let made = std::path::absolute(given);
+    let relative = made.as_ref().map_or(" [no absolute form]", |_| "");
+    let path = made.unwrap_or_else(|_| given.into());
+    let bytes = path.as_os_str().as_bytes();
+    let mut written = 0;
+    let fits = |byte: &&u8| {
+        written += json_string(&byte.escape_ascii().to_string()).len() - 2;
+        written <= PATH_BYTES
+    };
+    let kept = bytes.iter().take_while(fits).count();
+    let text = bytes[..kept].escape_ascii();
+    if kept == bytes.len() {
+        return format!("{text}{relative}");
     }
-    let kept = &whole[..whole.floor_char_boundary(PATH_BYTES)];
-    format!("{kept} [cut from {} bytes]", whole.len())
+    let digest: String = (Sha256::digest(bytes).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let whole = bytes.len();
+    format!("{text} [cut from {whole} bytes, SHA-256 {digest}]{relative}")
 }
 
 impl InForce {
@@ -194,7 +210,7 @@ impl InForce {
         seconds: Given<u64>,
         seed: Given<u64>,
         no_iommu: Given<bool>,
-        bound: impl Fn(&'static str) -> Option<String>,
+        bound: impl Fn(&'static str) -> Option<OsString>,
     ) -> Self {
         let mut inputs = vec![
             (SECONDS, Taken::Number(seconds)),
@@ -257,7 +273,7 @@ impl std::fmt::Display for InForce {
                     if taken.value { "on" } else { "off" }.to_owned(),
                     taken.given,
                 ),
-                Taken::Path(path) => (path.escape_debug().to_string(), true),
+                Taken::Path(path) => (format!("\"{path}\""), true),
             };
             let source = if given { "given" } else { "default" };
             write!(f, "; {name}={value} ({source})")?;
@@ -268,4 +284,4 @@ impl std::fmt::Display for InForce {
 
 #[cfg(test)]
 #[path = "inputs_tests.rs"]
-mod tests;
+pub(super) mod tests;

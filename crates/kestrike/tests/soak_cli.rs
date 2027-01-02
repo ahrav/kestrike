@@ -67,6 +67,27 @@ impl Drop for Scratch {
     }
 }
 
+/// `path` as the line of the inputs in force states it, worked here so that no path of the host decides what a case
+/// asks. In the receipt's JSON a backslash or a quote of the escaped text costs a byte more, and the text has 512.
+fn in_force(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    let cost = |end: &usize| {
+        let text = bytes[..*end].escape_ascii().to_string();
+        text.len() + text.matches(['\\', '"']).count()
+    };
+    let (whole, fits) = (bytes.len(), |end: &usize| cost(end) <= 512);
+    let kept = (0..=whole).rev().find(fits).unwrap();
+    let text = bytes[..kept].escape_ascii();
+    if kept == whole {
+        return format!("\"{text}\"");
+    }
+    let digest: String = (Sha256::digest(bytes).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("\"{text} [cut from {whole} bytes, SHA-256 {digest}]\"")
+}
+
 fn soak_command(mappings: &Path, receipt: &Path, seconds: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     command
@@ -2157,7 +2178,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
 
 #[test]
 fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_the_help_states() {
-    let stood = b"bytes that stood in the file ahead of the run\n".repeat(20);
+    let stood = b"bytes that stood in the file ahead of the run\n".repeat(40);
     let dir = scratch("stderr-receipt");
     let record = dir.join("mappings");
     let lines = format!(
@@ -2166,9 +2187,9 @@ fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_t
           KESTRIKE_N_RESV=2 (given); KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); \
           KESTRIKE_N_RETRY=1 (given); KESTRIKE_SERVING_WINDOW_US=1000 (given); \
           KESTRIKE_REPORT_PERIOD_US=100 (given); KESTRIKE_CLOCK_ERROR_US=0 (given); \
-          KESTRIKE_MAPPINGS={} (given); KESTRIKE_SOAK_RECEIPT=/dev/stderr (given)\n\
+          KESTRIKE_MAPPINGS={} (given); KESTRIKE_SOAK_RECEIPT=\"/dev/stderr\" (given)\n\
           kestrike-soak: mappings: Version\n",
-        record.display()
+        in_force(&record)
     );
     assert!(stood.len() > lines.len(), "premise: they outlast its lines");
     fs::write(&record, b"not a mappings record").unwrap();
@@ -2702,7 +2723,7 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
     use std::os::unix::ffi::OsStrExt;
     let dir = scratch("in-force");
     let record = dir.join("mappings");
-    let receipt = dir.join("receipt");
+    let receipt = dir.join(std::ffi::OsStr::from_bytes(b"receipt\xff"));
     let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
     fs::write(&receipt, earlier).unwrap();
     for (text, refused) in [
@@ -2738,8 +2759,8 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
              KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); KESTRIKE_N_RETRY=1 (given); \
              KESTRIKE_SERVING_WINDOW_US=1000 (given); KESTRIKE_REPORT_PERIOD_US=100 (given); \
              KESTRIKE_CLOCK_ERROR_US=0 (given); KESTRIKE_MAPPINGS={} (given); KESTRIKE_SOAK_RECEIPT={} (given)",
-                record.display(),
-                receipt.display()
+                in_force(&record),
+                in_force(&receipt)
             )
         );
         let refusal = after_inputs(&stderr);

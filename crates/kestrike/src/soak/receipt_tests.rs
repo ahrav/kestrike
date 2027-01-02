@@ -3583,7 +3583,7 @@ fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_recor
         value: true,
         given: true,
     };
-    let bound = |name: &'static str| (name == "KESTRIKE_N_REG").then(|| "3".to_owned());
+    let bound = |name: &'static str| (name == "KESTRIKE_N_REG").then(|| "3".into());
     let taken = InForce::soak(Some(REVISION), seconds, seed, switch, bound);
     let mut file = Locked::under(&lock).open_receipt(&path, &taken).unwrap();
     let opened = fs::read(&path).unwrap();

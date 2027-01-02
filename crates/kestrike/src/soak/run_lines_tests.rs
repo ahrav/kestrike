@@ -178,6 +178,69 @@ fn a_text_member_stands_as_one_json_string() {
     assert!(line.contains("\"reach\": \"Instance\""), "{line}");
 }
 
+/// The widest first write, worked by hand. No run reaches it: timing inputs of 20 digits pass their sum's bound.
+///
+/// The inputs' line, 2,293 bytes: its head 93 with a revision of 70; ten numbers, their names 188, and for each 32 of
+/// form and 20 digits; the switch, its name 23 with 38 of form and value; two paths, their names 38, 2 between them,
+/// and for each 32 of form, 512 of text, 96 of the cut's mark with its 4 digits and its digest of 64, and 19 of the
+/// other mark; 3 behind them.
+///
+/// The run line, 727 bytes: 483 of form and of the shipped run's constants; 243 of values, which are seed 20, seconds
+/// 20, kind 4, volume 21, serial 40 (20 quotes of 2), PCI address 12, reach 8, volume bytes 20, instance 19, boot 36,
+/// clock 20, session 20 and read-ahead 3; its line feed.
+#[test]
+fn the_first_write_of_two_cut_paths_with_every_mark_and_the_widest_records_fits_the_room_of_its_open()
+ {
+    use super::super::inputs::{Given, InForce, tests::nowhere};
+    const REVISION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-dirty";
+    crate::exact_child::run(
+        "soak::run_lines::tests::the_first_write_of_two_cut_paths_with_every_mark_and_the_widest_records_fits_the_room_of_its_open",
+        Duration::from_secs(60),
+        || {
+            nowhere();
+            // 2 plain bytes and 170 line feeds of 3 are the 512 of text, out of 2 + 4,084 + 9 bytes.
+            let path = format!("dd{}/mappings", "\n".repeat(4084));
+            let widest = Given {
+                value: u64::MAX,
+                given: true,
+            };
+            let off = Given {
+                value: false,
+                given: false,
+            };
+            let inputs = InForce::soak(Some(REVISION), widest, widest, off, |name| match name {
+                "KESTRIKE_MAPPINGS" | "KESTRIKE_SOAK_RECEIPT" => Some(path.clone().into()),
+                _ => Some(u64::MAX.to_string().into()),
+            });
+            let config = SoakConfig {
+                seed: u64::MAX,
+                ..super::super::SMOKE
+            };
+            let nvme = NvmeBinding {
+                capacity: u64::MAX,
+                kind: DeviceKind::Nvme,
+                ..binding(&"\"".repeat(20))
+            };
+            let shape = AttachShape {
+                read_ahead: u8::MAX,
+                ..AttachShape::EBS
+            };
+            let run = run_line(
+                &config,
+                &bound(u64::MAX),
+                (&host(), Some(u64::MAX)),
+                &nvme,
+                Reach::Instance,
+                u64::MAX,
+                &shape,
+            );
+            let widths = (inputs.receipt_line().len(), run.len() + 1);
+            assert!(widths.0 + widths.1 <= 4096, "{widths:?}");
+            assert_eq!(widths, (2293, 727));
+        },
+    );
+}
+
 #[test]
 fn the_concluded_line_states_a_pass_a_failure_by_its_kind_and_an_error_by_its_text() {
     const HEAD: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {";

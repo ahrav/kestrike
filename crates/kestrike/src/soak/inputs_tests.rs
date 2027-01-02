@@ -303,7 +303,7 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
             "KESTRIKE_CLOCK_ERROR_US" => "0",
             _ => return None,
         };
-        Some(value.to_owned())
+        Some(value.into())
     };
     let taken = InForce::soak(Some(REVISION), default(60), stated(9), OFF, given);
     assert_eq!(
@@ -351,54 +351,71 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
     }
 }
 
+/// Leaves the process in a directory that no path names any more, where a relative path has no absolute form.
+pub(in super::super) fn nowhere() {
+    let gone = std::env::temp_dir().join(format!("kestrike-soak-gone-{}", std::process::id()));
+    std::fs::create_dir(&gone).unwrap();
+    std::env::set_current_dir(&gone).unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+}
+
+/// The case sets its own working directory, so nothing of the host stands in what it asks. The digests are
+/// `sha256sum`'s of the whole paths. In the receipt a plain byte costs 1, a line feed 3 (`\\n`) and a byte outside
+/// ASCII 5 (`\\xc3`): 511 and one of 5 pass 512, and so do 1 and 171 of 3.
 #[test]
 fn a_path_of_the_inputs_stands_on_one_line_absolute_and_marked_where_it_was_cut_at_512_bytes() {
-    let here = std::env::current_dir().unwrap();
-    let (whole, long) = (
-        "/".to_owned() + &"d".repeat(511),
-        "/".to_owned() + &"d".repeat(512),
-    );
-    // The two bytes of the last character that fits no more stand at 511 and 512.
-    let split = "/".to_owned() + &"d".repeat(510) + "\u{e9}";
-    for (given, printed, kept) in [
-        ("/state/mappings", "/state/mappings".to_owned(), None),
-        (
-            "state/mappings",
-            format!("{}/state/mappings", here.display()),
-            None,
-        ),
-        (
-            "/a\nb/mappings",
-            "/a\\nb/mappings".to_owned(),
-            Some("/a\\u000ab/mappings".to_owned()),
-        ),
-        (&whole, whole.clone(), None),
-        (&long, format!("{whole} [cut from 513 bytes]"), None),
-        (
-            &split,
-            format!("{} [cut from 513 bytes]", &split[..511]),
-            None,
-        ),
-    ] {
+    const LONG: &str = "1151d078ea6c65208efe94a64223f2fd1d48bad00d0e353d658372e98e13dcaa";
+    const SPLIT: &str = "d47a825c0a5d9de1c27d763beb173e80bd74dc49decb11ba2d58972adeee83c9";
+    const FEEDS: &str = "a4c030f5cd93c4ac65089183262db1e29d5fffc19049cbf4fbe1c8e6befb2cd5";
+    fn stands(given: &[u8], printed: &str) {
         for name in ["KESTRIKE_MAPPINGS", "KESTRIKE_SOAK_RECEIPT"] {
             let taken = InForce::soak(None, default(60), default(1), OFF, |read| {
-                (read == name).then(|| given.to_owned())
+                (read == name).then(|| OsStr::from_bytes(given).to_owned())
             });
             let line = taken.to_string();
             assert!(
-                line.ends_with(&format!("; {name}={printed} (given)")),
-                "{line}"
+                line.ends_with(&format!("; {name}=\"{printed}\" (given)")),
+                "{printed}: {line}"
             );
-            let value = kept.as_ref().unwrap_or(&printed);
+            let value = printed.replace('\\', r"\\");
             let line = taken.receipt_line();
             assert!(
                 line.ends_with(&format!(
                     ", \"{name}\": {{\"value\": \"{value}\", \"given\": true}}}}}}\n"
                 )),
-                "{line}"
+                "{printed}: {line}"
             );
         }
     }
+    crate::exact_child::run(
+        "soak::inputs::tests::a_path_of_the_inputs_stands_on_one_line_absolute_and_marked_where_it_was_cut_at_512_bytes",
+        std::time::Duration::from_secs(60),
+        || {
+            std::env::set_current_dir("/").unwrap();
+            let whole = "/".to_owned() + &"d".repeat(511);
+            let (long, split) = (whole.clone() + "d", whole[..511].to_owned() + "\u{e9}");
+            let feeds = "/".to_owned() + &"\n".repeat(171);
+            stands(b"/state/mappings", "/state/mappings");
+            stands(b"state/mappings", "/state/mappings");
+            stands(b"/a\nb/mappings", r"/a\nb/mappings");
+            stands(b"/a\xffb/mappings", r"/a\xffb/mappings");
+            stands(
+                "/a\u{fffd}b/mappings".as_bytes(),
+                r"/a\xef\xbf\xbdb/mappings",
+            );
+            stands(whole.as_bytes(), &whole);
+            let cut = |bytes, digest| format!(" [cut from {bytes} bytes, SHA-256 {digest}]");
+            stands(long.as_bytes(), &(whole.clone() + &cut(513, LONG)));
+            stands(
+                split.as_bytes(),
+                &(whole[..511].to_owned() + &cut(513, SPLIT)),
+            );
+            let kept = "/".to_owned() + &r"\n".repeat(170);
+            stands(feeds.as_bytes(), &(kept + &cut(172, FEEDS)));
+            nowhere();
+            stands(b"state/mappings", "state/mappings [no absolute form]");
+        },
+    );
 }
 
 #[test]
